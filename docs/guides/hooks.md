@@ -277,10 +277,18 @@ is keyed by its repository and commit, so rerunning it or renaming the
 repository with `roborev repo rename` reuses the commit's issue. Rerunning any
 other review panel starts new jobs and can open another issue.
 
-The `kata` CLI must be on `PATH`. If it is missing, or the repo is not bound to
-a Kata project, the hook is skipped. If you explicitly configured the hook but
-Kata fails because the binding is broken or the CLI command fails, the daemon
-logs the error so the integration does not fail silently.
+By default the hook runs the `kata` CLI, which must be on `PATH`. If it is
+missing, or the repo is not bound to a Kata project, the hook is skipped. If you
+explicitly configured the hook but Kata fails because the binding is broken or
+the CLI command fails, the daemon logs the error so the integration does not
+fail silently.
+
+To file through Kata's API instead, with a credential that belongs to roborev
+and no CLI on the daemon's `PATH`, enable `[integrations.kata]` in the global
+config. The hook then writes as `roborev`, and its log line names the author
+Kata recorded. A misconfigured connection fails every hook run with the reason;
+it never falls back to the CLI. See
+[Connecting the daemon to Kata's API](/docs/integrations/kata/#connecting-the-daemon-to-katas-api).
 
 ## Built-in: Webhook Integration
 
