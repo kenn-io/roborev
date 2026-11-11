@@ -1110,6 +1110,7 @@ func verifyComment(t *testing.T, actual Response, expectedUser, expectedMsg stri
 func TestGetReviewByJobIDContextCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
+	defer db.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := db.GetReviewByJobIDContext(ctx, 1)
