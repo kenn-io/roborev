@@ -191,24 +191,35 @@ func (c *APIClient) Info(ctx context.Context) (ServerInfo, error) {
 	return info, nil
 }
 
-func (c *APIClient) projectID(ctx context.Context, name string) (int64, error) {
+func (c *APIClient) projectByName(ctx context.Context, name string) (gen.ProjectOut, error) {
+	if name == "" {
+		return gen.ProjectOut{}, ErrNoBinding
+	}
 	var list gen.ListProjectsResponseBody
 	if _, err := c.tr.do(ctx, http.MethodGet, "/api/v1/projects", nil, nil, nil, &list, http.StatusOK); err != nil {
-		return 0, err
+		return gen.ProjectOut{}, err
 	}
 	for _, project := range list.Projects {
 		if project.Name == name && project.Active && project.DeletedAt == nil {
-			return project.ID, nil
+			return project, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: %q", ErrProjectNotFound, name)
+	return gen.ProjectOut{}, fmt.Errorf("%w: %q", ErrProjectNotFound, name)
 }
 
-// selectProject resolves the project for a call. A named project wins, then
-// the workspace binding. useDefault adds the configured default project for an
-// unbound workspace; reads leave it off so an unbound repository gets no Kata
-// context or goal-review issues from an unrelated project.
 func (c *APIClient) selectProject(ctx context.Context, project string, useDefault bool) (int64, string, ServerInfo, error) {
+	selected, info, err := c.selectProjectObject(ctx, project, useDefault)
+	return selected.ID, selected.Name, info, err
+}
+
+// selectProjectObject resolves a project and preserves its server identity for
+// publication authorization. The optional flag controls whether an unbound
+// workspace may use the configured default project.
+func (c *APIClient) selectProjectObject(ctx context.Context, project string, useDefaultOpt ...bool) (gen.ProjectOut, ServerInfo, error) {
+	useDefault := true
+	if len(useDefaultOpt) != 0 {
+		useDefault = useDefaultOpt[0]
+	}
 	var selected workspaceProject
 	if project == "" {
 		err := ErrNoBinding
@@ -216,7 +227,7 @@ func (c *APIClient) selectProject(ctx context.Context, project string, useDefaul
 			selected, err = discoverWorkspace(c.workdir)
 		}
 		if err != nil && !errors.Is(err, ErrNoBinding) {
-			return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+			return gen.ProjectOut{}, ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
 		project = selected.name
 		if errors.Is(err, ErrNoBinding) && useDefault {
@@ -224,51 +235,45 @@ func (c *APIClient) selectProject(ctx context.Context, project string, useDefaul
 		}
 	}
 	if project == "" {
-		return 0, "", ServerInfo{}, ErrNoBinding
+		return gen.ProjectOut{}, ServerInfo{}, ErrNoBinding
 	}
 	info, err := c.Info(ctx)
 	if err != nil {
-		return 0, "", info, err
+		return gen.ProjectOut{}, info, err
 	}
 	if selected.name != "" {
 		alias, err := workspaceAlias(ctx, selected)
 		if err != nil {
-			return 0, "", info, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+			return gen.ProjectOut{}, info, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
 		var resolved gen.ProjectResolveBody
 		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
 			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
 		if ErrorCode(err) == "project_not_initialized" {
-			// Kata has no record of this workspace's alias: a fork has a
-			// different remote, and a repository with no remote is keyed by its
-			// path. The kata CLI then selects the project named in .kata.toml
-			// and registers the alias for it. Select the same project, but
-			// leave registration to `kata init`. Kata answers with the same
-			// code for an alias whose project is archived; the name lookup
-			// below only selects an active project.
-			id, err := c.projectID(ctx, selected.name)
-			return id, selected.name, info, err
+			project, err := c.projectByName(ctx, selected.name)
+			return project, info, err
 		}
 		if errors.Is(err, ErrNotFound) {
-			// Any other 404, such as a project this credential may not see,
-			// is a refusal. The name in .kata.toml must not route around it.
 			err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
 		} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
-			// Kata returns 403 scoped_operation_forbidden when an issue-scoped
-			// credential calls alias-only resolve without a project name. The
-			// credential is valid; project selection needs an explicit project.
 			err = &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: apiErr.Message, Class: ErrProjectNotFound}
 		}
 		if err != nil {
-			return 0, "", info, err
+			return gen.ProjectOut{}, info, err
 		}
 		if resolved.Project.ID <= 0 || resolved.Project.Name == "" {
-			return 0, "", info, ErrInvalidResponse
+			return gen.ProjectOut{}, info, ErrInvalidResponse
 		}
-		return resolved.Project.ID, resolved.Project.Name, info, nil
+		if !resolved.Project.Active || resolved.Project.DeletedAt != nil {
+			return gen.ProjectOut{}, info, ErrProjectNotFound
+		}
+		return resolved.Project, info, nil
 	}
-	id, err := c.projectID(ctx, project)
-	return id, project, info, err
+	selectedProject, err := c.projectByName(ctx, project)
+	if err != nil {
+		return gen.ProjectOut{Name: project}, info, err
+	}
+	return selectedProject, info, nil
 }
 
 func (c *APIClient) issuesPath(ctx context.Context, project string, useDefault bool) (string, string, ServerInfo, error) {

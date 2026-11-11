@@ -2016,6 +2016,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		tokenUsage = &collected
 	}
 
+	var kataSeed *storage.KataPublicationSeed
+	if !job.IsFixJob() {
+		kataSeed = wp.prepareKataPublication(ctx, workerID, job, checkout.resolvedConfigRepoPath())
+	}
 	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
 		// Store the result (use actual agent name, not requested).
@@ -2057,22 +2061,22 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
 			if err := wp.completeReviewResult(
-				ctx, workerID, job, checkout.resolvedConfigRepoPath(), agentName, storage.ReviewCompletion{
+				job, agentName, storage.ReviewCompletion{
 					Output:           output,
 					Verdict:          agentReview.Verdict,
 					StructuredOutput: agentReview.StructuredOutput,
 					MinSeverity:      effectiveMinSeverity,
 					FileCoverage:     fileCoverage,
-				},
+				}, kataSeed,
 			); err != nil {
 				log.Printf("[%s] Error storing review verdict: %v", workerID, err)
 				storeFailed(fmt.Sprintf("store review: %v", err))
 				return
 			}
-		} else if err := wp.completeReviewResult(ctx, workerID, job, checkout.resolvedConfigRepoPath(), agentName, storage.ReviewCompletion{
+		} else if err := wp.completeReviewResult(job, agentName, storage.ReviewCompletion{
 			Output:       output,
 			FileCoverage: fileCoverage,
-		}); err != nil {
+		}, kataSeed); err != nil {
 			log.Printf("[%s] Error storing review: %v", workerID, err)
 			storeFailed(fmt.Sprintf("store review: %v", err))
 			return
