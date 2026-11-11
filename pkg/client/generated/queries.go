@@ -377,6 +377,14 @@ type KataListIssuesQuery struct {
 	Unlimited *bool `json:"unlimited,omitempty"`
 }
 
+type KataPublicationQuery struct {
+	JobID int64 `json:"job_id" validate:"gte=1"`
+}
+
+func (k KataPublicationQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
 type KataStatusQuery struct {
 	// ConnectionOnly Return connection configuration without contacting Kata
 	ConnectionOnly *bool `json:"connection_only,omitempty"`
