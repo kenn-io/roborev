@@ -37,71 +37,100 @@ const hookOutputWaitDelay = time.Second
 
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
-	cfgGetter     ConfigGetter
-	broadcaster   Broadcaster
-	logger        *log.Logger
-	subID         int
-	stopCh        chan struct{}
-	idleCh        chan chan struct{}
-	wg            sync.WaitGroup
-	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
-	cancelShell   context.CancelFunc
-	shutdownGrace time.Duration
-	newKataClient func(workdir string) kata.Client
+	cfgGetter          ConfigGetter
+	broadcaster        Broadcaster
+	logger             *log.Logger
+	subID              int
+	stopCh             chan struct{}
+	idleCh             chan chan struct{}
+	wg                 sync.WaitGroup
+	shellCtx           context.Context //nolint:containedctx // The runner owns this context until shutdown.
+	cancelShell        context.CancelFunc
+	shutdownGrace      time.Duration
+	newKataClient      func(workdir string) kata.Client
+	publisher          *kataPublisher
+	publicationCtx     context.Context //nolint:containedctx // owns the hook runner's publication lifetime
+	cancelPublications context.CancelFunc
+	startupCh          chan struct{}
+	doneCh             chan struct{}
+	manualKataCh       chan kataManualRequest
 }
 
 // NewHookRunner creates a new HookRunner that subscribes to events from the broadcaster.
-func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.Logger) *HookRunner {
+func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.Logger, databases ...*storage.DB) *HookRunner {
 	if logger == nil {
 		logger = log.Default()
 	}
-	subID, queue := broadcaster.SubscribeQueue("")
+	subID, eventCh := broadcaster.Subscribe("")
 	shellCtx, cancelShell := context.WithCancel(context.Background())
-
-	hr := &HookRunner{
-		shellCtx:      shellCtx,
-		cancelShell:   cancelShell,
-		shutdownGrace: 5 * time.Second,
-	}
+	hr := &HookRunner{cfgGetter: cfgGetter, broadcaster: broadcaster, logger: logger, subID: subID, stopCh: make(chan struct{}), idleCh: make(chan chan struct{}), shellCtx: shellCtx, cancelShell: cancelShell, shutdownGrace: 5 * time.Second}
 	hr.newKataClient = hr.defaultKataClient
+	hr.publicationCtx, hr.cancelPublications = context.WithCancel(context.Background())
+	hr.startupCh = make(chan struct{}, 1)
+	hr.doneCh = make(chan struct{})
+	hr.manualKataCh = make(chan kataManualRequest)
+	if len(databases) != 0 && databases[0] != nil {
+		hr.publisher = newKataPublisher(databases[0], cfgGetter)
 	}
-	hr.newKataClient = hr.defaultKataClient
-
-	go hr.listen(queue)
-
+	go hr.listen(eventCh)
 	return hr
 }
 
 // listen processes events from the broadcaster and fires matching hooks.
-func (hr *HookRunner) listen(queue *EventQueue) {
-	drain := func() bool {
-		for _, event := range queue.Take() {
-			select {
-			case <-hr.stopCh:
-				return false
-			default:
-			}
-			hr.handleEvent(event)
-		}
-		return true
-	}
+func (hr *HookRunner) listen(eventCh <-chan Event) {
+	defer close(hr.doneCh)
 	for {
+		// Prioritize processing events
 		select {
 		case <-hr.stopCh:
 			return
-		case req := <-hr.idleCh:
-			if !drain() {
-				close(req)
+		case event, ok := <-eventCh:
+			if !ok {
 				return
+			}
+			hr.handleEvent(event)
+			continue
+		default:
+		}
+
+		select {
+		case <-hr.stopCh:
+			return
+		case req := <-hr.manualKataCh:
+			hr.wg.Add(1)
+			go hr.runManualKata(req)
+		case <-hr.startupCh:
+			if hr.publisher != nil {
+				hr.wg.Add(1)
+				go hr.recoverKataPublications()
+			}
+		case req := <-hr.idleCh:
+			// Drain any currently queued events before acknowledging idle
+		drainLoop:
+			for {
+				select {
+				case <-hr.stopCh:
+					close(req)
+					return
+				case event, ok := <-eventCh:
+					if !ok {
+						close(req)
+						return
+					}
+					hr.handleEvent(event)
+				default:
+					break drainLoop
+				}
 			}
 			// Wait for in-flight hooks here (inside the listener) so
 			// no new wg.Add(1) can race with wg.Wait().
 			hr.wg.Wait()
 			close(req)
-		case <-queue.Ready():
-			if !drain() {
+		case event, ok := <-eventCh:
+			if !ok {
 				return
 			}
+			hr.handleEvent(event)
 		}
 	}
 }
@@ -127,8 +156,10 @@ func (hr *HookRunner) WaitUntilIdle() {
 // prevent the broadcaster from blocking on a full channel after the
 // event loop exits.
 func (hr *HookRunner) Stop() {
+	hr.cancelPublications()
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
+	<-hr.doneCh
 	hr.wg.Wait()
 	hr.cancelShell()
 }
@@ -175,6 +206,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 	}
 
 	fired := 0
+	publicationScheduled := false
 	for _, hook := range hooks {
 		if !matchEvent(hook.Event, event.Type) {
 			continue
@@ -204,9 +236,20 @@ func (hr *HookRunner) handleEvent(event Event) {
 		}
 
 		if hook.Type == "kata" {
-			// Structured publications require the guarded publisher. Never route
-			// them through the legacy hook, which posts different content.
+			if hr.publisher != nil {
+				// Queued legacy hooks must still drain after publication cancellation.
+				job, err := hr.publisher.db.GetJobByIDContext(context.WithoutCancel(hr.publicationCtx), event.JobID)
+				if err != nil || job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal {
+					continue
+				}
+			}
 			if hook.Findings != "" {
+				if hr.publisher != nil && event.Type == "review.completed" && !publicationScheduled {
+					publicationScheduled = true
+					fired++
+					hr.wg.Add(1)
+					go hr.publishKata(event.JobID)
+				}
 				continue
 			}
 			fired++
@@ -783,4 +826,87 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 	hr.logger.Printf("kata hook: %s issue %s (job %d)", action, res.ShortID, event.JobID)
+}
+
+// startKataRecovery requests one startup pass through the listener, which owns
+// all wait-group registrations.
+func (hr *HookRunner) startKataRecovery() {
+	select {
+	case hr.startupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (hr *HookRunner) publishKata(jobID int64) {
+	defer hr.wg.Done()
+	ctx, cancel := context.WithTimeout(hr.publicationCtx, 30*time.Second)
+	defer cancel()
+	if _, err := hr.publisher.Publish(ctx, jobID); err != nil {
+		hr.logger.Printf("Kata publication for job %d: %v", jobID, err)
+	}
+}
+
+func (hr *HookRunner) recoverKataPublications() {
+	defer hr.wg.Done()
+	ctx, cancel := context.WithTimeout(hr.publicationCtx, 30*time.Second)
+	records, err := hr.publisher.db.PendingKataPublications(ctx)
+	cancel()
+	if err != nil {
+		hr.logger.Printf("Kata publication recovery: %v", err)
+		return
+	}
+	for _, record := range records {
+		if hr.publicationCtx.Err() != nil {
+			return
+		}
+		attempt, stop := context.WithTimeout(hr.publicationCtx, 30*time.Second)
+		_, err := hr.publisher.Publish(attempt, record.JobID)
+		stop()
+		if err != nil {
+			hr.logger.Printf("Kata publication recovery for job %d: %v", record.JobID, err)
+		}
+	}
+}
+
+type kataManualRequest struct {
+	ctx    context.Context
+	jobID  int64
+	result chan kataManualResult
+}
+type kataManualResult struct {
+	status *KataPublicationStatus
+	err    error
+}
+
+// PublishKata registers a manual attempt with the runner's shutdown lifecycle.
+func (hr *HookRunner) PublishKata(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
+	if hr.publisher == nil {
+		return nil, errors.New("Kata publisher unavailable")
+	}
+	req := kataManualRequest{ctx: ctx, jobID: jobID, result: make(chan kataManualResult, 1)}
+	select {
+	case hr.manualKataCh <- req:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-hr.stopCh:
+		return nil, context.Canceled
+	}
+	select {
+	case result := <-req.result:
+		return result.status, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-hr.stopCh:
+		return nil, context.Canceled
+	}
+}
+
+func (hr *HookRunner) runManualKata(req kataManualRequest) {
+	defer hr.wg.Done()
+	ctx, cancel := context.WithCancel(req.ctx)
+	stop := context.AfterFunc(hr.publicationCtx, cancel)
+	defer stop()
+	defer cancel()
+	status, err := hr.publisher.Publish(ctx, req.jobID)
+	req.result <- kataManualResult{status: status, err: err}
 }
