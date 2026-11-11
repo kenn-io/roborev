@@ -62,6 +62,7 @@ var schemaMigrations = []schemaMigration{
 	{23, "repository identity source", migrateRepoIdentitySource},
 	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
 	{25, "rubric digest", migrateRubricDigest},
+	{26, "local Kata publication", migrateKataPublication},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -181,6 +182,15 @@ func migrateSessionCLI(ctx context.Context, db *DB) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN session_cli TEXT`)
+	return err
+}
+
+func migrateKataPublication(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "reviews", "kata_publication")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN kata_publication TEXT`)
 	return err
 }
 
