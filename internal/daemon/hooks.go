@@ -635,7 +635,7 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 
 	return kata.CreateReq{
 		Title:          title,
-		Body:           buildKataHookBody(event, commit),
+		Body:           buildKataHookBody(event, commit, hook.Findings),
 		Project:        hook.Project,
 		Labels:         dedupeStrings(append([]string{kata.RoborevLabel, marker}, hook.Labels...)),
 		Priority:       &priority,
@@ -643,7 +643,7 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 	}, true
 }
 
-func buildKataHookBody(event Event, commit kataCommit) string {
+func buildKataHookBody(event Event, commit kataCommit, findings string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "- repo: %s\n", event.RepoName)
 	if commit.SHA != "" && commit.SHA != event.SHA {
@@ -672,7 +672,7 @@ func buildKataHookBody(event Event, commit kataCommit) string {
 	if event.Type == "review.completed" && event.Verdict == "F" {
 		fmt.Fprintf(&b, "\nFix: `roborev fix %d`\n", event.JobID)
 	}
-	if event.Error != "" {
+	if event.Error != "" && findings != "summary" {
 		fmt.Fprintf(&b, "\n## Error\n\n%s\n", event.Error)
 	}
 	if event.Findings != "" {
