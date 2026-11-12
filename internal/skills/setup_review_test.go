@@ -90,6 +90,9 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 			})
 
 			if tc.swarm {
+				outcome, ok := graph.Node("outcome")
+				require.True(t, ok)
+				assert.Contains(t, outcome.Label, "swarm outcome comment for this result")
 				assert.Equal(t, []agentguide.Edge{{From: "read", To: "outcome"}}, graph.Out("read"))
 				assert.Equal(t, []agentguide.Edge{{From: "outcome", To: "swarm"}}, graph.Out("outcome"))
 				edges := graph.Out("swarm")
@@ -106,6 +109,7 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 					assert.NotContains(t, labels["ask"], outcome)
 				}
 				assert.NotContains(t, labels["who"], "contested")
+
 			}
 
 			// Custom types do not inherit review_agent. Resolve the example with
