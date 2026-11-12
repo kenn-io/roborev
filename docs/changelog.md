@@ -28,7 +28,6 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 
 **New features**
 
-- Route contested swarm outcomes to Ask in the example Agent Hook review flow.
 - Set up an optional Kata swarm to confirm or refute review findings with
     independent evidence.
 - Prebuilt release binaries are now available on
