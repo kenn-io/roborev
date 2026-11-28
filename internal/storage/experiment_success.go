@@ -71,11 +71,11 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 		missing = fmt.Sprintf("%s: %s", bar.Metric, experimentSuccessDataReason(primary))
 	}
 	var threshold float64
+	var thresholdValid bool
 	if experimentSuccessDataAvailable(primary) {
 		minimum, _ := config.ParseExperimentMinEffect(bar.MinEffect)
-		var ok bool
-		threshold, ok = experimentSuccessThreshold(minimum, primary.Default.Value)
-		if !ok && missing == "" {
+		threshold, thresholdValid = experimentSuccessThreshold(minimum, primary.Default.Value)
+		if !thresholdValid && missing == "" {
 			missing = "Primary relative effect is unavailable for a zero or undefined default baseline."
 		}
 	}
@@ -161,14 +161,32 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			}
 		}
 	}
+	var failure string
 	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
 		if experimentSuccessDataAvailable(metrics[name]) && metrics[name].State == "worse" {
-			result.State, result.Reason = "bar not met", "A statistically detectable increase in job failure or off-plan execution gates success."
-			return result
+			failure = "A statistically detectable increase in job failure or off-plan execution gates success."
+			break
 		}
 	}
-	if !guardsMet && (missing != "" || unavailable) {
-		result.State, result.Reason = "bar not met", ExperimentSuccessGuardsFailedReason
+	// A zero minimum still requires a detected improvement in the declared
+	// direction, even when a relative minimum cannot be computed.
+	if failure == "" && experimentSuccessDataAvailable(primary) {
+		orientedLow := primary.Interval.Low
+		if bar.Direction == "lower" {
+			orientedLow = -primary.Interval.High
+		}
+		switch {
+		case *primary.PValue > .05 || orientedLow <= 0:
+			failure = "The primary metric has no statistically detectable improvement in the declared direction."
+		case thresholdValid && orientedLow < threshold:
+			failure = "The primary confidence bound does not establish the minimum improvement."
+		}
+	}
+	if failure == "" && !guardsMet {
+		failure = ExperimentSuccessGuardsFailedReason
+	}
+	if failure != "" {
+		result.State, result.Reason = "bar not met", failure
 		return result
 	}
 	if missing != "" {
@@ -179,23 +197,7 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 		result.Reason = ExperimentSuccessGuardUnavailableReason
 		return result
 	}
-	// A zero minimum still requires a detected improvement in the declared
-	// direction; a positive bootstrap interval alone cannot establish it.
-	orientedLow := primary.Interval.Low
-	if bar.Direction == "lower" {
-		orientedLow = -primary.Interval.High
-	}
-	result.State = "bar not met"
-	switch {
-	case *primary.PValue > .05 || orientedLow <= 0:
-		result.Reason = "The primary metric has no statistically detectable improvement in the declared direction."
-	case orientedLow < threshold:
-		result.Reason = "The primary confidence bound does not establish the minimum improvement."
-	case !guardsMet:
-		result.Reason = ExperimentSuccessGuardsFailedReason
-	default:
-		result.State, result.Reason = "bar met", "Detected improvement meets the minimum confidence bound and every guard."
-	}
+	result.State, result.Reason = "bar met", "Detected improvement meets the minimum confidence bound and every guard."
 	return result
 }
 

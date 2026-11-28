@@ -496,3 +496,35 @@ func TestExperimentSuccessAdverseBeforeZeroPrimaryBaseline(t *testing.T) {
 	require.Len(t, r.Success.Guards, 1)
 	assert.Equal(t, "bar not met", r.Success.Guards[0].State)
 }
+
+func TestExperimentSuccessDecidedFailureBeforeUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		defaultCost      float64
+		experimentalCost float64
+		minimum          string
+		subjects         int
+		want             string
+		reason           string
+	}{
+		{"adverse primary", 10, 20, "0", 4, "bar not met", "no statistically detectable improvement"},
+		{"unimproved primary", 20, 18, "0", 3, "bar not met", "no statistically detectable improvement"},
+		{"minimum not established", 20, 18, "20%", 4, "bar not met", "minimum improvement"},
+		{"zero relative baseline", 0, 20, "10%", 4, "bar not met", "no statistically detectable improvement"},
+		{"improved primary", 10, 5, "0", 4, "not enough data", ExperimentSuccessGuardUnavailableReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar := &config.ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: tc.minimum, Guards: []string{"confirmed_per_review <= +0"}}
+			db, _ := successReportFixture(t, bar, tc.subjects, tc.defaultCost, tc.experimentalCost)
+			r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{MinSubjects: 1})
+			require.NoError(t, err)
+			require.NotNil(t, r.Success)
+			assert.Equal(t, tc.want, r.Success.State)
+			assert.Contains(t, r.Success.Reason, tc.reason)
+			require.Len(t, r.Success.Guards, 1)
+			assert.Equal(t, "not enough data", r.Success.Guards[0].State)
+			assert.Contains(t, r.Success.Guards[0].Reason, "stable finding identity")
+		})
+	}
+}
