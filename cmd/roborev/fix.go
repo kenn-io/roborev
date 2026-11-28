@@ -764,6 +764,9 @@ func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches fu
 	if strings.TrimSpace(job.Branch) != "" {
 		return false
 	}
+	if job.JobType == storage.JobTypeCompact {
+		return true
+	}
 	ref := strings.TrimSpace(job.GitRef)
 	if ref == "" || ref == "dirty" {
 		return true
@@ -806,6 +809,9 @@ func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string
 }
 
 func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob) bool {
+	if job.JobType == storage.JobTypeCompact && job.Branch == "" {
+		return true
+	}
 	if job.GitRef == "" || job.GitRef == "dirty" {
 		return false
 	}

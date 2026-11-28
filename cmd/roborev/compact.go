@@ -12,7 +12,6 @@ import (
 	"uuid"
 
 	"github.com/spf13/cobra"
-	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -173,10 +172,6 @@ func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra
 		cmd.Printf("done (%d fetched)\n", len(jobReviews))
 	}
 
-	if len(jobReviews) == 0 {
-		return nil, nil, fmt.Errorf("failed to fetch any review outputs")
-	}
-
 	return jobReviews, successfulJobIDs, nil
 }
 
@@ -212,7 +207,7 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 
 // enqueueConsolidation creates and enqueues a consolidation job.
 // Returns the job ID for tracking.
-func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot string, jobReviews []jobReview, branchFilter string, opts compactOptions) (int64, error) {
+func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot string, manifest review.CompactManifest, branchFilter string, opts compactOptions) (int64, error) {
 	// Resolve agent/model/reasoning using "fix" workflow so compact
 	// uses the same config as `roborev fix`.  Pass the resolved values
 	// to the daemon so it doesn't re-resolve under the "review" workflow.
@@ -230,12 +225,11 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	agentName := config.ResolveAgentForWorkflow(
 		opts.agentName, repoRoot, cfg, "fix", reasoning,
 	)
-	manifest := buildCompactManifest(cmd, jobReviews, opts.quiet)
 	if len(manifest.Sources) == 0 {
 		return 0, fmt.Errorf("no source reviews could be compacted")
 	}
 	guidelines := prompt.LoadGuidelinesWithConfig(ctx, repoRoot, cfg)
-	compactPrompt, err := review.BuildCompactPrompt(manifest, guidelines, branchFilter)
+	compactPrompt, err := review.BuildCompactPrompt(manifest, guidelines)
 	if err != nil {
 		return 0, fmt.Errorf("build compact prompt: %w", err)
 	}
@@ -355,130 +349,136 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		return nil
 	}
 
-	// Apply limit
-	if opts.limit > 0 && len(jobs) > opts.limit {
-		if !opts.quiet {
-			cmd.Printf("Found %d open jobs, limiting to %d (use --limit to adjust)\n\n",
-				len(jobs), opts.limit)
-		}
-		jobs = jobs[:opts.limit]
-	} else if !opts.quiet {
-		branchMsg := ""
-		if branchFilter != "" {
-			branchMsg = fmt.Sprintf(" on branch %s", branchFilter)
-		}
-		cmd.Printf("Found %d open job(s)%s\n\n", len(jobs), branchMsg)
-	}
-
-	// Warn about very large limits
 	if opts.limit > 50 && !opts.quiet {
 		cmd.Printf("Warning: --limit=%d may create a very large prompt\n\n", opts.limit)
 	}
-
-	// Extract job IDs
 	jobIDs := make([]int64, len(jobs))
 	for i, j := range jobs {
 		jobIDs[i] = j.ID
 	}
-
-	// Dry-run early exit
 	if opts.dryRun {
+		count := len(jobIDs)
+		if opts.limit > 0 {
+			count = min(count, opts.limit)
+		}
 		cmd.Println("Would verify and consolidate these reviews")
-		cmd.Println("Would create 1 consolidated review job")
-		cmd.Printf("Would close up to %d jobs (reviews without usable findings stay open)\n\n", len(jobIDs))
+		cmd.Printf("Would close up to %d jobs (reviews without usable findings stay open)\n\n", count)
 		cmd.Println("Run without --dry-run to execute.")
 		return nil
 	}
-
-	// Fetch review outputs
 	if !opts.quiet {
 		cmd.Println("Fetching review outputs:")
 	}
-
-	jobReviews, _, err := fetchJobReviews(ctx, jobIDs, opts.quiet, cmd)
-	if err != nil {
-		return err
+	type group struct {
+		branch   string
+		manifest review.CompactManifest
 	}
-
-	// Enqueue consolidation job
-	consolidatedJobID, err := enqueueConsolidation(ctx, cmd, roots.worktreeRoot, jobReviews, branchFilter, opts)
-	if err != nil {
-		return err
+	var groups []group
+	groupIndex := map[string]int{}
+	count := 0
+	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); i += maxBatchFetch {
+		end := min(i+maxBatchFetch, len(jobIDs))
+		reviews, _, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
+		if err != nil {
+			return err
+		}
+		for _, jr := range reviews {
+			source, err := compactSourceFor(jr)
+			if err != nil {
+				if !opts.quiet {
+					cmd.Printf("Skipping job %d: %v\n", jr.jobID, err)
+				}
+				continue
+			}
+			lineage := compactLineage(jr, branchFilter, opts.allBranches)
+			idx, ok := groupIndex[lineage]
+			if !ok {
+				idx = len(groups)
+				groupIndex[lineage] = idx
+				groups = append(groups, group{branch: lineage, manifest: review.CompactManifest{Version: 1}})
+			}
+			groups[idx].manifest.Sources = append(groups[idx].manifest.Sources, source)
+			count++
+			if opts.limit > 0 && count >= opts.limit {
+				break
+			}
+		}
 	}
-
+	if count == 0 {
+		return fmt.Errorf("no source reviews could be compacted")
+	}
 	if !opts.quiet {
-		cmd.Printf("\nEnqueued consolidation job %d\n", consolidatedJobID)
+		cmd.Printf("Found %d eligible job(s)\n", count)
 	}
-
-	// If --wait flag not set, return immediately (background mode)
+	var ids []int64
+	for _, g := range groups {
+		id, err := enqueueConsolidation(ctx, cmd, roots.worktreeRoot, g.manifest, g.branch, opts)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		if !opts.quiet {
+			cmd.Printf("\nEnqueued consolidation job %d\n", id)
+		}
+	}
 	if !opts.wait {
 		if !opts.quiet {
 			cmd.Println("\nConsolidation running in background.")
 			cmd.Println("\nCheck progress: roborev status")
 			cmd.Println("View results:   roborev tui")
-			cmd.Printf("Wait for job:   roborev compact --wait (or wait for job %d)\n", consolidatedJobID)
 		}
 		return nil
 	}
-
-	// Wait for completion
 	if !opts.quiet {
 		cmd.Println("\nWaiting for consolidation to complete...")
 	}
-
-	err = waitForConsolidation(ctx, cmd, consolidatedJobID, opts)
-	if err != nil {
-		return err
+	for _, id := range ids {
+		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {
+			return err
+		}
+		if !opts.quiet {
+			cmd.Printf("\nConsolidated review created: job %d\n", id)
+			cmd.Printf("Fix with: roborev fix %d\n", id)
+		}
 	}
-
 	if !opts.quiet {
 		cmd.Println("\nVerification complete!")
-		cmd.Printf("\nConsolidated review created: job %d\n", consolidatedJobID)
-	}
-
-	// Note: the daemon closes the source jobs in the same transaction that
-	// saves the compact review (see storage CompleteCompactJobResult).
-
-	// Show next steps
-	if !opts.quiet {
 		cmd.Println("\nView with: roborev tui")
-		cmd.Printf("Fix with: roborev fix %d\n", consolidatedJobID)
 	}
-
 	return nil
 }
 
-func buildCompactManifest(cmd *cobra.Command, reviews []jobReview, quiet bool) review.CompactManifest {
-	manifest := review.CompactManifest{Version: 1}
-	for _, jr := range reviews {
-		var doc structuredreview.Document
-		var err error
-		if jr.review == nil || jr.review.UUID == nil || *jr.review.UUID == uuid.Nil() || jr.job == nil {
-			err = fmt.Errorf("missing review identity")
-		} else if len(jr.review.StructuredOutput) > 0 {
-			var raw []byte
-			raw, err = json.Marshal(jr.review.StructuredOutput)
-			if err == nil {
-				doc, err = structuredreview.Decode(raw)
-			}
-			if err == nil && doc.Legacy != nil {
-				doc, err = structuredreview.ParseMarkdown(doc.Legacy.Markdown, structuredreview.ParseMarkdownOptions{})
-			}
-		} else {
-			doc, err = structuredreview.ParseMarkdown(jr.review.Output, structuredreview.ParseMarkdownOptions{})
-		}
-		if err == nil && (doc.UnableToReview() || len(doc.Findings) == 0) {
-			err = fmt.Errorf("no usable findings")
-		}
-		if err != nil {
-			if !quiet {
-				cmd.Printf("Skipping job %d: %v\n", jr.jobID, err)
-			}
-			continue
-		}
-		manifest.Sources = append(manifest.Sources, review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, GitRef: jr.job.GitRef, Label: fmt.Sprintf("job %d", jr.jobID), Findings: doc.Findings})
+func compactLineage(jr jobReview, branchFilter string, allBranches bool) string {
+	if !allBranches && branchFilter == "" {
+		return ""
 	}
-	return manifest
+	return jr.job.Branch
+}
+
+func compactSourceFor(jr jobReview) (review.CompactSource, error) {
+	var doc structuredreview.Document
+	var err error
+	if jr.review == nil || jr.review.UUID == nil || *jr.review.UUID == uuid.Nil() || jr.job == nil {
+		err = fmt.Errorf("missing review identity")
+	} else if len(jr.review.StructuredOutput) > 0 {
+		var raw []byte
+		raw, err = json.Marshal(jr.review.StructuredOutput)
+		if err == nil {
+			doc, err = structuredreview.Decode(raw)
+		}
+		if err == nil && doc.Legacy != nil {
+			doc, err = structuredreview.ParseMarkdown(doc.Legacy.Markdown, structuredreview.ParseMarkdownOptions{})
+		}
+	} else {
+		doc, err = structuredreview.ParseMarkdown(jr.review.Output, structuredreview.ParseMarkdownOptions{})
+	}
+	if err == nil && (doc.UnableToReview() || len(doc.Findings) == 0) {
+		err = fmt.Errorf("no usable findings")
+	}
+	if err != nil {
+		return review.CompactSource{}, err
+	}
+	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, Findings: doc.Findings}, nil
 }
 
 func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) string {
@@ -499,10 +499,6 @@ func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) strin
 }
 
 func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, label, branch string, opts compactOptions) (*storage.ReviewJob, error) {
-	if branch == "" {
-		branch = gitrepo.CurrentBranch(ctx, repoRoot)
-	}
-
 	reqBody, err := json.Marshal(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       label,

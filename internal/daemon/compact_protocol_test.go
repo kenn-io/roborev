@@ -45,7 +45,7 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw}))
 	stored, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
-	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, GitRef: sha, Findings: doc.Findings}}}
+	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, Findings: doc.Findings}}}
 }
 func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	setupTestEnv(t)
@@ -62,7 +62,7 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	}}}
 	agent.RegisterForTest(t, a)
 	m.Sources[0].Findings[1].Problem += strings.Repeat("x", 2000)
-	text, err := review.BuildCompactPrompt(m, "", "")
+	text, err := review.BuildCompactPrompt(m, "")
 	require.NoError(t, err)
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact", Agent: name, JobType: storage.JobTypeCompact, Prompt: text, MinSeverity: "high"})
 	require.NoError(t, err)
@@ -99,6 +99,23 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	after, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, saved.UUID, after.UUID)
+	// Rerunning an ordinary source removes its review; the compact keeps its originals.
+	require.NoError(t, tc.DB.ReenqueueJob(source.ID, storage.ReenqueueOpts{}))
+	after, err = tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	raw, err := json.Marshal(after.StructuredOutput)
+	require.NoError(t, err)
+	doc, err := structuredreview.Decode(raw)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Check)
+	require.Len(t, doc.Check.Findings, 2)
+	first, second := m.Sources[0].Findings[0], m.Sources[0].Findings[1]
+	first.Sources, second.Sources = []int{1}, []int{1}
+	assert.Equal(t, first, doc.Check.Findings[0].Finding)
+	assert.Equal(t, second, doc.Check.Findings[1].Finding)
+	assert.Equal(t, structuredreview.CheckDropped, doc.Check.Findings[0].Outcome)
+	assert.Equal(t, structuredreview.CheckKept, doc.Check.Findings[1].Outcome)
+	assert.NotContains(t, doc.Markdown("low"), "dismissed high")
 }
 func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	setupTestEnv(t)

@@ -3291,7 +3291,7 @@ func (s *Server) humaEnqueue(
 		})
 	}
 
-	if req.Branch == "" && req.JobType != storage.JobTypeInsights {
+	if req.Branch == "" && req.JobType != storage.JobTypeInsights && req.JobType != storage.JobTypeCompact {
 		req.Branch = currentBranch
 	}
 

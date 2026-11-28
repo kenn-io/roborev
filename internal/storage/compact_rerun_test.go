@@ -25,7 +25,7 @@ func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 			raw := jsontext.Value(`{"schema_version":3,"summary":"Source","verdict":"pass","findings":[]}`)
 			require.NoError(t, db.CompleteJobResult(source.ID, "test", ReviewCompletion{StructuredOutput: raw}))
 			require.NoError(t, db.MarkReviewClosedByJobID(source.ID, closed))
-			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: "# roborev compact v1\n" + "source snapshot"})
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: "# roborev compact v2\n" + "source snapshot"})
 			require.NoError(t, err)
 			_, err = db.ClaimJob("worker")
 			require.NoError(t, err)

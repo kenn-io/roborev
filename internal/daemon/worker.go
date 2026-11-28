@@ -1840,7 +1840,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	log.Printf("[%s] Running %s %sreview (job %d)...",
 		workerID, agentName, rtTag, job.ID)
 	var agentReview review.ReviewResult
-	var compactEligible []review.CompactSource
 	if err == nil && job.Source == storage.JobSourceRebuttal {
 		agentReview.Output, err = rebuttal.RunAgentAssessment(
 			ctx, a, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
@@ -1851,8 +1850,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		)
 		agentReview.RawOutput = agentReview.Output
 	} else if err == nil && compactManifest != nil {
-		agentReview, compactEligible, err = review.RunCompactReview(
-			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, effectiveMinSeverity,
+		agentReview, err = review.RunCompactReview(
+			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt,
 			tools, *compactManifest, agentOutput,
 		)
 	} else if err == nil {
@@ -1980,8 +1979,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			}
 		} else if compactManifest != nil {
-			sources := make([]storage.CompactSourceIdentity, 0, len(compactEligible))
-			for _, source := range compactEligible {
+			sources := make([]storage.CompactSourceIdentity, 0, len(compactManifest.Sources))
+			for _, source := range compactManifest.Sources {
 				sources = append(sources, storage.CompactSourceIdentity{JobID: source.JobID, ReviewUUID: source.ReviewUUID})
 			}
 			// Completion and its notifications must finish after the review deadline;
@@ -2025,16 +2024,14 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		// running, so a job canceled between agent finish and DB update
 		// must not broadcast review.completed or the batch counters will
 		// over-count successes.
-		if !completed {
-			j, err := wp.db.GetJobByID(job.ID)
-			if err != nil {
-				log.Printf("[%s] Job %d: failed to verify status: %v", workerID, job.ID, err)
-			} else if j.Status != storage.JobStatusDone {
-				log.Printf("[%s] Job %d not completed (status=%s), skipping broadcast", workerID, job.ID, j.Status)
-				return
-			} else {
-				completed = true
-			}
+		j, err := wp.db.GetJobByID(job.ID)
+		if err != nil {
+			log.Printf("[%s] Job %d: failed to verify status: %v", workerID, job.ID, err)
+		} else if j.Status != storage.JobStatusDone {
+			log.Printf("[%s] Job %d not completed (status=%s), skipping broadcast", workerID, job.ID, j.Status)
+			return
+		} else {
+			completed = true
 		}
 		if job.JobType == storage.JobTypeCompact && completed {
 			if compactManifest != nil {

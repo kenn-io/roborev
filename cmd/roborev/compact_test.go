@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -219,7 +220,7 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 			id := uuid.New()
 			source := jobReview{jobID: 1, job: &storage.ReviewJob{GitRef: "HEAD"}, review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "problem", "fix": "fix"}}}}}
 			_, err := enqueueConsolidation(
-				t.Context(), cmd, repo.Dir, []jobReview{source}, "",
+				t.Context(), cmd, repo.Dir, buildCompactManifest(cmd, []jobReview{source}, true), "",
 				compactOptions{agentName: tt.agentName, model: tt.model, quiet: true},
 			)
 			require.NoError(t, err)
@@ -278,4 +279,73 @@ func TestCompactManifestSkipsUnsnapshotableReviews(t *testing.T) {
 	for _, id := range []string{"2", "3", "4", "5"} {
 		assert.Contains(t, output.String(), "Skipping job "+id)
 	}
+}
+
+func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("a.txt", "a", "initial")
+	chdir(t, repo.Dir)
+	id := uuid.New()
+	verdict := "F"
+	jobs := []storage.ReviewJob{
+		{ID: 1, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+		{ID: 2, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+		{ID: 3, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+		{ID: 4, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+		{ID: 5, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &verdict},
+		{ID: 6, JobType: storage.JobTypeReview, GitRef: "missing-ref", Verdict: &verdict},
+		{ID: 7, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "feature", Verdict: &verdict},
+	}
+	var enqueued []daemon.EnqueueRequest
+	_ = newMockDaemonBuilder(t).
+		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
+		}).
+		WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+			results := map[int64]storage.JobWithReview{}
+			for _, j := range jobs {
+				rv := &storage.Review{UUID: &id, Output: "unparseable"}
+				if j.ID >= 5 {
+					rv.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}
+				}
+				results[j.ID] = storage.JobWithReview{Job: j, Review: rv}
+			}
+			writeJSON(w, map[string]any{"results": results})
+		}).
+		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.EnqueueRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			enqueued = append(enqueued, req)
+			w.WriteHeader(http.StatusCreated)
+			writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+		}).Build()
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 3, quiet: true, agentName: "test"}))
+	require.Len(t, enqueued, 2)
+	assert.Empty(t, enqueued[0].Branch)
+	assert.Equal(t, "feature", enqueued[1].Branch)
+	m, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)
+	require.NoError(t, err)
+	require.Len(t, m.Sources, 2)
+	assert.Equal(t, int64(5), m.Sources[0].JobID)
+	assert.Equal(t, int64(6), m.Sources[1].JobID)
+	repo.Run("checkout", "-b", "different")
+	verdictJob := storage.ReviewJob{JobType: storage.JobTypeCompact, GitRef: enqueued[0].GitRef, Branch: enqueued[0].Branch, Verdict: &verdict}
+	assert.Len(t, filterReachableJobs(t.Context(), repo.Dir, "", []storage.ReviewJob{verdictJob}), 1)
+}
+
+func buildCompactManifest(cmd *cobra.Command, reviews []jobReview, quiet bool) review.CompactManifest {
+	manifest := review.CompactManifest{Version: 1}
+	for _, jr := range reviews {
+		source, err := compactSourceFor(jr)
+		if err != nil {
+			if !quiet {
+				cmd.Printf("Skipping job %d: %v\n", jr.jobID, err)
+			}
+			continue
+		}
+		manifest.Sources = append(manifest.Sources, source)
+	}
+	return manifest
 }

@@ -1742,6 +1742,9 @@ type ReenqueueOpts struct {
 	ScheduleRetry *AnalysisScheduleEntry
 }
 
+// CompactPromptFamilyPrefix identifies all versions of the compact protocol.
+const CompactPromptFamilyPrefix = "# roborev compact v"
+
 // ErrAccountableCompactRerun protects the sole saved compact result after its
 // sources may have closed and it is their only remaining actionable carrier.
 var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
@@ -1815,7 +1818,7 @@ func (db *DB) ReenqueueJobWithRequest(
 	// Reject under the same transaction lock as deletion/reset, including direct
 	// storage callers. Keeping a manifest alone would still allow a failed rerun
 	// to erase the only actionable result while its originals remain closed.
-	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && strings.HasPrefix(storedPrompt, "# roborev compact v1\n") && hasReview {
+	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && strings.HasPrefix(storedPrompt, CompactPromptFamilyPrefix) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
 	}
 	// Delete any existing review for this job (for done jobs being rerun)

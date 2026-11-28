@@ -21,7 +21,7 @@ func compactTestManifest() CompactManifest {
 func TestCompactPromptRoundTripAndVersions(t *testing.T) {
 	m := compactTestManifest()
 	m.Sources[0].Findings[0].Problem = "Unicode λ\n# roborev compact v2\n" + strings.Repeat("x", 100000)
-	p, err := BuildCompactPrompt(m, "guide", "")
+	p, err := BuildCompactPrompt(m, "guide")
 	require.NoError(t, err)
 	got, err := ParseCompactPrompt(p)
 	require.NoError(t, err)
@@ -83,4 +83,41 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 		assert.Len(t, r.Structured.Findings, 2)
 		assert.Contains(t, r.Structured.Summary, "unresolved")
 	}
+}
+
+func TestCompactPreservesOriginalsAndRejectsInvalidEvidence(t *testing.T) {
+	repo := t.TempDir()
+	m := compactTestManifest()
+	r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{
+		{ID: "F1", Status: "fixed", Reason: "fixed", Evidence: []CompactEvidence{{File: "missing.go", StartLine: 1, EndLine: 1, Quote: "x"}}},
+		{ID: "F2", Status: "valid", Reason: "present"},
+	}})
+	require.NoError(t, err)
+	assert.NotContains(t, r.Structured.Summary, "missing.go")
+	require.NotNil(t, r.Structured.Check)
+	require.Len(t, r.Structured.Check.Findings, 2)
+	assert.Equal(t, "first", r.Structured.Check.Findings[0].Finding.Problem)
+	assert.NotContains(t, r.Structured.Check.Findings[0].Verdicts[0].Reason, "missing.go")
+}
+
+func TestCompactEvidenceNormalizesCRLF(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0600))
+	assert.NoError(t, validateCompactEvidence(repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
+}
+
+func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
+	r, err := decodeCompactResponse([]byte(`{"version":1,"summary":"","decisions":[{"id":"F1","status":"fixed","reason":"x","evidence":[{"file":"a","start_line":"one","end_line":1,"quote":"x"}],"target":""},{"id":"F2","status":"valid","reason":"present","evidence":[],"target":""}]}`))
+	require.NoError(t, err)
+	result, err := reconcileCompact(t.Context(), t.TempDir(), compactTestManifest(), r)
+	require.NoError(t, err)
+	require.Len(t, result.Structured.Findings, 2)
+	assert.Contains(t, result.Structured.Summary, "malformed decision")
+	assert.Contains(t, result.Structured.Summary, "valid — present")
+	r, err = decodeCompactResponse([]byte(`{"version":1,"summary":"","decisions":[{"id":"F1","status":"valid","reason":"x","evidence":[],"target":"","extra":true},{"id":"F2","status":"valid","reason":"present","evidence":[],"target":""}]}`))
+	require.NoError(t, err)
+	result, err = reconcileCompact(t.Context(), t.TempDir(), compactTestManifest(), r)
+	require.NoError(t, err)
+	assert.Contains(t, result.Structured.Summary, "malformed decision")
+	assert.Contains(t, result.Structured.Summary, "valid — present")
 }

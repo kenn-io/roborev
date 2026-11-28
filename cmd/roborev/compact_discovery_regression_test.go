@@ -8,6 +8,7 @@ import (
 	"testing"
 	"uuid"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/review"
@@ -27,9 +28,33 @@ func TestCompactRetainedLowIsFixCandidateAtHighThreshold(t *testing.T) {
 	a := &compactDiscoveryAgent{agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"false_positive","reason":"guarded","target":"","evidence":[{"file":"guard.go","start_line":1,"end_line":1,"quote":"guarded"}]}]}`, nil
 	}}}
-	result, _, err := review.RunCompactReview(t.Context(), a, repo, "HEAD", "prompt", "high", nil, manifest, nil)
+	result, err := review.RunCompactReview(t.Context(), a, repo, "HEAD", "prompt", nil, manifest, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Structured.Findings, 1)
 	verdict := string(result.Verdict)
 	require.True(t, isFixCandidateJob(storage.ReviewJob{JobType: storage.JobTypeCompact, Verdict: &verdict}))
+}
+
+func TestCompactBranchlessFixDiscovery(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("a.txt", "a", "initial")
+	repo.Run("checkout", "-b", "other")
+	verdict := "F"
+	branchless := storage.ReviewJob{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}
+	other := storage.ReviewJob{ID: 2, JobType: storage.JobTypeCompact, GitRef: "compact-other", Branch: "elsewhere", Verdict: &verdict}
+	require.True(t, isFixCandidateJob(branchless))
+	assert.Equal(t, []storage.ReviewJob{branchless}, filterReachableJobs(t.Context(), repo.Dir, "", []storage.ReviewJob{branchless, other}))
+	assert.Empty(t, filterReachableJobs(t.Context(), repo.Dir, "other", []storage.ReviewJob{branchless}))
+	repo.Run("checkout", "--detach", sha)
+	assert.Equal(t, []storage.ReviewJob{branchless}, filterReachableJobs(t.Context(), repo.Dir, "", []storage.ReviewJob{branchless}))
+}
+
+func TestCompactLineageGrouping(t *testing.T) {
+	jr := jobReview{job: &storage.ReviewJob{Branch: "feature"}}
+	assert.Equal(t, "", compactLineage(jr, "", false))
+	assert.Equal(t, "feature", compactLineage(jr, "main", false))
+	assert.Equal(t, "feature", compactLineage(jr, "", true))
+	jr.job.Branch = ""
+	assert.Equal(t, "", compactLineage(jr, "main", false))
+	assert.Equal(t, "", compactLineage(jr, "", true))
 }
