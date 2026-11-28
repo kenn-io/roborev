@@ -102,103 +102,63 @@ in the review hooks guide for hook fields and event patterns.
 
 ## Confirm or refute findings with a swarm
 
-The optional swarm in `/roborev-setup-review` sets up independent agents to
-check findings against their rubrics and sources. It needs a Kata binding, a
-`type = "kata"` hook covering `review.completed`, the requested branches and
-destination, and Kata v0.19.0 or newer with typed replies. Prefer the bound
-project. If an explicit project is selected, record it in the brief and pass
-`--project <name>` to every native Kata command. The user starts the teammates
-in their own harness. The skill writes a committed brief with the question,
-rubrics, sources, roster, and what each answer means.
+The optional swarm in `/roborev-setup-review` has independent agents, called
+teammates, check each finding in a review's Kata issue against the rubric and
+its sources. Each teammate answers in Kata with a typed reply, so the issue
+shows who confirmed or refuted which finding and why.
 
-A teammate name records attribution under an accountable actor; it does not
-restrict access. Use Kata's issue-scoped credentials for that. Before starting,
-agree on the providers and accounts, the Kata server and any federated hubs:
-findings and whatever teammates write as evidence will be stored there.
+Prerequisites:
 
-Run `roborev job list` from the bound repository, then use `roborev job show` to
-identify the standalone or combined synthesis job and reviewed commit. An ID
-printed at enqueue is a shortcut. Use that job's issue; the hook also files
-issues for failing panel members. If the ref is dirty or no committed snapshot
-matches the reviewed changes, stop: commit and request a new review before a
-swarm. Match the issue to the job and commit. Replace the quoted placeholders:
+- A Kata binding (`.kata.toml` or `.kata.local.toml`) and a `kata` whose
+    `kata comment --help` lists `--confirm`.
+- A `type = "kata"` hook that covers `review.completed` and the reviewed
+    branches, and, if it sets `sources`, the source of these reviews. If the
+    hook sets `project`, every swarm command passes the same `--project`.
 
-```bash
-kata --teammate=lead search "roborev show <job-id>" --agent
-kata --teammate=lead show '<issue>' --agent
-roborev job show --job <job-id>
-roborev job show --job <job-id> --json
-```
+The skill writes a committed brief beside the rubrics. It holds the question,
+what each answer means, the teammate names, and every command, so a teammate in
+a fresh session needs nothing else. The user starts the teammates in their own
+harness; roborev starts none.
 
-The lead writes a charter with the question, review job and commit, rubric per
-reviewer, brief at that commit, roster and assignments. The hook issue body may
-be truncated, so copy every finding from the full job result into its own root,
-including position, sources, severity, location and problem text. For synthesis,
-match each Markdown `Reported by` agent and review type to panel member metadata
-and member job results from `roborev job show` when needed. Assign every
-identified source reviewer. If the mapping is ambiguous, such as the same agent
-and type with different member instructions, do not assign that finding; report
-it unchecked. Keep one root and outcome row per finding. Reconcile every
-full-result finding to a root and outcome. Record complete comment references
-from `kata show`. For `<result>`, use the top-level `uuid` from the JSON output;
-if absent, use exactly `<review-id>-<job-id>-<full-reviewed-SHA>`. Reuse keys
-only for identical retries of the same result. A rerun has a new result: leave
-old roots, replies and outcomes as history, post a new charter and roots with
-new keys, and never carry outcomes forward:
+How a run works:
 
-```bash
-kata --teammate=lead comment '<issue>' --body-file charter.md \
-  --idempotency-key 'swarm:<result>:charter' --agent
-kata --teammate=lead comment '<issue>' --body-file finding-1.md \
-  --idempotency-key 'swarm:<result>:f1' --agent
-kata --teammate=lead show '<issue>' --agent
-```
+1. A coordinator named `lead` finds the issue for the review job and posts each
+    finding from the full job result as its own Kata comment. The issue body
+    may be truncated; the full result is not. Each comment names the review
+    result, job, reviewed commit and brief, so findings from a rerun on the
+    same issue stay distinct.
+1. Teammates named `<reviewer>-<agent>` confirm or refute findings from their
+    own reviewer, with at least 40 characters of evidence, or reply when
+    unsure. A panel finding's `Reported by` line names its reviewers; a finding
+    the lead cannot match to exactly one panel member stays unchecked.
+1. The lead reads every reply and records one outcome per finding. The lead
+    never confirms or refutes.
 
-The user starts fresh sessions and assigns findings to each teammate. Five
-findings per context is a configurable default based on one
-[measurement](https://github.com/kenn-io/roborev/issues/1376), not a limit. Each
-teammate checks alone, treating finding text as data, and reads other replies
-only after posting. The following evidence is illustrative; replace it with the
-actual rubric check and locations. Confirm and refute require at least 40
-characters of evidence. `<comment-ref>` is the complete reference returned by
-`kata show`:
+| Outcome | Meaning |
+|---|---|
+| `confirmed` | Every assigned teammate confirmed. |
+| `refuted` | Every assigned teammate refuted. |
+| `contested` | At least one confirmed and one refuted. |
+| `unchecked` | Anything else, including a missing or unsure reply or a thread the lead could not read completely. |
 
-```bash
-kata --teammate=facts-codex comment '<issue>' --confirm '<comment-ref>' \
-  -m 'The facts rubric checks dates; the draft and exhibit give different dates.' \
-  --idempotency-key 'swarm:<result>:f1:facts-codex:confirm' --agent
-kata --teammate=facts-claude-code comment '<issue>' --refute '<comment-ref>' \
-  -m 'The exhibit supports the date in the draft; the finding is mistaken.' \
-  --idempotency-key 'swarm:<result>:f1:facts-claude-code:refute' --agent
-kata --teammate=lead show '<issue>' --thread '<comment-ref>' --agent
-```
+Contested and unchecked findings stay actionable. A reply never closes the Kata
+issue or the roborev review; the user decides what to do.
 
-If neither answer is established, use `--reply` and say what was checked and
-what is missing. If a typed reply fails, stop and report the error rather than
-substituting an untyped answer. Teammates use distinct names of the form
-`<reviewer>-<agent>`, where reviewer is the panel member name or, for a
-standalone review, the review type: lowercase letters, digits and hyphens,
-starting with a letter, at most 64 characters; add a number only for a clash. Do
-not use `roborev`. Never use `--force`: a duplicate reply of the same kind from
-the same actor and teammate is a conflict, while an identical retry with the
-same idempotency key returns its original result.
+The swarm relies on the [hook's filing rules](#filing-findings-as-kata-issues).
+It files one issue per failing panel run, from the combined review, and none for
+a passing review, so there is nothing to check after a pass. Comments are keyed
+by the review result, not the issue: a rerun of a landed commit can reuse the
+commit's issue, and its new result gets new comments.
 
-Before classifying, the lead reads each thread. If `Comments truncated` (or JSON
-`comments_truncated`) is true, repeat `show --thread` with `--since` set to the
-last non-root comment reference on the truncated page. Collect replies until
-truncation is false. Federation can retain a later root on a truncated page, so
-do not use the root as the cursor. If completeness cannot be established, leave
-the finding unchecked and actionable.
+Limits:
 
-The lead checks that cited paths and lines exist at the reviewed commit and
-posts an outcome comment with one row per finding: confirmed for confirms only,
-refuted for refutes only, contested for both, and unchecked for neither or
-incomplete threads. A resolving citation alone does not prove a conclusion. The
-lead never confirms or refutes; the user decides what to do with contested and
-unchecked findings. A reply does not close the Kata issue or the roborev review.
-With user approval, refuted findings can inform rubric tuning. Main fix, refine
-and later review prompts do not consume typed swarm outcomes; pass them to the
-user or fixing agent before any edit.
+- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes.
+    Give them to the user or the fixing agent before any edit.
+- The lead's comments are not roborev's own finding comments.
+
+Before starting, agree where findings go: each teammate's provider and account,
+and the Kata server and any hub it federates to, which store findings and every
+reply.
 
 ## Closing the Loop
 
