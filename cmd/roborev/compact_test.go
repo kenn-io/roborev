@@ -351,3 +351,93 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		assert.Empty(t, enqueued[0].Branch)
 	})
 }
+
+func TestCompactWaitAndPartialEnqueue(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failEnqueue bool
+		wait        bool
+	}{
+		{name: "wait after job failure", wait: true},
+		{name: "quiet partial enqueue", failEnqueue: true},
+		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			repo.CommitFile("source.txt", "source", "initial")
+			chdir(t, repo.Dir)
+			verdict := "F"
+			jobs := []storage.ReviewJob{
+				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "alpha", Verdict: &verdict},
+				{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "beta", Verdict: &verdict},
+			}
+			var enqueued []string
+			var observed []string
+			var completed []string
+			_ = newMockDaemonBuilder(t).
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					id := r.URL.Query().Get("id")
+					if id == "" {
+						writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
+						return
+					}
+					observed = append(observed, id)
+					job := storage.ReviewJob{ID: 102, Status: storage.JobStatusDone}
+					if id == "101" {
+						job.ID = 101
+						if !tc.failEnqueue {
+							job.Status = storage.JobStatusFailed
+							job.Error = "synthetic failure"
+						}
+					}
+					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+				}).
+				WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+					var req struct {
+						JobIDs []int64 `json:"job_ids"`
+					}
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					results := map[int64]storage.JobWithReview{}
+					for _, n := range req.JobIDs {
+						id := uuid.New()
+						results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
+					}
+					writeJSON(w, map[string]any{"results": results})
+				}).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					enqueued = append(enqueued, req.Branch)
+					if tc.failEnqueue && len(enqueued) == 2 {
+						http.Error(w, "synthetic enqueue failure", http.StatusServiceUnavailable)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
+				}).
+				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
+					completed = append(completed, r.URL.Query().Get("job_id"))
+					writeJSON(w, storage.Review{Output: "completed"})
+				}).Build()
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
+			require.Error(t, err)
+			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
+			assert.Contains(t, err.Error(), "101")
+			if tc.failEnqueue {
+				assert.Contains(t, err.Error(), "synthetic enqueue failure")
+				if tc.wait {
+					assert.Equal(t, []string{"101"}, observed)
+					assert.Equal(t, []string{"101"}, completed)
+				} else {
+					assert.Empty(t, observed)
+				}
+			} else {
+				assert.Contains(t, err.Error(), "synthetic failure")
+				assert.Equal(t, []string{"101", "102"}, observed)
+				assert.Equal(t, []string{"102"}, completed)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -382,12 +383,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	if !opts.quiet {
 		cmd.Println("Fetching review outputs:")
 	}
-	type group struct {
-		branch   string
-		manifest review.CompactManifest
-		findings int
-	}
-	var groups []group
+	var groups []compactGroup
 	groupIndex := map[string]int{}
 	count := 0
 	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
@@ -417,7 +413,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 			if !ok {
 				idx = len(groups)
 				groupIndex[lineage] = idx
-				groups = append(groups, group{branch: lineage, manifest: review.CompactManifest{Version: 1}})
+				groups = append(groups, compactGroup{branch: lineage, manifest: review.CompactManifest{Version: 1}})
 			}
 			for i := range source.Findings {
 				groups[idx].findings++
@@ -436,16 +432,41 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	if !opts.quiet {
 		cmd.Printf("Found %d review(s) with usable findings for %d compact job(s)\n", count, len(groups))
 	}
+	ids, enqueueErr := enqueueCompactGroups(ctx, cmd, roots.worktreeRoot, groups, opts)
+	return finishCompact(ctx, cmd, ids, enqueueErr, opts)
+}
+
+type compactGroup struct {
+	branch   string
+	manifest review.CompactManifest
+	findings int
+}
+
+// enqueueCompactGroups submits groups in order and stops at the first
+// failure, returning the IDs of the jobs the daemon already accepted.
+func enqueueCompactGroups(ctx context.Context, cmd *cobra.Command, repoRoot string, groups []compactGroup, opts compactOptions) ([]int64, error) {
 	var ids []int64
 	for _, g := range groups {
-		id, err := enqueueConsolidation(ctx, cmd, roots.worktreeRoot, g.manifest, g.branch, opts)
+		id, err := enqueueConsolidation(ctx, cmd, repoRoot, g.manifest, g.branch, opts)
 		if err != nil {
-			return err
+			return ids, err
 		}
 		ids = append(ids, id)
 		if !opts.quiet {
 			cmd.Printf("\nEnqueued consolidation job %d\n", id)
 		}
+	}
+	return ids, nil
+}
+
+// finishCompact reports accepted jobs after a partial enqueue and, when
+// --wait was requested, observes every accepted job before returning.
+func finishCompact(ctx context.Context, cmd *cobra.Command, ids []int64, enqueueErr error, opts compactOptions) error {
+	if enqueueErr != nil && len(ids) > 0 {
+		enqueueErr = fmt.Errorf("accepted compact jobs %s before enqueue failure: %w", formatJobIDs(ids), enqueueErr)
+	}
+	if enqueueErr != nil && (!opts.wait || len(ids) == 0) {
+		return enqueueErr
 	}
 	if !opts.wait {
 		if !opts.quiet {
@@ -455,23 +476,35 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		}
 		return nil
 	}
+	err := errors.Join(enqueueErr, waitForCompactJobs(ctx, cmd, ids, opts))
+	if err == nil && !opts.quiet {
+		cmd.Println("\nVerification complete!")
+		cmd.Println("\nView with: roborev tui")
+	}
+	return err
+}
+
+// waitForCompactJobs waits for every job even when an earlier one fails,
+// stopping early only if the caller's context ends.
+func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, opts compactOptions) error {
 	if !opts.quiet {
 		cmd.Println("\nWaiting for each consolidation job to complete...")
 	}
+	var errs []error
 	for _, id := range ids {
 		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("job %d: %w", id, err))
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 		if !opts.quiet {
 			cmd.Printf("\nConsolidated review created: job %d\n", id)
 			cmd.Printf("Fix with: roborev fix %d\n", id)
 		}
 	}
-	if !opts.quiet {
-		cmd.Println("\nVerification complete!")
-		cmd.Println("\nView with: roborev tui")
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func decodeCompactSourceDocument(output storage.StructuredOutput) (structuredreview.Document, error) {
