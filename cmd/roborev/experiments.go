@@ -138,21 +138,6 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 	}
 	if report.Success != nil {
 		bar := report.Success
-		showReason := func(reason string) bool {
-			if reason == "" || reason == storage.ExperimentSuccessGatedReason || (reason == "cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason && (report.Default.Cost.Reason != "" || report.Experiment.Cost.Reason != "")) || seenReasons[reason] || (!report.Labels.Available && report.Labels.Reason != "" && strings.Contains(reason, report.Labels.Reason)) {
-				return false
-			}
-			for _, metric := range report.Metrics {
-				if metric.Reason != "" && strings.HasSuffix(reason, ": "+metric.Reason) {
-					if seenReasons[metric.Reason] {
-						return false
-					}
-					seenReasons[metric.Reason] = true
-				}
-			}
-			seenReasons[reason] = true
-			return true
-		}
 		// Name the look's statistical standing in the heading, from the report method.
 		heading := "Success bar"
 		var qualifiers []string
@@ -170,18 +155,12 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 			fmt.Fprintf(&out, " (%s %s by at least %s)", bar.Metric, bar.Direction, bar.MinEffect)
 		}
 		out.WriteByte('\n')
-		guardExplanation := false
-		for _, guard := range bar.Guards {
-			if guard.Reason != "" && guard.Reason != storage.ExperimentSuccessGatedReason && ((bar.Reason == storage.ExperimentSuccessGuardsFailedReason && guard.State == "bar not met") || (bar.Reason == storage.ExperimentSuccessGuardUnavailableReason && guard.State == "not enough data")) {
-				guardExplanation = true
-			}
-		}
-		if !guardExplanation && showReason(bar.Reason) {
+		if bar.Reason != "" {
 			fmt.Fprintf(&out, "  %s\n", bar.Reason)
 		}
 		for _, guard := range bar.Guards {
 			fmt.Fprintf(&out, "  %s: %s", guard.Guard, guard.State)
-			if showReason(guard.Reason) {
+			if guard.Reason != "" && guard.Reason != storage.ExperimentSuccessGatedReason {
 				fmt.Fprintf(&out, "; %s", guard.Reason)
 			}
 			out.WriteByte('\n')

@@ -945,13 +945,21 @@ insufficient subjects, or unavailable labels yield `not enough data`. Unrelated
 unavailable label metrics do not block a cost objective. Otherwise the report
 prints `bar met` or `bar not met`.
 
-Known adverse evidence wins over missing evidence. After the integrity and ratio
-checks, the report prints `bar not met` when a job-failure or off-plan
-regression is detectable, or when any guard's raw endpoint misses its bound.
-This holds even when the primary, a reliability metric, or another guard is
-`not enough data`. Each guard keeps its own state, so every known failure stays
-visible. When nothing is known to fail and some required evidence is
-unavailable, the bar is `not enough data`.
+After the integrity and ratio checks, any requirement that fails on available
+evidence makes the bar `bar not met`, even when other requirements are
+`not enough data`:
+
+- A job-failure or off-plan regression is detectable.
+- The primary has no detected improvement, or its improvement bound misses
+    `min_effect`. This holds even when a relative `min_effect` is unavailable
+    for a zero baseline. A detected improvement then gives `not enough data`
+    unless another requirement fails.
+- A guard's raw endpoint misses its bound.
+
+The bar's reason names the first failure in that order. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard keeps its own state and reason, so every failure and
+every unknown stays visible.
 
 An explicit guard needs evidence that the change is bounded. The bootstrap
 cannot provide it when an arm's values are all at one extreme, because

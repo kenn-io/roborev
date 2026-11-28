@@ -242,9 +242,9 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 		{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
 	}
 	out = formatExperimentReport(report)
-	assert.Equal(t, 1, strings.Count(out, report.Labels.Reason))
+	assert.Contains(t, out, "\n  "+report.Labels.Reason+"\n  refuted_per_100 <= 0: not enough data; refuted_per_100: "+report.Labels.Reason+"\n")
 	assert.NotContains(t, out, storage.ExperimentSuccessGatedReason)
-	assert.Contains(t, out, "off_plan_rate <= 0: not enough data")
+	assert.Contains(t, out, "  job_failure_rate <= 0: not enough data\n  off_plan_rate <= 0: not enough data\n")
 
 	report.Method.Exploratory, report.Method.Adjusted = false, true
 	assert.Contains(t, formatExperimentReport(report), "Success bar: bar not met")
@@ -258,11 +258,29 @@ func TestFormatExperimentReportSuccessUnavailableDetails(t *testing.T) {
 	assert.NotContains(t, out, "not enough data (  by at least )")
 	report.Success = &storage.ExperimentSuccessResult{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason, Guards: []storage.ExperimentGuardResult{{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason}}}
 	out = formatExperimentReport(report)
-	assert.NotContains(t, out, "cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason)
-	assert.Contains(t, out, "cost_per_review <= 0: not enough data")
+	assert.Contains(t, out, "  cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n")
 	report.Success.Reason = storage.ExperimentSuccessGuardUnavailableReason
 	report.Success.Guards[0].Reason = "Relative guard is unavailable for a zero or undefined default baseline."
 	out = formatExperimentReport(report)
-	assert.NotContains(t, out, report.Success.Reason)
-	assert.Contains(t, out, report.Success.Guards[0].Reason)
+	assert.Contains(t, out, "  "+report.Success.Reason+"\n  cost_per_review <= 0: not enough data; "+report.Success.Guards[0].Reason+"\n")
+}
+
+func TestFormatExperimentReportSuccessSeparatedGuardReasons(t *testing.T) {
+	report := experimentReportFixture()
+	shared := "Raw endpoint 0.2 exceeds bound 0.05."
+	report.Success = &storage.ExperimentSuccessResult{
+		Metric: "cost_per_review", Direction: "lower", MinEffect: "10%",
+		State: "bar not met", Reason: storage.ExperimentSuccessGuardsFailedReason,
+		Guards: []storage.ExperimentGuardResult{
+			{Guard: "job_failure_rate <= +0.05", State: "bar not met", Reason: shared},
+			{Guard: "off_plan_rate <= +0.05", State: "bar met", Reason: "Bound met."},
+			{Guard: "fail_verdict_rate <= +0.05", State: "bar not met", Reason: shared},
+		},
+	}
+	out := formatExperimentReport(report)
+	assert.Contains(t, out, "Success bar (exploratory, unadjusted look): bar not met (cost_per_review lower by at least 10%)\n"+
+		"  "+storage.ExperimentSuccessGuardsFailedReason+"\n"+
+		"  job_failure_rate <= +0.05: bar not met; "+shared+"\n"+
+		"  off_plan_rate <= +0.05: bar met; Bound met.\n"+
+		"  fail_verdict_rate <= +0.05: bar not met; "+shared+"\n")
 }

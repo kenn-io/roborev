@@ -1297,13 +1297,17 @@ tolerance such as `+0.05` when the default may be zero. Missing required metric
 observations, incomplete coverage in either arm, insufficient subjects, or
 incomplete integrity evidence yield `not enough data`.
 
-Known adverse evidence wins over missing evidence. A detected job-failure or
-off-plan regression, or a guard whose raw endpoint misses its bound, reports
-`bar not met` even when the primary, a reliability metric, or another guard is
-`not enough data`. A detected reliability regression blocks success even when
-reliability itself is the primary objective. When nothing is known to fail and
-some required evidence is unavailable, the bar is `not enough data`. Unavailable
-label metrics only block bars that request them.
+A requirement that fails on available evidence makes the bar `bar not met`, even
+when other requirements are `not enough data`. Failures are a detected
+job-failure or off-plan regression, a primary without a detected improvement or
+whose improvement bound misses the minimum, and a guard whose raw endpoint
+misses its bound. A primary without detected improvement fails even when a
+relative minimum is unavailable for a zero baseline; with detected improvement,
+and nothing else failing, the bar is `not enough data`. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard line shows its own state and reason. A detected
+reliability regression blocks success even when reliability itself is the
+primary objective. Unavailable label metrics only block bars that request them.
 
 Explicit guards account for uncertainty at the extremes. For a
 `job_failure_rate`, `off_plan_rate`, or `fail_verdict_rate` guard, an all-zero

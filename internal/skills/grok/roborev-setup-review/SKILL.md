@@ -353,11 +353,14 @@ arms at zero, `<= +0.05` needs 72 experiment subjects, and four subjects bound
 the rate only to about 60%. With both arms at 100%, the same guard needs 72
 default subjects. A zero tolerance cannot clear when both arms sit at the same
 extreme, and guards on other metrics report `not enough data` when the
-endpoint-setting arm is all zero. A detected reliability regression or a failed
-guard still reports `bar not met` when other evidence is unavailable. The
-implicit reliability gate only requires no detectable regression. Each report
-is an exploratory, unadjusted look at its `as_of` cohort, not a guarantee across
-repeated looks or evidence of causality.
+endpoint-setting arm is all zero. Any requirement that fails on available
+evidence reports `bar not met` when other evidence is unavailable: a detected
+reliability regression, a primary without detected improvement or below its
+minimum, or a guard whose raw endpoint misses its bound. The bar reports
+`not enough data` only when nothing fails. The implicit reliability gate only
+requires no detectable regression. Each report is an exploratory, unadjusted
+look at its `as_of` cohort, not a guarantee across repeated looks or evidence of
+causality.
 
 Accepted metrics are `cost_per_review`, `duration_p50_seconds`,
 `duration_p90_seconds`, `job_failure_rate`, `off_plan_rate`,
