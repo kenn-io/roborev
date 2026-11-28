@@ -337,9 +337,6 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 		if err := repoCfg.Validate(); err != nil {
 			return fmt.Errorf("validate local config: %w", err)
 		}
-		if _, err := config.AgentHookFlowValue(repoCfg.AgentHook.ReviewFlow); err != nil {
-			return fmt.Errorf("validate local config: %w", err)
-		}
 		if err := config.ValidateEffectiveReviewConfig(nil, repoCfg); err != nil {
 			return fmt.Errorf("validate local config: %w", err)
 		}
@@ -375,11 +372,6 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 		}
 		if err := repoCfg.Validate(); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)
-		}
-		if repoCfg != nil {
-			if _, err := config.AgentHookFlowValue(repoCfg.AgentHook.ReviewFlow); err != nil {
-				return fmt.Errorf("validate merged config: %w", err)
-			}
 		}
 		if err := config.ValidateEffectiveReviewConfig(globalCfg, repoCfg); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)

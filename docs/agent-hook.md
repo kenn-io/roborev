@@ -81,10 +81,12 @@ adding guidance later does not cause a burst of catch-up reminders.
 If the default branch has no `.roborev.toml`, guideline loading falls back to
 the working tree's file. This lets a repository keep local review guidance
 without committing it to the default branch. The working tree is the one that
-triggered the reminder, including for deferred reminders.
+triggered the reminder, including for deferred reminders. A linked worktree
+reads only its own `.roborev.toml`, not the main checkout's.
 
-`roborev doctor` warns when the repository has no guidance of its own, including
-when global guidelines are set, because reminders stay silent there.
+When global guidelines are set but the repository has none of its own,
+`roborev doctor` adds a note to its guidelines check that reminders stay silent
+there. Reviews still use the global guidelines, so the check stays OK.
 
 The rule exists because the agent fixes what the reviewer flags. A reviewer
 without project guidance flags generic concerns, such as defensive checks, extra
@@ -165,11 +167,11 @@ digraph {
 '''
 ```
 
-The value is one bare `graph` or `digraph` in DOT syntax. Roborev checks the
-DOT grammar, including strings joined with `+`, and that edges use `->` in a
-`digraph` and `--` in a `graph`. It does not render the flow or check attribute
-names and values. Node names, labels, and shapes are yours, and the flow does
-not need to copy the built-in diagram.
+The value is a bare DOT `graph` or `digraph`. Node names, labels, and shapes are
+yours, and the flow does not need to copy the built-in diagram. Roborev trims
+surrounding whitespace and passes the text through as written; it does not check
+DOT syntax. To check a flow yourself, run `dot -Tnull` on it when Graphviz is
+installed.
 
 How reminders use it:
 
@@ -191,36 +193,27 @@ How reminders use it:
 Where the flow comes from:
 
 - Roborev reads `.roborev.toml` from the default branch each time it builds a
-    reminder, so a flow takes effect once it is pushed there.
-- It reads the working tree's `.roborev.toml` instead only when no default
-    branch resolves or the default branch has no `.roborev.toml`. A default
-    branch config without `review_flow` means no flow, even if the working tree
-    has one.
-- The working tree is the one that triggered the reminder. Deferred Hermes
-    reminders use the worktree they recorded, not the session's current
-    directory.
+    reminder, so a flow takes effect once it is pushed there. A default branch
+    config without `review_flow` means no flow, even if the working tree has
+    one.
+- It reads the working tree's own `.roborev.toml` instead only when no default
+    branch resolves or the default branch has no `.roborev.toml`. The working
+    tree is the one that triggered the reminder; deferred reminders use the
+    worktree they recorded. A linked worktree does not inherit the main
+    checkout's file.
+- When the default branch `.roborev.toml` cannot be read or parsed, reminders
+    omit the flow. Roborev never substitutes the working tree's copy.
 
-A `review_flow` that is malformed DOT or not a string does not block ordinary
-reviews. Roborev loads the rest of the config as usual and checks the flow when
-it builds a reminder; reminders then arrive without a repository flow, and the
-daemon log records why. This
-covers only the flow value. A TOML syntax error or another invalid setting in
-`.roborev.toml` still affects reviews the way it always has.
+A `review_flow` that is not a string does not block ordinary reviews. Reminders
+arrive without a repository flow, and the daemon log records why. A TOML syntax
+error or another invalid setting in `.roborev.toml` still affects reviews the
+way it always has.
 
-When the default branch has a `.roborev.toml` that cannot be read or parsed, or
-whose flow is invalid, reminders omit the repository flow. Roborev never
-substitutes the working tree's copy for a default branch config that exists.
-
-To check a flow:
-
-- `roborev config validate` reports a malformed or non-string
-    `agent_hook.review_flow` in the checkout.
-- `roborev doctor` reports whether reminders use a flow and, when they do,
-    whether it comes from the default branch or the working tree. It says when
-    no flow is set. It warns when the trusted flow cannot be loaded, when the
-    working tree flow is invalid, when it differs from the default branch flow
-    or waits to be merged there, and when a profile's custom instruction omits
-    it.
+`roborev doctor` reports whether reminders use a flow and whether it comes from
+the default branch or the working tree. It warns when the trusted flow cannot be
+loaded, when the working tree value is not a string, when the working tree flow
+differs from the default branch or waits to be merged there, and when a
+profile's custom instruction omits it.
 
 ### Coordinating hook-triggered fixes
 

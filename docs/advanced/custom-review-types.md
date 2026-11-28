@@ -484,12 +484,6 @@ the drafts, add the snapshot directory (`.roborev/` by default) to `.gitignore`,
 and run `roborev init`. The combined review labels each finding with its rubric
 and does not describe the material as code.
 
-If a coding agent handles these findings through [Agent Hook](../agent-hook.md),
-add a [repository review flow](../agent-hook.md#repository-review-flow) that
-tells it which files each rubric checks against and what it may change, such as
-correcting a draft but never editing an exhibit. The flow applies to reviews
-queued after commits and to reviews you run by hand.
-
 ## Thermonuclear example
 
 Download the Cursor Team Kit rubric into the repository:

@@ -3423,52 +3423,79 @@ func TestCommitObservationFailureKeepsOnlyForwardHead(t *testing.T) {
 	}
 }
 
-func TestRecordUserPromptIncludesRepositoryFlowOnlyForBuiltins(t *testing.T) {
+func TestRecordContextIncludesRepositoryFlowOnlyForBuiltins(t *testing.T) {
+	const flow = "digraph { inspect -> fix }"
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
-	head := repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { inspect -> fix }'\n", "flow")
+	head := repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = '"+flow+"'\n", "flow")
 	failed := failedReviewJob(10, head)
 	failed.Branch = "main"
-	for _, tc := range []struct {
-		name, instruction string
-		includes          bool
-	}{
-		{"builtin", "", true}, {"saved default", DefaultInstruction, true}, {"custom", "Custom guidance", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}, fixSessions: map[string]FixSession{}}
-			seedOwnedCommitFixtures(t, store, []string{"session"}, repo.Path())
-			resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: "UserPromptSubmit"}, FailedReviewThreshold: 1, Instruction: tc.instruction})
-			require.NoError(t, err)
-			require.True(t, resp.Triggered)
-			if tc.includes {
-				assert.Contains(t, resp.Reason, "digraph { inspect -> fix }")
-			} else {
-				assert.NotContains(t, resp.Reason, "digraph { inspect -> fix }")
-			}
-		})
+	for _, event := range []string{"UserPromptSubmit", "Stop"} {
+		for _, tc := range []struct {
+			name, instruction string
+			includes          bool
+		}{
+			{"builtin", "", true}, {"saved default", DefaultInstruction, true}, {"custom", "Custom guidance", false},
+		} {
+			t.Run(event+"/"+tc.name, func(t *testing.T) {
+				store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}, fixSessions: map[string]FixSession{}}
+				seedOwnedCommitFixtures(t, store, []string{"session"}, repo.Path())
+				resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: event}, FailedReviewThreshold: 1, Instruction: tc.instruction})
+				require.NoError(t, err)
+				require.True(t, resp.Triggered)
+				if tc.includes {
+					assert.Contains(t, resp.Reason, "~~~dot\n"+flow+"\n~~~")
+				} else {
+					assert.NotContains(t, resp.Reason, flow)
+				}
+			})
+		}
 	}
+}
+
+func TestRepositoryFlowFenceOutlastsTildesInFlow(t *testing.T) {
+	const flow = "digraph { a [label=\"~~~\"] }"
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("main.go", "package main\n", "initial")
+	head := repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = '"+flow+"'\n", "flow")
+	failed := failedReviewJob(10, head)
+	failed.Branch = "main"
+	store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}, fixSessions: map[string]FixSession{}}
+	seedOwnedCommitFixtures(t, store, []string{"session"}, repo.Path())
+
+	resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: "Stop"}, FailedReviewThreshold: 1})
+
+	require.NoError(t, err)
+	require.True(t, resp.Triggered)
+	assert.Contains(t, resp.Reason, "~~~~dot\n"+flow+"\n~~~~")
 }
 
 func TestDeferredRepositoryFlowUsesOriginatingWorktree(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("main.go", "package main\n", "initial")
-	worktree := filepath.Join(t.TempDir(), "wt")
-	repo.RunGit("worktree", "add", "-b", "feature", worktree)
-	worktree, err := filepath.EvalSymlinks(worktree)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("[agent_hook]\nreview_flow = 'digraph { main }'\n"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".roborev.toml"), []byte("[agent_hook]\nreview_flow = 'digraph { worktree }'\n"), 0600))
-	failed := failedReviewJob(1, head)
-	failed.Branch = "feature"
-	pending := PendingReminder{TriggeredBy: "failed_reviews", Reason: "Pending", TrackedRepoRoot: repo.Path(), WorktreeRoot: worktree, Branch: "feature", Head: head, LineageKey: "feature", CreatedAt: time.Now()}
-	store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{"session": {PendingReminders: map[string]PendingReminder{pendingReminderKey(pending): pending}}}}
-	seedOwnedCommitFixtures(t, store, []string{"session"}, worktree)
-	resp, err := store.RecordContext(t.Context(), Request{Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: "Stop"}})
-	require.NoError(t, err)
-	require.True(t, resp.Triggered)
-	assert.Contains(t, resp.Reason, "digraph { worktree }")
-	assert.NotContains(t, resp.Reason, "digraph { main }")
+	worktrees := map[string]string{}
+	for _, branch := range []string{"a", "b"} {
+		worktree := filepath.Join(t.TempDir(), branch)
+		repo.RunGit("worktree", "add", "-b", branch, worktree)
+		worktree, err := filepath.EvalSymlinks(worktree)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(worktree, ".roborev.toml"), []byte("[agent_hook]\nreview_flow = 'digraph { from_"+branch+" }'\n"), 0o600))
+		worktrees[branch] = worktree
+	}
+	for branch, other := range map[string]string{"a": "b", "b": "a"} {
+		t.Run(branch, func(t *testing.T) {
+			failed := failedReviewJob(1, head)
+			failed.Branch = branch
+			pending := PendingReminder{TriggeredBy: "failed_reviews", Reason: "Pending", TrackedRepoRoot: repo.Path(), WorktreeRoot: worktrees[branch], Branch: branch, Head: head, LineageKey: branch, CreatedAt: time.Now()}
+			store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{"session": {PendingReminders: map[string]PendingReminder{pendingReminderKey(pending): pending}}}}
+			seedOwnedCommitFixtures(t, store, []string{"session"}, worktrees[branch])
+			resp, err := store.RecordContext(t.Context(), Request{Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: "Stop"}})
+			require.NoError(t, err)
+			require.True(t, resp.Triggered)
+			assert.Contains(t, resp.Reason, "digraph { from_"+branch+" }")
+			assert.NotContains(t, resp.Reason, "digraph { from_"+other+" }")
+		})
+	}
 }
 
 func TestRecordContextLogsUnloadableRepositoryFlow(t *testing.T) {

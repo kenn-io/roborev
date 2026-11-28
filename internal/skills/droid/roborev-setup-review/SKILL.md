@@ -52,7 +52,7 @@ git config --show-origin --get core.hooksPath
 
 Doctor reports which agents are installed, which agent runs reviews here, and
 whether the Git hooks are installed. It also reports whether Agent Hook
-reminders carry a repository review flow, and warns when the repository lacks
+reminders carry a repository review flow, and notes when the repository lacks
 the review guidelines those reminders need. `core.hooksPath` shows whether the
 repository's hooks come from somewhere else. Also read `.roborev.toml`,
 `REVIEW.md`, existing rubric files, `.kata.toml`, and agent instruction files
@@ -283,9 +283,11 @@ Rules that matter:
     hand. Name the sources each reviewer checks against and what the agent may
     and may not change. Write any node names, labels, and shapes that fit; the
     flow does not need to copy the built-in diagram. Reminders read it from
-    `.roborev.toml` on the default branch, and from the checkout only when no
-    default branch resolves or the default branch has no `.roborev.toml`. A
-    malformed or non-string flow is left out of reminders and does not block
+    `.roborev.toml` on the default branch, and from the checkout's own
+    `.roborev.toml` only when no default branch resolves or the default branch
+    has no `.roborev.toml`; a linked worktree does not inherit the main
+    checkout's file. roborev passes the flow text through without checking its
+    DOT syntax. A non-string flow is left out of reminders and does not block
     reviews, but a TOML syntax error or other invalid setting still can. A
     custom Agent Hook `instruction` replaces the built-in workflow, so its
     reminders omit the flow; check `agent_hook.instruction` and
@@ -487,10 +489,10 @@ After approval:
     - Each template, include, and named source exists and is committed by the
         time you finish.
     - Each template's only `{{` are intended template actions.
-    - When you wrote a review flow, `roborev config validate` checks its DOT
-        syntax, and doctor says whether reminders read it from the default
-        branch or the checkout. A flow that differs from the default branch
-        copy waits on a push.
+    - When you wrote a review flow, run `dot -Tnull` on its text when
+        Graphviz is installed; roborev does not check DOT syntax. Doctor says
+        whether reminders read it from the default branch or the checkout. A
+        flow that differs from the default branch copy waits on a push.
     - Use doctor to confirm the ordinary-review agent and any default or hook
         panels it reports. Doctor does not report standalone custom types or
         manually selected panels. For those, resolve each member's effective

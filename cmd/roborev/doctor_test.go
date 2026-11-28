@@ -691,8 +691,9 @@ func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
 	assert.Equal(t, doctorWarn, flow.Status)
 	assert.Contains(t, strings.Join(flow.Details, " "), "custom instruction")
 	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
-	assert.Equal(t, doctorWarn, guidelines.Status)
-	assert.Contains(t, strings.Join(guidelines.Details, " "), "reminders require repository")
+	assert.Equal(t, doctorOK, guidelines.Status, "a hook-only note must not downgrade the check")
+	assert.Equal(t, "review guidelines are configured", guidelines.Summary)
+	assert.Contains(t, strings.Join(guidelines.Details, " "), "global guidelines alone do not enable them")
 }
 
 func TestDoctorAgentHookFlowStates(t *testing.T) {
@@ -706,7 +707,7 @@ func TestDoctorAgentHookFlowStates(t *testing.T) {
 		{name: "effective from default branch", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorOK, summary: "from main"},
 		{name: "working tree differs", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", working: "[agent_hook]\nreview_flow = '" + flowB + "'\n", status: doctorWarn, summary: "from main", details: "differs"},
 		{name: "pending default branch push", committed: "review_guidelines = 'g'\n", working: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorWarn, summary: "no repository review flow", details: "merged into main", notInSummary: "from main"},
-		{name: "invalid working flow without trusted flow", committed: "review_guidelines = 'g'\n", working: "[agent_hook]\nreview_flow = 'bad'\n", status: doctorWarn, summary: "no repository review flow", details: "working tree agent_hook.review_flow is invalid"},
+		{name: "invalid working flow without trusted flow", committed: "review_guidelines = 'g'\n", working: "[agent_hook]\nreview_flow = ['bad']\n", status: doctorWarn, summary: "no repository review flow", details: "working tree agent_hook.review_flow is invalid"},
 		{name: "invalid working flow beside trusted flow", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", working: "[agent_hook]\nreview_flow = 17\n", status: doctorWarn, summary: "from main", details: "working tree agent_hook.review_flow is invalid"},
 		{name: "working tree fallback", working: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorOK, summary: "from the working tree"},
 		{name: "invalid trusted flow", committed: "[agent_hook]\nreview_flow = 17\n", status: doctorWarn, summary: "could not be loaded", details: "must be a string"},

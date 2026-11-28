@@ -1938,9 +1938,18 @@ type RepoConfigSource struct {
 func LoadRepoConfigWithFallback(
 	repoPath, ref string,
 ) (RepoConfigSource, error) {
+	return loadRepoConfigRefOrPath(context.Background(), repoPath, ref, RepoConfigPath(repoPath))
+}
+
+// loadRepoConfigRefOrPath reads .roborev.toml from ref, then from diskPath
+// only when ref is empty or has no .roborev.toml. Errors reading ref never
+// fall back to disk.
+func loadRepoConfigRefOrPath(
+	ctx context.Context, repoPath, ref, diskPath string,
+) (RepoConfigSource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := loadRepoConfigFromRefWithRawContext(ctx, repoPath, ref)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}
@@ -1948,7 +1957,7 @@ func LoadRepoConfigWithFallback(
 			return RepoConfigSource{Config: cfg, Raw: raw, Ref: ref}, nil
 		}
 	}
-	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
+	cfg, raw, err := loadRepoConfigWithRawPath(diskPath)
 	return RepoConfigSource{Config: cfg, Raw: raw}, err
 }
 

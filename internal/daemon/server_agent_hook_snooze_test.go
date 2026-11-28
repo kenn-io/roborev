@@ -90,6 +90,7 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 		{name: "empty review_guidelines", files: map[string]string{".roborev.toml": "agent = \"test\"\n"}, missing: true},
 		{name: "review_guidelines", files: map[string]string{".roborev.toml": "review_guidelines = \"Flag missing tests.\"\n"}},
 		{name: "REVIEW.md fallback", files: map[string]string{"REVIEW.md": "Flag missing tests.\n"}},
+		{name: "invalid default branch config suppresses REVIEW.md", files: map[string]string{".roborev.toml": "review_guidelines = [\n", "REVIEW.md": "Flag missing tests.\n"}, missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, db, _ := newTestServer(t)
@@ -113,34 +114,60 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 
 // Immediate reminders pass the hook's worktree root and deferred reminders
 // pass PendingReminder.WorktreeRoot, so both reach this gate with the
-// originating worktree.
+// originating worktree. Without default-branch config, only that worktree's
+// own files count; the main checkout's config, tracked or untracked, does not.
 func TestAgentHookSourceReadsGuidelinesFromOriginatingWorktree(t *testing.T) {
-	_, db, _ := newTestServer(t)
-	repo := testutil.NewTestRepo(t)
-	repo.CommitFile("base.txt", "base", "initial")
-	guided := filepath.Join(t.TempDir(), "guided")
-	unguided := filepath.Join(t.TempDir(), "unguided")
-	repo.RunGit("worktree", "add", "-b", "guided", guided)
-	repo.RunGit("worktree", "add", "-b", "unguided", unguided)
-	require.NoError(t, os.WriteFile(filepath.Join(guided, ".roborev.toml"),
-		[]byte("review_guidelines = 'worktree guidance'\n"), 0o600))
-	mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
-	require.NoError(t, err)
-	_, err = db.GetOrCreateRepo(mainRoot)
-	require.NoError(t, err)
-	src := daemonAgentHookSource{db: db}
+	const guidance = "review_guidelines = 'guidance'\n"
+	for _, tc := range []struct {
+		name                    string
+		inA, inB, untrackedMain bool
+		trackedMain             bool
+		missingA, missingB      bool
+	}{
+		{name: "only in worktree A", inA: true, missingB: true},
+		{name: "only in worktree B", inB: true, missingA: true},
+		{name: "tracked on main checkout branch", trackedMain: true, missingA: true, missingB: true},
+		{name: "untracked in main checkout", untrackedMain: true, missingA: true, missingB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, db, _ := newTestServer(t)
+			repo := testutil.NewTestRepo(t)
+			repo.CommitFile("base.txt", "base", "initial")
+			worktreeA := filepath.Join(t.TempDir(), "a")
+			worktreeB := filepath.Join(t.TempDir(), "b")
+			repo.RunGit("worktree", "add", "-b", "a", worktreeA)
+			repo.RunGit("worktree", "add", "-b", "b", worktreeB)
+			write := func(dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(guidance), 0o600))
+			}
+			if tc.inA {
+				write(worktreeA)
+			}
+			if tc.inB {
+				write(worktreeB)
+			}
+			if tc.trackedMain {
+				repo.RunGit("checkout", "-b", "main-checkout-feature")
+				repo.CommitFile(".roborev.toml", guidance, "main checkout guidance")
+			}
+			if tc.untrackedMain {
+				write(repo.Root)
+			}
+			mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+			require.NoError(t, err)
+			_, err = db.GetOrCreateRepo(mainRoot)
+			require.NoError(t, err)
+			src := daemonAgentHookSource{db: db}
 
-	resolved, ok := src.ResolveTrackedRepo(t.Context(), guided, "guided")
-	require.True(t, ok)
-	require.True(t, resolved.Tracked)
-	assert.False(t, resolved.ReviewGuidelinesMissing, "worktree guidance enables its reminders")
-
-	// Tracked guidance on the main checkout's feature branch belongs to that
-	// checkout, not to the default branch or other worktrees.
-	repo.RunGit("checkout", "-b", "main-checkout-feature")
-	repo.CommitFile(".roborev.toml", "review_guidelines = 'main checkout guidance'\n", "main checkout guidance")
-	resolved, ok = src.ResolveTrackedRepo(t.Context(), unguided, "unguided")
-	require.True(t, ok)
-	require.True(t, resolved.Tracked)
-	assert.True(t, resolved.ReviewGuidelinesMissing, "main checkout guidance must not enable another worktree")
+			for _, check := range []struct {
+				path, branch string
+				missing      bool
+			}{{worktreeA, "a", tc.missingA}, {worktreeB, "b", tc.missingB}} {
+				resolved, ok := src.ResolveTrackedRepo(t.Context(), check.path, check.branch)
+				require.True(t, ok)
+				require.True(t, resolved.Tracked)
+				assert.Equal(t, check.missing, resolved.ReviewGuidelinesMissing, check.branch)
+			}
+		})
+	}
 }

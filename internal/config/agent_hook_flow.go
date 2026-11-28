@@ -8,14 +8,25 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
-	"gonum.org/v1/gonum/graph/formats/dot"
-	"gonum.org/v1/gonum/graph/formats/dot/ast"
 )
 
-// AgentHookReviewFlow pairs an optional valid flow with its trusted source.
-// An empty Ref identifies the working tree fallback.
+// AgentHookReviewFlow pairs an optional flow with its trusted source.
+// An empty Ref identifies the worktree fallback.
 type AgentHookReviewFlow struct{ Text, Ref string }
 
+// AgentHookRepoConfig is the repository config Agent Hook reminders trust.
+type AgentHookRepoConfig struct {
+	Config *RepoConfig
+	// Ref names the default branch Config came from; empty when Config came
+	// from the worktree's own .roborev.toml or no config exists.
+	Ref string
+	// ReadRef is the fully qualified default branch ref, set whenever one
+	// resolves, so REVIEW.md can be read from the same trusted revision.
+	ReadRef string
+}
+
+// AgentHookFlowValue returns the configured flow text. roborev does not check
+// its DOT syntax; the agent reads the flow as written.
 func AgentHookFlowValue(value any) (string, error) {
 	if value == nil {
 		return "", nil
@@ -24,144 +35,7 @@ func AgentHookFlowValue(value any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("agent_hook.review_flow must be a string")
 	}
-	flow = strings.TrimSpace(strings.ReplaceAll(flow, "\r\n", "\n"))
-	if flow == "" {
-		return "", nil
-	}
-	// Gonum lacks DOT string concatenation and checks edge operators only in
-	// undirected graphs; the spliced text feeds the parser only.
-	parsed, err := dot.ParseString(joinDOTStringConcat(flow))
-	if err != nil {
-		return "", fmt.Errorf("agent_hook.review_flow: %w", err)
-	}
-	if len(parsed.Graphs) != 1 {
-		return "", fmt.Errorf("agent_hook.review_flow must be one DOT graph")
-	}
-	if err := checkDOTEdgeOps(parsed.Graphs[0].Directed, parsed.Graphs[0].Stmts); err != nil {
-		return "", fmt.Errorf("agent_hook.review_flow: %w", err)
-	}
-	return flow, nil
-}
-
-// joinDOTStringConcat splices `"a" + "b"` into `"ab"`, following the
-// lexical rules of Gonum's DOT grammar for strings, HTML strings and
-// comments. Any other `+` is left for the parser to reject.
-func joinDOTStringConcat(src string) string {
-	var out strings.Builder
-	// skipSpace returns the index after whitespace and comments at i.
-	skipSpace := func(i int) int {
-		for i < len(src) {
-			switch {
-			case strings.ContainsRune(" \t\r\n", rune(src[i])):
-				i++
-			case src[i] == '#' || strings.HasPrefix(src[i:], "//"):
-				end := strings.IndexByte(src[i:], '\n')
-				if end < 0 {
-					return len(src)
-				}
-				i += end + 1
-			case strings.HasPrefix(src[i:], "/*"):
-				end := strings.Index(src[i+2:], "*/")
-				if end < 0 {
-					return len(src)
-				}
-				i += end + 4
-			default:
-				return i
-			}
-		}
-		return i
-	}
-	for i := 0; i < len(src); {
-		if next := skipSpace(i); next != i {
-			out.WriteString(src[i:next])
-			i = next
-			continue
-		}
-		switch src[i] {
-		case '"':
-			out.WriteByte('"')
-			i++
-			for i < len(src) {
-				switch src[i] {
-				case '\\':
-					end := min(i+2, len(src))
-					out.WriteString(src[i:end])
-					i = end
-					continue
-				case '"':
-					if plus := skipSpace(i + 1); plus < len(src) && src[plus] == '+' {
-						if open := skipSpace(plus + 1); open < len(src) && src[open] == '"' {
-							i = open + 1
-							continue
-						}
-					}
-				default:
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				break
-			}
-			if i < len(src) {
-				out.WriteByte('"')
-				i++
-			}
-		case '<':
-			depth := 0
-			start := i
-			for i < len(src) {
-				if src[i] == '<' {
-					depth++
-				} else if src[i] == '>' {
-					depth--
-				}
-				i++
-				if depth == 0 {
-					break
-				}
-			}
-			out.WriteString(src[start:i])
-		default:
-			out.WriteByte(src[i])
-			i++
-		}
-	}
-	return out.String()
-}
-
-// checkDOTEdgeOps requires -> in a digraph and -- in a graph.
-func checkDOTEdgeOps(directed bool, stmts []ast.Stmt) error {
-	checkVertex := func(v ast.Vertex) error {
-		if sub, ok := v.(*ast.Subgraph); ok {
-			return checkDOTEdgeOps(directed, sub.Stmts)
-		}
-		return nil
-	}
-	for _, stmt := range stmts {
-		switch stmt := stmt.(type) {
-		case *ast.Subgraph:
-			if err := checkDOTEdgeOps(directed, stmt.Stmts); err != nil {
-				return err
-			}
-		case *ast.EdgeStmt:
-			if err := checkVertex(stmt.From); err != nil {
-				return err
-			}
-			for edge := stmt.To; edge != nil; edge = edge.To {
-				if edge.Directed != directed {
-					if directed {
-						return fmt.Errorf("digraph edges must use ->: %s", stmt)
-					}
-					return fmt.Errorf("graph edges must use --: %s", stmt)
-				}
-				if err := checkVertex(edge.Vertex); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return strings.TrimSpace(flow), nil
 }
 
 // resolveDefaultBranchRef returns the default branch name and its fully
@@ -196,35 +70,42 @@ func resolveDefaultBranchRef(ctx context.Context, repoPath string) (ref, fullRef
 	}
 }
 
-// LoadAgentHookReviewFlow never falls back after an error in trusted config.
-func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookReviewFlow, error) {
-	if strings.TrimSpace(repoPath) == "" {
+// LoadAgentHookRepoConfig reads config from the default branch, falling back
+// to worktree/.roborev.toml only when that branch has no config or no default
+// branch resolves. Unlike ordinary loading, a linked worktree never inherits
+// the main checkout's config. An error on the default branch never falls
+// back.
+func LoadAgentHookRepoConfig(ctx context.Context, worktree string) (AgentHookRepoConfig, error) {
+	ref, readRef, err := resolveDefaultBranchRef(ctx, worktree)
+	if err != nil {
+		return AgentHookRepoConfig{Ref: ref}, err
+	}
+	src, err := loadRepoConfigRefOrPath(ctx, worktree, readRef, filepath.Join(worktree, ".roborev.toml"))
+	if err == nil {
+		err = ctx.Err()
+	}
+	result := AgentHookRepoConfig{ReadRef: readRef}
+	if src.Ref != "" {
+		result.Ref = ref
+	}
+	if err != nil {
+		return AgentHookRepoConfig{Ref: result.Ref}, err
+	}
+	result.Config = src.Config
+	return result, nil
+}
+
+// LoadAgentHookReviewFlow loads agent_hook.review_flow from the config
+// LoadAgentHookRepoConfig trusts.
+func LoadAgentHookReviewFlow(ctx context.Context, worktree string) (AgentHookReviewFlow, error) {
+	if strings.TrimSpace(worktree) == "" {
 		return AgentHookReviewFlow{}, nil
 	}
-	ref, fullRef, err := resolveDefaultBranchRef(ctx, repoPath)
-	if err != nil {
-		return AgentHookReviewFlow{Ref: ref}, err
+	src, err := LoadAgentHookRepoConfig(ctx, worktree)
+	result := AgentHookReviewFlow{Ref: src.Ref}
+	if err != nil || src.Config == nil {
+		return result, err
 	}
-	var cfg *RepoConfig
-	if ref != "" {
-		cfg, _, err = loadRepoConfigFromRefWithRawContext(ctx, repoPath, fullRef)
-		if err != nil {
-			return AgentHookReviewFlow{Ref: ref}, err
-		}
-	}
-	result := AgentHookReviewFlow{Ref: ref}
-	if cfg == nil {
-		result.Ref = ""
-		cfg, _, err = loadRepoConfigWithRawPath(filepath.Join(repoPath, ".roborev.toml"))
-		if err != nil {
-			return result, err
-		}
-	}
-	if ctx.Err() != nil {
-		return AgentHookReviewFlow{}, ctx.Err()
-	}
-	if cfg != nil {
-		result.Text, err = AgentHookFlowValue(cfg.AgentHook.ReviewFlow)
-	}
+	result.Text, err = AgentHookFlowValue(src.Config.AgentHook.ReviewFlow)
 	return result, err
 }

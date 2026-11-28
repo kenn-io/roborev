@@ -33,10 +33,6 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		}
 	}
 
-	repoGuidelinesMissing := strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == ""
-	if repoGuidelinesMissing {
-		hints = append(hints, "Agent Hook reminders require repository review guidelines; global guidelines alone do not enable them")
-	}
 	c := doctorCheck{ID: "repo.guidelines", Category: "repo"}
 	switch {
 	case guidelines == "" && len(security) > 0:
@@ -66,13 +62,10 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Summary = "review guidelines are configured"
 	}
 	// Global guidelines alone satisfy reviews but not Agent Hook reminders.
-	if guidelines != "" && repoGuidelinesMissing {
-		c.Details = append(c.Details, hints...)
-		if c.Status == doctorOK {
-			c.Status = doctorWarn
-			c.Summary = "Agent Hook reminders lack repository review guidelines"
-			c.Fix = "add repository review guidelines or REVIEW.md on the default branch"
-		}
+	// This is a note, not a warning: most repositories never use the hook.
+	if guidelines != "" && strings.TrimSpace(prompt.LoadAgentHookGuidelines(env.ctx, env.repoPath)) == "" {
+		c.Details = append(c.Details, fmt.Sprintf("Agent Hook reminders stay off here: they need repository review guidelines "+
+			"(review_guidelines or REVIEW.md on %s), and global guidelines alone do not enable them", branchNote))
 	}
 	return []doctorCheck{c}
 }

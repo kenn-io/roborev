@@ -9,108 +9,142 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentHookFlowSyntaxAndOptionalConfig(t *testing.T) {
+func TestAgentHookFlowValue(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value any
-		valid bool
+		want  string
+		err   bool
 	}{
-		{"anonymous", `digraph { a -> b }`, true},
-		{"general", `strict digraph "review process" { node [shape=box]; subgraph cluster_x { a; b }; a -> b [label="yes"] }`, true},
-		{"malformed", `digraph { a -> }`, false},
-		{"wrong type", int64(3), false},
-		{"undirected", `graph { a -- b }`, true},
+		{name: "unset", value: nil},
+		{name: "blank", value: " \n\t"},
+		{name: "trimmed", value: "\n digraph { a -> b }\n", want: "digraph { a -> b }"},
+		{name: "trailing line comment", value: "digraph { a -> b }\n// end", want: "digraph { a -> b }\n// end"},
+		{name: "trailing hash comment", value: "digraph { a -> b }\n# end", want: "digraph { a -> b }\n# end"},
+		{name: "string concatenation", value: `digraph { a [label="one" + "two"] }`, want: `digraph { a [label="one" + "two"] }`},
+		{name: "wrong type", value: int64(3), err: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := AgentHookFlowValue(tc.value)
-			if tc.valid {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
+			got, err := AgentHookFlowValue(tc.value)
+			if tc.err {
+				require.ErrorContains(t, err, "agent_hook.review_flow must be a string")
+				return
 			}
-		})
-	}
-	for _, value := range []string{`42`, `"not dot"`} {
-		t.Run(value, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte("review_guidelines = 'guidance'\n[agent_hook]\nreview_flow = "+value+"\n"), 0600))
-			cfg, err := LoadRepoConfig(dir)
 			require.NoError(t, err)
-			assert.Equal(t, "guidance", cfg.ReviewGuidelines)
-			_, err = AgentHookFlowValue(cfg.AgentHook.ReviewFlow)
-			require.Error(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func TestAgentHookFlowDOTGrammar(t *testing.T) {
-	for _, flow := range []string{
-		`digraph { a [label="one" + "two"] }`,
-		`digraph { a [label="one" + "two" + "three"] }`,
-		"digraph { a [label=\"one\"\n  +\n  \"two\"] }",
-		`digraph { a [label="one" /* joined */ + // here
-"two"] }`,
-		`digraph { a [label="x + y"] }`,
-		`digraph { a [label="\"" + "two"] }`,
-		`digraph { a /* + */ -> b }`,
-		`digraph { a [label=<<b>"one" + two</b>>] }`,
-		`graph { a -- b }`,
-		`digraph { subgraph s { a -> b; subgraph t { c -> d } } -> e }`,
-	} {
-		t.Run(flow, func(t *testing.T) {
-			got, err := AgentHookFlowValue(flow)
-			require.NoError(t, err)
-			assert.Equal(t, flow, got, "the original flow text is kept")
-		})
-	}
-	for _, flow := range []string{
-		`digraph { a -- b }`,
-		`graph { a -> b }`,
-		`digraph { a -> b -- c }`,
-		`digraph { subgraph s { a -- b } }`,
-		`graph { subgraph s { a -- b } -> c }`,
-		`digraph { a [label="one" + two] }`,
-		`digraph { a [label="one" +] }`,
-		`digraph { a + b }`,
-		`digraph {} digraph {}`,
-		`digraph {} garbage`,
-		`bad`,
-	} {
-		t.Run(flow, func(t *testing.T) {
-			_, err := AgentHookFlowValue(flow)
-			require.Error(t, err)
-		})
-	}
-}
-
-func TestAgentHookFlowSourceAndWorktreeFallback(t *testing.T) {
+func TestAgentHookFlowWrongTypeKeepsOrdinaryConfig(t *testing.T) {
 	dir := t.TempDir()
-	execGit(t, dir, "init", "-b", "main")
-	execGit(t, dir, "config", "user.email", "test@example.invalid")
-	execGit(t, dir, "config", "user.name", "Test")
-	writeTestFile(t, dir, "base.txt", "base")
-	execGit(t, dir, "add", "base.txt")
-	execGit(t, dir, "commit", "-m", "base")
-	worktree := filepath.Join(t.TempDir(), "worktree")
-	execGit(t, dir, "worktree", "add", "-b", "feature", worktree)
-	writeTestFile(t, dir, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { main }'\n")
-	writeTestFile(t, worktree, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { local }'\n")
+	writeTestFile(t, dir, ".roborev.toml", "review_guidelines = 'guidance'\n[agent_hook]\nreview_flow = 42\n")
+	cfg, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "guidance", cfg.ReviewGuidelines)
+	_, err = AgentHookFlowValue(cfg.AgentHook.ReviewFlow)
+	require.Error(t, err)
+}
+
+// newAgentHookFlowRepo returns a main checkout on main and a linked worktree
+// on feature, neither with a .roborev.toml.
+func newAgentHookFlowRepo(t *testing.T) (main, worktree string) {
+	t.Helper()
+	main = t.TempDir()
+	execGit(t, main, "init", "-b", "main")
+	execGit(t, main, "config", "user.email", "test@example.invalid")
+	execGit(t, main, "config", "user.name", "Test")
+	writeTestFile(t, main, "base.txt", "base")
+	execGit(t, main, "add", "base.txt")
+	execGit(t, main, "commit", "-m", "base")
+	worktree = filepath.Join(t.TempDir(), "worktree")
+	execGit(t, main, "worktree", "add", "-b", "feature", worktree)
+	return main, worktree
+}
+
+func commitTestFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	writeTestFile(t, dir, name, content)
+	execGit(t, dir, "add", name)
+	execGit(t, dir, "commit", "-m", "update "+name)
+}
+
+func TestAgentHookFlowInvalidDefaultBranchConfigDoesNotUseDisk(t *testing.T) {
+	main, worktree := newAgentHookFlowRepo(t)
+	commitTestFile(t, main, ".roborev.toml", "review_flow = [\n")
+	writeTestFile(t, worktree, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { untrusted }'\n")
+
 	flow, err := LoadAgentHookReviewFlow(t.Context(), worktree)
+
+	require.Error(t, err)
+	assert.Empty(t, flow.Text)
+	assert.Equal(t, "main", flow.Ref)
+}
+
+func TestAgentHookFlowSources(t *testing.T) {
+	const branchFlow, diskFlow = "digraph { branch }", "digraph { disk }"
+	for _, tc := range []struct {
+		name, committed, mainDisk, worktreeDisk string
+		wantText, wantRef                       string
+	}{
+		{
+			name:         "default branch beats a different worktree flow",
+			committed:    "[agent_hook]\nreview_flow = '" + branchFlow + "'\n",
+			worktreeDisk: "[agent_hook]\nreview_flow = '" + diskFlow + "'\n",
+			wantText:     branchFlow, wantRef: "main",
+		},
+		{
+			name:         "default branch config without the key has no flow",
+			committed:    "review_guidelines = 'guidance'\n",
+			worktreeDisk: "[agent_hook]\nreview_flow = '" + diskFlow + "'\n",
+			wantRef:      "main",
+		},
+		{
+			name:         "no default branch config uses the worktree file",
+			worktreeDisk: "[agent_hook]\nreview_flow = '" + diskFlow + "'\n",
+			wantText:     diskFlow,
+		},
+		{
+			name:     "untracked main checkout config is not read from a worktree",
+			mainDisk: "[agent_hook]\nreview_flow = '" + diskFlow + "'\n",
+		},
+		{
+			name:      "blank flow is none",
+			committed: "[agent_hook]\nreview_flow = '  '\n",
+			wantRef:   "main",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main, worktree := newAgentHookFlowRepo(t)
+			if tc.committed != "" {
+				commitTestFile(t, main, ".roborev.toml", tc.committed)
+			}
+			if tc.mainDisk != "" {
+				writeTestFile(t, main, ".roborev.toml", tc.mainDisk)
+			}
+			if tc.worktreeDisk != "" {
+				writeTestFile(t, worktree, ".roborev.toml", tc.worktreeDisk)
+			}
+
+			flow, err := LoadAgentHookReviewFlow(t.Context(), worktree)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantText, flow.Text)
+			assert.Equal(t, tc.wantRef, flow.Ref)
+		})
+	}
+}
+
+func TestAgentHookFlowWithoutDefaultBranchUsesWorktreeFile(t *testing.T) {
+	dir := t.TempDir()
+	execGit(t, dir, "init", "-b", "work")
+	writeTestFile(t, dir, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { local }'\n")
+
+	flow, err := LoadAgentHookReviewFlow(t.Context(), dir)
+
 	require.NoError(t, err)
 	assert.Equal(t, "digraph { local }", flow.Text)
 	assert.Empty(t, flow.Ref)
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "trusted flow")
-	flow, err = LoadAgentHookReviewFlow(t.Context(), worktree)
-	require.NoError(t, err)
-	assert.Equal(t, "digraph { main }", flow.Text)
-	assert.NotEmpty(t, flow.Ref)
-	writeTestFile(t, dir, ".roborev.toml", "[agent_hook]\nreview_flow = 'bad'\n")
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "invalid flow")
-	flow, err = LoadAgentHookReviewFlow(t.Context(), worktree)
-	require.Error(t, err)
-	assert.Empty(t, flow.Text)
 }
 
 func TestAgentHookFlowSaveEmpty(t *testing.T) {
