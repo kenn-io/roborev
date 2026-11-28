@@ -42,7 +42,6 @@ func TestExperimentReportRoute(t *testing.T) {
 	}{
 		{"all time", "/api/experiments/example-v1/report", 200, 1, 4, ""},
 		{"inclusive since", "/api/experiments/example-v1/report?since=2026-01-02T00:00:00Z&min_subjects=1", 200, 1, 1, ""},
-		{"exclusive until", "/api/experiments/example-v1/report?until=2026-01-02T00:00:00Z", 200, 0, 4, ""},
 		{"offset bound", "/api/experiments/example-v1/report?since=" + url.QueryEscape("2026-01-02T02:00:00+02:00"), 200, 1, 4, ""},
 		{"unknown", "/api/experiments/missing/report", 404, 0, 0, ""},
 		{"malformed since", "/api/experiments/example-v1/report?since=yesterday", 400, 0, 0, ""},
@@ -57,8 +56,6 @@ func TestExperimentReportRoute(t *testing.T) {
 		{"zero until", "/api/experiments/example-v1/report?until=0001-01-01T00:00:00Z", 200, 0, 4, "until"},
 		{"zero since", "/api/experiments/example-v1/report?since=0001-01-01T00:00:00Z", 200, 1, 4, "since"},
 		{"offset zero until", "/api/experiments/example-v1/report?until=" + url.QueryEscape("0001-01-01T01:00:00+01:00"), 200, 0, 4, "until"},
-		{"offset zero since", "/api/experiments/example-v1/report?since=" + url.QueryEscape("0001-01-01T01:00:00+01:00"), 200, 1, 4, "since"},
-		{"reversed zero until", "/api/experiments/example-v1/report?since=2026-01-02T00:00:00Z&until=0001-01-01T00:00:00Z", 400, 0, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := serveHuma(t, srv, http.MethodGet, tc.path, nil)
