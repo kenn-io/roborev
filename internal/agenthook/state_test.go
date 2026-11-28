@@ -3131,8 +3131,7 @@ func TestRecordUserPromptSubmitInjectsSelfContainedReminder(t *testing.T) {
 	assert.Contains(first.Reason, "verdict F")
 	assert.Contains(first.Reason, head[:12])
 	assert.Contains(first.Reason, reminderPreamble)
-	assert.Contains(first.Reason, "Finish it first")
-	assert.Contains(first.Reason, "Triage the review job IDs named in this reminder with the roborev-fix skill")
+	assert.Contains(first.Reason, DefaultInstruction)
 
 	// The failed-review reminder is acknowledged. The next prompt still
 	// triggers, but only through the active fix session (matching the Stop
@@ -3173,7 +3172,7 @@ func TestRecordUserPromptCustomInstructionReplacesDefaultGuidance(t *testing.T) 
 	require.NoError(t, err)
 	assert.True(t, resp.Triggered)
 	assert.Contains(t, resp.Reason, "Custom triage: handle job 2 after the current task.")
-	assert.NotContains(t, resp.Reason, "triage these reviews")
+	assert.NotContains(t, resp.Reason, DefaultInstruction)
 	assert.Contains(t, resp.Reason, reminderPreamble)
 	assert.Contains(t, resp.Reason, "job 2 (")
 }

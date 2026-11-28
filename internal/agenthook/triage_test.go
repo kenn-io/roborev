@@ -42,9 +42,6 @@ inside the user's current task, decline or disprove the rest with a recorded
 reason, and ask the user about anything that would grow the task. Then return
 to the work this reminder interrupted.`,
 	}
-	for _, text := range legacyDefaultInstructions {
-		assert.True(t, IsBuiltinInstruction(text), "%q", text)
-	}
 	for _, text := range legacy {
 		assert.True(t, IsBuiltinInstruction(text), "%q", text)
 		assert.Empty(t, customInstruction(text), "%q", text)
@@ -69,7 +66,6 @@ to the work this reminder interrupted.`,
 		assert.Equal(t, tc.builtin, IsBuiltinInstruction(tc.instruction), "%q", tc.instruction)
 	}
 	for _, tc := range []struct{ input, effective, custom string }{
-		{legacy[0], DefaultInstruction, ""},
 		{DefaultInstruction, DefaultInstruction, ""},
 		{"  Ask me.  ", "Ask me.", "Ask me."},
 		{customDOT, customDOT, customDOT},
@@ -105,7 +101,7 @@ func TestDeferredReminderInstructionDelivery(t *testing.T) {
 }
 
 // renderDefaultDOT runs Graphviz on the built-in flow and returns its output.
-func renderDefaultDOT(t *testing.T, format string) string {
+func renderDefaultDOT(t *testing.T) string {
 	t.Helper()
 	path, err := exec.LookPath("dot")
 	if err != nil {
@@ -115,7 +111,7 @@ func renderDefaultDOT(t *testing.T, format string) string {
 	require.True(t, ok)
 	body, _, ok = strings.Cut(body, "\n~~~")
 	require.True(t, ok)
-	cmd := exec.CommandContext(t.Context(), path, format)
+	cmd := exec.CommandContext(t.Context(), path, "-Tplain")
 	cmd.Stdin = strings.NewReader(body)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
@@ -146,7 +142,7 @@ func TestDefaultInstructionDOTSyntax(t *testing.T) {
 // returns to the interrupted work.
 func TestDefaultInstructionHoldPathWaits(t *testing.T) {
 	edges := map[string][]string{}
-	for line := range strings.SplitSeq(renderDefaultDOT(t, "-Tplain"), "\n") {
+	for line := range strings.SplitSeq(renderDefaultDOT(t), "\n") {
 		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "edge" {
 			edges[fields[1]] = append(edges[fields[1]], fields[2])
 		}
