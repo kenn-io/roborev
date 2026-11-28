@@ -346,10 +346,11 @@ experiment minus default; percentages use `abs(default)`. Zero baselines make
 relative conditions unavailable. The primary must have detected improvement,
 even with a zero minimum, and its conservative 95% improvement bound must meet
 the minimum. Each guard's conservative interval endpoint must meet its bound.
-Zero-event rate guards need enough subjects to bound uncertainty: all-zero arms
-need 72 experiment subjects to clear a +0.05 upper tolerance. A zero tolerance
-cannot clear on all-zero arms. The implicit reliability gate only requires no
-detectable regression. Each report is an unadjusted look at its `as_of` cohort,
+Rate guards need enough subjects to bound zero-event arms: with both arms at
+zero, `<= +0.05` needs 72 experiment subjects, and four subjects bound the rate
+only to about 60%. A zero tolerance cannot clear on all-zero arms, and guards on
+other metrics report `not enough data` when that arm is all zero. The implicit
+reliability gate only requires no detectable regression. Each report is an unadjusted look at its `as_of` cohort,
 not a guarantee across repeated looks or evidence of causality.
 
 Accepted metrics are `cost_per_review`, `duration_p50_seconds`,

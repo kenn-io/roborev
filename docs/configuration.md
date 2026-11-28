@@ -941,15 +941,40 @@ with missing observations, insufficient subjects, or unavailable labels yield
 `not enough data`. Unrelated unavailable label metrics do not block a cost
 objective. Otherwise the report prints `bar met` or `bar not met`.
 
-For an explicit rate guard, zero events in the arm that determines its endpoint
-need more evidence than the bootstrap alone provides. The report adds an exact
-zero-event upper bound for `job_failure_rate`, `off_plan_rate`, and
-`fail_verdict_rate`. With both arms at zero, an absolute tolerance of 0.05
-requires 72 experiment subjects; 0.10 requires 36, and 0.20 requires 17.
-A zero or negative tolerance cannot clear on all-zero observations; it can clear
-when the experiment is sufficiently lower than default. Zero observations do
-not bound other metrics. The implicit reliability gate instead asks whether a
-regression is detectable and passes an all-zero cohort.
+An explicit guard needs evidence that the change is bounded. The bootstrap
+cannot provide it when the arm that sets the guard's endpoint has zero events,
+because resampling zeros always yields zero. That arm is the experiment arm for
+`<=` and the default arm for `>=`. When it is all zero:
+
+- For `job_failure_rate`, `off_plan_rate`, and `fail_verdict_rate`, the report
+  widens the endpoint by the exact zero-event bound `1 - 0.025^(1/n)`, the
+  one-sided 97.5% upper bound on the rate for `n` zero-event subjects. A `<=`
+  guard adds it to the upper endpoint; a `>=` guard subtracts it from the lower
+  endpoint.
+- For other metrics, zero observations cannot bound the change, so the guard
+  reports `not enough data`.
+
+A guard whose raw endpoint already misses its bound reports `bar not met`. A
+guard that meets it only before widening reports `not enough data`, with a
+reason that names `n` and the bound. A guard's tolerance is the change it
+allows in its adverse direction. Examples:
+
+| Zero-event subjects | Upper bound on the rate | Guard it can clear with both arms at zero |
+|---|---|---|
+| 4 | about 60.2% | `<= +0.61`, for example |
+| 17 | about 19.5% | `<= +0.20` |
+| 36 | about 9.7% | `<= +0.10` |
+| 72 | about 5.0% | `<= +0.05` |
+
+A tolerance of zero or less, such as `job_failure_rate <= +0`, never clears on
+an all-zero cohort, at any `n`. It clears only when the interval shows a
+favorable change larger than the bound, for example an experiment failure rate
+detectably below a nonzero default.
+
+The implicit reliability gate is separate from explicit guards. It asks only
+whether a job-failure or off-plan regression is detectable, so an all-zero
+cohort passes it. Use that gate, or a positive tolerance with enough subjects,
+when you expect few failures.
 
 Each report is an unadjusted look at its selected assignment cohort at `as_of`.
 `bar met` does not control error across repeated looks, promise the bar will

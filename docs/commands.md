@@ -1296,12 +1296,17 @@ evidence yield `not enough data`. A detected reliability regression blocks
 success even when reliability itself is the primary objective. Unavailable label
 metrics only block bars that request them.
 
-Explicit guards on bounded reliability rates account for zero-event uncertainty;
-other metrics with a zero endpoint arm cannot be bounded by zero observations.
-The implicit reliability gate tests for detectable regression and still passes
-all-zero cohorts. Each report is an unadjusted look at its selected assignment
-cohort at `as_of`: `bar met` does not control error across repeated looks,
-promise the bar will stay met, or establish causality. See the configuration
+Explicit guards account for zero-event uncertainty. When the arm that sets a
+guard's endpoint has no events, a `job_failure_rate`, `off_plan_rate`, or
+`fail_verdict_rate` guard widens that endpoint by an exact zero-event bound.
+A guard on any other metric reports `not enough data`, because zero
+observations cannot bound it. A guard that clears only before widening reports
+`not enough data`, not `bar met`. The implicit reliability gate tests only for a
+detectable regression and still passes all-zero cohorts.
+
+Each report is an unadjusted look at its selected assignment cohort at `as_of`:
+`bar met` does not control error across repeated looks, promise the bar will
+stay met, or establish causality. See the configuration
 reference for the zero-event rule and examples.
 
 See

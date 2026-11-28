@@ -97,10 +97,9 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			unavailable = true
 			continue
 		}
-		raw := m.Interval.High
-		arm := m.Experiment
+		raw, arm, armName := m.Interval.High, m.Experiment, "experiment"
 		if guard.Operator == ">=" {
-			raw, arm = m.Interval.Low, m.Default
+			raw, arm, armName = m.Interval.Low, m.Default, "default"
 		}
 		meets := func(endpoint float64) bool {
 			return (guard.Operator == "<=" && endpoint <= bound) || (guard.Operator == ">=" && endpoint >= bound)
@@ -121,11 +120,16 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 				}
 				if !meets(adjusted) {
 					g.State = "not enough data"
-					g.Reason = fmt.Sprintf("With %d zero-event subjects, the %.1f%% upper bound on the arm rate does not establish this guard; consider a positive tolerance or rely on the implicit reliability gate for job failures and off-plan execution.", arm.Subjects, 100*zeroBound)
+					g.Reason = fmt.Sprintf("The %s arm has %d subjects with zero events; their one-sided %.1f%% upper bound of %.1f%% on the rate does not establish this guard.", armName, arm.Subjects, 50*(1+r.Method.Confidence), 100*zeroBound)
+					if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
+						g.Reason += " A guard that allows no adverse change clears on zero events only after a detected favorable difference; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
+					} else {
+						g.Reason += " Collect more subjects or declare a wider tolerance."
+					}
 					unavailable = true
 				}
 			default:
-				g.State, g.Reason = "not enough data", "Zero observations do not bound this metric."
+				g.State, g.Reason = "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", armName)
 				unavailable = true
 			}
 		}
