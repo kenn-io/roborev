@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -64,8 +65,14 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 				query.Until = new(until)
 			}
 			ep := getDaemonEndpoint()
+			id := url.PathEscape(args[0])
+			// ServeMux cleans literal dot segments before routing.
+			if id == "." || id == ".." {
+				id = strings.ReplaceAll(id, ".", "%2E")
+			}
 			resp, err := ep.APIClient(0).GetExperimentReportRaw(cmd.Context(), &generated.GetExperimentReportRequestOptions{
-				PathParams: &generated.GetExperimentReportPath{ID: args[0]}, Query: &query,
+				// The generated runtime substitutes path parameters without escaping.
+				PathParams: &generated.GetExperimentReportPath{ID: id}, Query: &query,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)

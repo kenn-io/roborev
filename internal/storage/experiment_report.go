@@ -576,6 +576,12 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	if !job.HasFindingCountsOutput() {
 		return
 	}
+	if canonical.verdict.Valid {
+		u.values["fail_verdict_rate"] = 0
+		if canonical.verdict.Int64 != 1 {
+			u.values["fail_verdict_rate"] = 1
+		}
+	}
 	document, err := structuredreview.Decode(jsontext.Value(canonical.structured))
 	if err != nil {
 		return
@@ -588,12 +594,6 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	u.values["findings_high_per_review"] = float64(counts.High)
 	u.values["findings_medium_per_review"] = float64(counts.Medium)
 	u.values["findings_low_per_review"] = float64(counts.Low)
-	if canonical.verdict.Valid {
-		u.values["fail_verdict_rate"] = 0
-		if canonical.verdict.Int64 != 1 {
-			u.values["fail_verdict_rate"] = 1
-		}
-	}
 }
 
 func aggregateExperimentArm(units []experimentReportUnit, arm string) ExperimentArmReport {

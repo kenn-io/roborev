@@ -534,6 +534,31 @@ func TestExperimentReportUnknownStoredVerdict(t *testing.T) {
 	assert.Zero(t, *verdict.Default.Value)
 }
 
+func TestExperimentReportHistoricalVerdicts(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "historical-verdict")
+	for _, arm := range []string{"default", "experiment"} {
+		for i := range 4 {
+			job := reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
+			if i < 2 {
+				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output='historical review', structured_output=NULL, verdict_bool=? WHERE job_id=?`, i, job.ID)
+				require.NoError(t, err)
+			}
+		}
+	}
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	verdict := reportMetric(t, r, "fail_verdict_rate")
+	require.NotNil(t, verdict.Default.Value)
+	assert.Equal(t, .25, *verdict.Default.Value)
+	assert.Equal(t, 4, verdict.Default.Units)
+	assert.NotNil(t, verdict.PValue)
+	findings := reportMetric(t, r, "findings_high_per_review")
+	assert.Equal(t, 2, findings.Default.Units)
+	require.NotNil(t, findings.Default.Value)
+	assert.Zero(t, *findings.Default.Value)
+}
+
 func TestExperimentReportFailedReviewDoesNotBlankVerdictAndFindings(t *testing.T) {
 	t.Parallel()
 	for _, version := range []struct{ name, pass, fail string }{
