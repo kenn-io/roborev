@@ -141,7 +141,7 @@ func validateCompactEvidence(ctx context.Context, repoPath string, evidence []Co
 		if !filepath.IsLocal(e.File) || strings.Contains(e.File, "\\") || e.StartLine < 1 || e.EndLine < e.StartLine || strings.TrimSpace(e.Quote) == "" {
 			return fmt.Errorf("invalid evidence reference")
 		}
-		_, content, err := readCitedFile(read, repoPath, e.File)
+		content, err := read(e.File)
 		if err != nil {
 			return fmt.Errorf("evidence file is unreadable")
 		}
@@ -245,9 +245,12 @@ func rejectBadDuplicates(originals []compactOriginal, indexes map[string]int) {
 
 func compactRetained(m CompactManifest, originals []compactOriginal, indexes map[string]int) []structuredreview.Finding {
 	retained := map[int]structuredreview.Finding{}
+	problems, fixes := map[int]map[string]bool{}, map[int]map[string]bool{}
 	for i, o := range originals {
 		if compactKept(o.decision.Status) {
 			retained[i] = o.finding
+			problems[i] = map[string]bool{o.finding.Problem: true}
+			fixes[i] = map[string]bool{o.finding.Fix: true}
 		}
 	}
 	for _, o := range originals {
@@ -257,10 +260,12 @@ func compactRetained(m CompactManifest, originals []compactOriginal, indexes map
 		j := indexes[o.decision.Target]
 		other := o.finding
 		f := mergeFinding(retained[j], other)
-		if other.Problem != f.Problem {
+		if !problems[j][other.Problem] {
+			problems[j][other.Problem] = true
 			f.Problem += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Problem)
 		}
-		if other.Fix != f.Fix {
+		if !fixes[j][other.Fix] {
+			fixes[j][other.Fix] = true
 			f.Fix += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Fix)
 		}
 		retained[j] = f

@@ -113,6 +113,64 @@ func TestCompactEvidenceValidation(t *testing.T) {
 	}
 }
 
+func TestCompactEvidenceExactPath(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "guard.go"), []byte("guard\n"), 0o600))
+	m := compactTestManifest()
+	decision := CompactDecision{ID: "F1", Status: "fixed", Reason: "fixed", Evidence: []CompactEvidence{{File: "a/guard.go", StartLine: 1, EndLine: 1, Quote: "guard"}}}
+	result, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{decision, {ID: "F2", Status: "valid", Reason: "present"}}})
+	require.NoError(t, err)
+	require.Len(t, result.Structured.Findings, 2)
+	require.NotNil(t, result.Structured.Check)
+	assert.Contains(t, result.Structured.Check.Findings[0].Verdicts[0].Reason, "unresolved")
+	require.NoError(t, os.Mkdir(filepath.Join(repo, "a"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a", "guard.go"), []byte("guard\n"), 0o600))
+	for _, name := range []string{"a/guard.go", "./guard.go", "a/../guard.go"} {
+		decision.Evidence[0].File = name
+		assert.NoError(t, validateCompactEvidence(t.Context(), repo, decision.Evidence), name)
+	}
+}
+
+func TestCompactDuplicateTextOnlyOnce(t *testing.T) {
+	for _, tc := range []struct{ name, problem, fix string }{
+		{"original", "base", "base fix"},
+		{"earlier", "other", "other fix"},
+		{"short distinct", "oth", "other"},
+		{"independent fields", "other fix", "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := compactTestManifest()
+			m.Sources[0].Findings = []CompactFinding{
+				{ID: "F1", Finding: structuredreview.Finding{Problem: "base", Fix: "base fix", Severity: "low"}},
+				{ID: "F2", Finding: structuredreview.Finding{Problem: "other", Fix: "other fix", Severity: "high", Kind: "defect", Confidence: 0.9}},
+				{ID: "F3", Finding: structuredreview.Finding{Problem: tc.problem, Fix: tc.fix}},
+			}
+			result, err := reconcileCompact(t.Context(), t.TempDir(), m, compactResponse{Version: 1, Decisions: []CompactDecision{
+				{ID: "F1", Status: "valid", Reason: "kept"}, {ID: "F2", Status: "duplicate", Target: "F1", Reason: "duplicate"}, {ID: "F3", Status: "duplicate", Target: "F1", Reason: "duplicate"},
+			}})
+			require.NoError(t, err)
+			require.Len(t, result.Structured.Findings, 1)
+			f := result.Structured.Findings[0]
+			problem, fix := "base\n\nAlso reported (job 12):\nother", "base fix\n\nAlso reported (job 12):\nother fix"
+			if tc.problem != "base" && tc.problem != "other" {
+				problem += "\n\nAlso reported (job 12):\n" + tc.problem
+			}
+			if tc.fix != "base fix" && tc.fix != "other fix" {
+				fix += "\n\nAlso reported (job 12):\n" + tc.fix
+			}
+			assert.Equal(t, problem, f.Problem)
+			assert.Equal(t, fix, f.Fix)
+			assert.Equal(t, "high", f.Severity)
+			assert.Equal(t, "defect", f.Kind)
+			assert.Equal(t, 0.9, f.Confidence)
+			assert.Equal(t, []int{1}, f.Sources)
+			require.NotNil(t, result.Structured.Check)
+			assert.Len(t, result.Structured.Check.Findings, 3)
+			assert.Contains(t, result.Structured.Summary, "F3")
+		})
+	}
+}
+
 func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
 	r, err := decodeCompactResponse([]byte(`{"version":1,"summary":"","decisions":[{"id":"F1","status":"fixed","reason":"x","evidence":[{"file":"a","start_line":"one","end_line":1,"quote":"x"}],"target":""},{"id":"F2","status":"valid","reason":"present","evidence":[],"target":""}]}`))
 	require.NoError(t, err)

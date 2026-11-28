@@ -218,23 +218,24 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		{ID: 5, JobType: storage.JobTypeReview, GitRef: "dirty", Verdict: &passed},
 		{ID: 6, JobType: storage.JobTypeReview, GitRef: "missing-ref", Verdict: &verdict},
 		{ID: 7, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "feature", Verdict: &verdict},
+		{ID: 8, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "tail", Verdict: &verdict},
 	}
 	ids := make(map[int64]uuid.UUID, len(jobs))
 	for _, job := range jobs {
 		ids[job.ID] = uuid.New()
 	}
 	var enqueued []daemon.EnqueueRequest
-	requests := 0
+	var requests [][]int64
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
 		}).
 		WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
-			requests++
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			requests = append(requests, req.JobIDs)
 			results := map[int64]storage.JobWithReview{}
 			for _, jobID := range req.JobIDs {
 				j := jobs[jobID-1]
@@ -262,7 +263,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 3, quiet: true, agentName: "test"}))
 	require.Len(t, enqueued, 2)
-	assert.Equal(t, 1, requests)
+	assert.Equal(t, [][]int64{{1, 2, 3}, {4, 5, 6}, {7}}, requests)
 	assert.Empty(t, enqueued[0].Branch)
 	assert.Equal(t, "feature", enqueued[1].Branch)
 	m, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)

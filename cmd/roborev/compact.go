@@ -392,7 +392,11 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	groupIndex := map[string]int{}
 	count := 0
 	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
-		end := min(i+maxBatchFetch, len(jobIDs))
+		batchSize := maxBatchFetch
+		if opts.limit > 0 {
+			batchSize = min(batchSize, opts.limit-count)
+		}
+		end := min(i+batchSize, len(jobIDs))
 		reviews, _, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
 		if err != nil {
 			return err
