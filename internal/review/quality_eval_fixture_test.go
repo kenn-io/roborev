@@ -17,12 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// qualityDataRoot is explicit when the same frozen harness is overlaid onto
-// another product tree. It never resolves through runtime.Caller (-trimpath).
+// qualityDataRoot resolves the corpus relative to the test package directory.
 func qualityDataRoot() string {
-	if root := os.Getenv("ROBOREV_QUALITY_HARNESS_DIR"); root != "" {
-		return filepath.Join(root, "internal", "review", "testdata", "quality")
-	}
 	return filepath.Join("testdata", "quality")
 }
 
@@ -51,6 +47,13 @@ func qualityFixtureFrom(load func(string, string) ([]byte, error), mechanism, va
 		source = append([]byte("// Harmless documentation edit.\n"), source...)
 	}
 	return source, nil
+}
+
+func TestQualityFixtureIgnoresInheritedHarnessRoot(t *testing.T) {
+	t.Setenv("ROBOREV_QUALITY_HARNESS_DIR", t.TempDir())
+	data, err := qualityFixture("invoice", "vulnerable")
+	require.NoError(t, err)
+	assert.NotEmpty(t, data)
 }
 
 // This executes the exact bytes reviewed by the model. Changing the repair to
@@ -131,17 +134,18 @@ func TestQualityFixtureBehavior(t *testing.T) {
 	}
 }
 
+// GOFLAGS can change selected source bytes through -overlay or -modfile.
 func qualityOfflineEnv(env []string) []string {
 	var out []string
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "GOMAXPROCS", "GOFLAGS", "GOWORK":
+		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "GOFLAGS", "GOWORK":
 			continue
 		}
 		out = append(out, entry)
 	}
-	return append(out, "GOMAXPROCS=2", "GOFLAGS=-p=2", "GOWORK=off")
+	return append(out, "GOWORK=off")
 }
 
 func qualityCommand(ctx context.Context, dir string, args ...string) (string, error) {
@@ -157,7 +161,7 @@ func qualityCommand(ctx context.Context, dir string, args ...string) (string, er
 
 func TestQualityOfflineChildRemovesNativeOverrides(t *testing.T) {
 	got := qualityOfflineEnv([]string{"CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "GOMAXPROCS=8", "GOFLAGS=-p=8", "KEEP=yes"})
-	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=2", "GOFLAGS=-p=2", "GOWORK=off"}, got)
+	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=8", "GOWORK=off"}, got)
 }
 
 type qualityFrozenCorpus struct{ Files map[string][]byte }
