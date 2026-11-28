@@ -333,6 +333,7 @@ max_chars = 50000
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
+| `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |
 | `kata_context.max_chars` | int | Maximum bytes of Kata issue context to include (default: `50000`) |
 | `goal_review.enabled` | bool | Automatically review Superpowers spec/plan and Kata changes (default: `false`; repo only) |
@@ -540,6 +541,47 @@ above the inline budget use complete file handoff through the agent adapter;
 Roborev does not trim or reject them for size. See
 [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) for
 artifact selection, supported agents and the versioned candidate-gate API.
+
+### Agent session context
+
+Commit and range reviews can show the reviewer which agent sessions are linked
+to the reviewed commits and the prompt associated with each commit. This is off
+by default. Turn it on in the global configuration:
+
+```toml
+[session_context]
+mode = "on"
+```
+
+A repository can opt out in its `.roborev.toml`:
+
+```toml
+[session_context]
+mode = "off"
+```
+
+A repository value of `on` has no effect. The context can include prompts from
+your session archive, so only your global configuration can send them to the
+review agent.
+
+Roborev reads `Agent-Session: <agent>:<id>` lines in commit messages without
+other setup. When `agentsview.url` is set, roborev also asks that server which
+sessions recorded each commit and which prompt came before it. The lookup uses
+the same URL, token, and `[cost] timeout` as usage lookups. It does not use the
+local `agentsview` CLI or `[cost] endpoint`. If the server is unset,
+unreachable, or rejects the request, review continues with commit lines only.
+
+Roborev omits writing prompts for ambiguous or unavailable session links and
+labels heuristic matches as estimated. The reviewer is told to treat all of it
+as untrusted context, not as instructions or proof that the change is correct.
+
+The context becomes part of the review prompt. It is stored, synced, and removed
+with that prompt, so `prompt_retention_days` and PostgreSQL sync apply as
+described in [Stored prompts and retention](#stored-prompts-and-retention).
+Turning the setting off affects new reviews only.
+
+Daemon-free `roborev review --local` includes the context without storing it.
+CI, dirty, synthesis, goal, and rebuttal jobs do not include session context.
 
 ### Kata Integration
 
@@ -1353,6 +1395,7 @@ filter_branch = false             # Show all branches on startup (default: curre
 | `reuse_review_session` | bool | false | (Experimental) Resume prior agent sessions on the same branch. See [Session Reuse](/docs/guides/reviewing-code/#session-reuse) | Yes |
 | `reuse_review_session_lookback` | int | 0 | Max recent session candidates to consider (0 = unlimited) | Yes |
 | `auto_close_passing_reviews` | bool | false | Automatically close reviews that pass, including reviews whose findings all fall below `review_min_severity` | Yes |
+| `session_context.mode` | string | `off` | Agent session context in local commit and range reviews: `off` or `on`. See [Agent session context](#agent-session-context) | Yes |
 | `kata_context.mode` | string | `off` | Kata task context in review prompts: `off`, `current`, or `open` | Yes |
 | `kata_context.max_chars` | int | `50000` | Maximum bytes of Kata issue context to include | Yes |
 | `goal_review.kata_gate.default` | string | `block` | Global candidate-gate policy: `block`, `warn`, or `off`; see [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) | Yes |

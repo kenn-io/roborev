@@ -478,6 +478,8 @@ type Config struct {
 
 	// Kata task-context integration for review prompts
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context for review prompts. Repos may only set "off".
+	SessionContext SessionContextConfig `toml:"session_context"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -751,6 +753,9 @@ func (c *Config) Validate() (err error) {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
@@ -972,6 +977,8 @@ type RepoConfig struct {
 
 	// Kata task-context integration for review prompts (per-repo)
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context can be disabled per repository.
+	SessionContext SessionContextConfig `toml:"session_context"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -992,6 +999,9 @@ func (c *RepoConfig) Validate() (err error) {
 		err = markConfigValidationError(err)
 	}()
 	if err := c.Schedule.Validate(); err != nil {
+		return err
+	}
+	if err := c.SessionContext.Validate(); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
@@ -1235,6 +1245,7 @@ func applyDaemonSections(c *Config) []error {
 		validate func() error
 	}{
 		{"agentsview", func() error { return c.AgentsView.Validate(c.Cost) }},
+		{"session_context", c.SessionContext.Validate},
 		{"budget", c.Budget.Validate},
 		{"ci", func() error {
 			return errors.Join(

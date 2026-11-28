@@ -1,0 +1,38 @@
+package daemon
+
+import (
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+	"testing"
+)
+
+func TestSessionContextJobGating(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("feature.txt", "new\n", "feature\n\nAgent-Session: codex:fixture")
+	cfg := config.DefaultConfig()
+	cfg.SessionContext.Mode = "on"
+	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+	checkout := preparedJobCheckout{promptRepoPath: repo.Path()}
+	cases := []struct {
+		name, kind, source string
+		want               bool
+	}{
+		{"review", storage.JobTypeReview, "", true}, {"range", storage.JobTypeRange, "", true},
+		{"ci", storage.JobTypeReview, storage.JobSourceCI, false}, {"rebuttal", storage.JobTypeReview, storage.JobSourceRebuttal, false},
+		{"dirty", storage.JobTypeDirty, "", false}, {"goal", storage.JobTypeGoalReview, "", false}, {"synthesis", storage.JobTypeSynthesis, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &storage.ReviewJob{JobType: tc.kind, Source: tc.source, GitRef: sha}
+			out, err := pool.basePromptBuilderForJob(t.Context(), checkout, job, cfg).Build(sha, 0, "test", "", "")
+			require.NoError(t, err)
+			if tc.want {
+				require.Contains(t, out, "Agent Session Context")
+			} else {
+				require.NotContains(t, out, "Agent Session Context")
+			}
+		})
+	}
+}

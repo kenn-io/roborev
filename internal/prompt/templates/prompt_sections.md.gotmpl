@@ -107,7 +107,13 @@ responses from developers. Use this context to:
 
 {{template "review_comments" .Comments}}
 {{- end}}{{end}}{{end}}
-{{define "optional_sections"}}{{template "kata_context" .}}{{template "project_guidelines" .}}{{template "additional_context" .}}{{template "dependency_metadata" .}}{{template "toolchain" .}}{{template "previous_reviews" .}}{{template "in_range_reviews" .}}{{template "prior_range_reviews" .}}{{template "previous_review_attempts" .}}{{end}}
+{{define "session_context"}}{{with .SessionContext}}{{.Heading}}
+
+{{.Body}}
+
+{{end}}{{end}}
+
+{{define "optional_sections"}}{{template "session_context" .}}{{template "kata_context" .}}{{template "project_guidelines" .}}{{template "additional_context" .}}{{template "dependency_metadata" .}}{{template "toolchain" .}}{{template "previous_reviews" .}}{{template "in_range_reviews" .}}{{template "prior_range_reviews" .}}{{template "previous_review_attempts" .}}{{end}}
 {{define "current_commit_required"}}## Current Commit
 
 **Commit:** {{.Commit}}

@@ -1,0 +1,130 @@
+// Package provenance resolves untrusted session evidence for review prompts.
+package provenance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+type Input struct{ SHA, Message string }
+type turn struct {
+	Heuristic bool   `json:"heuristic"`
+	Text      string `json:"text"`
+	Ordinal   int    `json:"ordinal"`
+}
+type link struct {
+	SHA       string `json:"sha"`
+	SessionID string `json:"session_id"`
+	Source    string `json:"source"`
+	Missing   bool   `json:"missing"`
+	Ambiguous bool   `json:"ambiguous"`
+	Turn      *turn  `json:"turn"`
+}
+
+// AgentsView v0.48.0 internal/db/git/trailers.go defines the trailer grammar.
+var trailer = regexp.MustCompile(`(?i)^Agent-Session[ \t]*[:=][ \t]*([a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9:._-]{0,127})[ \t]*$`)
+
+// Lookup returns all local trailer evidence and any matching provider evidence.
+// A provider error leaves trailer evidence intact.
+func Lookup(ctx context.Context, client *http.Client, endpoint, token string, inputs []Input) (string, error) {
+	var b strings.Builder
+	for _, in := range inputs {
+		for _, line := range strings.Split(in.Message, "\n") {
+			if m := trailer.FindStringSubmatch(line); m != nil {
+				fmt.Fprintf(&b, "Commit %s: session %s (commit trailer only)\n", in.SHA, m[1])
+			}
+		}
+	}
+	if endpoint == "" || len(inputs) == 0 {
+		return b.String(), nil
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	copyClient := *client
+	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// AgentsView v0.48.0 internal/server/huma_routes_commits.go permits 1–200 SHAs.
+	const maxBatch = 200
+	for start := 0; start < len(inputs); start += maxBatch {
+		end := min(start+maxBatch, len(inputs))
+		batch := inputs[start:end]
+		shas := make([]string, 0, len(batch))
+		for _, in := range batch {
+			shas = append(shas, in.SHA)
+		}
+		data, _ := json.Marshal(struct {
+			SHAs []string `json:"shas"`
+		}{shas})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+"/api/v1/commits/sessions", bytes.NewReader(data))
+		if err != nil {
+			return b.String(), fmt.Errorf("invalid AgentsView URL")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := copyClient.Do(req)
+		if err != nil {
+			return b.String(), fmt.Errorf("AgentsView lookup request failed")
+		}
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
+			resp.Body.Close()
+			return b.String(), nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return b.String(), fmt.Errorf("AgentsView lookup HTTP %d", resp.StatusCode)
+		}
+		var payload struct {
+			Commits []struct {
+				SHA   string `json:"sha"`
+				Links []link `json:"links"`
+			} `json:"commits"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if err != nil {
+			return b.String(), fmt.Errorf("invalid AgentsView response")
+		}
+		for _, match := range payload.Commits {
+			for _, in := range batch {
+				if !sameSHA(in.SHA, match.SHA) {
+					continue
+				}
+				for _, l := range match.Links {
+					if !sameSHA(in.SHA, l.SHA) {
+						continue
+					}
+					fmt.Fprintf(&b, "Commit %s: session %s (%s", in.SHA, l.SessionID, l.Source)
+					if l.Missing {
+						b.WriteString("; session deleted or unavailable")
+					}
+					if l.Ambiguous {
+						b.WriteString("; ambiguous commit match")
+					}
+					b.WriteString(")\n")
+					if !l.Missing && !l.Ambiguous && l.Turn != nil && l.Turn.Text != "" {
+						if l.Turn.Heuristic {
+							b.WriteString("Writing prompt (estimated):\n")
+						} else {
+							b.WriteString("Writing prompt:\n")
+						}
+						b.WriteString(l.Turn.Text)
+						b.WriteByte('\n')
+					}
+				}
+			}
+		}
+	}
+	return b.String(), nil
+}
+func sameSHA(a, b string) bool {
+	a = strings.ToLower(a)
+	b = strings.ToLower(b)
+	return len(a) >= 7 && len(b) >= 7 && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a))
+}
