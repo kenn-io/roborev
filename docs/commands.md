@@ -1192,7 +1192,7 @@ roborev experiments report review-session-resumption-v1 --min-subjects 2 --json
 | `--since <RFC3339>` | Inclusive lower bound on assignment time; default: all time |
 | `--until <RFC3339>` | Exclusive upper bound on assignment time; default: all time |
 | `--min-subjects <N>` | Minimum contributing subjects per arm for each metric; positive integer, default: `4` |
-| `--json` | Full structured report, including costliest review units and their component job/session references |
+| `--json` | Full structured report, including each arm's costliest review unit and its job/session references |
 
 The daemon reports the immutable enrolled experiment, across repositories where
 that ID was used. Unknown IDs return an error. Bounds accept RFC3339 timestamps
