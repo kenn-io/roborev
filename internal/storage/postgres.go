@@ -837,13 +837,6 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	if len(commits) == 1 {
 		return ids, success, firstErr
 	}
-	switch syncFailureReason(firstErr) {
-	case "auth", "network", "timeout":
-		return ids, success, firstErr
-	}
-	if errors.Is(firstErr, context.Canceled) {
-		return ids, success, firstErr
-	}
 	firstErr = nil
 	for i, c := range commits {
 		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
