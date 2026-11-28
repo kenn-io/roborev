@@ -816,3 +816,108 @@ func TestExperimentReportFailedSynthesisExecutorUnavailable(t *testing.T) {
 	require.NotNil(t, failure.Default.Value)
 	assert.Greater(t, *failure.Default.Value, 0.0)
 }
+
+func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
+	for _, mode := range []string{"failed", "skipped", "queued", "missing plan", "unpriced", "invoked without timestamps", "only no spend"} {
+		t.Run(mode, func(t *testing.T) {
+			db, repo := setupDBAndRepo(t, "cost-eligibility")
+			for _, arm := range []string{"default", "experiment"} {
+				for i := range 5 {
+					if mode != "only no spend" || arm != "default" {
+						reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(2.0))
+					}
+				}
+			}
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "extra", Agent: "test", Experiment: reportAssignment("default", "extra", `{"Agent":"test"}`)})
+			require.NoError(t, err)
+			switch mode {
+			case "failed", "skipped", "only no spend":
+				status := mode
+				if mode == "only no spend" {
+					status = "failed"
+				}
+				_, err = db.Exec(`UPDATE review_jobs SET status=?, finished_at='2026-01-01T00:00:10Z' WHERE id=?`, status, job.ID)
+			case "missing plan":
+				_, err = db.Exec(`UPDATE experiment_assignments SET effective_config_json='{}' WHERE review_unit_uuid=?`, job.UUID)
+			case "unpriced":
+				reportFinish(t, db, job.ID, "failed", nil, "")
+			case "invoked without timestamps":
+				_, err = db.Exec(`UPDATE review_jobs SET status='failed', agent_invoked=1 WHERE id=?`, job.ID)
+			}
+			require.NoError(t, err)
+			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			m := reportMetric(t, r, "cost_per_review")
+			if mode == "failed" || mode == "skipped" {
+				require.NotNil(t, m.Default.Value)
+				assert.InDelta(t, 2, *m.Default.Value, 1e-12)
+				assert.Equal(t, 5, m.Default.Subjects)
+				assert.Equal(t, 5, m.Default.Units)
+				assert.Equal(t, 5, m.Default.ExpectedUnits)
+				assert.True(t, m.Default.Complete)
+				assert.NotEqual(t, "not enough data", m.State)
+				assert.Equal(t, r.Default.ReviewUnits, r.Default.Cost.CompleteUnits)
+				assert.True(t, r.Default.Cost.Complete)
+				if mode == "failed" {
+					assert.Equal(t, 1, r.Default.FailedUnits)
+				} else {
+					assert.Equal(t, 1, r.Default.SkippedUnits)
+				}
+			} else {
+				assert.Equal(t, "not enough data", m.State)
+				assert.False(t, r.Default.Cost.Complete)
+				if mode == "only no spend" {
+					assert.Nil(t, m.Default.Value)
+					assert.Nil(t, r.Default.Cost.RecordedUSD)
+				}
+			}
+		})
+	}
+}
+
+func TestExperimentReportPanelCostEligibility(t *testing.T) {
+	for _, mode := range []string{"no spend", "mixed no spend", "mixed invoked ineligible", "missing role", "duplicate role"} {
+		t.Run(mode, func(t *testing.T) {
+			db, repo := setupDBAndRepo(t, "panel-cost-eligibility")
+			run := testUUID(mode)
+			plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
+			members, synth, err := db.EnqueuePanelRun([]EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}}, EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("default", "panel", plan)})
+			require.NoError(t, err)
+			reportFinish(t, db, members[0].ID, "failed", new(1.0), "")
+			reportFinish(t, db, synth.ID, "failed", nil, "")
+			_, err = db.Exec(`UPDATE review_jobs SET agent_invoked=0, started_at=NULL, token_usage='' WHERE id=?`, synth.ID)
+			require.NoError(t, err)
+			switch mode {
+			case "no spend":
+				_, err = db.Exec(`UPDATE review_jobs SET agent_invoked=0, started_at=NULL, token_usage='' WHERE id=?`, members[0].ID)
+			case "mixed invoked ineligible":
+				_, err = db.Exec(`UPDATE review_jobs SET agent_invoked=1 WHERE id=?`, synth.ID)
+			case "missing role":
+				_, err = db.Exec(`DELETE FROM review_jobs WHERE id=?`, members[0].ID)
+			case "duplicate role":
+				_, err = db.Exec(`UPDATE experiment_assignments SET effective_config_json=? WHERE review_unit_uuid=?`, `{"Members":[{"Agent":"test","PanelMemberName":"voter"},{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`, run)
+			}
+			require.NoError(t, err)
+			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			m := reportMetric(t, r, "cost_per_review")
+			if mode == "mixed no spend" {
+				require.NotNil(t, m.Default.Value)
+				assert.InDelta(t, 1, *m.Default.Value, 1e-12)
+				assert.True(t, r.Default.Cost.Complete)
+				assert.Equal(t, 1, r.Default.Cost.CompleteUnits)
+				return
+			}
+			assert.Nil(t, m.Default.Value)
+			assert.False(t, r.Default.Cost.Complete)
+			if mode == "no spend" {
+				assert.Equal(t, 1, r.Default.Cost.CompleteUnits)
+				assert.Zero(t, m.Default.ExpectedUnits)
+				assert.Nil(t, r.Default.Cost.RecordedUSD)
+			} else {
+				assert.Zero(t, r.Default.Cost.CompleteUnits)
+				assert.Equal(t, 1, m.Default.ExpectedUnits)
+			}
+		})
+	}
+}
