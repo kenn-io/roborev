@@ -1055,22 +1055,50 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--timeout <duration>` | Timeout for `--wait` mode (default: 10m) |
 | `--quiet` | Suppress progress output |
 
-Compact discovers open completed reviews, sends them to an agent for
-verification against the current codebase, and consolidates related findings
-into a single review job. Original jobs are automatically closed when
-consolidation finishes. This adds a quality layer between `review` and `fix` to
-reduce false positives.
+Compact discovers open completed reviews and asks an agent to check each of
+their findings against the current codebase. This adds a quality layer between
+`review` and `fix` to reduce false positives. Each original finding gets one
+outcome:
 
-If the verification reports that findings remain, `compact` requires each one to
-be repeated with actionable detail (severity, file/line, description). Outputs
-that mention remaining findings only as counts or summaries are rejected and the
-job fails, rather than producing a review that cannot be acted on. A clean
-verification with no remaining findings is still recorded as a review.
+| Outcome | Meaning | Kept in the compact review |
+|---------|---------|----------------------------|
+| Valid | The finding still applies | Yes, unchanged |
+| Fixed | The current code no longer has the problem | No |
+| False positive | The finding was wrong | No |
+| Duplicate | Another original finding reports the same problem | Merged into that finding |
+| Unresolved | The agent could not decide, or its decision was rejected | Yes, unchanged |
 
-!!! note
+The agent returns only decisions, so it never rewrites a finding, and one it
+leaves out stays unresolved. roborev copies kept findings word for word, with
+their severity, location and original job, and the compact review's summary
+lists every original finding with its outcome, reason and evidence. A dismissed
+finding's full text stays in its closed source review.
 
-    Avoid running multiple compact commands concurrently on the same branch. The
-    operation is not atomic and concurrent runs can produce inconsistent state.
+A fixed or false-positive decision must cite a file, a line range and an exact
+quote from the current checkout. roborev checks that the quote is there, which
+shows the agent read that code but does not prove its conclusion is right. A
+decision with no reason, a missing or mismatched quote, an unknown outcome, or
+more than one decision for the same finding leaves the finding unresolved.
+
+A duplicate must name a valid or unresolved original as its survivor; a
+duplicate of itself, of another duplicate, or of a dismissed finding stays
+unresolved. The survivor takes the higher severity and confidence and both
+original jobs. When the duplicate's wording differs, its problem and fix are
+appended under "Also reported (job N)".
+
+The compact review lists every kept finding whatever your review severity
+threshold, so `roborev fix` can find it after its source closes; `fix` still
+applies its own threshold when it runs.
+
+The compact review replaces its sources. They close in the same database
+transaction that saves it, so a failed or canceled compact closes nothing.
+Reviews without usable findings are skipped and stay open. If a source review
+changes or closes before the compact finishes, for example because another
+compact got there first, the job fails without replacing anything: it closes no
+source and saves no result, and you can run `roborev compact` again. A failed or
+canceled compact can be rerun; a completed one cannot, because rerunning would
+delete the only copy of the findings its closed sources handed over. Run
+`roborev compact` again instead.
 
 ## Review Statistics
 

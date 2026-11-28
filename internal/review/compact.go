@@ -271,7 +271,11 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 		if location == "" {
 			location = structuredreview.FormatLocation(o.finding.File, o.finding.StartLine, o.finding.EndLine)
 		}
-		fmt.Fprintf(&audit, "\n%s (job %d, finding %d, %s, %s): %s — %s", o.id, s.JobID, o.ordinal, o.finding.Severity, location, o.decision.Status, o.decision.Reason)
+		outcome := o.decision.Status
+		if outcome == "duplicate" {
+			outcome = "duplicate of " + o.decision.Target
+		}
+		fmt.Fprintf(&audit, "\n%s (job %d, finding %d, %s, %s): %s — %s", o.id, s.JobID, o.ordinal, o.finding.Severity, location, outcome, o.decision.Reason)
 		for _, e := range o.decision.Evidence {
 			fmt.Fprintf(&audit, " Evidence: %s:%d-%d", e.File, e.StartLine, e.EndLine)
 		}

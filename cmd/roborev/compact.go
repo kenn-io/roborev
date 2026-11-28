@@ -43,17 +43,24 @@ func compactCmd() *cobra.Command {
 		Short: "Verify and consolidate open review findings",
 		Long: `Verify and consolidate open review findings.
 
-Discovers all completed review jobs still open, sends them to an agent
-for verification against the current codebase, consolidates related findings,
-and creates a new consolidated review job.
+Discovers all completed review jobs still open and asks an agent to check
+each of their findings against the current codebase. Every original finding
+gets one outcome: valid, fixed, false positive, duplicate of another finding,
+or unresolved. The new compact review keeps every valid and unresolved finding
+unchanged, so 'roborev fix' can still act on them, and its summary lists each
+outcome with its reason.
+
+A fixed or false-positive outcome needs a quote from the current code. When
+that quote does not match, or the agent gives no clear decision, the finding
+stays unresolved and actionable.
 
 By default, compact runs in the background. Use --wait to block until complete.
+Check progress with 'roborev status' or 'roborev tui'.
 
-When consolidation finishes successfully, original jobs are automatically
-closed. Check progress with 'roborev status' or 'roborev tui'.
-
-This adds a quality layer between 'review' and 'fix' to reduce false positives
-and consolidate findings from multiple reviews.
+The compact review replaces its sources: they close in the same step that saves
+it. Reviews without usable findings are skipped and stay open. If a source
+changes or closes before then, the compact fails without replacing anything:
+it closes no source and saves no result.
 
 Examples:
   roborev compact                              # Enqueue consolidation (background)
@@ -378,7 +385,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	if opts.dryRun {
 		cmd.Println("Would verify and consolidate these reviews")
 		cmd.Println("Would create 1 consolidated review job")
-		cmd.Printf("Would close %d jobs\n\n", len(jobIDs))
+		cmd.Printf("Would close up to %d jobs (reviews without usable findings stay open)\n\n", len(jobIDs))
 		cmd.Println("Run without --dry-run to execute.")
 		return nil
 	}
@@ -429,8 +436,8 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		cmd.Printf("\nConsolidated review created: job %d\n", consolidatedJobID)
 	}
 
-	// Note: source jobs are automatically closed by the daemon worker
-	// when the compact job completes (see worker.go markCompactSourceJobs).
+	// Note: the daemon closes the source jobs in the same transaction that
+	// saves the compact review (see storage CompleteCompactJobResult).
 
 	// Show next steps
 	if !opts.quiet {
