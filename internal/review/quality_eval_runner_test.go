@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -89,6 +91,48 @@ func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "auth.json")
 	require.NoError(t, os.WriteFile(source, []byte(`{"other":{"type":"api_key","key":"synthetic"}}`), 0o600))
 	require.Error(t, qualityCopyAuth(source, home))
+}
+
+func TestQualityLiveChildSeesOnlySelectedAuthThroughIsolatedMain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a synthetic Unix executable")
+	}
+	root := t.TempDir()
+	home, decoy := filepath.Join(root, "home"), filepath.Join(root, "decoy")
+	require.NoError(t, os.MkdirAll(filepath.Join(decoy, ".pi", "agent"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(decoy, ".pi", "agent", "auth.json"), []byte(`{"decoy":{}}`), 0o600))
+	auth := filepath.Join(root, "auth.json")
+	require.NoError(t, os.WriteFile(auth, []byte(`{"zai":{"type":"api_key","key":"synthetic"},"other-provider":{"key":"synthetic"}}`), 0o600))
+	env, err := qualityLiveEnv(home, append(os.Environ(), "HOME="+decoy, "PI_CODING_AGENT_DIR="+filepath.Join(decoy, ".pi", "agent")))
+	require.NoError(t, err)
+	require.NoError(t, qualityCopyAuth(auth, home))
+	shim, log := filepath.Join(root, "pi"), filepath.Join(root, "observed")
+	script := `#!/bin/sh
+dir=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
+/usr/bin/python3 -c 'import json,os,sys; p=sys.argv[1]; print(p); print(",".join(sorted(json.load(open(p+"/auth.json")))) if os.path.exists(p+"/auth.json") else "missing")' "$dir" > "$ROBOREV_QUALITY_AUTH_LOG"
+`
+	require.NoError(t, os.WriteFile(shim, []byte(script), 0o700))
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestQualityAuthProbe$")
+	cmd.Env = append(env, "ROBOREV_QUALITY_AUTH_PROBE="+shim, "ROBOREV_QUALITY_AUTH_LOG="+log)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	observed, err := os.ReadFile(log)
+	require.NoError(t, err, "synthetic Pi executable was not reached: %s", output)
+	assert.Equal(t, filepath.Join(home, ".pi", "agent")+"\nzai\n", string(observed))
+}
+
+func TestQualityAuthProbe(t *testing.T) {
+	shim := os.Getenv("ROBOREV_QUALITY_AUTH_PROBE")
+	if shim == "" {
+		t.Skip("synthetic child probe only")
+	}
+	rows, err := qualityPlan(1)
+	require.NoError(t, err)
+	p, err := qualityPrepare(t.Context(), t.TempDir(), rows[0])
+	require.NoError(t, err)
+	pi := agent.NewPiAgent(shim)
+	pi.LaunchArgs = []string{"--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files"}
+	_, _, _ = qualityInvoke(t.Context(), pi, p, io.Discard)
 }
 
 type qualityBoundaryAgent struct {
