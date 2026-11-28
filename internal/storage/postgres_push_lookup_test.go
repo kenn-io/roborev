@@ -17,11 +17,14 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-type pushLookupTracer struct{ repos, batches, commits int }
+type pushLookupTracer struct{ repos, batches, commits, singleCommits int }
 
 func (tr *pushLookupTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(d.SQL, "INSERT INTO repos ") {
 		tr.repos++
+	}
+	if strings.Contains(d.SQL, "INSERT INTO commits ") {
+		tr.singleCommits++
 	}
 	return ctx
 }
@@ -135,6 +138,40 @@ func TestIntegration_PushLookupFailureRetry(t *testing.T) { //nolint:paralleltes
 	assert.Empty(t, pending)
 }
 
+func TestIntegration_PushRepoLookupFailureRetry(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("repo-failure.db")
+	for _, identity := range []string{"bad", "good"} {
+		repo, err := db.GetOrCreateRepo("/test/"+identity, identity)
+		require.NoError(t, err)
+		createCompletedReview(t, db, repo.ID, "sha", "author", "subject", "prompt", "output")
+	}
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_repo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.identity = 'bad' THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_repo BEFORE INSERT ON roborev.repos FOR EACH ROW EXECUTE FUNCTION roborev.reject_repo()`)
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	cur := &pushCursor{}
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, cur)
+	require.NoError(t, err)
+	require.Error(t, worker.passError)
+	assert.NotContains(t, cur.repoIDs, "bad")
+	pending, err := db.GetJobsToSync(machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, "bad", pending[0].RepoIdentity)
+	_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_repo ON roborev.repos; DROP FUNCTION roborev.reject_repo()`)
+	require.NoError(t, err)
+	worker.passError = nil
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.NoError(t, worker.passError)
+	pending, err = db.GetJobsToSync(machineID, 100)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}
+
 func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
 	repoID, err := env.Pool.GetOrCreateRepo(t.Context(), "repo")
@@ -152,4 +189,26 @@ func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest //
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 	assert.Empty(t, success)
+}
+
+func TestIntegration_CommitLookupPermissionFailure(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	repoID, err := env.Pool.GetOrCreateRepo(t.Context(), "repo")
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_commit_permission() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'permission denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_commit_permission BEFORE INSERT ON roborev.commits FOR EACH ROW EXECUTE FUNCTION roborev.reject_commit_permission()`)
+	require.NoError(t, err)
+	trace := &pushLookupTracer{}
+	cfg := env.Pool.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	defer traced.Close()
+	pool := &PgPool{pool: traced}
+	commits := []commitLookup{{repoID: repoID, sha: "a"}, {repoID: repoID, sha: "b"}}
+	_, success, err := pool.GetOrCreateCommits(t.Context(), commits)
+	require.Error(t, err)
+	assert.Equal(t, "auth", syncFailureReason(err))
+	assert.Equal(t, []bool{false, false}, success)
+	assert.Equal(t, 1, trace.batches)
+	assert.Zero(t, trace.singleCommits)
 }

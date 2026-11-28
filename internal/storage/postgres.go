@@ -785,15 +785,15 @@ func (p *PgPool) GetOrCreateRepo(ctx context.Context, identity string) (int64, e
 	return id, nil
 }
 
+const getOrCreateCommitSQL = `INSERT INTO commits (repo_id, sha, author, subject, timestamp)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
+	RETURNING id`
+
 // GetOrCreateCommit finds or creates a commit, returns the PostgreSQL ID
 func (p *PgPool) GetOrCreateCommit(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
 	var id int64
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO commits (repo_id, sha, author, subject, timestamp)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
-		RETURNING id
-	`, repoID, sha, author, subject, timestamp).Scan(&id)
+	err := p.pool.QueryRow(ctx, getOrCreateCommitSQL, repoID, sha, author, subject, timestamp).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("get or create commit: %w", err)
 	}
@@ -814,10 +814,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	}
 	batch := &pgx.Batch{}
 	for _, c := range commits {
-		batch.Queue(`INSERT INTO commits (repo_id, sha, author, subject, timestamp)
-			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
-			RETURNING id`, c.repoID, c.sha, c.author, c.subject, c.timestamp)
+		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, c.author, c.subject, c.timestamp)
 	}
 	ids := make([]int64, len(commits))
 	success := make([]bool, len(commits))
@@ -838,6 +835,13 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 		return ids, success, nil
 	}
 	if len(commits) == 1 {
+		return ids, success, firstErr
+	}
+	switch syncFailureReason(firstErr) {
+	case "auth", "network", "timeout":
+		return ids, success, firstErr
+	}
+	if errors.Is(firstErr, context.Canceled) {
 		return ids, success, firstErr
 	}
 	firstErr = nil

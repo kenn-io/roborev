@@ -910,8 +910,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 		var commits []commitLookup
 		pending := make(map[pgCommitKey]bool)
-		resolvedRepos := make([]bool, len(jobs))
-		for i, j := range jobs {
+		for _, j := range jobs {
 			if j.RepoIdentity == "" {
 				log.Printf("Sync: job %s has no repo identity, skipping", j.UUID)
 				continue
@@ -928,7 +927,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				}
 				cur.repoIDs[j.RepoIdentity] = repoID
 			}
-			resolvedRepos[i] = true
 			key := pgCommitKey{repoID, j.CommitSHA}
 			if j.CommitSHA != "" && !pending[key] {
 				if _, ok := cur.commitIDs[key]; !ok {
@@ -942,6 +940,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			if !syncDataError(err) || w.passError == nil {
 				w.passError = &syncSourceError{err}
 			}
+			log.Printf("Sync: commit lookups failed: %v", err)
 		}
 		for i, c := range commits {
 			if success[i] {
@@ -949,10 +948,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			}
 		}
 		var preparedJobs []JobWithPgIDs
-		for i, j := range jobs {
-			if !resolvedRepos[i] {
-				continue
-			}
+		for _, j := range jobs {
 			repoID, ok := cur.repoIDs[j.RepoIdentity]
 			if !ok {
 				continue
@@ -961,7 +957,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			if j.CommitSHA != "" {
 				id, ok := cur.commitIDs[pgCommitKey{repoID, j.CommitSHA}]
 				if !ok {
-					log.Printf("Sync: failed to get/create commit for job %s: %v", j.UUID, err)
+					log.Printf("Sync: failed to get/create commit for job %s", j.UUID)
 					continue
 				}
 				commitID = &id
