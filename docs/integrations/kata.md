@@ -108,8 +108,9 @@ refute it with a typed reply, so the issue shows who answered and why. A lead
 records one outcome per finding: `confirmed`, `refuted`, `contested` or
 `unchecked`.
 
-It needs a Kata binding, a `kata` whose `kata comment --help` lists `--confirm`,
-and a `type = "kata"` hook that files the review's issue, as described in
+It needs a Kata binding, a `kata` whose help lists the brief's options (typed
+replies, lexical search continuation and thread pages), and a `type = "kata"`
+hook that files the review's issue, as described in
 [Filing Findings as Kata Issues](#filing-findings-as-kata-issues). The skill
 proposes a committed brief, such as `review-rubrics/swarm.md`, that holds the
 roles, rules and every command; the brief is the reference for a run.

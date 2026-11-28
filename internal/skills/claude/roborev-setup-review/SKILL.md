@@ -537,8 +537,11 @@ Rerunning an old job reuses its frozen settings.
 ## A swarm that confirms or refutes findings
 
 Offer this only when findings go to Kata, the repository has a Kata binding
-(`.kata.toml` or `.kata.local.toml`), and `kata comment --help` lists
-`--confirm`. Otherwise do not offer it; if asked, say what is missing.
+(`.kata.toml` or `.kata.local.toml`), and the help for `kata search`,
+`kata show` and `kata comment` lists every option the brief uses, including
+`--lexical` with `--cursor`, `--thread` with `--since`, and the typed replies
+`--confirm` and `--refute`. Otherwise do not offer it; if asked, say what is
+missing.
 
 The swarm checks the issue that an existing `type = "kata"` hook files. That
 hook files one issue per failing review, from the combined review for a panel,
@@ -589,35 +592,44 @@ are independent because the user starts each teammate in a separate session.
 
 ## Steps
 
-1. The user names the review job. Lead runs
-   `roborev job show --job <id> --json` for the full result and the job's
-   `repo_name`, `git_ref` and `source`. If the ref is dirty or no commit matches
+1. The user names the review job. Lead reads every finding with
+   `roborev job show --from-skill --all --job <id>`, and the metadata with
+   `roborev job show --job <id> --json`: the top-level `uuid`, `job.repo_id`,
+   `job.git_ref`, `job.source` and, for a panel, `panel` members. If the review
+   is an unstructured historical review, the ref is dirty, or no commit matches
    the reviewed changes, stop: the user commits and requests a new review. Lead
    searches with
-   `kata --teammate=lead search '<first 7 characters of the SHA>' --agent`,
-   opens each candidate with `kata --teammate=lead show '<issue>' --agent`, and
-   keeps the one whose body lists `- repo:` as this repository and `- commit:`
-   as the full reviewed SHA (the end of a range). Its
-   ``Inspect: `roborev show <id>` `` line must name this job, unless `source` is
-   `ci_branch`: a rerun of a landed commit reuses the commit's issue, which
-   names an earlier job. If no issue or several match, or the job lacks this
-   metadata or, for a panel, its members, stop and report; never guess.
+   `kata --teammate=lead search '<first 7 characters of the SHA>' --lexical --label review-finding --agent`,
+   repeating it with `--cursor '<next_cursor>'` until the result has no
+   `next_cursor`. Lead opens each match with
+   `kata --teammate=lead show '<issue>' --agent` and keeps the one whose body
+   lists `- event: review.completed`, `- commit:` as the full reviewed SHA (the
+   end of a range), and an ``Inspect: `roborev show <job>` `` line naming this
+   job. When `source` is `ci_branch`, a rerun of a landed commit reuses the
+   commit's issue, which may name an earlier job; keep it only if
+   `roborev job show --job <earlier> --json` shows the same `job.repo_id`,
+   `job.source` and reviewed commit. Do not compare repository names: a
+   `roborev repo rename` leaves the old name in the issue body. If no issue or
+   several match, the earlier job is unavailable or differs, or the metadata is
+   missing, stop and report; never guess.
 2. `<result>` is the top-level `uuid` in that JSON; if absent, use
    `<review-id>-<job-id>-<full-reviewed-SHA>`. The issue body may be truncated,
-   so lead posts one root per finding from the full result. The root starts
+   so lead posts one root per finding from the full Markdown. The root starts
    with a header line giving `<result>`, the job ID, the full reviewed SHA and
    the brief path, then the finding copied verbatim, with its severity,
-   location and any `Reported by` line:
+   location and any `Reported by` line. Lead writes `finding-<n>.md` and other
+   scratch files in a directory outside the reviewed repository:
 
    ```bash
    kata --teammate=lead comment '<issue>' --body-file finding-<n>.md \
      --idempotency-key 'swarm:<result>:f<n>' --agent
    ```
 
-   `<n>` is the finding's 1-based position in the full result, so each finding
-   has its own key and a retry reuses it. If a key returns a root for a
-   different finding, stop and reconcile before posting more. Roots are never
-   edited. A changed finding needs a new review, whose new result gets new
+   `<n>` is the finding's number in that output (`### <n>.`), which numbers
+   every stored finding, so each finding has its own key and a retry reuses it.
+   A retry returns the comment first posted with that key; if its body does not
+   match `finding-<n>.md`, stop and reconcile before posting more. Roots are
+   never edited. A changed finding needs a new review, whose new result gets new
    roots; outcomes are never carried forward.
 3. Lead assigns each finding to the teammates for its reviewers. A standalone
    review has one reviewer, its review type. A panel finding names its
@@ -646,11 +658,17 @@ are independent because the user starts each teammate in a separate session.
    `kata --teammate=lead show '<issue>' --thread '<comment-ref>' --agent`.
    While `Comments truncated` (JSON `comments_truncated`) is true, repeat with
    `--since` set to the last non-root comment reference on the page. Lead checks
-   cited `path:line` locations at the reviewed commit, then posts one outcome
-   per finding: `confirmed` if every assigned teammate confirmed, `refuted` if
-   every one refuted, `contested` if at least one of each. Anything else,
-   including a missing, unsure or incomplete thread, is `unchecked`. Contested
-   and unchecked findings stay actionable.
+   cited `path:line` locations at the reviewed commit and counts only the
+   replies of the finding's assigned teammates: `confirmed` if every one
+   confirmed, `refuted` if every one refuted, `contested` if at least one of
+   each. Anything else, including a missing, unsure or incomplete thread, is
+   `unchecked`. Contested and unchecked findings stay actionable. Unless the
+   thread already holds a lead reply with the same outcome, lead posts it:
+
+   ```bash
+   kata --teammate=lead comment '<issue>' --reply '<comment-ref>' \
+     --body-file outcome-<n>.md --agent
+   ```
 6. Lead gives the outcomes to the user or the fixing agent before any edit. A
    reply never closes a Kata issue or roborev review. With user approval,
    refuted findings can tune the rubric.
