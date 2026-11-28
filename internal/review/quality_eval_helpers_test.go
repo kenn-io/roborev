@@ -129,7 +129,7 @@ func qualityScore(row qualityObservation, judgments []qualityJudgment) (qualityC
 			return got, fmt.Errorf("failed invocations cannot earn judgments")
 		}
 		got.UnknownExpected = len(row.Expected)
-		got.UnknownControls = len(row.Targets)
+		got.UnknownControls = len(slices.DeleteFunc(slices.Clone(row.Targets), func(id string) bool { return slices.Contains(row.Expected, id) }))
 		return got, nil
 	}
 	got.Reported = make([]string, 0, len(matched))

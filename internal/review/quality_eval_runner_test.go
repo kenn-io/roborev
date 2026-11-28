@@ -88,12 +88,17 @@ func TestQualityAdjudicationBindsOutputAndActor(t *testing.T) {
 
 func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 	home := t.TempDir()
-	env, err := qualityLiveEnv(home, []string{"PATH=/bin", "CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "UNRELATED_SECRET=secret", "ROBOREV_QUALITY_MODEL=zai/test", "ROBOREV_RUN_QUALITY_EVAL=1"})
+	env, err := qualityLiveEnv(home, []string{"PATH=/bin", "GOMAXPROCS=8", "GOFLAGS=-p=8", "GOWORK=private", "CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "UNRELATED_SECRET=secret", "ROBOREV_QUALITY_MODEL=zai/test", "ROBOREV_RUN_QUALITY_EVAL=1"})
 	require.NoError(t, err)
 	assert.NotContains(t, env, "UNRELATED_SECRET=secret")
 	assert.NotContains(t, env, "CODEX_HOME=private")
 	assert.NotContains(t, env, "CLAUDE_CONFIG_DIR=private")
 	assert.NotContains(t, env, "PI_CODING_AGENT_DIR=private")
+	assert.Contains(t, env, "GOMAXPROCS=8")
+	assert.NotContains(t, env, "GOFLAGS=-p=8")
+	assert.NotContains(t, env, "GOFLAGS=-p=2")
+	assert.Contains(t, env, "GOWORK=off")
+	assert.NotContains(t, env, "GOWORK=private")
 	assert.Contains(t, env, "HOME="+home)
 	assert.Contains(t, env, "ROBOREV_RUN_QUALITY_EVAL=1")
 	authFile := filepath.Join(t.TempDir(), "auth.json")

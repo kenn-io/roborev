@@ -17,6 +17,31 @@ import (
 
 // These tests protect the evaluation's accounting, not model quality. Model
 // findings are externally adjudicated under testdata/quality/rubric.json.
+func TestQualityScorePlannedAndFailedControls(t *testing.T) {
+	rows, err := qualityPlan(1)
+	require.NoError(t, err)
+	for _, row := range rows {
+		for _, state := range []string{"planned", "failed"} {
+			t.Run(row.ID+"/"+state, func(t *testing.T) {
+				row.State = state
+				if state == "failed" {
+					row.Error = "synthetic failure"
+				}
+				got, err := qualityScore(row, nil)
+				require.NoError(t, err)
+				controls := 0
+				for _, target := range row.Targets {
+					if !slices.Contains(row.Expected, target) {
+						controls++
+					}
+				}
+				assert.Equal(t, len(row.Expected), got.UnknownExpected)
+				assert.Equal(t, controls, got.UnknownControls)
+			})
+		}
+	}
+}
+
 func TestQualityScoreOneFindingCannotEarnTwoBugs(t *testing.T) {
 	got, err := qualityScore(qualityObservation{
 		Expected: []string{"invoice", "cursor"}, Targets: []string{"invoice", "cursor"}, Findings: make([]StructuredFinding, 1),

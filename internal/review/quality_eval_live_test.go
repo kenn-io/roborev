@@ -116,7 +116,7 @@ func qualityRunLive(t *testing.T) {
 		"Semantic matching is externally adjudicated under frozen rubric with actor/method attribution; no automatic LLM judge.",
 		"Unmatched or ambiguous findings remain unjudged. Operational failures retain planned denominators and widen bounds.",
 		"Wilson intervals describe variability conditional on this fixture set, not arbitrary codebases; repeats may be correlated.",
-		"Provider model aliases may change remotely. Usage/cost is unavailable when the provider stream omits it.",
+		"Provider model aliases may change remotely. Usage/cost is unavailable when the provider stream omits it. Live runs require direct network and default trust; proxy, CA override, and locale variables are not forwarded.",
 		"No harness retries; adapters/provider SDKs may have their own retries, retained in raw streams when emitted.",
 	}}
 	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}

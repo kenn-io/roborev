@@ -310,6 +310,8 @@ plan 24 invocations per arm. This incurs model usage. The initial adapter is Pi
 with `zai/glm-5.3-flash` and `max` reasoning. Select a schema extension and Pi
 authentication file explicitly. Only its `zai` entry is copied into a disposable
 home; inherited agent account overrides and unrelated credentials are excluded.
+Live runs require direct network access and default trust: proxy, CA override,
+and locale environment variables are not forwarded.
 
 Run from the committed harness checkout. Set `ROBOREV_QUALITY_HARNESS_DIR` and
 `ROBOREV_QUALITY_PRODUCT_DIR` to absolute checkout paths, and set their respective
