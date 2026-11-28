@@ -471,7 +471,7 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 	now := preciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
 	// This pre-context API has no caller context yet.
-	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, false, machineID, now)
+	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 }
 
 // updateReviewClosed shares the closure update with compact's completion transaction.
-func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed, requireOpen bool, machineID uuid.UUID, now string) (int64, error) {
+func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
 	val := 0
 	if closed {
 		val = 1
@@ -495,9 +495,6 @@ func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUI
 	if expectedUUID != nil {
 		query += ` AND uuid = ?`
 		args = append(args, *expectedUUID)
-	}
-	if requireOpen {
-		query += ` AND closed = 0`
 	}
 	result, err := ex.ExecContext(ctx, query, args...)
 	if err != nil {

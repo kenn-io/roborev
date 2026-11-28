@@ -1407,8 +1407,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	err := db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
-	return err
+	return db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
 }
 
 // ReviewCompletion is the canonical result persisted for one completed review.
@@ -1427,8 +1426,7 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	err := db.completeJob(context.Background(), jobID, agent, result, nil)
-	return err
+	return db.completeJob(context.Background(), jobID, agent, result, nil)
 }
 
 // CompactSourceIdentity binds a source job to the review version reconciled by compact.
@@ -1592,12 +1590,8 @@ func (db *DB) completeJob(
 		if err != nil || digest != source.ContentDigest {
 			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		rows, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, true, machineID, preciseTimestampAt(finished))
-		if err != nil {
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, preciseTimestampAt(finished)); err != nil {
 			return err
-		}
-		if rows != 1 {
-			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
 	}
 
@@ -1836,8 +1830,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		return 0, false, err
 	}
 	// Reject under the same transaction lock as deletion/reset, including direct
-	// storage callers. Keeping a manifest alone would still allow a failed rerun
-	// to erase the only actionable result while its originals remain closed.
+	// storage callers.
 	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
 	}

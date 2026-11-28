@@ -239,9 +239,6 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	agentName := config.ResolveAgentForWorkflow(
 		opts.agentName, repoRoot, cfg, "fix", reasoning,
 	)
-	if len(manifest.Sources) == 0 {
-		return 0, fmt.Errorf("no source reviews could be compacted")
-	}
 	guidelines := prompt.LoadGuidelinesWithConfig(ctx, repoRoot, cfg)
 	compactPrompt, err := review.BuildCompactPrompt(manifest, guidelines)
 	if err != nil {

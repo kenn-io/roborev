@@ -1983,15 +1983,12 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			for _, source := range compactManifest.Sources {
 				sources = append(sources, storage.CompactSourceIdentity{JobID: source.JobID, ReviewUUID: source.ReviewUUID, ContentDigest: source.ContentDigest})
 			}
-			// Completion and its notifications must finish after the review deadline;
-			// the attempt lock and running-status guard still honor cancellation.
-			finalizeCtx := context.WithoutCancel(ctx)
-			var err error
-			err = wp.db.CompleteCompactJobResult(finalizeCtx, job.ID, agentName, storage.ReviewCompletion{
+			// Completion must finish after the review deadline; the running-status
+			// guard still honors cancellation.
+			if err := wp.db.CompleteCompactJobResult(context.WithoutCancel(ctx), job.ID, agentName, storage.ReviewCompletion{
 				Output: output, Verdict: agentReview.Verdict, StructuredOutput: agentReview.StructuredOutput,
 				MinSeverity: "low", FileCoverage: fileCoverage,
-			}, sources)
-			if err != nil {
+			}, sources); err != nil {
 				storeFailed(fmt.Sprintf("store compact result: %v", err))
 				return
 			}
@@ -2024,22 +2021,25 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		// running, so a job canceled between agent finish and DB update
 		// must not broadcast review.completed or the batch counters will
 		// over-count successes.
-		j, err := wp.db.GetJobByID(job.ID)
-		if err != nil {
-			log.Printf("[%s] Job %d: failed to verify status: %v", workerID, job.ID, err)
-		} else if j.Status != storage.JobStatusDone {
-			log.Printf("[%s] Job %d not completed (status=%s), skipping broadcast", workerID, job.ID, j.Status)
-			return
-		} else {
-			completed = true
+		{
+			j, err := wp.db.GetJobByID(job.ID)
+			if err != nil {
+				log.Printf("[%s] Job %d: failed to verify status: %v", workerID, job.ID, err)
+			} else if j.Status != storage.JobStatusDone {
+				log.Printf("[%s] Job %d not completed (status=%s), skipping broadcast", workerID, job.ID, j.Status)
+				return
+			} else {
+				completed = true
+			}
 		}
-		if job.JobType == storage.JobTypeCompact && completed {
+
+		// For compact jobs, mark source jobs as closed now that we've
+		// confirmed the compact job completed.
+		if job.JobType == "compact" {
 			if compactManifest != nil {
-				sourceIDs := make([]int64, 0, len(compactManifest.Sources))
 				for _, source := range compactManifest.Sources {
-					sourceIDs = append(sourceIDs, source.JobID)
+					wp.notifyCompactSourceClosed(context.WithoutCancel(ctx), workerID, source.JobID)
 				}
-				wp.notifyCompactSourcesClosed(context.WithoutCancel(ctx), workerID, sourceIDs)
 			} else if err := wp.markCompactSourceJobs(workerID, job.ID); err != nil {
 				log.Printf("[%s] Warning: failed to mark compact source jobs for job %d: %v", workerID, job.ID, err)
 			}
@@ -3099,7 +3099,7 @@ func (wp *WorkerPool) markCompactSourceJobs(workerID string, jobID int64) error 
 			continue
 		}
 		// The legacy metadata path has no caller context; notify after closure.
-		wp.notifyCompactSourcesClosed(context.Background(), workerID, []int64{srcJobID})
+		wp.notifyCompactSourceClosed(context.Background(), workerID, srcJobID)
 	}
 
 	successCount := len(metadata.SourceJobIDs) - len(failedIDs)
@@ -3123,17 +3123,16 @@ func (wp *WorkerPool) markCompactSourceJobs(workerID string, jobID int64) error 
 	return nil
 }
 
-// notifyCompactSourcesClosed broadcasts only closures committed with the result.
-func (wp *WorkerPool) notifyCompactSourcesClosed(ctx context.Context, workerID string, sourceIDs []int64) {
-	for _, sourceID := range sourceIDs {
-		job, err := wp.db.GetJobByIDContext(ctx, sourceID)
-		if err != nil {
-			log.Printf("[%s] Load closed compact source job %d: %v", workerID, sourceID, err)
-		}
-		event := eventForJob("review.closed", job, sourceID)
-		event.SuppressHooks = true
-		wp.broadcaster.Broadcast(event)
+// notifyCompactSourceClosed tells search and other subscribers about a closed
+// source without running hooks for automatic compaction bookkeeping.
+func (wp *WorkerPool) notifyCompactSourceClosed(ctx context.Context, workerID string, sourceID int64) {
+	job, err := wp.db.GetJobByIDContext(ctx, sourceID)
+	if err != nil {
+		log.Printf("[%s] Load closed compact source job %d: %v", workerID, sourceID, err)
 	}
+	event := eventForJob("review.closed", job, sourceID)
+	event.SuppressHooks = true
+	wp.broadcaster.Broadcast(event)
 }
 
 func (wp *WorkerPool) logJobStarted(workerID string, job *storage.ReviewJob) {

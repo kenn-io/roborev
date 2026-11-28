@@ -1057,10 +1057,10 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--timeout <duration>` | Timeout for `--wait` mode (default: 10m) |
 | `--quiet` | Suppress progress output |
 
-Compact discovers open completed reviews, including earlier compact reviews,
-and asks an agent to check each of their findings against the current codebase.
-This adds a quality layer between `review` and `fix` to reduce false positives.
-Each original finding gets one outcome:
+Compact discovers open completed reviews, including earlier compact reviews, and
+asks an agent to check each of their findings against the current codebase. This
+adds a quality layer between `review` and `fix` to reduce false positives. Each
+original finding gets one outcome:
 
 | Outcome | Meaning | Kept in the compact review |
 |---------|---------|----------------------------|
@@ -1076,12 +1076,12 @@ their severity, location, original job and the reviewers that first reported
 them.
 
 The compact review's summary starts with finding counts and the agent's
-commentary. It then has one line per original finding with its id, original job, finding number,
-severity, location, outcome, reason, and the file and lines of each accepted
-evidence reference. The review's `check` member is the only place that keeps
-every original finding's full problem and fix text, with its outcome, reason
-and quoted evidence, so a dismissed finding survives even if its source review
-is later rerun.
+commentary. It then has one line per original finding with its id, original job,
+finding number, severity, location, outcome, reason, and the file and lines of
+each accepted evidence reference. The review's `check` member is the only place
+that keeps every original finding's full problem and fix text, with its outcome,
+reason and quoted evidence, so a dismissed finding survives even if its source
+review is later rerun.
 
 `roborev fix` reads the Markdown review. Its findings section holds only the
 kept findings. `fix` also reads the whole summary, with the audit lines and the
@@ -1094,11 +1094,11 @@ quote. After the agent answers, roborev reads the file from the checkout
 `roborev compact` ran in, including uncommitted changes. A matching quote shows
 the agent read that code but does not prove its conclusion is right. The check
 ignores CRLF and LF line-ending differences, and evidence on any other decision
-is checked the same way. A decision with no reason, a missing or
-mismatched quote, an unknown outcome, a malformed entry, or more than one
-decision for the same finding leaves that finding unresolved; other decisions in
-the same response still apply. A rejected decision's evidence is discarded, so
-the summary and `check` never cite a reference that did not resolve.
+is checked the same way. A decision with no reason, a missing or mismatched
+quote, an unknown outcome, a malformed entry, or more than one decision for the
+same finding leaves that finding unresolved; other decisions in the same
+response still apply. A rejected decision's evidence is discarded, so the
+summary and `check` never cite a reference that did not resolve.
 
 A duplicate must name a valid or unresolved original as its survivor; a
 duplicate of itself, of another duplicate, or of a dismissed finding stays
@@ -1115,10 +1115,10 @@ skipped do not count against it. Compact then creates compact jobs for the
 selected reviews:
 
 - On a branch, a default run creates one compact job on the current branch, and
-  `--branch` creates one on the named branch. Selected reviews with no branch
-  go into that job too.
+    `--branch` creates one on the named branch. Selected reviews with no branch
+    go into that job too.
 - `--all-branches` creates one compact job per source branch, plus one
-  branchless job for reviews with no branch.
+    branchless job for reviews with no branch.
 - From a detached HEAD, a default run creates one branchless compact job.
 
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
@@ -1130,13 +1130,12 @@ and stops waiting, and the jobs it has not waited for keep running.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
-Reviews that cannot be read or have no usable findings are skipped, named in
-the output, and stay open. Compact records each source's content when it
-selects it. If a source's content changes or it closes before the compact
-finishes, for example because it was converted to a structured review, a sync
-replaced it, or another compact got there first, the job fails without
-replacing anything. It closes no source and saves no result, and you can run
-`roborev compact` again.
+Reviews that cannot be read or have no usable findings are skipped, named in the
+output, and stay open. Compact records each source's content when it selects it.
+If a source's content changes or it closes before the compact finishes, for
+example because it was converted to a structured review, a sync replaced it, or
+another compact got there first, the job fails without replacing anything. It
+closes no source and saves no result, and you can run `roborev compact` again.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
