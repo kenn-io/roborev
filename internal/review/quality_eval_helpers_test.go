@@ -388,6 +388,7 @@ type qualityManifest struct {
 	Limitations                                          []string
 }
 type qualityRun struct {
+	Hash     string `json:"-"`
 	Manifest qualityManifest
 	Rows     []qualityObservation
 	Usage    map[string]*tokens.Usage
@@ -407,8 +408,20 @@ func qualityLoadRun(path string) (qualityRun, error) {
 	if run.Manifest.Version != qualityManifestVersion || run.Summary.ScoringVersion != qualityScoringVersion {
 		return run, fmt.Errorf("unsupported run or scoring version")
 	}
+	run.Hash = qualityHash(data)
+	plan, err := qualityPlan(run.Manifest.Repeats)
+	if err != nil {
+		return run, err
+	}
+	if run.Manifest.PlannedInvocations != len(plan) || len(run.Rows) != len(plan) {
+		return run, fmt.Errorf("run plan count mismatch: planned %d, rows %d, expected %d", run.Manifest.PlannedInvocations, len(run.Rows), len(plan))
+	}
 	for i := range run.Rows {
 		row := &run.Rows[i]
+		want := plan[i]
+		if row.ID != want.ID || row.Case != want.Case || row.Kind != want.Kind || row.Variant != want.Variant || row.Repeat != want.Repeat || !slices.Equal(row.Expected, want.Expected) || !slices.Equal(row.Targets, want.Targets) {
+			return run, fmt.Errorf("row %d (%s): does not match planned invocation %s", i, row.ID, want.ID)
+		}
 		switch row.State {
 		case "planned":
 			if row.Error != "" {

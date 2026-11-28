@@ -5,7 +5,6 @@ package review
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/atomicfile"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/tokens"
@@ -27,12 +27,7 @@ func qualityWriteJSON(name string, value any) error {
 	if err != nil {
 		return err
 	}
-	// Replace atomically so cancellation never leaves a partly written manifest.
-	tmp := name + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, name)
+	return atomicfile.WriteFile(name, append(data, '\n'))
 }
 
 // The tag AND explicit opt-in are required. Ordinary tests never find auth or
@@ -43,6 +38,7 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		t.Skip("opt-in live evaluation; see docs/development.md")
 	}
 	if os.Getenv("ROBOREV_QUALITY_CHILD") != "1" {
+		require.True(t, filepath.IsAbs(os.Getenv("ROBOREV_QUALITY_OUT")), "explicit absolute artifact destination required")
 		require.NoDirExists(t, os.Getenv("ROBOREV_QUALITY_OUT"), "use a new artifact directory")
 		home := t.TempDir()
 		if os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") != "1" {
@@ -81,15 +77,6 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		require.Equal(t, os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD"), run.Manifest.ProductHead)
 		require.Equal(t, os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD"), run.Manifest.HarnessHead)
 		require.NotEmpty(t, run.Manifest.HarnessHash)
-		repeats := 3
-		if text := os.Getenv("ROBOREV_QUALITY_REPEATS"); text != "" {
-			repeats, err = strconv.Atoi(text)
-			require.NoError(t, err)
-		}
-		plan, err := qualityPlan(repeats)
-		require.NoError(t, err)
-		require.Equal(t, len(plan), run.Manifest.PlannedInvocations)
-		require.Len(t, run.Rows, len(plan))
 		require.Equal(t, os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") == "1", run.Manifest.PlanOnly)
 		return
 	}
@@ -121,7 +108,6 @@ func qualityRunLive(t *testing.T) {
 	}
 	require.Contains(t, agent.ReasoningLevels(), reasoning)
 	outdir := os.Getenv("ROBOREV_QUALITY_OUT")
-	require.True(t, filepath.IsAbs(outdir), "explicit absolute artifact destination required")
 	require.NoError(t, os.MkdirAll(filepath.Dir(outdir), 0o700))
 	require.NoError(t, os.Mkdir(outdir, 0o700), "use a new run directory; never overwrite prior observations")
 	manifest := qualityManifest{Version: qualityManifestVersion, ProductHead: productHead, HarnessHead: harnessHead, Agent: "pi", Model: model, Reasoning: reasoning, Repeats: repeats, PlannedInvocations: len(rows), PlanOnly: os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") == "1", HarnessRetries: 0, Limitations: []string{
@@ -274,12 +260,13 @@ func TestReviewQualityAdjudication(t *testing.T) {
 	summary, err := qualityApplyJudgments(run.Rows, judgments)
 	require.NoError(t, err)
 	result, err := json.Marshal(struct {
+		RunHash      string
 		Adjudication qualityAdjudication
 		Summary      qualitySummary
-	}{judgments, summary}, jsontext.WithIndent("  "))
+	}{run.Hash, judgments, summary}, jsontext.WithIndent("  "))
 	require.NoError(t, err)
 	_, err = qualitySaveAdjudication(filepath.Dir(resultPath), data, append(result, '\n'))
 	require.NoError(t, err)
 
-	t.Logf("%s", fmt.Sprint(summary))
+	t.Logf("%s", result)
 }

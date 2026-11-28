@@ -304,7 +304,8 @@ harness, module-file, fixture, rubric and effective prompt hashes, Go build
 settings, model settings, results, timing and available usage. Raw streams,
 complete prompts and settled documents are saved alongside it.
 
-A live arm runs six reviews and two synthesis controls per repeat. Three repeats
+A live arm runs six reviews and two synthesis controls per repeat. Consolidation
+is measured through `RunSynthesisAgent`, not the `compact` job. Three repeats
 plan 24 invocations per arm. This incurs model usage. The initial adapter is Pi
 with `zai/glm-5.3-flash` and `max` reasoning. Select a schema extension and Pi
 authentication file explicitly. Only its `zai` entry is copied into a disposable
@@ -325,8 +326,10 @@ failed rows, cannot resume, and a new run spends its calls again. There are no
 harness retries. Missing provider usage or cost remains unknown.
 
 The frozen rubric defines scoring. Location alone never earns credit. Each
-externally adjudicated finding can match at most one mechanism; subsequent
-reports count as duplicates. Unmatched or ambiguous findings remain unjudged.
+externally adjudicated finding can match at most one mechanism; repeated reports
+of a known fixture mechanism count as duplicates. Unrelated legitimate extras
+and false positives are counted per finding, without grouping. Unmatched or
+ambiguous findings remain unjudged.
 Record the adjudicator and method honestly. The harness never starts a semantic
 judge.
 
@@ -358,8 +361,9 @@ Alternatively use `Category` with `legitimate_extra`, `other_false_positive`, or
 mutually exclusive. More than one proposed mechanism remains ambiguous and earns
 no credit. An invalid judgment rejects the entire file with a row-specific
 error; correct it before scoring. Optional `Clarity` notes can record trigger,
-actual, expected, preservation, and unsupported execution claims without
-affecting correctness.
+actual, expected, preservation, and unsupported execution claims. They are
+retained verbatim in the adjudication file, not validated or aggregated, and
+never affect correctness.
 
 ```bash
 ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
@@ -368,9 +372,11 @@ ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
   -run '^TestReviewQualityAdjudication$' -count=1 -v
 ```
 
-`adjudicated-v4-<judgment-hash>.json` binds judgments to the saved document
-bytes. Repeating an identical adjudication reuses the result; a different result
-for the same judgment file is rejected. The summary reports review misses,
+`run.json` must match the plan named by its manifest. The saved
+`adjudicated-v4-<judgment-hash>.json` records the hash of that run and binds
+judgments to the saved document bytes. Repeating an identical adjudication
+reuses the result; a different result for the same judgment file is rejected.
+The summary reports review misses,
 fixed and safe mechanism false positives separately, review duplicates,
 synthesis duplicates, synthesis loss, legitimate extras, other false positives,
 and unjudged counts. Failed and pending runs stay in
