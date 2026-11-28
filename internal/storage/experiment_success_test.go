@@ -258,6 +258,69 @@ func TestExperimentSuccessRejectsUnknownStoredFields(t *testing.T) {
 	assert.Nil(t, evaluateExperimentSuccess(r))
 }
 
+func craftedSuccessMetric(name string, def, exp float64, n int, low, high float64) ExperimentMetricComparison {
+	value := func(v float64) *float64 { return &v }
+	state, p := "no detectable difference", 1.0
+	if def != exp {
+		p = 2.0 / 70
+		if exp > def {
+			state = "worse"
+		} else {
+			state = "better"
+		}
+	}
+	return ExperimentMetricComparison{Metric: name, State: state, Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(p)}
+}
+
+func TestExperimentSuccessPrimaryZeroArmMinEffect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, metric, direction, minimum, guard, want string
+		reasons                                       []string
+		n                                             int
+		def, exp, low, high                           float64
+	}{
+		{"lower zero experiment", "job_failure_rate", "lower", "0.3", "", "not enough data", []string{"experiment", "20 subjects", "16.8%"}, 20, .6, 0, -.8, -.4},
+		{"higher zero default", "fail_verdict_rate", "higher", "0.3", "", "not enough data", []string{"default", "20 subjects", "16.8%"}, 20, 0, .6, .4, .8},
+		{"lower all 100 percent default", "fail_verdict_rate", "lower", "0.3", "", "not enough data", []string{"default", "all 100% observations"}, 20, 1, .4, -.8, -.4},
+		{"unbounded zero experiment", "findings_critical_per_review", "lower", "0.3", "", "not enough data", []string{"Zero observations", "experiment"}, 20, 1, 0, -.8, -.4},
+		{"zero minimum", "job_failure_rate", "lower", "0", "", "bar met", nil, 20, .6, 0, -.8, -.4},
+		{"raw minimum failure", "job_failure_rate", "lower", "0.5", "", "bar not met", []string{"minimum improvement"}, 20, .6, 0, -.8, -.4},
+		{"supported minimum", "job_failure_rate", "lower", "0.3", "", "bar met", nil, 72, .5, 0, -.6, -.4},
+		{"failed guard before widened primary", "job_failure_rate", "lower", "0.3", "off_plan_rate <= -0.1", "bar not met", []string{ExperimentSuccessGuardsFailedReason}, 20, .6, 0, -.8, -.4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := func(v float64) *float64 { return &v }
+			guards := ""
+			if tc.guard != "" {
+				guards = fmt.Sprintf(",\"guards\":[%q]", tc.guard)
+			}
+			r := &ExperimentReport{
+				definitionJSON: fmt.Sprintf(`{"success":{"metric":%q,"direction":%q,"min_effect":%q%s}}`, tc.metric, tc.direction, tc.minimum, guards),
+				Ratio:          value(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95},
+				Metrics: []ExperimentMetricComparison{craftedSuccessMetric("job_failure_rate", 0, 0, 20, 0, 0), craftedSuccessMetric("off_plan_rate", 0, 0, 20, 0, 0)},
+			}
+			primary := craftedSuccessMetric(tc.metric, tc.def, tc.exp, tc.n, tc.low, tc.high)
+			primary.PValue = value(.0002)
+			if tc.metric == "job_failure_rate" {
+				r.Metrics[0] = primary
+			} else {
+				r.Metrics = append(r.Metrics, primary)
+			}
+			result := evaluateExperimentSuccess(r)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.want, result.State)
+			for _, reason := range tc.reasons {
+				assert.Contains(t, result.Reason, reason)
+			}
+			if tc.guard != "" {
+				require.Len(t, result.Guards, 1)
+				assert.Equal(t, "bar not met", result.Guards[0].State)
+			}
+		})
+	}
+}
+
 func TestExperimentGuardZeroEvidence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -292,18 +355,7 @@ func TestExperimentGuardZeroEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			value := func(v float64) *float64 { return &v }
-			metric := func(name string, def, exp float64, n int, low, high float64) ExperimentMetricComparison {
-				state, p := "no detectable difference", 1.0
-				if def != exp {
-					p = 2.0 / 70
-					if exp > def {
-						state = "worse"
-					} else {
-						state = "better"
-					}
-				}
-				return ExperimentMetricComparison{Metric: name, State: state, Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(p)}
-			}
+			metric := craftedSuccessMetric
 			r := &ExperimentReport{definitionJSON: fmt.Sprintf(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","guards":[%q]}}`, tc.guard), Ratio: value(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}, Metrics: []ExperimentMetricComparison{metric("cost_per_review", 10, 5, 4, -5, -5), metric("job_failure_rate", 0, 0, 4, 0, 0), metric("off_plan_rate", 0, 0, 4, 0, 0)}}
 			m := metric(tc.metric, tc.def, tc.exp, tc.n, tc.low, tc.high)
 			if tc.metric == "job_failure_rate" {

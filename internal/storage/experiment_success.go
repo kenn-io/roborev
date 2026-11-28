@@ -98,68 +98,13 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			unavailable = true
 			continue
 		}
-		raw := m.Interval.High
-		if guard.Operator == ">=" {
-			raw = m.Interval.Low
+		advice := " Collect more subjects or declare a wider tolerance."
+		if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
+			advice = " A guard that allows no adverse change clears on an all-zero or all-100% arm only when the favorable difference exceeds that bound; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
 		}
-		meets := func(endpoint float64) bool {
-			return (guard.Operator == "<=" && endpoint <= bound) || (guard.Operator == ">=" && endpoint >= bound)
-		}
-		g.State, g.Reason = "bar met", "Conservative confidence bound meets the guard."
-		if !meets(raw) {
-			g.State, g.Reason = "bar not met", "Conservative confidence bound does not meet the guard."
-			guardsMet = false
-			continue
-		}
-		bounded := guard.Metric == "job_failure_rate" || guard.Metric == "off_plan_rate" || guard.Metric == "fail_verdict_rate"
-		type edge struct {
-			name string
-			arm  ExperimentMetricValue
-			one  bool
-		}
-		edges := []edge{{"experiment", m.Experiment, false}, {"default", m.Default, true}}
-		if guard.Operator == ">=" {
-			edges = []edge{{"default", m.Default, false}, {"experiment", m.Experiment, true}}
-		}
-		var hit []edge
-		for _, e := range edges {
-			if (!e.one && *e.arm.Value == 0) || (e.one && bounded && *e.arm.Value >= 1-1e-9) {
-				hit = append(hit, e)
-			}
-		}
-		if len(hit) > 0 {
-			if !bounded {
-				g.State, g.Reason = "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", hit[0].name)
-				unavailable = true
-				continue
-			}
-			confidence := 1 - (1-r.Method.Confidence)/float64(len(hit))
-			adjusted := raw
-			var descriptions []string
-			for _, e := range hit {
-				z := experimentZeroEventBound(e.arm.Subjects, confidence)
-				if guard.Operator == ">=" {
-					adjusted -= z
-				} else {
-					adjusted += z
-				}
-				description := fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
-				if e.one {
-					description = fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
-				}
-				descriptions = append(descriptions, description)
-			}
-			if !meets(adjusted) {
-				g.State = "not enough data"
-				g.Reason = strings.Join(descriptions, "; ") + "; this does not establish the guard."
-				if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
-					g.Reason += " A guard that allows no adverse change clears on an all-zero or all-100% arm only when the favorable difference exceeds that bound; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
-				} else {
-					g.Reason += " Collect more subjects or declare a wider tolerance."
-				}
-				unavailable = true
-			}
-		}
+		g.State, g.Reason = experimentEndpointState(guard.Metric, m, guard.Operator, bound, r.Method.Confidence, "the guard", advice)
+		guardsMet = guardsMet && g.State != "bar not met"
+		unavailable = unavailable || g.State == "not enough data"
 	}
 	var failure string
 	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
@@ -180,6 +125,15 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			failure = "The primary metric has no statistically detectable improvement in the declared direction."
 		case thresholdValid && orientedLow < threshold:
 			failure = "The primary confidence bound does not establish the minimum improvement."
+		case thresholdValid && threshold > 0 && missing == "":
+			op, bound := ">=", threshold
+			if bar.Direction == "lower" {
+				op, bound = "<=", -threshold
+			}
+			advice := " Collect more subjects or declare a smaller minimum improvement."
+			if state, reason := experimentEndpointState(bar.Metric, primary, op, bound, r.Method.Confidence, "the minimum improvement", advice); state == "not enough data" {
+				missing = fmt.Sprintf("%s: %s", bar.Metric, reason)
+			}
 		}
 	}
 	if failure == "" && !guardsMet {
@@ -228,4 +182,64 @@ func experimentSuccessThreshold(effect config.ExperimentEffect, baseline *float6
 // above 0 or below 1.
 func experimentZeroEventBound(subjects int, confidence float64) float64 {
 	return 1 - math.Pow((1-confidence)/2, 1/float64(subjects))
+}
+
+// experimentEndpointState owns conservative endpoint selection and the exact
+// zero-event correction for every bar that trusts a bootstrap interval. The
+// operator "<=" relies on the interval's High endpoint and ">=" on its Low
+// endpoint. The result is "bar not met" when the raw endpoint misses bound,
+// "not enough data" when it meets bound only because an all-zero (or, for the
+// opposite side, all-100%) arm collapsed the bootstrap and the corrected
+// endpoint does not, and "bar met" otherwise. what names the claim in the
+// reason, and advice follows a corrected-endpoint shortfall.
+func experimentEndpointState(metric string, m ExperimentMetricComparison, op string, bound, confidence float64, what, advice string) (string, string) {
+	raw := m.Interval.High
+	if op == ">=" {
+		raw = m.Interval.Low
+	}
+	meets := func(endpoint float64) bool {
+		return (op == "<=" && endpoint <= bound) || (op == ">=" && endpoint >= bound)
+	}
+	if !meets(raw) {
+		return "bar not met", "Conservative confidence bound does not meet " + what + "."
+	}
+	bounded := metric == "job_failure_rate" || metric == "off_plan_rate" || metric == "fail_verdict_rate"
+	type edge struct {
+		name string
+		arm  ExperimentMetricValue
+		one  bool
+	}
+	edges := []edge{{"experiment", m.Experiment, false}, {"default", m.Default, true}}
+	if op == ">=" {
+		edges = []edge{{"default", m.Default, false}, {"experiment", m.Experiment, true}}
+	}
+	var hit []edge
+	for _, e := range edges {
+		if (!e.one && *e.arm.Value == 0) || (e.one && bounded && *e.arm.Value >= 1-1e-9) {
+			hit = append(hit, e)
+		}
+	}
+	if len(hit) > 0 && !bounded {
+		return "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", hit[0].name)
+	}
+	confidence = 1 - (1-confidence)/float64(max(len(hit), 1))
+	adjusted := raw
+	var descriptions []string
+	for _, e := range hit {
+		z := experimentZeroEventBound(e.arm.Subjects, confidence)
+		if op == ">=" {
+			adjusted -= z
+		} else {
+			adjusted += z
+		}
+		description := fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
+		if e.one {
+			description = fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
+		}
+		descriptions = append(descriptions, description)
+	}
+	if !meets(adjusted) {
+		return "not enough data", strings.Join(descriptions, "; ") + "; this does not establish " + what + "." + advice
+	}
+	return "bar met", "Conservative confidence bound meets " + what + "."
 }
