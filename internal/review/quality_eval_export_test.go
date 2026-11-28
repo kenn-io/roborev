@@ -25,7 +25,7 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 			return fmt.Errorf("invalid committed revision %q", item.head)
 		}
 	}
-	if err := os.MkdirAll(destination, 0700); err != nil {
+	if err := os.MkdirAll(destination, 0o700); err != nil {
 		return err
 	}
 	indexDir, err := os.MkdirTemp(filepath.Dir(destination), "quality-index-")
@@ -59,8 +59,8 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 	if err != nil {
 		return err
 	}
-	for _, name := range strings.Split(listed, "\n") {
-		if !(strings.HasPrefix(name, "internal/review/quality_eval") && strings.HasSuffix(name, "_test.go") && !strings.Contains(strings.TrimPrefix(name, "internal/review/"), "/")) && !strings.HasPrefix(name, "internal/review/testdata/quality/") {
+	for name := range strings.SplitSeq(listed, "\n") {
+		if (!strings.HasPrefix(name, "internal/review/quality_eval") || !strings.HasSuffix(name, "_test.go") || strings.Contains(strings.TrimPrefix(name, "internal/review/"), "/")) && !strings.HasPrefix(name, "internal/review/testdata/quality/") {
 			continue
 		}
 		cmd := exec.CommandContext(ctx, "git", "show", harnessHead+":"+name)
@@ -71,10 +71,10 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 			return fmt.Errorf("read harness blob %s: %w", name, err)
 		}
 		target := filepath.Join(destination, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0600); err != nil {
+		if err := os.WriteFile(target, data, 0o600); err != nil {
 			return err
 		}
 	}
@@ -123,12 +123,12 @@ func TestQualityBuildUsesExportAndFrozenHeads(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "invocation")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$GOTOOLCHAIN\" \"$GOPROXY\" \"$GOSUMDB\" \"${CODEX_HOME-unset}\" \"$@\" > \"$QUALITY_FAKE_LOG\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("QUALITY_FAKE_LOG", log)
 	t.Setenv("CODEX_HOME", "synthetic-override")
 	export := filepath.Join(dir, "src")
-	require.NoError(t, os.Mkdir(export, 0700))
+	require.NoError(t, os.Mkdir(export, 0o700))
 	require.NoError(t, qualityBuildEvaluationBinary(t.Context(), export, "product-head", "harness-head", filepath.Join(dir, "binary")))
 	data, err := os.ReadFile(log)
 	require.NoError(t, err)

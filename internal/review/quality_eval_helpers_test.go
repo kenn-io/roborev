@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -59,8 +60,10 @@ type qualityStability struct {
 	States  map[int]string
 }
 
-const qualityScoringVersion = 4
-const qualityManifestVersion = 3
+const (
+	qualityScoringVersion  = 4
+	qualityManifestVersion = 3
+)
 
 var qualityMechanisms = []string{"invoice", "cursor"}
 

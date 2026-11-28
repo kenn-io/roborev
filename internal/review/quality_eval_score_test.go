@@ -35,7 +35,7 @@ func TestQualityScorePlannedAndFailedControls(t *testing.T) {
 						controls++
 					}
 				}
-				assert.Equal(t, len(row.Expected), got.UnknownExpected)
+				assert.Len(t, row.Expected, got.UnknownExpected)
 				assert.Equal(t, controls, got.UnknownControls)
 			})
 		}
@@ -425,12 +425,12 @@ func TestQualityLoadRun(t *testing.T) {
 				data = tc.alter(&run, dir, data)
 			}
 			if data != nil {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, run.Rows[0].ID+".document.json"), data, 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, run.Rows[0].ID+".document.json"), data, 0o600))
 			}
 			saved, err := json.Marshal(run)
 			require.NoError(t, err)
 			path := filepath.Join(dir, "run.json")
-			require.NoError(t, os.WriteFile(path, saved, 0600))
+			require.NoError(t, os.WriteFile(path, saved, 0o600))
 			got, err := qualityLoadRun(path)
 			if tc.wantError {
 				require.Error(t, err)
@@ -463,7 +463,7 @@ func TestQualityRubricValidatesMechanisms(t *testing.T) {
 		})
 	}
 	assert.NoError(t, qualityValidateRubric(append(slices.Clone(data), []byte("  \n\t")...)))
-	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" {}")...)))
+	require.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" {}")...)))
 	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" junk")...)))
 }
 
@@ -485,4 +485,24 @@ func TestQualityAdjudicationPreservesExistingResults(t *testing.T) {
 	data, err = os.ReadFile(second)
 	require.NoError(t, err)
 	assert.Equal(t, "result two", string(data))
+}
+
+func TestQualityAdjudicationBindsOutputAndActor(t *testing.T) {
+	rows := []qualityObservation{{ID: "invoice-1", OutputHash: "current", State: "completed", Expected: []string{"invoice"}, Findings: make([]StructuredFinding, 1)}}
+	input := qualityAdjudication{Actor: "independent-source-reviewer", Method: "external agent source review", Entries: map[string]qualityJudgedRow{"invoice-1": {OutputHash: "stale", Judgments: []qualityJudgment{{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "Ownership omitted."}}}}}
+	_, err := qualityApplyJudgments(rows, input)
+	require.Error(t, err)
+	current := input.Entries["invoice-1"]
+	current.OutputHash = "current"
+	input.Entries["invoice-1"] = current
+	got, err := qualityApplyJudgments(rows, input)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Recall.Numerator)
+	input.Actor = ""
+	_, err = qualityApplyJudgments(rows, input)
+	require.Error(t, err)
+	input.Actor = "reviewer"
+	input.Method = " \u2003 "
+	_, err = qualityApplyJudgments(rows, input)
+	require.Error(t, err)
 }
