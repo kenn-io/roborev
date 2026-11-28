@@ -15,8 +15,41 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestExperimentsReportReservedIDs(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	db := testutil.OpenTestDB(t)
+	repo := testutil.CreateTestRepo(t, db)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	patchServerAddr(t, httpServer.URL)
+	for _, id := range []string{"team/name", "literal%value", "question?mark", "hash#tag", "encoded%2Fslash", ".", ".."} {
+		t.Run(id, func(t *testing.T) {
+			_, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: id, Agent: "test", Experiment: &storage.ExperimentAssignmentInput{
+				ExperimentID: id, DefinitionHash: "definition", DefinitionJSON: `{"ratio":0.5}`,
+				Arm: "default", SubjectHash: id, EffectiveConfigHash: "plan", EffectiveConfigJSON: `{"Agent":"test"}`,
+			}})
+			require.NoError(t, err)
+			cmd := experimentsCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs([]string{"report", id, "--json"})
+			require.NoError(t, cmd.Execute())
+			var report storage.ExperimentReport
+			require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+			assert.Equal(t, id, report.ID)
+			assert.Equal(t, 1, report.Default.Subjects)
+		})
+	}
+}
 
 func experimentReportFixture() storage.ExperimentReport {
 	return storage.ExperimentReport{
