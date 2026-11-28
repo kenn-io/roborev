@@ -21,10 +21,7 @@ text output as part of the agent-output contract.
     waiting for their decision instead of returning to other work.
 - A repository can add its own DOT flow to Agent Hook reminders with
     `[agent_hook] review_flow` in `.roborev.toml`, for example to say which
-    sources each reviewer checks and what the fixing agent may change. Reminders
-    read it from the default branch, and a non-string value is left out without
-    blocking reviews. `roborev doctor` reports where the flow comes from and
-    notes when a repository lacks the review guidelines reminders need. See
+    sources each reviewer checks and what the fixing agent may change. See
     [Repository review flow](/docs/agent-hook/#repository-review-flow).
 
 **Bug fixes**

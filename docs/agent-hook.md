@@ -203,9 +203,7 @@ Where the flow comes from:
     omit the flow. Roborev never substitutes the working tree's copy.
 
 A `review_flow` that is not a string does not block ordinary reviews. Reminders
-arrive without a repository flow, and the daemon log records why. A TOML syntax
-error or another invalid setting in `.roborev.toml` still affects reviews the
-way it always has.
+arrive without a repository flow, and the daemon log records why.
 
 `roborev doctor` reports which flow reminders include when they are on, and
 whether it comes from the default branch or the working tree. It warns when the

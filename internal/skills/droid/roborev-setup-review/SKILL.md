@@ -286,12 +286,10 @@ Rules that matter:
     `.roborev.toml` on the default branch, and from the checkout's own
     `.roborev.toml` only when no default branch resolves or the default branch
     has no `.roborev.toml`; a linked worktree does not inherit the main
-    checkout's file. roborev passes the flow text through without checking its
-    DOT syntax. A non-string flow is left out of reminders and does not block
-    reviews, but a TOML syntax error or other invalid setting still can. A
-    custom Agent Hook `instruction` replaces the built-in workflow, so its
-    reminders omit the flow; check `agent_hook.instruction` and
-    `droid_hook.instruction` and tell the user when one is set.
+    checkout's file. A non-string flow is left out of reminders and does not
+    block reviews. A custom Agent Hook `instruction` replaces the built-in
+    workflow, so its reminders omit the flow; check `agent_hook.instruction`
+    and `droid_hook.instruction` and tell the user when one is set.
 - For GitHub Actions reviews, `roborev init gh-action` generates a workflow
     that skips draft PRs and reviews them when marked ready. Use
     `--include-drafts` to review drafts too. Both modes cancel overlapping runs
