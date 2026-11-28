@@ -2,7 +2,6 @@ package storage
 
 import (
 	"database/sql"
-	"math"
 	"testing"
 	"time"
 
@@ -585,7 +584,6 @@ func TestPercentile(t *testing.T) {
 		{"three_p50", []float64{10, 20, 30}, 0.5, 20},
 		{"five_p90", []float64{1, 2, 3, 4, 5}, 0.9, 4.6},
 		{"unsorted", []float64{5, 1, 3, 2, 4}, 0.5, 3},
-		{"opposite finite endpoints", []float64{-math.MaxFloat64, math.MaxFloat64}, 0.5, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

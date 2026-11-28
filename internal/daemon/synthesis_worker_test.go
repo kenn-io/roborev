@@ -424,7 +424,7 @@ func TestSynthesisAvailabilityFallbackExperimentReport(t *testing.T) {
 			require.NoError(t, err)
 			for i, member := range members {
 				markMemberRunning(t, wc, member.ID)
-				require.NoError(t, wc.DB.MarkJobAgentInvokedContext(t.Context(), member.ID, testWorkerID, "test"))
+				require.NoError(t, wc.DB.MarkJobAgentInvoked(member.ID, testWorkerID, "test"))
 				output := "No issues found."
 				if i == 0 {
 					output = `{"schema_version":4,"summary":"Found an issue.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A value is lost.","fix":"Preserve the value.","file":"test.txt","start_line":1,"end_line":1}]}`
