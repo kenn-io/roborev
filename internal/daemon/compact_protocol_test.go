@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/review"
@@ -33,6 +34,7 @@ func (a *compactProtocolAgent) ReviewWithSchema(ctx context.Context, repo, ref, 
 	raw, err := a.Review(ctx, repo, ref, prompt, out)
 	return jsontext.Value(raw), err
 }
+
 func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.ReviewJob, review.CompactManifest) {
 	t.Helper()
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -47,6 +49,7 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 	require.NoError(t, err)
 	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, ContentDigest: digest, Findings: doc.Findings}}}
 }
+
 func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
@@ -56,10 +59,10 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	cfg.DefaultMaxPromptSize = 1024
 	tc.reconfigurePool(cfg)
 	const name = "compact-protocol-fixture"
-	a := &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
+	a := &compactProtocolAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
 		assert.Contains(t, p, "Read the complete task prompt from")
 		return `{"version":1,"summary":"checked","decisions":[{"id":"F1","status":"false_positive","reason":"guard exists","target":"","evidence":[{"file":"guard.txt","start_line":1,"end_line":1,"quote":"guard"}]}]}`, nil
-	}}}
+	}}
 	agent.RegisterForTest(t, a)
 	m.Sources[0].Findings[1].Problem += strings.Repeat("x", 2000)
 	text, err := review.BuildCompactPrompt(m, "")
@@ -97,6 +100,7 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	server.Handler().ServeHTTP(response, req)
 	assertHandlerStatus(t, response, http.StatusConflict)
 }
+
 func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)

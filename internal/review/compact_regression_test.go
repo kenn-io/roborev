@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -58,7 +59,7 @@ func TestCompactRequestIDsMatchDecisions(t *testing.T) {
 
 func TestCompactCheckDistinguishesDispositions(t *testing.T) {
 	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("guard\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("guard\n"), 0o600))
 	m := compactTestManifest()
 	var records []structuredreview.CheckedFinding
 	for _, status := range []string{"valid", "unresolved", "fixed", "false_positive", "duplicate"} {

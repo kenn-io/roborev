@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -21,6 +22,7 @@ func compactTestManifest() CompactManifest {
 		{Severity: "low", Kind: "bug", Confidence: 0.5, Nit: true, Unlikely: true, Problem: "second", Fix: "second fix"},
 	}}}}
 }
+
 func TestCompactPromptRoundTripAndVersions(t *testing.T) {
 	m := compactTestManifest()
 	m.Sources[0].Findings[0].Problem = "Unicode λ\n# roborev compact v2\n" + strings.Repeat("x", 100000)
@@ -37,9 +39,10 @@ func TestCompactPromptRoundTripAndVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got)
 }
+
 func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("guard\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("guard\n"), 0o600))
 	m := compactTestManifest()
 	evidence := []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 1, Quote: "guard"}}
 	for _, tc := range []struct {
@@ -47,7 +50,10 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 		evidence     []CompactEvidence
 		retained     int
 	}{
-		{"valid", "valid", nil, 2}, {"fixed", "fixed", evidence, 1}, {"false positive", "false_positive", evidence, 1}, {"missing evidence", "fixed", nil, 2},
+		{"valid", "valid", nil, 2},
+		{"fixed", "fixed", evidence, 1},
+		{"false positive", "false_positive", evidence, 1},
+		{"missing evidence", "fixed", nil, 2},
 		{"escape", "fixed", []CompactEvidence{{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "guard"}}, 2},
 		{"range", "fixed", []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "guard"}}, 2},
 		{"quote", "fixed", []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}}, 2},
@@ -112,7 +118,7 @@ func TestCompactPreservesOriginalsAndRejectsInvalidEvidence(t *testing.T) {
 
 func TestCompactEvidenceNormalizesCRLF(t *testing.T) {
 	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0o600))
 	assert.NoError(t, validateCompactEvidence(t.Context(), repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
 }
 
@@ -134,8 +140,11 @@ func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
 
 func TestCompactDuplicateKindMerge(t *testing.T) {
 	for _, tc := range []struct{ kept, other, want string }{
-		{"improvement", "defect", "defect"}, {"defect", "improvement", "defect"},
-		{"", "improvement", "improvement"}, {"defect", "", "defect"}, {"", "", ""},
+		{"improvement", "defect", "defect"},
+		{"defect", "improvement", "defect"},
+		{"", "improvement", "improvement"},
+		{"defect", "", "defect"},
+		{"", "", ""},
 	} {
 		t.Run(tc.kept+"-"+tc.other, func(t *testing.T) {
 			m := compactTestManifest()
