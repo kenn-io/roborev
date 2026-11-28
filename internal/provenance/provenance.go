@@ -121,14 +121,7 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 			}
 			in := inputs[i]
 			for _, l := range match.Links {
-				if len(l.SHA) < len(in.SHA) {
-					for j, other := range inputs {
-						if j != i && !strings.EqualFold(in.SHA, other.SHA) && strings.HasPrefix(strings.ToLower(other.SHA), strings.ToLower(l.SHA)) {
-							l.Ambiguous = true
-							break
-						}
-					}
-				}
+				l.Ambiguous = l.Ambiguous || !strings.EqualFold(l.SHA, in.SHA)
 				if matched[i] == nil {
 					matched[i] = make(map[string]bool)
 				}

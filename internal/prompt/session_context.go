@@ -16,11 +16,11 @@ func (b *Builder) resolveSessionContext(inputs []sessionInput) *MarkdownSection 
 	if !b.sessionContext || b.globalCfg == nil {
 		return nil
 	}
-	repo := b.repoCfg
+	repo, err := b.repoCfg, error(nil)
 	if !b.repoCfgSet {
-		repo, _ = config.LoadRepoConfig(b.resolvedConfigRepoPath())
+		repo, err = config.LoadRepoConfig(b.resolvedConfigRepoPath())
 	}
-	if !config.SessionContextEnabled(repo, b.globalCfg) {
+	if err != nil || !config.SessionContextEnabled(repo, b.globalCfg) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(b.context(), b.globalCfg.Cost.ResolvedTimeout())
@@ -28,7 +28,6 @@ func (b *Builder) resolveSessionContext(inputs []sessionInput) *MarkdownSection 
 	token := ""
 	endpoint := b.globalCfg.AgentsView.URL
 	if endpoint != "" {
-		var err error
 		token, err = b.globalCfg.AgentsView.ResolveToken()
 		if err != nil {
 			log.Printf("session context: credentials unavailable")

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,6 +18,25 @@ type transportFunc func(*http.Request) (*http.Response, error)
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
+}
+
+func TestSingleCommitShortTranscriptIsAmbiguous(t *testing.T) {
+	selected := "abc1234" + strings.Repeat("a", 33)
+	// An unselected commit, including one in another repository, may share
+	// this prefix; the producer's response does not establish its identity.
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		var request struct {
+			SHAs []string `json:"shas"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		require.Equal(t, []string{selected}, request.SHAs)
+		return response(http.StatusOK, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":"abc1234","session_id":"codex:other","source":"transcript","turn":{"text":"other commit prompt"}},{"sha":%q,"session_id":"codex:full","source":"transcript","turn":{"text":"matching commit prompt"}}]}]}`, selected, selected)), nil
+	})}
+	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: selected}})
+	require.NoError(t, err)
+	assert.Contains(t, got, "session codex:other (transcript; ambiguous commit match)")
+	assert.NotContains(t, got, "other commit prompt")
+	assert.Contains(t, got, "matching commit prompt")
 }
 
 func TestProducerResponseAndTrailerFallback(t *testing.T) {
@@ -127,7 +147,8 @@ func TestDistinctProviderObservationsAndExcerpts(t *testing.T) {
 	require.Equal(t, 1, strings.Count(got, "session gone"))
 	require.Contains(t, got, "session deleted or unavailable")
 	require.Contains(t, got, "codex:fallback (commit trailer only)")
-	require.Contains(t, got, "Writing prompt excerpt (may be incomplete):\nshort")
+	require.Contains(t, got, "session codex:one (transcript; ambiguous commit match)")
+	require.NotContains(t, got, "Writing prompt excerpt (may be incomplete):\nshort")
 	require.Contains(t, got, "Writing prompt excerpt (estimated; may be incomplete):\nestimated")
 }
 

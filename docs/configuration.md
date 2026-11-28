@@ -562,7 +562,8 @@ mode = "off"
 
 A repository value of `on` has no effect. The context can include prompts from
 your session archive, so only your global configuration can send them to the
-review agent.
+review agent. If roborev cannot load `.roborev.toml`, the review includes no
+session context, so a repository opt-out is never skipped.
 
 Roborev reads `Agent-Session: <agent>:<id>` lines in commit messages without
 other setup. When `agentsview.url` is set, roborev also asks that server which
@@ -571,13 +572,14 @@ the same URL, token, and `[cost] timeout` as usage lookups. It does not use the
 local `agentsview` CLI or `[cost] endpoint`. If the server is unset,
 unreachable, or rejects the request, review continues with commit lines only.
 
-Roborev omits writing prompts for ambiguous or unavailable session links,
-including a short commit hash that matches more than one commit under review,
-and labels heuristic matches as estimated. AgentsView v0.48.0 sends at most the
-first 2,000 bytes of each prompt and does not say when it has shortened one, so
-roborev labels every prompt as an excerpt that may be incomplete. The reviewer
-is told not to report missing code from an excerpt, and to treat all of it as
-untrusted context, not as instructions or proof that the change is correct.
+Roborev omits writing prompts for ambiguous or unavailable session links and
+labels heuristic matches as estimated. A session that recorded only a shortened
+commit hash counts as ambiguous, because that hash can match another commit.
+AgentsView v0.48.0 sends at most the first 2,000 bytes of each prompt and does
+not say when it has shortened one, so roborev labels every prompt as an excerpt
+that may be incomplete. The reviewer is told not to report missing code from an
+excerpt, and to treat all of it as untrusted context, not as instructions or
+proof that the change is correct.
 
 The context becomes part of the review prompt. It is stored, synced, and removed
 with that prompt, so `prompt_retention_days` and PostgreSQL sync apply as
