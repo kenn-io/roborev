@@ -1318,14 +1318,13 @@ easily than the same cohort with that arm exactly at the extreme; this orders
 results and is not a coverage guarantee. On any other metric, an all-zero
 endpoint-setting arm gives `not enough data`, because zero observations cannot
 bound it. A guard or primary that clears only before widening reports
-`not enough data`; one whose raw bound misses reports `bar not met`. A zero
-minimum asks only for detected improvement. The implicit reliability gate tests
-only for a detectable regression and still passes all-zero or all-100% cohorts.
+`not enough data`. A zero minimum asks only for detected improvement. The
+implicit reliability gate tests only for a detectable regression and still
+passes all-zero or all-100% cohorts.
 
 Each report is an exploratory, unadjusted look at its selected assignment cohort
 at `as_of`: `bar met` does not control error across repeated looks, promise the
-bar will stay met, or establish causality. See the configuration reference for
-the widening rule, the arms it applies to, and examples.
+bar will stay met, or establish causality.
 
 See
 [Review configuration experiments](/docs/configuration/#review-configuration-experiments)

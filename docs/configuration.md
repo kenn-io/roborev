@@ -997,14 +997,12 @@ guard at `+min_effect`:
     `not enough data`. All-100% values have no special meaning for these
     metrics.
 
-A guard whose raw endpoint already misses its bound reports `bar not met`, and
-so does a primary whose raw improvement bound misses `min_effect`. A guard or
-primary that meets its bound only before widening reports `not enough data`,
-with a reason that names the arm or arms that set the bound, each arm's `n`, the
-one-sided confidence level, and the bound. A zero `min_effect` asks only for
-detected improvement, so the primary is not widened. A guard's tolerance is the
-change it allows in its adverse direction. With both arms all zero, or both all
-100%, only one arm widens. Examples:
+A guard or primary that meets its bound only before widening reports
+`not enough data`, with a reason that names the arm or arms that set the bound,
+each arm's `n`, the one-sided confidence level, and the bound. A zero
+`min_effect` asks only for detected improvement, so the primary is not widened.
+A guard's tolerance is the change it allows in its adverse direction. With both
+arms all zero, or both all 100%, only one arm widens. Examples:
 
 | Subjects in the widened arm | Bound | Guard it can clear |
 |---|---|---|

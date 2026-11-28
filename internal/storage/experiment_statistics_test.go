@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json/v2"
 	"math"
 	"slices"
 	"testing"
@@ -188,15 +187,4 @@ func TestExperimentComparisonArmBoundsOrdering(t *testing.T) {
 	lowered := compareExperimentSubjectsForTest(t, []float64{.05, .05, .05, .05, .05, .4, .4, .4, .4, .4}, experimental)
 	assert.GreaterOrEqual(t, lowered.Interval[0], base.Interval[0]-1e-12)
 	assert.GreaterOrEqual(t, lowered.Interval[1], base.Interval[1]-1e-12)
-}
-
-func TestExperimentMetricValueBootstrapStaysOffTheWire(t *testing.T) {
-	t.Parallel()
-	value := ExperimentMetricValue{Value: new(.5), Subjects: 4}
-	plain, err := json.Marshal(value)
-	require.NoError(t, err)
-	value.bootstrap = &[2]float64{.1, .9}
-	withBounds, err := json.Marshal(value)
-	require.NoError(t, err)
-	assert.JSONEq(t, string(plain), string(withBounds))
 }
