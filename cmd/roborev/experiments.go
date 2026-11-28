@@ -153,7 +153,19 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 			seenReasons[reason] = true
 			return true
 		}
-		fmt.Fprintf(&out, "Success bar: %s", bar.State)
+		// Name the look's statistical standing in the heading, from the report method.
+		heading := "Success bar"
+		var qualifiers []string
+		if report.Method.Exploratory {
+			qualifiers = append(qualifiers, "exploratory")
+		}
+		if !report.Method.Adjusted {
+			qualifiers = append(qualifiers, "unadjusted")
+		}
+		if len(qualifiers) > 0 {
+			heading += " (" + strings.Join(qualifiers, ", ") + " look)"
+		}
+		fmt.Fprintf(&out, "%s: %s", heading, bar.State)
 		if bar.Metric != "" && bar.Direction != "" && bar.MinEffect != "" {
 			fmt.Fprintf(&out, " (%s %s by at least %s)", bar.Metric, bar.Direction, bar.MinEffect)
 		}

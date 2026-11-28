@@ -1281,7 +1281,9 @@ comparisons declare no overall winner.
 When the enrolled definition includes a
 [success bar](/docs/configuration/#review-configuration-experiments), the report
 also prints `bar met`, `bar not met`, or `not enough data`, with a reason and
-per-guard results. The optional JSON `success` object is omitted when no bar was
+per-guard results. The text heading reads
+`Success bar (exploratory, unadjusted look):`, from the report's `method`
+fields. The optional JSON `success` object is omitted when no bar was
 configured. Evaluation always uses the stored definition; current config edits
 cannot move the bar. Success applies to the selected assignment cohort and can
 change as outcomes accrue.
@@ -1290,24 +1292,33 @@ The primary needs a detected improvement in its declared direction, including
 when its minimum is zero. Its conservative 95% improvement bound must meet the
 minimum effect. Guards bound experiment-minus-default changes using the upper
 interval endpoint for `<=` and the lower endpoint for `>=`. Percent conditions
-use `abs(default)`; a zero baseline makes them unavailable. Missing required
-metric observations, insufficient subjects, or incomplete integrity/reliability
-evidence yield `not enough data`. A detected reliability regression blocks
-success even when reliability itself is the primary objective. Unavailable label
-metrics only block bars that request them.
+use `abs(default)`; a zero baseline makes them unavailable, so use an absolute
+tolerance such as `+0.05` when the default may be zero. Missing required metric
+observations, incomplete coverage in either arm, insufficient subjects, or
+incomplete integrity evidence yield `not enough data`.
 
-Explicit guards account for zero-event uncertainty. When the arm that sets a
-guard's endpoint has no events, a `job_failure_rate`, `off_plan_rate`, or
-`fail_verdict_rate` guard widens that endpoint by an exact zero-event bound.
-A guard on any other metric reports `not enough data`, because zero
-observations cannot bound it. A guard that clears only before widening reports
-`not enough data`, not `bar met`. The implicit reliability gate tests only for a
-detectable regression and still passes all-zero cohorts.
+Known adverse evidence wins over missing evidence. A detected job-failure or
+off-plan regression, or a guard whose raw endpoint misses its bound, reports
+`bar not met` even when the primary, a reliability metric, or another guard is
+`not enough data`. A detected reliability regression blocks success even when
+reliability itself is the primary objective. When nothing is known to fail and
+some required evidence is unavailable, the bar is `not enough data`. Unavailable
+label metrics only block bars that request them.
 
-Each report is an unadjusted look at its selected assignment cohort at `as_of`:
-`bar met` does not control error across repeated looks, promise the bar will
-stay met, or establish causality. See the configuration
-reference for the zero-event rule and examples.
+Explicit guards account for uncertainty at the extremes. For a
+`job_failure_rate`, `off_plan_rate`, or `fail_verdict_rate` guard, an all-zero
+or all-100% arm widens the guard's endpoint by an exact one-sided bound when
+that extreme could hide an adverse change. When both arms widen, each uses half
+the confidence tail. A guard on any other metric reports `not enough data` when
+its endpoint-setting arm is all zero, because zero observations cannot bound it.
+A guard that clears only before widening reports `not enough data`, not
+`bar met`. The implicit reliability gate tests only for a detectable regression
+and still passes all-zero or all-100% cohorts.
+
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`: `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality. See the configuration reference for
+the widening rule, the arms it applies to, and examples.
 
 See
 [Review configuration experiments](/docs/configuration/#review-configuration-experiments)

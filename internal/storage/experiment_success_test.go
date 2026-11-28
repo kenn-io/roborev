@@ -322,8 +322,14 @@ func TestExperimentGuardZeroEvidence(t *testing.T) {
 			if tc.reason != "" {
 				assert.Contains(t, result.Guards[0].Reason, tc.reason)
 			}
-			if tc.name == "small" || tc.name == "one small" {
-				assert.Contains(t, result.Guards[0].Reason, "60.2%")
+			switch tc.name {
+			case "small":
+				assert.Contains(t, result.Guards[0].Reason, "zero events, so its one-sided 97.5% upper bound on the rate is 60.2%")
+			case "one small":
+				assert.Contains(t, result.Guards[0].Reason, "all 100% observations, so its one-sided 97.5% lower bound on the rate is 60.2% below 100%")
+			case "opposite below":
+				assert.Contains(t, result.Guards[0].Reason, "one-sided 98.8%")
+				assert.Contains(t, result.Guards[0].Reason, "all-zero or all-100% arm")
 			}
 		})
 	}

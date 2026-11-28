@@ -927,58 +927,82 @@ Guards accept only `<metric> <= <signed number>` or
 experiment-minus-default changes; they do not execute expressions.
 
 Percentages use `abs(default)` as the baseline. A zero baseline makes a relative
-primary effect or guard unavailable, even when both arms are zero. The report
-reads the stored definition, so editing current configuration cannot change an
-enrolled bar. Adding or changing a success bar requires a new experiment ID;
-definitions without a bar keep their existing hashes. Success settings belong
-beside `config`, not inside the review overlay.
+primary effect or guard unavailable, even when both arms are zero. When you
+expect a zero default, use an absolute tolerance: `job_failure_rate <= +0.05`
+can be evaluated against a zero default, but `job_failure_rate <= +5%` cannot.
+The report reads the stored definition, so editing current configuration cannot
+change an enrolled bar. Adding or changing a success bar requires a new
+experiment ID; definitions without a bar keep their existing hashes. Success
+settings belong beside `config`, not inside the review overlay.
 
 The primary must show improvement with both p \<= 0.05 and a 95% interval
 excluding zero in the declared direction. Its conservative improvement bound
 must also meet `min_effect`; each guard's conservative interval endpoint must
-meet its bound. Integrity and reliability gates still apply. Requested metrics
-with missing observations, insufficient subjects, or unavailable labels yield
-`not enough data`. Unrelated unavailable label metrics do not block a cost
-objective. Otherwise the report prints `bar met` or `bar not met`.
+meet its bound. A `<=` guard uses the upper endpoint and a `>=` guard uses the
+lower endpoint. Integrity and allocation-ratio checks come first. Requested
+metrics with missing observations, incomplete coverage in either arm,
+insufficient subjects, or unavailable labels yield `not enough data`. Unrelated
+unavailable label metrics do not block a cost objective. Otherwise the report
+prints `bar met` or `bar not met`.
+
+Known adverse evidence wins over missing evidence. After the integrity and ratio
+checks, the report prints `bar not met` when a job-failure or off-plan
+regression is detectable, or when any guard's raw endpoint misses its bound.
+This holds even when the primary, a reliability metric, or another guard is
+`not enough data`. Each guard keeps its own state, so every known failure stays
+visible. When nothing is known to fail and some required evidence is
+unavailable, the bar is `not enough data`.
 
 An explicit guard needs evidence that the change is bounded. The bootstrap
-cannot provide it when the arm that sets the guard's endpoint has zero events,
-because resampling zeros always yields zero. That arm is the experiment arm for
-`<=` and the default arm for `>=`. When it is all zero:
+cannot provide it when an arm's values are all at one extreme, because
+resampling identical values always yields the same value. For the bounded rates
+`job_failure_rate`, `off_plan_rate`, and `fail_verdict_rate`, an all-zero arm's
+true rate could be above zero, and an all-100% arm's true rate could be below
+100%. The report widens the guard's endpoint for each arm whose extreme could
+hide an adverse change:
 
-- For `job_failure_rate`, `off_plan_rate`, and `fail_verdict_rate`, the report
-  widens the endpoint by the exact zero-event bound `1 - 0.025^(1/n)`, the
-  one-sided 97.5% upper bound on the rate for `n` zero-event subjects. A `<=`
-  guard adds it to the upper endpoint; a `>=` guard subtracts it from the lower
-  endpoint.
-- For other metrics, zero observations cannot bound the change, so the guard
-  reports `not enough data`.
+| Guard | Experiment arm widens when | Default arm widens when |
+|---|---|---|
+| `<=` (upper endpoint, widened up) | all zero | all 100% |
+| `>=` (lower endpoint, widened down) | all 100% | all zero |
+
+- Each widening is the exact bound `1 - 0.025^(1/n)` for that arm's `n`
+    subjects: the one-sided 97.5% distance the true rate can lie above zero or
+    below 100%. An arm counts as all 100% when its mean is within `1e-9` of 1,
+    so rounding cannot hide it.
+- When both arms widen, which needs opposite extremes, each bound uses half the
+    tail: `1 - 0.0125^(1/n)`, one-sided 98.75%.
+- For other metrics, an all-zero arm in the endpoint-setting position (the
+    experiment arm for `<=`, the default arm for `>=`) cannot bound the change,
+    so the guard reports `not enough data`. All-100% values have no special
+    meaning for these metrics.
 
 A guard whose raw endpoint already misses its bound reports `bar not met`. A
 guard that meets it only before widening reports `not enough data`, with a
-reason that names `n` and the bound. A guard's tolerance is the change it
-allows in its adverse direction. Examples:
+reason that names each widened arm, its `n`, and its bound. A guard's tolerance
+is the change it allows in its adverse direction. With both arms all zero, or
+both all 100%, only one arm widens. Examples:
 
-| Zero-event subjects | Upper bound on the rate | Guard it can clear with both arms at zero |
+| Subjects in the widened arm | Bound | Guard it can clear |
 |---|---|---|
 | 4 | about 60.2% | `<= +0.61`, for example |
 | 17 | about 19.5% | `<= +0.20` |
 | 36 | about 9.7% | `<= +0.10` |
 | 72 | about 5.0% | `<= +0.05` |
 
-A tolerance of zero or less, such as `job_failure_rate <= +0`, never clears on
-an all-zero cohort, at any `n`. It clears only when the interval shows a
-favorable change larger than the bound, for example an experiment failure rate
-detectably below a nonzero default.
+A tolerance of zero or less, such as `job_failure_rate <= +0`, never clears when
+both arms are all zero or both are all 100%, at any `n`. It clears only when the
+interval shows a favorable change larger than the widening, for example an
+experiment failure rate detectably below a nonzero default.
 
 The implicit reliability gate is separate from explicit guards. It asks only
-whether a job-failure or off-plan regression is detectable, so an all-zero
-cohort passes it. Use that gate, or a positive tolerance with enough subjects,
-when you expect few failures.
+whether a job-failure or off-plan regression is detectable, so an all-zero or
+all-100% cohort passes it. Use that gate, or a positive tolerance with enough
+subjects, when you expect few failures.
 
-Each report is an unadjusted look at its selected assignment cohort at `as_of`.
-`bar met` does not control error across repeated looks, promise the bar will
-stay met, or establish causality.
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`. `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality.
 
 Review, CI metrics, and CI cost exports include an `experiments` field. It is an
 array of assignments when an experiment applies and `null` otherwise. Each

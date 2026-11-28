@@ -344,15 +344,20 @@ number in metric units (for example `min_effect = 0.2`) or a percent string.
 Guards are change bounds: `<metric> <= <signed number>` or
 `<metric> >= <signed number>`, optionally followed by `%`. Changes are
 experiment minus default; percentages use `abs(default)`. Zero baselines make
-relative conditions unavailable. The primary must have detected improvement,
-even with a zero minimum, and its conservative 95% improvement bound must meet
-the minimum. Each guard's conservative interval endpoint must meet its bound.
-Rate guards need enough subjects to bound zero-event arms: with both arms at
-zero, `<= +0.05` needs 72 experiment subjects, and four subjects bound the rate
-only to about 60%. A zero tolerance cannot clear on all-zero arms, and guards on
-other metrics report `not enough data` when that arm is all zero. The implicit
-reliability gate only requires no detectable regression. Each report is an unadjusted look at its `as_of` cohort,
-not a guarantee across repeated looks or evidence of causality.
+relative conditions unavailable, so prefer absolute tolerances such as `+0.05`
+when the default may be zero. The primary must have detected improvement, even
+with a zero minimum, and its conservative 95% improvement bound must meet the
+minimum. Each guard's conservative interval endpoint must meet its bound.
+Rate guards need enough subjects to bound all-zero or all-100% arms: with both
+arms at zero, `<= +0.05` needs 72 experiment subjects, and four subjects bound
+the rate only to about 60%. With both arms at 100%, the same guard needs 72
+default subjects. A zero tolerance cannot clear when both arms sit at the same
+extreme, and guards on other metrics report `not enough data` when the
+endpoint-setting arm is all zero. A detected reliability regression or a failed
+guard still reports `bar not met` when other evidence is unavailable. The
+implicit reliability gate only requires no detectable regression. Each report
+is an exploratory, unadjusted look at its `as_of` cohort, not a guarantee across
+repeated looks or evidence of causality.
 
 Accepted metrics are `cost_per_review`, `duration_p50_seconds`,
 `duration_p90_seconds`, `job_failure_rate`, `off_plan_rate`,

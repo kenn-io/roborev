@@ -143,17 +143,17 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 				} else {
 					adjusted += z
 				}
-				edgeName := "zero events"
+				description := fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
 				if e.one {
-					edgeName = "all 100% observations"
+					description = fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
 				}
-				descriptions = append(descriptions, fmt.Sprintf("the %s arm has %d subjects with %s; their one-sided %.1f%% bound is %.1f%%", e.name, e.arm.Subjects, edgeName, 50*(1+confidence), 100*z))
+				descriptions = append(descriptions, description)
 			}
 			if !meets(adjusted) {
 				g.State = "not enough data"
-				g.Reason = strings.Join(descriptions, "; ") + " on the rate; this does not establish the guard."
+				g.Reason = strings.Join(descriptions, "; ") + "; this does not establish the guard."
 				if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
-					g.Reason += " A guard that allows no adverse change clears on zero events only after a detected favorable difference; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
+					g.Reason += " A guard that allows no adverse change clears on an all-zero or all-100% arm only when the favorable difference exceeds that bound; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
 				} else {
 					g.Reason += " Collect more subjects or declare a wider tolerance."
 				}
@@ -221,7 +221,9 @@ func experimentSuccessThreshold(effect config.ExperimentEffect, baseline *float6
 	return value, !math.IsInf(value, 0) && !math.IsNaN(value)
 }
 
-// experimentZeroEventBound is the one-sided exact upper bound for zero events.
+// experimentZeroEventBound is the exact one-sided bound for an all-zero or
+// all-100% bounded rate: how far, at that confidence, the true rate can lie
+// above 0 or below 1.
 func experimentZeroEventBound(subjects int, confidence float64) float64 {
 	return 1 - math.Pow((1-confidence)/2, 1/float64(subjects))
 }
