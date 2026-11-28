@@ -552,8 +552,8 @@ A `document` has these members:
 | `summary` | string | The reviewer's summary |
 | `verdict` | string | The agent's own assessment: `pass`, `fail`, or `unable_to_review`. Omitted when the review stated none, as in some converted historical reviews. The exported top-level `verdict` comes from the findings, not from this value |
 | `findings` | array | Zero or more findings |
-| `source_labels` | array of strings | Only on combined panel reviews. Names the member reviews that findings cite |
-| `check` | object | Only when the [CI checker](/docs/integrations/github/#checking-findings-before-posting) ran on the review. Records what it kept and dropped, and why |
+| `source_labels` | array of strings | Only on combined panel reviews and compact reviews. Names the member or source reviews that findings cite |
+| `check` | object | Only when the [CI checker](/docs/integrations/github/#checking-findings-before-posting) ran on the review, and on every [compact review](#consolidating-reviews). Records what it kept and dropped, and why |
 
 Each finding has `severity` (`critical`, `high`, `medium`, or `low`), `problem`,
 `fix`, and `location`. `location` is always present and is `null` when the
@@ -581,23 +581,25 @@ A `check` has these members:
 
 | Member | Type | Meaning |
 |--------|------|---------|
-| `status` | string | `completed` when the checker returned verdicts. `failed` when it ran but failed or timed out, so the review was stored unchecked |
-| `findings` | array | One entry per finding the checker received, in that order. Empty when `status` is `failed` |
+| `status` | string | `completed` when the checker returned verdicts, and always on a compact review. `failed` when it ran but failed or timed out, so the review was stored unchecked |
+| `findings` | array | One entry per finding the checker received, in that order. On a compact review, one entry per original finding of its sources. Empty when `status` is `failed` |
 
 Each entry in `check.findings` has these members:
 
 | Member | Type | Meaning |
 |--------|------|---------|
-| `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings` |
+| `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
-| `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted |
+| `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
 
-A finding drops only when exactly one verdict has `keep` set to `false` and both
-`evidence` and `reason` set. Every other finding is kept, including one with no
-verdict. Kept entries appear in the same order as `findings`, so the second kept
-entry is the second finding. A rewrite can change the wording of a kept finding
-in `findings`; `check.findings` keeps the text the checker tried. The Markdown
-in `content` does not include the check.
+With the CI checker, a finding drops only when exactly one verdict has `keep`
+set to `false` and both `evidence` and `reason` set. Every other finding is
+kept, including one with no verdict. Kept entries appear in the same order as
+`findings`, so the second kept entry is the second finding. A rewrite can change
+the wording of a kept finding in `findings`; `check.findings` keeps the text the
+checker tried. In a compact review, a dropped duplicate is merged into a kept
+finding rather than lost, and `check.findings` keeps both originals unmerged.
+The Markdown in `content` does not include the check.
 
 Other Go modules can import `go.kenn.io/roborev/pkg/structuredreview` to read a
 `document`. `structuredreview.Decode` validates strictly against the imported
@@ -1037,18 +1039,18 @@ roborev job compact --wait                       # Wait for completion
 roborev job compact --branch main                # Compact jobs on main branch
 roborev job compact --all-branches               # Compact jobs across all branches
 roborev job compact --dry-run                    # Show what would be done
-roborev job compact --limit 10                   # Process at most 10 jobs
+roborev job compact --limit 10                   # Compact at most 10 reviews
 roborev job compact --agent claude-code          # Use specific agent for verification
 roborev job compact --reasoning thorough         # Use thorough reasoning level
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--wait` | Block until consolidation completes |
+| `--wait` | Block until every compact job completes |
 | `--branch <name>` | Filter by branch (default: current branch) |
-| `--all-branches` | Compact jobs across all branches |
-| `--dry-run` | Preview what would be done without running |
-| `--limit <n>` | Maximum number of jobs to process (default: 20) |
+| `--all-branches` | Compact jobs across all branches, one compact job per branch |
+| `--dry-run` | Count open reviews without fetching or compacting them |
+| `--limit <n>` | Maximum number of reviews with usable findings to compact, across all compact jobs (default: 20) |
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
@@ -1071,14 +1073,21 @@ outcome:
 The agent returns only decisions, so it never rewrites a finding, and one it
 leaves out stays unresolved. roborev copies kept findings word for word, with
 their severity, location and original job, and the compact review's summary
-lists every original finding with its outcome, reason and evidence. A dismissed
-finding's full text stays in its closed source review.
+lists every original finding with its outcome, reason and evidence location.
+The review's `check` member records every original finding in full with its
+outcome, reason and quoted evidence, so a dismissed finding survives even if
+its source review is later rerun. The Markdown review leaves dismissed findings
+out, so `fix` never acts on them.
 
 A fixed or false-positive decision must cite a file, a line range and an exact
 quote from the current checkout. roborev checks that the quote is there, which
-shows the agent read that code but does not prove its conclusion is right. A
-decision with no reason, a missing or mismatched quote, an unknown outcome, or
-more than one decision for the same finding leaves the finding unresolved.
+shows the agent read that code but does not prove its conclusion is right. The
+check ignores CRLF and LF line-ending differences, and evidence on any other
+decision is checked the same way. A decision with no reason, a missing or
+mismatched quote, an unknown outcome, a malformed entry, or more than one
+decision for the same finding leaves that finding unresolved; other decisions in
+the same response still apply. A rejected decision's evidence is discarded, so
+the summary and `check` never cite a reference that did not resolve.
 
 A duplicate must name a valid or unresolved original as its survivor; a
 duplicate of itself, of another duplicate, or of a dismissed finding stays
@@ -1086,11 +1095,28 @@ unresolved. The survivor takes the higher severity and confidence and both
 original jobs. When the duplicate's wording differs, its problem and fix are
 appended under "Also reported (job N)".
 
-The compact review lists every kept finding whatever your review severity
+Each compact review lists every kept finding whatever your review severity
 threshold, so `roborev fix` can find it after its source closes; `fix` still
 applies its own threshold when it runs.
 
-The compact review replaces its sources. They close in the same database
+`--limit` counts reviews with usable findings, newest first. Reviews that are
+skipped do not count against it. Compact then groups the selected reviews by
+branch and creates one compact job per group, so `fix` finds each one where its
+sources were found:
+
+- Reviews on a branch go to a compact job on that branch.
+- Reviews with no branch go to a branchless compact job. On a branch checkout,
+  a default run can create both kinds.
+- From a detached HEAD, a default run creates one branchless compact job for
+  everything it selected.
+
+A branchless compact job belongs to the whole repository. `roborev fix` finds it
+from any branch or detached HEAD, but not with `fix --branch`. Compact prints
+every job it creates; with `--wait` it waits for each in turn and prints how to
+fix it. If one fails, compact reports the error and stops waiting, and the jobs
+it has not waited for keep running.
+
+Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
 Reviews without usable findings are skipped and stay open. If a source review
 changes or closes before the compact finishes, for example because another

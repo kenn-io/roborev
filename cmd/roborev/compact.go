@@ -45,18 +45,24 @@ func compactCmd() *cobra.Command {
 Discovers all completed review jobs still open and asks an agent to check
 each of their findings against the current codebase. Every original finding
 gets one outcome: valid, fixed, false positive, duplicate of another finding,
-or unresolved. The new compact review keeps every valid and unresolved finding
+or unresolved. Each compact review keeps every valid and unresolved finding
 unchanged, so 'roborev fix' can still act on them, and its summary lists each
 outcome with its reason.
+
+Compact creates one compact job per branch among the reviews it selects, and
+one for reviews with no branch. A branchless compact belongs to the whole
+repository, so 'roborev fix' finds it from any branch or detached HEAD. From a
+detached HEAD, a default run creates a single branchless compact. --limit
+counts reviews with usable findings across all of these jobs.
 
 A fixed or false-positive outcome needs a quote from the current code. When
 that quote does not match, or the agent gives no clear decision, the finding
 stays unresolved and actionable.
 
-By default, compact runs in the background. Use --wait to block until complete.
-Check progress with 'roborev status' or 'roborev tui'.
+By default, compact runs in the background. Use --wait to wait for each job in
+turn. Check progress with 'roborev status' or 'roborev tui'.
 
-The compact review replaces its sources: they close in the same step that saves
+Each compact review replaces its sources: they close in the same step that saves
 it. Reviews without usable findings are skipped and stay open. If a source
 changes or closes before then, the compact fails without replacing anything:
 it closes no source and saves no result.
@@ -67,7 +73,7 @@ Examples:
   roborev compact --branch main                # Compact jobs on main branch
   roborev compact --all-branches               # Compact jobs across all branches
   roborev compact --dry-run                    # Show what would be done
-  roborev compact --limit 10                   # Process at most 10 jobs
+  roborev compact --limit 10                   # Compact at most 10 reviews
   roborev compact --agent claude-code          # Use specific agent for verification
   roborev compact --reasoning thorough         # Use thorough reasoning level
 `,
@@ -96,11 +102,11 @@ Examples:
 	cmd.Flags().StringVar(&model, "model", "", "model to use")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level (fast/standard/medium/thorough/maximum)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress progress output")
-	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include all branches")
+	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include all branches, with one compact job per branch")
 	cmd.Flags().StringVar(&branch, "branch", "", "filter by branch (default: current branch)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be done without executing")
-	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of jobs to compact at once")
-	cmd.Flags().BoolVar(&wait, "wait", false, "wait for consolidation to complete and show result")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count open reviews without fetching or compacting them")
+	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of reviews with usable findings to compact, across all compact jobs")
+	cmd.Flags().BoolVar(&wait, "wait", false, "wait for every compact job to complete and show each result")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "timeout for --wait mode (e.g., 15m, 1h); 0 or negative values use the 10m default")
 
 	return cmd
@@ -361,8 +367,9 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		if opts.limit > 0 {
 			count = min(count, opts.limit)
 		}
-		cmd.Println("Would verify and consolidate these reviews")
-		cmd.Printf("Would close up to %d jobs (reviews without usable findings stay open)\n\n", count)
+		cmd.Printf("Would verify and consolidate up to %d open reviews\n", count)
+		cmd.Println("Reviews without usable findings would be skipped and stay open")
+		cmd.Println()
 		cmd.Println("Run without --dry-run to execute.")
 		return nil
 	}
@@ -408,7 +415,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		return fmt.Errorf("no source reviews could be compacted")
 	}
 	if !opts.quiet {
-		cmd.Printf("Found %d eligible job(s)\n", count)
+		cmd.Printf("Found %d review(s) with usable findings for %d compact job(s)\n", count, len(groups))
 	}
 	var ids []int64
 	for _, g := range groups {
@@ -430,7 +437,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		return nil
 	}
 	if !opts.quiet {
-		cmd.Println("\nWaiting for consolidation to complete...")
+		cmd.Println("\nWaiting for each consolidation job to complete...")
 	}
 	for _, id := range ids {
 		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {

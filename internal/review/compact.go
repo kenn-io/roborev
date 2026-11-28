@@ -142,7 +142,7 @@ func validateCompactEvidence(repoPath string, evidence []CompactEvidence) error 
 		}
 		content, err := root.ReadFile(e.File)
 		if err != nil {
-			return fmt.Errorf("unreadable evidence")
+			return fmt.Errorf("evidence file is unreadable")
 		}
 		lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n"), "\n")
 		quote := strings.ReplaceAll(e.Quote, "\r\n", "\n")
@@ -192,7 +192,7 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 	for i := range originals {
 		o := &originals[i]
 		ds := decisions[o.id]
-		o.decision = CompactDecision{Status: "unresolved", Reason: "No unique decision was provided"}
+		o.decision = CompactDecision{Status: "unresolved", Reason: "no unique decision was provided"}
 		if len(ds) != 1 {
 			continue
 		}
@@ -206,7 +206,7 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 			case "valid", "unresolved", "duplicate":
 			case "fixed", "false_positive":
 			default:
-				reason = "unknown disposition"
+				reason = "unknown status"
 			}
 		}
 		if reason == "" && (d.Status == "fixed" || d.Status == "false_positive" || len(d.Evidence) > 0) {
@@ -233,7 +233,7 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 	}
 	for i := range invalid {
 		originals[i].decision.Status = "unresolved"
-		originals[i].decision.Reason = "agent said duplicate; rejected: invalid duplicate target"
+		originals[i].decision.Reason = "agent said duplicate; rejected: target is not another kept finding"
 	}
 	retained := map[int]structuredreview.Finding{}
 	for i, o := range originals {
