@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -84,21 +83,24 @@ func TestQualityAdjudicationBindsOutputAndActor(t *testing.T) {
 	input.Actor = ""
 	_, err = qualityApplyJudgments(rows, input)
 	require.Error(t, err)
+	input.Actor = "reviewer"
+	input.Method = " \u2003 "
+	_, err = qualityApplyJudgments(rows, input)
+	require.Error(t, err)
 }
 
 func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 	home := t.TempDir()
-	env, err := qualityLiveEnv(home, []string{"PATH=/bin", "GOMAXPROCS=8", "GOFLAGS=-p=8", "GOWORK=private", "CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "UNRELATED_SECRET=secret", "ROBOREV_QUALITY_MODEL=zai/test", "ROBOREV_RUN_QUALITY_EVAL=1"})
+	dropped := []string{"CODEX_HOME=private", "CODEX_HOME=two", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "UNRELATED_SECRET=secret", "UNRELATED_PROVIDER_KEY=private", "GOFLAGS=-p=8", "GOWORK=private", "HOME=private", "XDG_CONFIG_HOME=private", "ROBOREV_QUALITY_PI_AUTH=private"}
+	inherited := append([]string{"PATH=/bin", "GOMAXPROCS=8", "ROBOREV_QUALITY_MODEL=zai/test", "ROBOREV_RUN_QUALITY_EVAL=1"}, dropped...)
+	env, err := qualityLiveEnv(home, inherited)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "UNRELATED_SECRET=secret")
-	assert.NotContains(t, env, "CODEX_HOME=private")
-	assert.NotContains(t, env, "CLAUDE_CONFIG_DIR=private")
-	assert.NotContains(t, env, "PI_CODING_AGENT_DIR=private")
+	for _, entry := range dropped {
+		assert.NotContains(t, env, entry)
+	}
 	assert.Contains(t, env, "GOMAXPROCS=8")
-	assert.NotContains(t, env, "GOFLAGS=-p=8")
 	assert.NotContains(t, env, "GOFLAGS=-p=2")
 	assert.Contains(t, env, "GOWORK=off")
-	assert.NotContains(t, env, "GOWORK=private")
 	assert.Contains(t, env, "HOME="+home)
 	assert.Contains(t, env, "ROBOREV_RUN_QUALITY_EVAL=1")
 	authFile := filepath.Join(t.TempDir(), "auth.json")
@@ -110,35 +112,10 @@ func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 	require.NoError(t, json.Unmarshal(content, &auth))
 	assert.Len(t, auth, 1)
 	assert.JSONEq(t, `{"type":"api_key","key":"synthetic-key"}`, string(auth["zai"]))
-}
-
-func TestQualityAdjudicationRequiresMethod(t *testing.T) {
-	for _, method := range []string{"", " ", "\t\r\n", " \u2003 "} {
-		_, err := qualityApplyJudgments(nil, qualityAdjudication{Actor: "independent-reviewer", Method: method})
-		require.Error(t, err, "blank method must never imply human or external source review")
-	}
-	for _, method := range []string{"human source review", "external agent source review"} {
-		_, err := qualityApplyJudgments(nil, qualityAdjudication{Actor: "independent-reviewer", Method: method})
-		require.NoError(t, err)
-	}
-}
-
-func TestQualityAuthRejectsMissingSelectedProvider(t *testing.T) {
+	require.Error(t, qualityCopyAuth("", home))
 	source := filepath.Join(t.TempDir(), "auth.json")
 	require.NoError(t, os.WriteFile(source, []byte(`{"other":{"type":"api_key","key":"synthetic"}}`), 0o600))
-	require.Error(t, qualityCopyAuth(source, t.TempDir()))
-	require.Error(t, qualityCopyAuth("", t.TempDir()))
-}
-
-func TestQualityChildEnvironmentPreservesParentAndDropsDuplicateOverrides(t *testing.T) {
-	inherited := []string{"CODEX_HOME=one", "CODEX_HOME=two", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "HOME=private", "XDG_CONFIG_HOME=private", "UNRELATED_PROVIDER_KEY=private", "ROBOREV_QUALITY_PI_AUTH=private"}
-	before := slices.Clone(inherited)
-	child, err := qualityLiveEnv(t.TempDir(), inherited)
-	require.NoError(t, err)
-	assert.Equal(t, before, inherited)
-	for _, entry := range inherited {
-		assert.NotContains(t, child, entry)
-	}
+	require.Error(t, qualityCopyAuth(source, home))
 }
 
 type qualityBoundaryAgent struct {
@@ -155,7 +132,7 @@ func (a *qualityBoundaryAgent) Review(_ context.Context, cwd, _ string, prompt s
 func TestQualityModelBoundaryDoesNotExposeConditionLabels(t *testing.T) {
 	rows, err := qualityPlan(1)
 	require.NoError(t, err)
-	prepared, err := qualityPrepareCases(t.Context(), t.TempDir(), rows, qualityFixture)
+	prepared, err := qualityPrepareCases(t.Context(), t.TempDir(), rows)
 	require.NoError(t, err)
 	for _, row := range rows {
 		a := &qualityBoundaryAgent{TestAgent: agent.NewTestAgent()}

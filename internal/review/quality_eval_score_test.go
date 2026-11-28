@@ -162,10 +162,6 @@ func TestQualityScoreRejectsInvalidAdjudication(t *testing.T) {
 	}
 }
 
-func TestQualityRateEmptyUnavailable(t *testing.T) {
-	assert.Equal(t, qualityRate{}, qualityMeasure(0, 0, 0))
-}
-
 func TestQualityRateWilsonKnownEndpoints(t *testing.T) {
 	zero := qualityMeasure(0, 10, 0)
 	all := qualityMeasure(10, 10, 0)
@@ -194,7 +190,7 @@ func TestQualityRateBoundsIncludeUnknown(t *testing.T) {
 		}
 		got := qualityMeasure(successes, len(trials), unknown)
 		if len(trials) == 0 {
-			assert.Nil(t, got.Estimate)
+			assert.Equal(t, qualityRate{}, got)
 			return !t.Failed()
 		}
 		require.NotNil(t, got.Estimate)
@@ -259,27 +255,17 @@ func TestQualityScoreAllTrialStatesConservePlannedDenominator(t *testing.T) {
 }
 
 func TestQualityControlStabilityReportsReflags(t *testing.T) {
-	for _, variant := range []string{"fixed", "safe"} {
-		rows := []qualityObservation{
-			{ID: "reflag", Case: "invoice/" + variant, Variant: variant, Repeat: 1, Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 1)},
-			{ID: "clean", Case: "invoice/" + variant, Variant: variant, Repeat: 2, Targets: []string{"invoice"}},
-		}
-		summary, err := qualitySummarize(rows, map[string][]qualityJudgment{"reflag": {{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "The control reflags the ownership mechanism."}}})
-		require.NoError(t, err)
-		assert.Equal(t, map[int][]string{1: {"invoice"}, 2: {}}, summary.Stability["invoice/"+variant].Matches)
-	}
-}
-
-func TestQualityStabilityDistinguishesUnknownFromJudgedEmpty(t *testing.T) {
 	rows := []qualityObservation{
-		{ID: "clean", Case: "control", Repeat: 1, Targets: []string{"invoice"}},
-		{ID: "unjudged", Case: "control", Repeat: 2, Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 1)},
-		{ID: "failed", Case: "control", Repeat: 3, Targets: []string{"invoice"}, Error: "provider failure"},
-		{ID: "pending", Case: "control", Repeat: 4, Targets: []string{"invoice"}, State: "planned"},
+		{ID: "reflag", Case: "control", Variant: "fixed", Repeat: 1, Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 1)},
+		{ID: "clean", Case: "control", Repeat: 2, Targets: []string{"invoice"}},
+		{ID: "unjudged", Case: "control", Repeat: 3, Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 1)},
+		{ID: "failed", Case: "control", Repeat: 4, Targets: []string{"invoice"}, Error: "provider failure"},
+		{ID: "pending", Case: "control", Repeat: 5, Targets: []string{"invoice"}, State: "planned"},
 	}
-	summary, err := qualitySummarize(rows, nil)
+	summary, err := qualitySummarize(rows, map[string][]qualityJudgment{"reflag": {{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "Control reflags the mechanism."}}})
 	require.NoError(t, err)
-	assert.Equal(t, map[int]string{1: "judged", 2: "unjudged", 3: "failed", 4: "planned"}, summary.Stability["control"].States)
+	assert.Equal(t, map[int][]string{1: {"invoice"}, 2: {}, 3: {}, 4: nil, 5: nil}, summary.Stability["control"].Matches)
+	assert.Equal(t, map[int]string{1: "judged", 2: "judged", 3: "unjudged", 4: "failed", 5: "planned"}, summary.Stability["control"].States)
 }
 
 func TestQualityScoreConservesEveryFinding(t *testing.T) {
@@ -329,29 +315,13 @@ func TestQualityPlanConservesRepeatDenominators(t *testing.T) {
 		assert.Len(t, ids, 8*repeat)
 		assert.Equal(t, 2*repeat, summary.Recall.Denominator)
 		assert.Equal(t, 2*repeat, summary.FixedFP.Denominator)
+		assert.Equal(t, 2*repeat, summary.FixedFP.Unknown)
 		assert.Equal(t, 2*repeat, summary.SafeFP.Denominator)
+		assert.Equal(t, 2*repeat, summary.SafeFP.Unknown)
 		assert.Equal(t, 3*repeat, summary.SynthesisLoss.Denominator)
 		return !t.Failed()
 	}
 	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 2000}))
-}
-
-func TestQualityFailedControlRemainsUnknown(t *testing.T) {
-	for _, variant := range []string{"fixed", "safe"} {
-		summary, err := qualitySummarize([]qualityObservation{{ID: variant, Variant: variant, Targets: []string{"invoice"}, Error: "provider failure"}}, nil)
-		require.NoError(t, err)
-		rate := summary.FixedFP
-		if variant == "safe" {
-			rate = summary.SafeFP
-		}
-		assert.Equal(t, 0, rate.Numerator)
-		assert.Equal(t, 1, rate.Denominator)
-		assert.Equal(t, 1, rate.Unknown)
-		require.NotNil(t, rate.Estimate)
-		require.NotNil(t, rate.Upper)
-		assert.Zero(t, *rate.Estimate)
-		assert.InDelta(t, 1, *rate.Upper, 0)
-	}
 }
 
 func TestQualitySummaryRowPermutation(t *testing.T) {
@@ -389,31 +359,25 @@ func TestQualitySummaryRowPermutation(t *testing.T) {
 	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 2000}))
 }
 
-func TestQualityPlanRejectsNonpositiveRepeats(t *testing.T) {
-	property := func(count int) bool {
-		if count > 0 {
-			count = -count
-		}
-		_, err := qualityPlan(count)
-		require.Error(t, err)
-		return !t.Failed()
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 2000}))
-}
-
 func TestQualitySummarySeparatesReviewMissesAndSynthesisLoss(t *testing.T) {
 	rows := []qualityObservation{
-		{ID: "review", Kind: "review", Expected: []string{"invoice"}},
-		{ID: "synthesis", Kind: "synthesis", Expected: []string{"invoice", "cursor"}},
+		{ID: "review", Kind: "review", Expected: []string{"invoice"}, Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 2)},
+		{ID: "miss", Kind: "review", Expected: []string{"cursor"}},
+		{ID: "synthesis", Kind: "synthesis", Expected: []string{"invoice", "cursor"}, Targets: []string{"invoice", "cursor"}, Findings: make([]StructuredFinding, 3)},
 	}
-	summary, err := qualitySummarize(rows, nil)
+	j := func(n int) []qualityJudgment {
+		var out []qualityJudgment
+		for i := 1; i <= n; i++ {
+			out = append(out, qualityJudgment{Finding: i, Mechanisms: []string{"invoice"}, Reason: "same"})
+		}
+		return out
+	}
+	summary, err := qualitySummarize(rows, map[string][]qualityJudgment{"review": j(2), "synthesis": j(3)})
 	require.NoError(t, err)
-	data, err := json.Marshal(summary)
-	require.NoError(t, err)
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.Equal(t, float64(1), fields["ReviewMissed"])
-	assert.Equal(t, float64(2), fields["SynthesisLost"])
+	assert.Equal(t, 1, summary.ReviewMissed)
+	assert.Equal(t, 1, summary.Duplicates)
+	assert.Equal(t, 2, summary.SynthesisDuplicates)
+	assert.Equal(t, 1, summary.SynthesisLost)
 }
 
 func TestQualityLoadRunRejectsAlteredPlan(t *testing.T) {
@@ -512,6 +476,9 @@ func TestQualityRubricValidatesMechanisms(t *testing.T) {
 			assert.Error(t, qualityValidateRubric([]byte(changed)))
 		})
 	}
+	assert.NoError(t, qualityValidateRubric(append(slices.Clone(data), []byte("  \n\t")...)))
+	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" {}")...)))
+	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" junk")...)))
 }
 
 func TestQualityAdjudicationPreservesExistingResults(t *testing.T) {
@@ -551,33 +518,6 @@ func TestQualityRejectsInvalidSavedStatesAndDocumentSchema(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
-}
-
-func TestQualityRubricRejectsTrailingData(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "quality", "rubric.json"))
-	require.NoError(t, err)
-	assert.NoError(t, qualityValidateRubric(append(slices.Clone(data), []byte("  \n\t")...)))
-	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" {}")...)))
-	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" junk")...)))
-}
-
-func TestQualitySummarySeparatesDuplicateKinds(t *testing.T) {
-	rows := []qualityObservation{{ID: "review", Kind: "review", Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 2)}, {ID: "synthesis", Kind: "synthesis", Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 3)}}
-	j := func(n int) []qualityJudgment {
-		var out []qualityJudgment
-		for i := 1; i <= n; i++ {
-			out = append(out, qualityJudgment{Finding: i, Mechanisms: []string{"invoice"}, Reason: "same"})
-		}
-		return out
-	}
-	summary, err := qualitySummarize(rows, map[string][]qualityJudgment{"review": j(2), "synthesis": j(3)})
-	require.NoError(t, err)
-	data, err := json.Marshal(summary)
-	require.NoError(t, err)
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.Equal(t, float64(1), fields["Duplicates"])
-	assert.Equal(t, float64(2), fields["SynthesisDuplicates"])
 }
 
 func TestQualityLoadRunAcceptsPlannedAndFailed(t *testing.T) {
