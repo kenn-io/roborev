@@ -245,7 +245,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+				return
+			}
 			requests = append(requests, req.JobIDs)
 			results := map[int64]storage.JobWithReview{}
 			for _, jobID := range req.JobIDs {
@@ -277,7 +279,9 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		}).
 		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			var req daemon.EnqueueRequest
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+				return
+			}
 			enqueued = append(enqueued, req)
 			w.WriteHeader(http.StatusCreated)
 			writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
@@ -327,7 +331,9 @@ func TestCompactGrouping(t *testing.T) {
 		var req struct {
 			JobIDs []int64 `json:"job_ids"`
 		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
 		results := map[int64]storage.JobWithReview{}
 		for _, n := range req.JobIDs {
 			j := jobs[n-1]
@@ -336,7 +342,9 @@ func TestCompactGrouping(t *testing.T) {
 		writeJSON(w, map[string]any{"results": results})
 	}).WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		var req daemon.EnqueueRequest
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
 		enqueued = append(enqueued, req)
 		w.WriteHeader(http.StatusCreated)
 		writeJSON(w, storage.ReviewJob{ID: 99})

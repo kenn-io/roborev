@@ -65,6 +65,7 @@ func TestCompactCompletionRollsBackAndRecovers(t *testing.T) {
 }
 
 func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
+	t.Parallel()
 	t.Run("stale and closed", func(t *testing.T) {
 		db := openTestDB(t)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })

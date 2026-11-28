@@ -4143,9 +4143,9 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	source, manifest := compactProtocolSource(t, tc)
 	const agentName = "compact-verdict-agent"
-	agent.RegisterForTest(t, &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+	agent.RegisterForTest(t, &compactProtocolAgent{NameStr: agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"valid","reason":"present"},{"id":"F2","status":"valid","reason":"present"}]}`, nil
-	}}})
+	}})
 	text, err := review.BuildCompactPrompt(manifest, "")
 	require.NoError(t, err)
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "main", Agent: agentName, JobType: storage.JobTypeCompact, Prompt: text})
@@ -4154,6 +4154,9 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	require.NoError(t, err)
 	tc.Pool.processJob(testWorkerID, claimed)
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	compactReview, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, compactReview.FileCoverage)
 	var verdict sql.NullInt64
 	require.NoError(t, tc.DB.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdict))
 	require.True(t, verdict.Valid)

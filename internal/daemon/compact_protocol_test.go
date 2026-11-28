@@ -127,10 +127,10 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	called := false
 	const name = "compact-version-fixture"
-	a := &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+	a := &compactProtocolAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		called = true
 		return "", nil
-	}}}
+	}}
 	agent.RegisterForTest(t, a)
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact-v2", Agent: name, JobType: storage.JobTypeCompact, Prompt: "# roborev compact v2\n{}\n"})
 	require.NoError(t, err)
@@ -150,7 +150,7 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	assert.Contains(t, got.Error, "compact prompt has no manifest")
 	assert.False(t, called)
 	_, err = tc.DB.GetReviewByJobID(old.ID)
-	assert.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 	saved, err := tc.DB.GetReviewByJobID(source.ID)
 	require.NoError(t, err)
 	assert.False(t, saved.Closed)
@@ -172,10 +172,10 @@ func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
 			tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
 			called := false
 			const name = "compact-checkout-fixture"
-			a := &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			a := &compactProtocolAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				called = true
 				return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"fixed","reason":"guard","target":"","evidence":[{"file":"guard.txt","start_line":1,"end_line":1,"quote":"guard"}]}]}`, nil
-			}}}
+			}}
 			agent.RegisterForTest(t, a)
 			text, err := review.BuildCompactPrompt(manifest, "")
 			require.NoError(t, err)
@@ -194,7 +194,7 @@ func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
 			assert.Contains(t, got.Error, "compact checkout is gone")
 			assert.False(t, called)
 			_, err = tc.DB.GetReviewByJobID(job.ID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			require.ErrorIs(t, err, sql.ErrNoRows)
 			for _, source := range []*storage.ReviewJob{source1, source2} {
 				saved, err := tc.DB.GetReviewByJobID(source.ID)
 				require.NoError(t, err)
