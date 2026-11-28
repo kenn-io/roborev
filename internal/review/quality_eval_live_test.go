@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,28 +21,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/tokens"
 )
-
-type qualityManifest struct {
-	GoVersion                                            string
-	CompilerSelection                                    string
-	BuildSettings                                        map[string]string
-	Modules                                              map[string]string
-	Version                                              int
-	ProductHead, HarnessHead, HarnessHash, RubricHash    string
-	SourceInventoryHash                                  string
-	SourceHashes, FixtureHashes                          map[string]string
-	Agent, Model, Reasoning, AgentVersion, ExtensionHash string
-	Repeats, PlannedInvocations, HarnessRetries          int
-	PlanOnly                                             bool
-	Limitations                                          []string
-}
-type qualityRun struct {
-	Manifest qualityManifest
-	Rows     []qualityObservation
-	Usage    map[string]*tokens.Usage
-	Seconds  map[string]float64
-	Summary  qualitySummary
-}
 
 func qualityWriteJSON(name string, value any) error {
 	data, err := json.Marshal(value, jsontext.WithIndent("  "))
@@ -62,9 +42,6 @@ func TestReviewQualityEvaluation(t *testing.T) {
 	if os.Getenv("ROBOREV_RUN_QUALITY_EVAL") != "1" {
 		t.Skip("opt-in live evaluation; see docs/development.md")
 	}
-	settings, err := qualityCurrentBuildSettings()
-	require.NoError(t, err)
-	require.NoError(t, qualitySupportedBuildSettings(settings))
 	if os.Getenv("ROBOREV_QUALITY_CHILD") != "1" {
 		require.NoDirExists(t, os.Getenv("ROBOREV_QUALITY_OUT"), "use a new artifact directory")
 		home := t.TempDir()
@@ -82,23 +59,28 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		}
 		root, err := qualityCommand(t.Context(), ".", "git", "rev-parse", "--show-toplevel")
 		require.NoError(t, err)
+		if selected := os.Getenv("ROBOREV_QUALITY_PRODUCT_DIR"); selected != "" {
+			root = selected
+		}
+		productHead := os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD")
+		harnessHead := os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD")
+		export := filepath.Join(home, "src")
+		require.NoError(t, qualityExportCommitted(t.Context(), root, productHead, os.Getenv("ROBOREV_QUALITY_HARNESS_DIR"), harnessHead, export))
 		binary := filepath.Join(home, "quality-evaluation.test")
-		require.NoError(t, qualityBuildEvaluationBinary(t.Context(), root, os.Getenv("ROBOREV_QUALITY_HARNESS_DIR"), os.Getenv("ROBOREV_QUALITY_OVERLAY"), os.Getenv("ROBOREV_QUALITY_MODFILE"), binary))
+		require.NoError(t, qualityBuildEvaluationBinary(t.Context(), export, productHead, harnessHead, binary))
 		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestReviewQualityEvaluation$", "-test.v", "-test.timeout=0")
-		cmd.Env = append(env, qualitySelectionEnv(settings)...)
-		cmd.Env = append(cmd.Env, "ROBOREV_QUALITY_CHILD=1")
+		cmd.Dir = filepath.Join(export, "internal", "review")
+		cmd.Env = append(env, "ROBOREV_QUALITY_CHILD=1")
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		require.NoError(t, cmd.Run())
 		resultPath := filepath.Join(os.Getenv("ROBOREV_QUALITY_OUT"), "run.json")
 		require.FileExists(t, resultPath, "isolated child must execute the plan, not silently skip")
-		data, err := os.ReadFile(resultPath)
+		run, err := qualityLoadRun(resultPath)
 		require.NoError(t, err)
-		var run qualityRun
-		require.NoError(t, json.Unmarshal(data, &run, json.RejectUnknownMembers(true)))
 		require.Equal(t, os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD"), run.Manifest.ProductHead)
 		require.Equal(t, os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD"), run.Manifest.HarnessHead)
-		require.NotEmpty(t, run.Manifest.SourceInventoryHash, "child manifest must bind the source inventory used to compile it")
+		require.NotEmpty(t, run.Manifest.HarnessHash)
 		repeats := 3
 		if text := os.Getenv("ROBOREV_QUALITY_REPEATS"); text != "" {
 			repeats, err = strconv.Atoi(text)
@@ -116,18 +98,11 @@ func TestReviewQualityEvaluation(t *testing.T) {
 
 func qualityRunLive(t *testing.T) {
 	ctx := t.Context()
-	productRoot, err := qualityCommand(ctx, ".", "git", "rev-parse", "--show-toplevel")
-	require.NoError(t, err)
-	productHead, err := qualityCommand(ctx, productRoot, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	require.NotEmpty(t, os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD"), "record and require the intended linked product head")
-	require.Equal(t, os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD"), productHead)
-	harnessRoot := os.Getenv("ROBOREV_QUALITY_HARNESS_DIR")
-	require.True(t, filepath.IsAbs(harnessRoot), "explicit absolute frozen harness directory required")
-	harnessHead, err := qualityCommand(ctx, harnessRoot, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	require.NotEmpty(t, os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD"))
-	require.Equal(t, os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD"), harnessHead)
+	productRoot := "."
+	productHead, harnessHead := qualityBuiltProductHead, qualityBuiltHarnessHead
+	require.NotEmpty(t, productHead, "child must be compiled with a product head")
+	require.NotEmpty(t, harnessHead, "child must be compiled with a harness head")
+	var err error
 	repeats := 3
 	if text := os.Getenv("ROBOREV_QUALITY_REPEATS"); text != "" {
 		repeats, err = strconv.Atoi(text)
@@ -149,7 +124,7 @@ func qualityRunLive(t *testing.T) {
 	require.True(t, filepath.IsAbs(outdir), "explicit absolute artifact destination required")
 	require.NoError(t, os.MkdirAll(filepath.Dir(outdir), 0o700))
 	require.NoError(t, os.Mkdir(outdir, 0o700), "use a new run directory; never overwrite prior observations")
-	manifest := qualityManifest{Version: 2, ProductHead: productHead, HarnessHead: harnessHead, Agent: "pi", Model: model, Reasoning: reasoning, Repeats: repeats, PlannedInvocations: len(rows), PlanOnly: os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") == "1", HarnessRetries: 0, Limitations: []string{
+	manifest := qualityManifest{Version: qualityManifestVersion, ProductHead: productHead, HarnessHead: harnessHead, Agent: "pi", Model: model, Reasoning: reasoning, Repeats: repeats, PlannedInvocations: len(rows), PlanOnly: os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") == "1", HarnessRetries: 0, Limitations: []string{
 		"Two synthetic mechanisms, not evidence of universal review precision.",
 		"Semantic matching is externally adjudicated under frozen rubric with actor/method attribution; no automatic LLM judge.",
 		"Unmatched or ambiguous findings remain unjudged. Operational failures retain planned denominators and widen bounds.",
@@ -157,35 +132,27 @@ func qualityRunLive(t *testing.T) {
 		"Provider model aliases may change remotely. Usage/cost is unavailable when the provider stream omits it.",
 		"No harness retries; adapters/provider SDKs may have their own retries, retained in raw streams when emitted.",
 	}}
-	// Source bytes are from the tree in which this Go test was linked. Overlay
-	// supplies only quality_eval test files; production files must be committed.
-	require.NoError(t, qualityCheckHarness(harnessRoot))
-	corpus, err := qualityLoadFrozenCorpus(ctx, harnessRoot, harnessHead)
-	require.NoError(t, err)
-	overlayFile := os.Getenv("ROBOREV_QUALITY_OVERLAY")
-	modfile := os.Getenv("ROBOREV_QUALITY_MODFILE")
-	if harnessRoot != productRoot {
-		require.NotEmpty(t, overlayFile, "declare the exact compiler overlay for dependency binding")
-		require.NotEmpty(t, modfile, "declare the exact compiler module file")
+	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}
+	for _, name := range qualityCorpusPaths() {
+		data, err := os.ReadFile(filepath.Join("testdata", "quality", filepath.FromSlash(name)))
+		require.NoError(t, err)
+		corpus.Files[name] = data
 	}
-	require.NoError(t, qualityCheckCompilationBinding(productRoot, harnessRoot, overlayFile, modfile))
-	inputs, err := qualityCollectSourceInputs(ctx, productRoot, overlayFile, modfile, harnessRoot)
-	require.NoError(t, err)
-	require.NoError(t, qualityValidateSourceInputs(ctx, inputs), "commit selected linked inputs before measuring them")
-	require.NoError(t, qualityCheckCompiledSourceInventory(qualityCompiledSourceInventory, inputs))
-	manifest.SourceInventoryHash, err = qualitySourceInventoryHash(inputs)
-	require.NoError(t, err)
-	manifest.SourceHashes = inputs.Hashes
-	manifest.Modules = inputs.Modules
-	manifest.GoVersion = inputs.GoVersion
-	manifest.CompilerSelection = qualityCompiledSelection
+	require.NoError(t, qualityValidateRubric(corpus.Files["rubric.json"]))
+	manifest.GoVersion = runtime.Version()
 	manifest.BuildSettings = map[string]string{}
-	settings, err := qualityCurrentBuildSettings()
-	require.NoError(t, err)
-	for _, setting := range settings {
-		manifest.BuildSettings[setting.Key] = setting.Value
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			manifest.BuildSettings[setting.Key] = setting.Value
+		}
 	}
-	files, err := filepath.Glob(filepath.Join(harnessRoot, "internal", "review", "quality_eval*_test.go"))
+	manifest.SourceHashes = map[string]string{}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", name))
+		require.NoError(t, err)
+		manifest.SourceHashes[name] = qualityHash(data)
+	}
+	files, err := filepath.Glob("quality_eval*_test.go")
 	require.NoError(t, err)
 	var harnessBytes []byte
 	for _, file := range files {
@@ -198,7 +165,7 @@ func qualityRunLive(t *testing.T) {
 	rubric := corpus.Files["rubric.json"]
 	manifest.RubricHash = qualityHash(rubric)
 	manifest.FixtureHashes = map[string]string{}
-	for _, mechanism := range []string{"invoice", "cursor"} {
+	for _, mechanism := range qualityMechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
 			data, err := corpus.Fixture(mechanism, variant)
 			require.NoError(t, err)
@@ -253,9 +220,12 @@ func qualityRunLive(t *testing.T) {
 		rawPath := filepath.Join(outdir, row.ID+".jsonl")
 		raw, err := os.OpenFile(rawPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		require.NoError(t, err)
-		capture := agent.NewSessionCaptureWriter(raw, nil)
+		capture := agent.NewSessionCaptureWriter(raw, nil, nil)
 		start := time.Now()
-		doc, invokeErr := qualityInvoke(ctx, selected, p, capture)
+		doc, synthesisRaw, invokeErr := qualityInvoke(ctx, selected, p, capture)
+		if row.Kind == "synthesis" {
+			require.NoError(t, os.WriteFile(filepath.Join(outdir, row.ID+".synthesis.txt"), []byte(synthesisRaw), 0o600))
+		}
 		run.Seconds[row.ID] = time.Since(start).Seconds()
 		capture.Flush()
 		require.NoError(t, raw.Close())
@@ -291,22 +261,30 @@ func TestReviewQualityAdjudication(t *testing.T) {
 	if resultPath == "" {
 		t.Skip("set saved run.json and judgment paths for offline adjudication")
 	}
-	data, err := os.ReadFile(resultPath)
+	run, err := qualityLoadRun(resultPath)
 	require.NoError(t, err)
-	var run qualityRun
-	require.NoError(t, json.Unmarshal(data, &run, json.RejectUnknownMembers(true)))
 	judgmentPath := os.Getenv("ROBOREV_QUALITY_JUDGMENTS")
 	require.NotEmpty(t, judgmentPath)
-	data, err = os.ReadFile(judgmentPath)
+	data, err := os.ReadFile(judgmentPath)
 	require.NoError(t, err)
 	var judgments qualityAdjudication
 	require.NoError(t, json.Unmarshal(data, &judgments, json.RejectUnknownMembers(true)))
 	require.NotEmpty(t, strings.TrimSpace(judgments.Method), "record human or external agent source adjudication honestly")
 	summary, err := qualityApplyJudgments(run.Rows, judgments)
 	require.NoError(t, err)
-	require.NoError(t, qualityWriteJSON(filepath.Join(filepath.Dir(resultPath), fmt.Sprintf("adjudicated-v%d.json", qualityScoringVersion)), struct {
+	result, err := json.Marshal(struct {
 		Adjudication qualityAdjudication
 		Summary      qualitySummary
-	}{judgments, summary}))
+	}{judgments, summary}, jsontext.WithIndent("  "))
+	require.NoError(t, err)
+	destination := filepath.Join(filepath.Dir(resultPath), fmt.Sprintf("adjudicated-v%d-%s.json", qualityScoringVersion, qualityHash(data)[:12]))
+	temp, err := os.CreateTemp(filepath.Dir(destination), ".adjudicated-*")
+	require.NoError(t, err)
+	defer os.Remove(temp.Name())
+	_, err = temp.Write(append(result, '\n'))
+	require.NoError(t, err)
+	require.NoError(t, temp.Close())
+	require.NoError(t, os.Link(temp.Name(), destination), "adjudication already exists or cannot be saved")
+
 	t.Logf("%s", fmt.Sprint(summary))
 }

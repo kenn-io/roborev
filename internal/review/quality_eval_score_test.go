@@ -1,9 +1,13 @@
 package review
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/quick"
 
@@ -96,7 +100,7 @@ func TestQualityScoreFailuresAndUnjudgedRemainInDenominator(t *testing.T) {
 	assert.Equal(1, got.Failed)
 	assert.Equal(1, got.UnjudgedCases)
 	assert.Equal(qualityRate{Numerator: 0, Denominator: 3, Unknown: 2, Estimate: new(0.0), Upper: new(2.0 / 3), WilsonLow: new(0.0), WilsonHigh: got.Recall.WilsonHigh}, got.Recall)
-	assert.Equal(1, got.Missed)
+	assert.Equal(1, got.ReviewMissed)
 }
 
 func TestQualityScoreSeparatesControlFPAndExtras(t *testing.T) {
@@ -370,4 +374,81 @@ func TestQualityPlanRejectsNonpositiveRepeats(t *testing.T) {
 		return !t.Failed()
 	}
 	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 2000}))
+}
+
+func TestQualitySummarySeparatesReviewMissesAndSynthesisLoss(t *testing.T) {
+	rows := []qualityObservation{
+		{ID: "review", Kind: "review", Expected: []string{"invoice"}},
+		{ID: "synthesis", Kind: "synthesis", Expected: []string{"invoice", "cursor"}},
+	}
+	summary, err := qualitySummarize(rows, nil)
+	require.NoError(t, err)
+	data, err := json.Marshal(summary)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.Equal(t, float64(1), fields["ReviewMissed"])
+	assert.Equal(t, float64(2), fields["SynthesisLost"])
+}
+
+func TestQualityLoadRunVerifiesDocumentAndVersions(t *testing.T) {
+	dir := t.TempDir()
+	doc := StructuredReview{Findings: []StructuredFinding{{Problem: "first"}, {Problem: "second"}}}
+	bytes, err := json.Marshal(doc)
+	require.NoError(t, err)
+	docpath := filepath.Join(dir, "sample.document.json")
+	require.NoError(t, os.WriteFile(docpath, bytes, 0600))
+	run := qualityRun{Manifest: qualityManifest{Version: qualityManifestVersion}, Summary: qualitySummary{ScoringVersion: qualityScoringVersion}, Rows: []qualityObservation{{ID: "sample", State: "completed", OutputHash: qualityHash(bytes), Findings: []StructuredFinding{{Problem: "second"}, {Problem: "first"}}}}}
+	path := filepath.Join(dir, "run.json")
+	save := func() {
+		data, err := json.Marshal(run)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0600))
+	}
+	save()
+	got, err := qualityLoadRun(path)
+	require.NoError(t, err)
+	assert.Equal(t, doc.Findings, got.Rows[0].Findings)
+	got.Rows[0].Expected = []string{"invoice"}
+	got.Rows[0].Targets = []string{"invoice"}
+	summary, err := qualityApplyJudgments(got.Rows, qualityAdjudication{Actor: "reviewer", Method: "source review", Entries: map[string]qualityJudgedRow{"sample": {OutputHash: qualityHash(bytes), Judgments: []qualityJudgment{{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "first finding"}}}}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Recall.Numerator)
+
+	run.Manifest.Version++
+	save()
+	_, err = qualityLoadRun(path)
+	assert.Error(t, err)
+	run.Manifest.Version--
+	run.Summary.ScoringVersion++
+	save()
+	_, err = qualityLoadRun(path)
+	assert.Error(t, err)
+	run.Summary.ScoringVersion--
+	save()
+	require.NoError(t, os.WriteFile(docpath, []byte("altered"), 0600))
+	_, err = qualityLoadRun(path)
+	assert.Error(t, err)
+	require.NoError(t, os.Remove(docpath))
+	_, err = qualityLoadRun(path)
+	assert.Error(t, err)
+}
+
+func TestQualityRubricValidatesMechanisms(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "quality", "rubric.json"))
+	require.NoError(t, err)
+	require.NoError(t, qualityValidateRubric(data))
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"missing", `"id": "cursor"`, `"id": ""`},
+		{"extra", `"id": "cursor"`, `"id": "other"`},
+		{"duplicate", `"id": "cursor"`, `"id": "invoice"`},
+		{"empty trigger", `"trigger": "Tenant B requests an existing invoice owned by tenant A."`, `"trigger": ""`},
+		{"unknown field", `"version": 1`, `"version": 1, "extra": true`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(string(data), tc.old, tc.replacement, 1)
+			require.NotEqual(t, string(data), changed)
+			assert.Error(t, qualityValidateRubric([]byte(changed)))
+		})
+	}
 }
