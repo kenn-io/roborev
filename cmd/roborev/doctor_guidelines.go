@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
 )
@@ -32,6 +33,9 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		}
 	}
 
+	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
+		hints = append(hints, "Agent Hook reminders require repository review guidelines; global guidelines alone do not enable them")
+	}
 	c := doctorCheck{ID: "repo.guidelines", Category: "repo"}
 	switch {
 	case guidelines == "" && len(security) > 0:
@@ -48,6 +52,11 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Details = hints
 		c.Fix = fmt.Sprintf("add a REVIEW.md at the repository root on %s with project conventions and known non-issues "+
 			"(or set review_guidelines in .roborev.toml)", branchNote)
+	case len(hints) > 0 && guidelines != "" && len(security) == 0:
+		c.Status = doctorWarn
+		c.Summary = "Agent Hook reminders lack repository review guidelines"
+		c.Details = hints
+		c.Fix = "add repository review guidelines or REVIEW.md on the default branch"
 	case len(security) > 0 && !mentionsAny(guidelines, securityGuidanceTerms):
 		c.Status = doctorWarn
 		c.Summary = "security reviews are enabled, but the review guidelines do not describe security or a threat model"
@@ -59,6 +68,14 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 	default:
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
+	}
+	if len(security) > 0 && guidelines != "" && strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
+		c.Details = append(c.Details, hints...)
+		if c.Status == doctorOK {
+			c.Status = doctorWarn
+			c.Summary = "Agent Hook reminders lack repository review guidelines"
+			c.Fix = "add repository review guidelines or REVIEW.md on the default branch"
+		}
 	}
 	return []doctorCheck{c}
 }
@@ -129,4 +146,57 @@ func isSecurityReviewType(env *doctorEnv, reviewType string) bool {
 	}
 	canonical, err := config.ValidateReviewTypesFromConfig([]string{reviewType}, env.repoCfg, env.global)
 	return err == nil && len(canonical) == 1 && canonical[0] == config.ReviewTypeSecurity
+}
+
+// checkDoctorAgentHookFlow reports flow-specific errors; config checks own
+// general repository config errors.
+func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
+	if env.repoPath == "" || env.repoErr != nil {
+		return nil
+	}
+	if _, ok := checkDoctorDefaultBranchConfig(env); ok {
+		return nil
+	}
+	flow, err := config.LoadAgentHookReviewFlow(env.ctx, env.repoPath)
+	c := doctorCheck{ID: "repo.agent_hook_flow", Category: "repo"}
+	if err != nil {
+		c.Status = doctorWarn
+		c.Summary = "Agent Hook review flow could not be loaded"
+		c.Details = []string{err.Error()}
+		c.Fix = "fix agent_hook.review_flow in the trusted repository config"
+		return []doctorCheck{c}
+	}
+	working := ""
+	if env.repoCfg != nil {
+		working, _ = config.AgentHookFlowValue(env.repoCfg.AgentHook.ReviewFlow)
+	}
+	if flow.Text == "" && working == "" {
+		return nil
+	}
+	source := "working tree"
+	if flow.Ref != "" {
+		source = flow.Ref
+	}
+	c.Status = doctorOK
+	c.Summary = "Agent Hook review flow comes from " + source
+	if flow.Ref != "" && flow.Text != working {
+		c.Status = doctorWarn
+		c.Details = append(c.Details, "the working tree flow differs from the trusted flow")
+	}
+	if env.global != nil {
+		for _, profile := range []struct{ setting, key, envKey string }{
+			{env.global.AgentHook.Instruction, "agent_hook.instruction", agenthook.InstructionEnv},
+			{env.global.DroidHook.Instruction, "droid_hook.instruction", agenthook.DroidInstructionEnv},
+		} {
+			value := profile.setting
+			if override := os.Getenv(profile.envKey); override != "" {
+				value = override
+			}
+			if !agenthook.IsBuiltinInstruction(value) {
+				c.Status = doctorWarn
+				c.Details = append(c.Details, profile.key+" uses a custom instruction and omits the repository flow")
+			}
+		}
+	}
+	return []doctorCheck{c}
 }

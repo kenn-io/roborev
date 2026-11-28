@@ -1252,3 +1252,26 @@ func TestConfigSetWithInvalidDaemonConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateConfigForScopeAgentHookFlow(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		valid       bool
+	}{
+		{"general graph", "'graph { a -- b }'", true},
+		{"malformed", "'digraph { a -> }'", false},
+		{"wrong type", "42", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupConfigEnv(t, "", "[agent_hook]\nreview_flow = "+tc.value+"\n")
+			for _, scope := range []configScope{scopeLocal, scopeMerged} {
+				err := validateConfigForScope(env.Resolver, scope)
+				if tc.valid {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "agent_hook.review_flow")
+				}
+			}
+		})
+	}
+}

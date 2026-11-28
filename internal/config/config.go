@@ -794,8 +794,14 @@ func (c *Config) Validate() (err error) {
 	return ValidateEffectiveReviewConfig(c, nil)
 }
 
-// RepoConfig holds per-repo overrides
+// RepoAgentHookConfig holds optional repository reminder settings.
+type RepoAgentHookConfig struct {
+	ReviewFlow any `toml:"review_flow,omitempty"`
+}
+
+// RepoConfig holds per-repo overrides.
 type RepoConfig struct {
+	AgentHook                       RepoAgentHookConfig `toml:"agent_hook,omitempty"`
 	experimentOverlay               map[string]any
 	Agent                           string                          `toml:"agent" comment:"Default agent for this repo when no workflow-specific agent is set."`
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
@@ -1594,7 +1600,10 @@ func LoadRepoConfig(repoPath string) (*RepoConfig, error) {
 // same file contents. The raw map is authoritative for explicit zero-value
 // presence when experiment overlays are merged.
 func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error) {
-	path := RepoConfigPath(repoPath)
+	return loadRepoConfigWithRawPath(RepoConfigPath(repoPath))
+}
+
+func loadRepoConfigWithRawPath(path string) (*RepoConfig, map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil // No repo config
@@ -1875,7 +1884,14 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	return loadRepoConfigFromRefWithRawContext(context.Background(), repoPath, ref)
+}
+
+func loadRepoConfigFromRefWithRawContext(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadFile(ctx, repoPath, ref, ".roborev.toml")
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
 	if err != nil {
 		if git.IsMissingPathError(err) {
 			return nil, nil, nil

@@ -677,3 +677,20 @@ func TestDoctorCICommentSilenceAdvice(t *testing.T) {
 	assert.Equal(t, []string{"Requires commit status-write permission for your GitHub App or personal token."}, got.Details)
 	assert.NotContains(t, got.Summary, "App required")
 }
+
+func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { a -> b }'\n", "flow")
+	global := config.DefaultConfig()
+	global.ReviewGuidelines = "Global guidance"
+	global.AgentHook.Instruction = "Custom guidance"
+	cfg, raw, err := config.LoadRepoConfigWithRaw(repo.Root)
+	require.NoError(t, err)
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: global}
+	flow := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+	assert.Equal(t, doctorWarn, flow.Status)
+	assert.Contains(t, strings.Join(flow.Details, " "), "custom instruction")
+	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
+	assert.Equal(t, doctorWarn, guidelines.Status)
+	assert.Contains(t, strings.Join(guidelines.Details, " "), "reminders require repository")
+}
