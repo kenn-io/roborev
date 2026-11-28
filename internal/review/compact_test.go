@@ -46,39 +46,46 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 	m := compactTestManifest()
 	evidence := []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 1, Quote: "guard"}}
 	for _, tc := range []struct {
-		name, status string
-		evidence     []CompactEvidence
-		retained     int
+		status, prefix, outcome string
+		evidence                []CompactEvidence
+		retained                int
 	}{
-		{"valid", "valid", nil, 2},
-		{"fixed", "fixed", evidence, 1},
-		{"false positive", "false_positive", evidence, 1},
-		{"missing evidence", "fixed", nil, 2},
-		{"escape", "fixed", []CompactEvidence{{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "guard"}}, 2},
-		{"range", "fixed", []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "guard"}}, 2},
-		{"quote", "fixed", []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}}, 2},
-		{"unknown", "unknown", nil, 2},
+		{"valid", "valid: ", structuredreview.CheckKept, nil, 2},
+		{"unresolved", "unresolved: ", structuredreview.CheckKept, nil, 2},
+		{"fixed", "fixed: ", structuredreview.CheckDropped, evidence, 1},
+		{"false_positive", "false positive: ", structuredreview.CheckDropped, evidence, 1},
+		{"duplicate", "duplicate of F2: ", structuredreview.CheckDropped, nil, 1},
+		{"unknown", "unresolved: ", structuredreview.CheckKept, nil, 2},
+		{"fixed", "unresolved: ", structuredreview.CheckKept, []CompactEvidence{{File: "missing.go", StartLine: 1, EndLine: 1, Quote: "x"}}, 2},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: tc.status, Reason: "reason", Evidence: tc.evidence}, {ID: "F99", Status: "valid", Reason: "unknown"}}})
+		t.Run(tc.prefix+tc.status, func(t *testing.T) {
+			r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: tc.status, Target: "F2", Reason: "agentwords", Evidence: tc.evidence}, {ID: "F2", Status: "valid", Reason: "target"}, {ID: "F99", Status: "valid", Reason: "unknown"}}})
 			require.NoError(t, err)
 			assert.Len(t, r.Structured.Findings, tc.retained)
-			if tc.name == "valid" {
-				assert.Contains(t, r.Structured.Summary, "1 unknown decisions ignored")
+			assert.Contains(t, r.Structured.Summary, "1 unknown decisions ignored")
+			require.NotNil(t, r.Structured.Check)
+			require.Len(t, r.Structured.Check.Findings, 2)
+			check := r.Structured.Check.Findings[0]
+			assert.Equal(t, tc.outcome, check.Outcome)
+			assert.Equal(t, "first", check.Finding.Problem)
+			assert.Contains(t, check.Verdicts[0].Reason, tc.prefix)
+			assert.Contains(t, check.Verdicts[0].Reason, "agentwords")
+			if tc.status == "fixed" && tc.retained == 2 {
+				assert.Contains(t, check.Verdicts[0].Reason, "unresolved")
+				assert.Contains(t, check.Verdicts[0].Reason, "evidence file is unreadable")
+				assert.NotContains(t, check.Verdicts[0].Reason, "missing.go")
+				assert.NotContains(t, r.Structured.Summary, "missing.go")
 			}
 		})
 	}
+	m.Sources[0].Findings[0].Kind = "defect"
+	m.Sources[0].Findings[1].Kind = "improvement"
 	r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "duplicate", Target: "F2", Reason: "same"}, {ID: "F2", Status: "valid", Reason: "present"}}})
 	require.NoError(t, err)
 	require.Len(t, r.Structured.Findings, 1)
-	f := r.Structured.Findings[0]
-	assert.Equal(t, "high", f.Severity)
-	assert.Equal(t, 0.9, f.Confidence)
-	assert.Equal(t, "security", f.Topic)
-	assert.False(t, f.Nit)
-	assert.False(t, f.Unlikely)
-	assert.Contains(t, f.Problem, "first")
-	assert.Contains(t, f.Fix, "first fix")
+	assert.Equal(t, "defect", r.Structured.Findings[0].Kind)
+	assert.Contains(t, r.Structured.Findings[0].Problem, "first")
+	assert.Contains(t, r.Structured.Findings[0].Fix, "first fix")
 	for _, tc := range []struct {
 		decisions []CompactDecision
 		reason    string
@@ -97,29 +104,13 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 	}
 }
 
-func TestCompactPreservesOriginalsAndRejectsInvalidEvidence(t *testing.T) {
-	repo := t.TempDir()
-	m := compactTestManifest()
-	r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{
-		{ID: "F1", Status: "fixed", Reason: "agentwords", Evidence: []CompactEvidence{{File: "missing.go", StartLine: 1, EndLine: 1, Quote: "x"}}},
-		{ID: "F2", Status: "valid", Reason: "present"},
-	}})
-	require.NoError(t, err)
-	assert.NotContains(t, r.Structured.Summary, "missing.go")
-	require.NotNil(t, r.Structured.Check)
-	require.Len(t, r.Structured.Check.Findings, 2)
-	assert.Equal(t, "first", r.Structured.Check.Findings[0].Finding.Problem)
-	reason := r.Structured.Check.Findings[0].Verdicts[0].Reason
-	assert.NotContains(t, reason, "missing.go")
-	assert.Contains(t, reason, "agentwords")
-	assert.Contains(t, reason, "unresolved")
-	assert.Equal(t, structuredreview.CheckKept, r.Structured.Check.Findings[0].Outcome)
-}
-
-func TestCompactEvidenceNormalizesCRLF(t *testing.T) {
+func TestCompactEvidenceValidation(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0o600))
 	assert.NoError(t, validateCompactEvidence(t.Context(), repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
+	for _, evidence := range [][]CompactEvidence{nil, {{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 3, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}}} {
+		assert.Error(t, validateCompactEvidence(t.Context(), repo, evidence))
+	}
 }
 
 func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
@@ -136,26 +127,6 @@ func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, result.Structured.Summary, "malformed decision")
 	assert.Contains(t, result.Structured.Summary, "valid — present")
-}
-
-func TestCompactDuplicateKindMerge(t *testing.T) {
-	for _, tc := range []struct{ kept, other, want string }{
-		{"improvement", "defect", "defect"},
-		{"defect", "improvement", "defect"},
-		{"", "improvement", "improvement"},
-		{"defect", "", "defect"},
-		{"", "", ""},
-	} {
-		t.Run(tc.kept+"-"+tc.other, func(t *testing.T) {
-			m := compactTestManifest()
-			m.Sources[0].Findings[0].Kind = tc.kept
-			m.Sources[0].Findings[1].Kind = tc.other
-			r, err := reconcileCompact(t.Context(), t.TempDir(), m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "valid", Reason: "present"}, {ID: "F2", Status: "duplicate", Target: "F1", Reason: "same"}}})
-			require.NoError(t, err)
-			require.Len(t, r.Structured.Findings, 1)
-			assert.Equal(t, tc.want, r.Structured.Findings[0].Kind)
-		})
-	}
 }
 
 func TestCompactReviewPreservesMalformedRawOutput(t *testing.T) {

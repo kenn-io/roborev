@@ -64,8 +64,7 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 		return `{"version":1,"summary":"checked","decisions":[{"id":"F1","status":"false_positive","reason":"guard exists","target":"","evidence":[{"file":"guard.txt","start_line":1,"end_line":1,"quote":"guard"}]}]}`, nil
 	}}
 	agent.RegisterForTest(t, a)
-	m.Sources[0].Findings[1].Problem += strings.Repeat("x", 2000)
-	text, err := review.BuildCompactPrompt(m, "")
+	text, err := review.BuildCompactPrompt(m, strings.Repeat("x", 2000))
 	require.NoError(t, err)
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact", Agent: name, JobType: storage.JobTypeCompact, Prompt: text, MinSeverity: "high"})
 	require.NoError(t, err)

@@ -191,6 +191,15 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	})
 }
 
+func TestMergeFindingKind(t *testing.T) {
+	for _, tc := range []struct{ kept, other, want string }{{"improvement", "defect", "defect"}, {"defect", "improvement", "defect"}, {"", "improvement", "improvement"}, {"defect", "", "defect"}, {"", "", ""}} {
+		t.Run(tc.kept+"-"+tc.other, func(t *testing.T) {
+			got := mergeFinding(structuredreview.Finding{Kind: tc.kept}, structuredreview.Finding{Kind: tc.other})
+			assert.Equal(t, tc.want, got.Kind)
+		})
+	}
+}
+
 // Reviewers often report one problem per field or variable on neighboring
 // lines. Each has its own fix, so similar wording must not merge them.
 func TestTidyFindingsKeepsSimilarProblemsAboutDifferentNames(t *testing.T) {

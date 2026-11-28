@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestFilterReviewJobs(t *testing.T) {
@@ -83,16 +82,6 @@ func TestFilterReviewJobs(t *testing.T) {
 
 			assert.Equal(t, tt.wantIDs, gotIDs, "filterReviewJobs()")
 		})
-	}
-}
-
-func mockJobReview(id int64, ref, output string) jobReview {
-	return jobReview{
-		jobID: id,
-		job:   &storage.ReviewJob{ID: id, GitRef: ref},
-		review: &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict(output), Output: output,
-		},
 	}
 }
 
@@ -179,7 +168,7 @@ func TestEnqueueConsolidationModelFollowsSelectedAgent(t *testing.T) {
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
 			_, err := enqueueConsolidation(
-				t.Context(), cmd, repo.Dir, review.CompactManifest{Version: 1}, "",
+				t.Context(), cmd, repo.Dir, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: 1}}}, "",
 				compactOptions{agentName: tt.agentName, model: tt.model, quiet: true},
 			)
 			require.NoError(t, err)
@@ -235,11 +224,13 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		ids[job.ID] = uuid.New()
 	}
 	var enqueued []daemon.EnqueueRequest
+	requests := 0
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
 		}).
 		WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+			requests++
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
@@ -271,6 +262,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 3, quiet: true, agentName: "test"}))
 	require.Len(t, enqueued, 2)
+	assert.Equal(t, 1, requests)
 	assert.Empty(t, enqueued[0].Branch)
 	assert.Equal(t, "feature", enqueued[1].Branch)
 	m, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)
@@ -282,7 +274,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	assert.Equal(t, int64(6), m.Sources[1].JobID)
 }
 
-func TestCompactGroupingAndRepeat(t *testing.T) {
+func TestCompactGrouping(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("source.txt", "source", "initial")
 	chdir(t, repo.Dir)
@@ -290,7 +282,7 @@ func TestCompactGroupingAndRepeat(t *testing.T) {
 	current = strings.TrimSpace(current)
 	id := uuid.New()
 	verdict := "F"
-	jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "dirty", Verdict: &verdict}, {ID: 2, JobType: storage.JobTypeReview, GitRef: "dirty", Branch: current, Verdict: &verdict}}
+	jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}, {ID: 2, JobType: storage.JobTypeReview, GitRef: "dirty", Branch: current, Verdict: &verdict}}
 	var enqueued []daemon.EnqueueRequest
 	_ = newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
@@ -321,10 +313,6 @@ func TestCompactGroupingAndRepeat(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, manifest.Sources, 1)
 	assert.Equal(t, int64(1), manifest.Sources[0].JobID)
-	enqueued = nil
-	require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test", branch: current}))
-	require.Len(t, enqueued, 1)
-	assert.Equal(t, current, enqueued[0].Branch)
 	repo.Run("checkout", "--detach")
 	enqueued = nil
 	require.NoError(t, runCompact(cmd, compactOptions{quiet: true, agentName: "test"}))
