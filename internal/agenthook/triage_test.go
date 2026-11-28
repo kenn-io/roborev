@@ -24,6 +24,7 @@ func TestIsBuiltinInstructionLegacy(t *testing.T) {
 	}
 	assert.True(t, IsBuiltinInstruction(""))
 	assert.True(t, IsBuiltinInstruction(DefaultInstruction))
+	assert.True(t, IsBuiltinInstruction(" \n"+DefaultInstruction+"\n "))
 	assert.False(t, IsBuiltinInstruction("Resolve open roborev findings now."))
 	assert.Equal(t, DefaultInstruction, effectiveInstruction("Invoke the $roborev-fix skill now."))
 	assert.Empty(t, customInstruction(DefaultInstruction))
@@ -47,21 +48,28 @@ func TestBuildPromptReasonLegacyUsesCurrentInstruction(t *testing.T) {
 	assert.NotContains(t, reason, "Invoke the $roborev-fix skill now.")
 }
 
-func TestDeferredReminderWithLegacyInstructionRendersCurrentDefault(t *testing.T) {
+func TestDeferredReminderInstructionDelivery(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
-	count := 1
-	store := &StateStore{reviews: newDeferredReminderSource(t, repo.Path(), &count), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}}
-	pending := PendingReminder{TriggeredBy: "failed_reviews", Instruction: legacyDefaultInstructions[0], TrackedRepoRoot: repo.Path(), WorktreeRoot: repo.Path(), Branch: "main", LineageKey: "repo", FailedReviewCount: 1}
-	state := SessionState{}
-	queuePendingReminder(&state, pending)
-	store.sessions["session-1"] = state
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	resp, err := store.Record(Request{Event: Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"}})
-	require.NoError(t, err)
-	require.True(t, resp.Triggered)
-	assert.Contains(t, resp.Reason, DefaultInstruction)
-	assert.NotContains(t, resp.Reason, legacyDefaultInstructions[0])
+	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
+	for _, tc := range []struct{ name, saved, want string }{
+		{"legacy", legacyDefaultInstructions[0], DefaultInstruction},
+		{"custom DOT label", custom, custom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 1
+			store := &StateStore{reviews: newDeferredReminderSource(t, repo.Path(), &count), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}}
+			pending := PendingReminder{TriggeredBy: "failed_reviews", Instruction: tc.saved, TrackedRepoRoot: repo.Path(), WorktreeRoot: repo.Path(), Branch: "main", LineageKey: "repo", FailedReviewCount: 1}
+			state := SessionState{}
+			queuePendingReminder(&state, pending)
+			store.sessions["session-1"] = state
+			seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
+			resp, err := store.Record(Request{Event: Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"}})
+			require.NoError(t, err)
+			require.True(t, resp.Triggered)
+			assert.Contains(t, resp.Reason, tc.want)
+		})
+	}
 }
 
 func TestDefaultInstructionDOTSemantics(t *testing.T) {
@@ -82,7 +90,9 @@ func TestDefaultInstructionDOTSemantics(t *testing.T) {
 func renderDefaultDOT(t *testing.T, format string) string {
 	t.Helper()
 	path, err := exec.LookPath("dot")
-	if err != nil { t.Skip("Graphviz dot is not installed") }
+	if err != nil {
+		t.Skip("Graphviz dot is not installed")
+	}
 	_, body, ok := strings.Cut(DefaultInstruction, "~~~dot\n")
 	require.True(t, ok)
 	body, _, ok = strings.Cut(body, "\n~~~")
@@ -97,16 +107,33 @@ func TestDefaultInstructionDOTSyntax(t *testing.T) { renderDefaultDOT(t, "-Tcano
 func TestDefaultInstructionHoldPathWaits(t *testing.T) {
 	edges := map[string][]string{}
 	for line := range strings.SplitSeq(renderDefaultDOT(t, "-Tplain"), "\n") {
-		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "edge" { edges[fields[1]] = append(edges[fields[1]], fields[2]) }
+		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "edge" {
+			edges[fields[1]] = append(edges[fields[1]], fields[2])
+		}
 	}
 	reach := func(from string) (reached, terminals []string) {
-		seen := map[string]bool{from:true}
-		for queue := []string{from}; len(queue)>0; queue=queue[1:] { node:=queue[0]; reached=append(reached,node); if len(edges[node])==0 { terminals=append(terminals,node) }; for _,next:=range edges[node] { if !seen[next] { seen[next]=true; queue=append(queue,next) } } }
-		return reached,terminals
+		seen := map[string]bool{from: true}
+		for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+			node := queue[0]
+			reached = append(reached, node)
+			if len(edges[node]) == 0 {
+				terminals = append(terminals, node)
+			}
+			for _, next := range edges[node] {
+				if !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+		return reached, terminals
 	}
-	assert:=assert.New(t); reached,terminals:=reach("report"); assert.NotContains(reached,"resume"); assert.Equal([]string{"wait"},terminals); _,terminals=reach("record"); assert.Equal([]string{"resume"},terminals)
-}
-
+	assert := assert.New(t)
+	reached, terminals := reach("report")
+	assert.NotContains(reached, "resume")
+	assert.Equal([]string{"wait"}, terminals)
+	_, terminals = reach("record")
+	assert.Equal([]string{"resume"}, terminals)
 }
 
 var updateGolden = flag.Bool("update-golden", false, "regenerate agent hook golden files")
@@ -148,4 +175,29 @@ func TestReasonsCloseFenceOnOwnLine(t *testing.T) {
 func TestBuildPromptReasonCustomInstructionWithFenceIsVerbatim(t *testing.T) {
 	custom := "Do this:\n\n~~~dot\ndigraph mine { a -> b; }\n~~~"
 	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
+}
+
+func TestCustomDOTLabelWhitespaceIsPreserved(t *testing.T) {
+	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
+	assert.False(t, IsBuiltinInstruction(custom))
+	assert.Equal(t, custom, customInstruction(custom))
+	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
+}
+
+func TestSavedShippedInstructionsUseCurrentWorkflow(t *testing.T) {
+	for name, saved := range map[string]string{
+		"former Grok": "Invoke the /roborev-fix skill now.",
+		"current main": `Triage the review job IDs named in this reminder with the roborev-fix skill,
+and only those IDs. Fix reachable defects with the smallest change that stays
+inside the user's current task, decline or disprove the rest with a recorded
+reason, and ask the user about anything that would grow the task. Then return
+to the work this reminder interrupted.`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, buildStopReason(Request{Instruction: saved}, 5, nil), DefaultInstruction)
+			assert.Empty(t, customInstruction(saved))
+		})
+	}
+	custom := "Invoke the /roborev-fix skill after asking me."
+	assert.Equal(t, custom, effectiveInstruction(custom))
 }
