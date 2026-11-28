@@ -226,9 +226,20 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	}
 	var enqueued []daemon.EnqueueRequest
 	var requests [][]int64
+	var projections []string
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
+			projection := r.URL.Query().Get("include_findings")
+			projections = append(projections, projection)
+			metadata := append([]storage.ReviewJob(nil), jobs...)
+			if projection == "true" {
+				metadata[0].FindingCounts = &storage.FindingCounts{} // Valid review with no findings.
+				// IDs 2-4 represent missing, invalid, and legacy output: counts are unknown.
+				for i := 4; i < len(metadata); i++ {
+					metadata[i].FindingCounts = &storage.FindingCounts{Low: 1}
+				}
+			}
+			writeJSON(w, map[string]any{"jobs": metadata, "has_more": false})
 		}).
 		WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
@@ -241,6 +252,18 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 				j := jobs[jobID-1]
 				id := ids[j.ID]
 				rv := &storage.Review{UUID: &id, Output: "unparseable"}
+				if j.ID == 1 {
+					rv.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{}}
+				}
+				if j.ID == 2 {
+					rv = nil
+				}
+				if j.ID == 3 {
+					rv.StructuredOutput = storage.StructuredOutput{"invalid": true}
+				}
+				if j.ID == 4 {
+					rv.StructuredOutput = storage.StructuredOutput{"schema_version": 0, "legacy": map[string]any{"markdown": "Historical text", "recorded_verdict": false}}
+				}
 				if j.ID >= 5 {
 					verdict := "fail"
 					if j.ID == 5 {
@@ -260,10 +283,21 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 			writeJSON(w, storage.ReviewJob{ID: int64(100 + len(enqueued))})
 		}).Build()
 	cmd := &cobra.Command{}
-	cmd.SetOut(&bytes.Buffer{})
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, dryRun: true}))
+	assert.Contains(t, output.String(), "up to 7 open reviews")
 	require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 3, quiet: true, agentName: "test"}))
+	fixJobs, err := queryOpenJobs(t.Context(), repo.Dir, "")
+	require.NoError(t, err)
+	var fixIDs []int64
+	for _, job := range fixJobs {
+		fixIDs = append(fixIDs, job.ID)
+	}
+	assert.Equal(t, []string{"true", "true", ""}, projections)
+	assert.Equal(t, []int64{1, 2, 3, 4, 6, 7, 8}, fixIDs)
 	require.Len(t, enqueued, 2)
-	assert.Equal(t, [][]int64{{1, 2, 3}, {4, 5, 6}, {7}}, requests)
+	assert.Equal(t, [][]int64{{2, 3, 4}, {5, 6, 7}}, requests)
 	assert.Empty(t, enqueued[0].Branch)
 	assert.Equal(t, "feature", enqueued[1].Branch)
 	m, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)

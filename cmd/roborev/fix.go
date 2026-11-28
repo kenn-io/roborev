@@ -834,7 +834,7 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
-	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch)
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -842,10 +842,11 @@ func queryOpenJobs(
 }
 
 // queryOpenJobMetadata lists the open completed jobs without choosing among
-// them, so each command applies its own eligibility rule.
+// them, so each command applies its own eligibility rule. A non-nil findings
+// value requests the existing per-job finding counts.
 func queryOpenJobMetadata(
 	ctx context.Context,
-	repoRoot, branch string,
+	repoRoot, branch string, findings *generated.ListJobsQueryIncludeFindings,
 ) ([]storage.ReviewJob, error) {
 	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
 		// omit_prompt: discovery only needs job metadata; prompts would add
@@ -853,7 +854,7 @@ func queryOpenJobMetadata(
 		query := &generated.ListJobsQuery{
 			OmitStats: new(generated.ListJobsQueryOmitStatsTrue),
 			Status:    new("done"), Repo: []string{repoRoot}, Closed: new(generated.ListJobsQueryClosedFalse),
-			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue),
+			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), IncludeFindings: findings,
 		}
 		if branch != "" {
 			query.Branch = &branch

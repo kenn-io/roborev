@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
+	"go.kenn.io/roborev/pkg/client/generated"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -147,8 +148,8 @@ const maxBatchFetch = 100
 
 // fetchJobReviews fetches job and review data for all job IDs, chunking
 // into batches of maxBatchFetch to respect the server-side limit.
-// Returns successfully fetched entries and list of IDs that were processed.
-func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra.Command) ([]jobReview, []int64, error) {
+// Returns the successfully fetched entries.
+func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra.Command) ([]jobReview, error) {
 	if !quiet {
 		cmd.Printf("  Fetching %d job(s)... ", len(jobIDs))
 	}
@@ -159,13 +160,12 @@ func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra
 		end := min(i+maxBatchFetch, len(jobIDs))
 		results, err := fetchJobBatch(ctx, jobIDs[i:end])
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		maps.Copy(allResults, results)
 	}
 
 	var jobReviews []jobReview
-	var successfulJobIDs []int64
 
 	// Iterate in the original order to maintain deterministic output
 	for _, jobID := range jobIDs {
@@ -177,7 +177,6 @@ func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra
 			continue
 		}
 
-		successfulJobIDs = append(successfulJobIDs, jobID)
 		jobReviews = append(jobReviews, jobReview{
 			jobID:  jobID,
 			job:    &entry.Job,
@@ -189,7 +188,7 @@ func fetchJobReviews(ctx context.Context, jobIDs []int64, quiet bool, cmd *cobra
 		cmd.Printf("done (%d fetched)\n", len(jobReviews))
 	}
 
-	return jobReviews, successfulJobIDs, nil
+	return jobReviews, nil
 }
 
 // fetchJobBatch fetches a single batch of job reviews from the daemon.
@@ -339,7 +338,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 
 	// Query open review jobs, including previous compact results.
-	allJobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, apiBranch)
+	allJobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, apiBranch, new(generated.ListJobsQueryIncludeFindingsTrue))
 	if err != nil {
 		return err
 	}
@@ -397,7 +396,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 			batchSize = min(batchSize, opts.limit-count)
 		}
 		end := min(i+batchSize, len(jobIDs))
-		reviews, _, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
+		reviews, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
 		if err != nil {
 			return err
 		}
@@ -569,7 +568,8 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 
 // filterReviewJobs excludes non-review job types, goal reviews and CI reviews
 // from the source list so compaction only reconciles code-review findings. A
-// passed review stays: its verdict does not decide whether it has findings.
+// passed review stays: its verdict does not decide whether it has findings. A
+// review whose finding counts are known to be zero has nothing to compact.
 func filterReviewJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
 	return slices.DeleteFunc(slices.Clone(jobs), isNonCompactSourceJob)
 }
@@ -579,7 +579,7 @@ func isNonCompactSourceJob(job storage.ReviewJob) bool {
 	case storage.JobTypeTask, storage.JobTypeGoalReview, storage.JobTypeInsights, storage.JobTypeFix, storage.JobTypeClassify:
 		return true
 	}
-	return job.IsCIReview()
+	return job.IsCIReview() || (job.FindingCounts != nil && *job.FindingCounts == storage.FindingCounts{})
 }
 
 // cancelJob cancels a job by ID via the daemon API
