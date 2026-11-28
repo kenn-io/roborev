@@ -191,7 +191,7 @@ func qualityLiveEnv(home string, inherited []string) ([]string, error) {
 			return nil, err
 		}
 	}
-	return append(env, "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "ROBOREV_DATA_DIR="+filepath.Join(home, "roborev"), "GOWORK=off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, "gitconfig"), "GIT_TERMINAL_PROMPT=0"), nil
+	return append(env, "PI_CODING_AGENT_DIR="+filepath.Join(home, ".pi", "agent"), "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_CACHE_HOME="+filepath.Join(home, "cache"), "ROBOREV_DATA_DIR="+filepath.Join(home, "roborev"), "GOWORK=off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, "gitconfig"), "GIT_TERMINAL_PROMPT=0"), nil
 }
 
 func qualityCopyAuth(source, home string) error {

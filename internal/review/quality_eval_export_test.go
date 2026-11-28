@@ -143,3 +143,38 @@ func TestQualityBuildUsesExportAndFrozenHeads(t *testing.T) {
 	assert.Contains(t, string(data), "qualityBuiltProductHead=product-head")
 	assert.Contains(t, string(data), "qualityBuiltHarnessHead=harness-head")
 }
+
+func TestQualityBuildIgnoresSavedGoFlags(t *testing.T) {
+	root := t.TempDir()
+	export := filepath.Join(root, "src")
+	override := filepath.Join(root, "override")
+	for _, dir := range []string{filepath.Join(export, "dep"), filepath.Join(export, "internal", "review"), override} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+	}
+	files := map[string]string{
+		filepath.Join(export, "go.mod"):                              "module go.kenn.io/roborev\n\ngo 1.27.3\n\nrequire example.test/dep v0.0.0\nreplace example.test/dep => ./dep\n",
+		filepath.Join(export, "dep", "go.mod"):                       "module example.test/dep\n\ngo 1.27.3\n",
+		filepath.Join(export, "dep", "dep.go"):                       "package dep\nconst Value = \"committed\"\n",
+		filepath.Join(override, "go.mod"):                            "module example.test/dep\n\ngo 1.27.3\n",
+		filepath.Join(override, "dep.go"):                            "package dep\nconst Value = \"override\"\n",
+		filepath.Join(export, "internal", "review", "probe_test.go"): "package review\nimport (\"fmt\"; \"testing\"; \"example.test/dep\")\nvar qualityBuiltProductHead, qualityBuiltHarnessHead string\nfunc TestProbe(t *testing.T) { fmt.Printf(\"dep=%s product=%s harness=%s\\n\", dep.Value, qualityBuiltProductHead, qualityBuiltHarnessHead) }\n",
+		filepath.Join(root, "alt.mod"):                               "module go.kenn.io/roborev\n\ngo 1.27.3\n\nrequire example.test/dep v0.0.0\nreplace example.test/dep => " + override + "\n",
+	}
+	for name, content := range files {
+		require.NoError(t, os.WriteFile(name, []byte(content), 0o600))
+	}
+	cache := filepath.Join(root, "cache")
+	goenv := filepath.Join(root, "goenv")
+	require.NoError(t, os.WriteFile(goenv, []byte("GOFLAGS=-modfile="+filepath.Join(root, "alt.mod")+"\nGOCACHE="+cache+"\n"), 0o600))
+	t.Setenv("GOENV", goenv)
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOCACHE", "")
+	bin := filepath.Join(root, "probe")
+	require.NoError(t, qualityBuildEvaluationBinary(t.Context(), export, "product-head", "harness-head", bin))
+	output, err := exec.CommandContext(t.Context(), bin, "-test.run=^TestProbe$", "-test.v").CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	assert.Contains(t, string(output), "dep=committed product=product-head harness=harness-head")
+	entries, err := os.ReadDir(cache)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+}

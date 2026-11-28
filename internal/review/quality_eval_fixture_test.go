@@ -133,7 +133,7 @@ func qualityOfflineEnv(env []string) []string {
 		}
 		out = append(out, entry)
 	}
-	return append(out, "GOWORK=off")
+	return append(out, "GOWORK=off", "GOFLAGS=-mod=readonly")
 }
 
 func qualityCommand(ctx context.Context, dir string, args ...string) (string, error) {
@@ -149,7 +149,7 @@ func qualityCommand(ctx context.Context, dir string, args ...string) (string, er
 
 func TestQualityOfflineChildRemovesNativeOverrides(t *testing.T) {
 	got := qualityOfflineEnv([]string{"CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "GOMAXPROCS=8", "GOFLAGS=-p=8", "KEEP=yes"})
-	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=8", "GOWORK=off"}, got)
+	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=8", "GOWORK=off", "GOFLAGS=-mod=readonly"}, got)
 }
 
 func qualityCorpusPaths() []string {
