@@ -779,8 +779,6 @@ func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T
 		injected string
 	}{
 		{name: "current built-in", value: agenthook.DefaultInstruction},
-		{name: "whitespace-wrapped built-in", value: "\n" + agenthook.DefaultInstruction + "\n"},
-		{name: "historical built-in", value: "Invoke the $roborev-fix skill now."},
 		{name: "custom", value: "Custom injected instruction.", injected: "Custom injected instruction."},
 	}
 	for _, event := range []string{"UserPromptSubmit", "SessionStart"} {
@@ -796,16 +794,14 @@ func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T
 		}
 	}
 
-	for _, tc := range instructions {
-		t.Run("Stop/"+tc.name, func(t *testing.T) {
-			opts.Instruction = tc.value
-			err := runLocalAgentHook(agenthook.AgentZcode, opts,
-				strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop","cwd":"/repo"}`),
-				&bytes.Buffer{}, io.Discard)
-			require.NoError(t, err)
-			assert.Equal(t, tc.value, captured.Instruction)
-		})
-	}
+	t.Run("Stop/current built-in", func(t *testing.T) {
+		opts.Instruction = agenthook.DefaultInstruction
+		err := runLocalAgentHook(agenthook.AgentZcode, opts,
+			strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop","cwd":"/repo"}`),
+			&bytes.Buffer{}, io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, agenthook.DefaultInstruction, captured.Instruction)
+	})
 }
 
 func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {

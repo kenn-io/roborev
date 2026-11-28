@@ -204,8 +204,8 @@ The bundled `roborev-fix` skill runs that command after its final review audit,
 including when no code changed or an Ask finding remains open. The command
 releases ownership immediately. Completion stops the hook from blocking later
 Stops. It does not close reviews or mean the findings are fixed. Repeating it
-for the same current fix session is safe, while an old ID cannot release a
-newer owner.
+for the same current fix session is safe, while an old ID cannot release a newer
+owner.
 
 If the owner reaches a normal `Stop` event before completion, Agent Hook blocks
 with a reminder naming the original review job IDs and the same completion
