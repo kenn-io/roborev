@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	gitrepo "go.kenn.io/kit/git/repo"
+
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
@@ -61,13 +63,22 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
-	// Reminders need repository guidelines, whatever reviews read. The summary
-	// says so without changing the status: most repositories never use the hook.
-	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
+	// Reminders need repository guidelines at the tracked root. The summary says
+	// so without changing the status: most repositories never use the hook.
+	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, doctorTrackedRoot(env))) == "" {
 		c.Summary += fmt.Sprintf("; Agent Hook reminders stay off here: they need repository review guidelines "+
 			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote)
 	}
 	return []doctorCheck{c}
+}
+
+// doctorTrackedRoot returns the main checkout root, which the daemon uses to
+// look up the tracked repository, or the repository path when it has none.
+func doctorTrackedRoot(env *doctorEnv) string {
+	if root, err := gitrepo.MainRoot(env.ctx, env.repoPath); err == nil {
+		return root
+	}
+	return env.repoPath
 }
 
 func mentionsAny(text string, terms []string) bool {
@@ -140,12 +151,9 @@ func isSecurityReviewType(env *doctorEnv, reviewType string) bool {
 
 // checkDoctorAgentHookFlow explains which repository flow reminders use and
 // why a working tree flow is not used. It reads the trusted flow even when the
-// working tree config fails; config checks own that error.
+// working tree config fails, and reports its own trusted load errors.
 func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 	if env.repoPath == "" {
-		return nil
-	}
-	if _, ok := checkDoctorDefaultBranchConfig(env); ok {
 		return nil
 	}
 	c := doctorCheck{ID: "repo.agent_hook_flow", Category: "repo", Status: doctorOK}

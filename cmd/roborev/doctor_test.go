@@ -788,13 +788,80 @@ func TestDoctorAgentHookFlowWithoutAnyGuidelines(t *testing.T) {
 	assert.Contains(t, guidelines.Summary, "Agent Hook reminders stay off here")
 }
 
+// The reminder gate reads guidelines at the tracked main checkout, so a
+// linked worktree's note must too, whichever checkout has the guidance.
+func TestDoctorReminderGuidelinesFollowTrackedRootInLinkedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		mainOnly      bool
+		wantRemindOff bool
+	}{
+		{name: "worktree only", wantRemindOff: true},
+		{name: "main checkout only", mainOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
+			worktree := filepath.Join(t.TempDir(), "wt")
+			repo.RunGit("worktree", "add", "-b", "feature", worktree, "main")
+			worktree, err := filepath.EvalSymlinks(worktree)
+			require.NoError(t, err)
+			if tc.mainOnly {
+				repo.RunGit("checkout", "-q", "-b", "guidance")
+				repo.CommitFile(".roborev.toml", "review_guidelines = 'main guidance'\n", "guidance")
+			} else {
+				require.NoError(t, os.WriteFile(filepath.Join(worktree, ".roborev.toml"),
+					[]byte("review_guidelines = 'worktree guidance'\n"), 0o600))
+			}
+			env := &doctorEnv{ctx: t.Context(), repoPath: worktree, repoBranch: "main", global: config.DefaultConfig()}
+
+			got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
+
+			if tc.wantRemindOff {
+				assert.Contains(t, got.Summary, "Agent Hook reminders stay off")
+			} else {
+				assert.NotContains(t, got.Summary, "Agent Hook reminders stay off")
+			}
+		})
+	}
+}
+
+// The flow row reports the qualified trusted read, whatever a local branch
+// shadowing origin/main contains.
+func TestDoctorAgentHookFlowReadsQualifiedRemoteWhenLocalBranchShadows(t *testing.T) {
+	const valid = "review_guidelines = 'g'\n[agent_hook]\nreview_flow = 'digraph { a -> b }'\n"
+	const broken = "[agent_hook\n"
+	for _, tc := range []struct{ name, remote, local, summary string }{
+		{"valid remote, invalid local", valid, broken, "from origin/main"},
+		{"invalid remote, valid local", broken, valid, "could not be loaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := testutil.InitTestRepo(t)
+			remote.CommitFile(".roborev.toml", tc.remote, "remote config")
+			clone := filepath.Join(t.TempDir(), "clone")
+			remote.RunGit("clone", "-q", remote.Root, clone)
+			git := func(args ...string) {
+				remote.RunGit(append([]string{"-C", clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"}, args...)...)
+			}
+			git("checkout", "-q", "-b", "origin/main")
+			require.NoError(t, os.WriteFile(filepath.Join(clone, ".roborev.toml"), []byte(tc.local), 0o600))
+			git("commit", "-q", "-am", "shadow config")
+			env := &doctorEnv{ctx: t.Context(), repoPath: clone, repoBranch: "origin/main", global: config.DefaultConfig()}
+
+			got := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+
+			assert.Contains(t, got.Summary, tc.summary)
+		})
+	}
+}
+
 // Broken working-tree TOML must not hide a trusted flow, and a broken disk
-// fallback must be reported as an unloadable flow.
+// fallback or broken trusted config must be reported as an unloadable flow.
 func TestDoctorAgentHookFlowWithBrokenWorkingConfig(t *testing.T) {
 	const broken = "[agent_hook\nreview_flow = 'digraph { x }'\n"
 	for _, tc := range []struct{ name, committed, summary string }{
 		{"trusted flow", "review_guidelines = 'g'\n[agent_hook]\nreview_flow = 'digraph { a -> b }'\n", "from main"},
 		{"broken fallback", "", "could not be loaded"},
+		{"broken trusted config", broken, "could not be loaded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testutil.InitTestRepo(t)
