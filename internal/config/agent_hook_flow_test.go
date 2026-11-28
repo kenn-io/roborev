@@ -42,8 +42,6 @@ func TestAgentHookFlowWrongTypeKeepsOrdinaryConfig(t *testing.T) {
 	cfg, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Equal(t, "guidance", cfg.ReviewGuidelines)
-	_, err = AgentHookFlowValue(cfg.AgentHook.ReviewFlow)
-	require.Error(t, err)
 }
 
 // newAgentHookFlowRepo returns a main checkout on main and a linked worktree

@@ -3426,10 +3426,14 @@ func TestCommitObservationFailureKeepsOnlyForwardHead(t *testing.T) {
 func TestRecordContextIncludesRepositoryFlowOnlyForBuiltins(t *testing.T) {
 	const flow = "digraph { inspect -> fix }"
 	repo := testutil.NewGitRepo(t)
-	repo.CommitFile("main.go", "package main\n", "initial")
-	head := repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = '"+flow+"'\n", "flow")
+	head := repo.CommitFile("main.go", "package main\n", "initial")
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	repo.RunGit("worktree", "add", "-b", "feature", worktree)
+	worktree, err := filepath.EvalSymlinks(worktree)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".roborev.toml"), []byte("[agent_hook]\nreview_flow = '"+flow+"'\n"), 0o600))
 	failed := failedReviewJob(10, head)
-	failed.Branch = "main"
+	failed.Branch = "feature"
 	for _, event := range []string{"UserPromptSubmit", "Stop"} {
 		for _, tc := range []struct {
 			name, instruction string
@@ -3439,8 +3443,8 @@ func TestRecordContextIncludesRepositoryFlowOnlyForBuiltins(t *testing.T) {
 		} {
 			t.Run(event+"/"+tc.name, func(t *testing.T) {
 				store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}, fixSessions: map[string]FixSession{}}
-				seedOwnedCommitFixtures(t, store, []string{"session"}, repo.Path())
-				resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: event}, FailedReviewThreshold: 1, Instruction: tc.instruction})
+				seedOwnedCommitFixtures(t, store, []string{"session"}, worktree)
+				resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: worktree, HookEventName: event}, FailedReviewThreshold: 1, Instruction: tc.instruction})
 				require.NoError(t, err)
 				require.True(t, resp.Triggered)
 				if tc.includes {
