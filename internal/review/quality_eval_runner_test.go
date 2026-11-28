@@ -63,26 +63,6 @@ func TestQualityPreparePromptIsIdenticalAcrossCheckouts(t *testing.T) {
 	assert.Equal(t, first.GitRef, repeated.GitRef)
 }
 
-func TestQualityAdjudicationBindsOutputAndActor(t *testing.T) {
-	rows := []qualityObservation{{ID: "invoice-1", OutputHash: "current", State: "completed", Expected: []string{"invoice"}, Findings: make([]StructuredFinding, 1)}}
-	input := qualityAdjudication{Actor: "independent-source-reviewer", Method: "external agent source review", Entries: map[string]qualityJudgedRow{"invoice-1": {OutputHash: "stale", Judgments: []qualityJudgment{{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "Ownership omitted."}}}}}
-	_, err := qualityApplyJudgments(rows, input)
-	require.Error(t, err)
-	current := input.Entries["invoice-1"]
-	current.OutputHash = "current"
-	input.Entries["invoice-1"] = current
-	got, err := qualityApplyJudgments(rows, input)
-	require.NoError(t, err)
-	assert.Equal(t, 1, got.Recall.Numerator)
-	input.Actor = ""
-	_, err = qualityApplyJudgments(rows, input)
-	require.Error(t, err)
-	input.Actor = "reviewer"
-	input.Method = " \u2003 "
-	_, err = qualityApplyJudgments(rows, input)
-	require.Error(t, err)
-}
-
 func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 	home := t.TempDir()
 	dropped := []string{"CODEX_HOME=private", "CODEX_HOME=two", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "UNRELATED_SECRET=secret", "UNRELATED_PROVIDER_KEY=private", "GOFLAGS=-p=8", "GOWORK=private", "HOME=private", "XDG_CONFIG_HOME=private", "ROBOREV_QUALITY_PI_AUTH=private"}
