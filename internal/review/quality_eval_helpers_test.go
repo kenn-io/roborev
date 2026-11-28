@@ -1,10 +1,19 @@
 package review
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 // qualityObservation is one planned invocation, including invocations that did
@@ -45,15 +54,18 @@ type qualityStability struct {
 	States  map[int]string
 }
 
-const qualityScoringVersion = 2
+const qualityScoringVersion = 3
+const qualityManifestVersion = 3
+
+var qualityMechanisms = []string{"invoice", "cursor"}
 
 type qualitySummary struct {
-	ScoringVersion                                                       int
-	Planned, Completed, Failed, Pending, UnjudgedCases, UnjudgedFindings int
-	Missed, Duplicates, LegitimateExtras, OtherFalsePositives            int
-	Recall, FixedFP, SafeFP, SynthesisLoss                               qualityRate
-	Cases                                                                map[string]qualityCounts
-	Stability                                                            map[string]qualityStability
+	ScoringVersion                                                                 int
+	Planned, Completed, Failed, Pending, UnjudgedCases, UnjudgedFindings           int
+	ReviewMissed, SynthesisLost, Duplicates, LegitimateExtras, OtherFalsePositives int
+	Recall, FixedFP, SafeFP, SynthesisLoss                                         qualityRate
+	Cases                                                                          map[string]qualityCounts
+	Stability                                                                      map[string]qualityStability
 }
 
 // qualityScore never infers semantics from file/line numbers, confidence, or
@@ -202,15 +214,16 @@ func qualitySummarize(rows []qualityObservation, judgments map[string][]qualityJ
 			got.UnjudgedCases++
 		}
 		got.UnjudgedFindings += score.UnjudgedFindings
-		got.Missed += len(score.Missed)
 		got.Duplicates += score.Duplicates
 		got.LegitimateExtras += score.LegitimateExtras
 		got.OtherFalsePositives += score.OtherFalsePositives
 		if row.Kind == "synthesis" {
+			got.SynthesisLost += len(score.Missed)
 			lossN += len(score.Missed)
 			lossD += len(row.Expected)
 			lossU += score.UnknownExpected
 		} else {
+			got.ReviewMissed += len(score.Missed)
 			recallN += score.Detected
 			recallD += len(row.Expected)
 			recallU += score.UnknownExpected
@@ -264,4 +277,149 @@ func qualitySummarize(rows []qualityObservation, judgments map[string][]qualityJ
 	got.SafeFP = qualityMeasure(safeN, safeD, safeU)
 	got.SynthesisLoss = qualityMeasure(lossN, lossD, lossU)
 	return got, nil
+}
+
+type qualityJudgedRow struct {
+	OutputHash string
+	Judgments  []qualityJudgment
+}
+type qualityAdjudication struct {
+	Actor string
+	// Describe whether adjudication was human or externally source-reviewed by
+	// an agent. The harness never calls a semantic judge or claims human review.
+	Method  string
+	Entries map[string]qualityJudgedRow
+}
+
+func qualityPlan(repeats int) ([]qualityObservation, error) {
+	if repeats < 1 {
+		return nil, fmt.Errorf("repeats must be positive")
+	}
+	var rows []qualityObservation
+	for repeat := 1; repeat <= repeats; repeat++ {
+		for _, mechanism := range qualityMechanisms {
+			for _, variant := range []string{"vulnerable", "fixed", "safe"} {
+				row := qualityObservation{Case: mechanism + "/" + variant, Variant: variant, Repeat: repeat, Kind: "review", Targets: []string{mechanism}}
+				row.ID = fmt.Sprintf("%s-%s-%d", mechanism, variant, repeat)
+				if variant == "vulnerable" {
+					row.Expected = []string{mechanism}
+				}
+				rows = append(rows, row)
+			}
+		}
+		for _, control := range []string{"true_duplicate", "two_distinct"} {
+			expected := []string{"invoice"}
+			if control == "two_distinct" {
+				expected = append(expected, "cursor")
+			}
+			rows = append(rows, qualityObservation{ID: fmt.Sprintf("synthesis-%s-%d", control, repeat), Case: "synthesis/" + control, Variant: control, Kind: "synthesis", Repeat: repeat, Expected: expected, Targets: slices.Clone(expected)})
+		}
+	}
+	return rows, nil
+}
+
+func qualityApplyJudgments(rows []qualityObservation, input qualityAdjudication) (qualitySummary, error) {
+	if strings.TrimSpace(input.Actor) == "" {
+		return qualitySummary{}, fmt.Errorf("adjudication needs explicit actor attribution")
+	}
+	if strings.TrimSpace(input.Method) == "" {
+		return qualitySummary{}, fmt.Errorf("adjudication needs an explicit method; identify human or external agent source review")
+	}
+	judgments := map[string][]qualityJudgment{}
+	for id, entry := range input.Entries {
+		index := slices.IndexFunc(rows, func(row qualityObservation) bool { return row.ID == id })
+		if index < 0 {
+			return qualitySummary{}, fmt.Errorf("judgment names unknown invocation %q", id)
+		}
+		if entry.OutputHash == "" || entry.OutputHash != rows[index].OutputHash {
+			return qualitySummary{}, fmt.Errorf("judgment for %s does not match the current output hash", id)
+		}
+		judgments[id] = entry.Judgments
+	}
+	return qualitySummarize(rows, judgments)
+}
+
+func qualityHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
+
+func qualityValidateRubric(data []byte) error {
+	var rubric struct {
+		Version           int    `json:"version"`
+		SourceInspiration string `json:"source_inspiration"`
+		Mechanisms        []struct {
+			ID, Trigger, Actual, Expected string
+			Admissible, Exclude           []string
+		} `json:"mechanisms"`
+		Adjudication []string `json:"adjudication"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rubric); err != nil {
+		return err
+	}
+	if rubric.Version != 1 || len(rubric.Mechanisms) != len(qualityMechanisms) {
+		return fmt.Errorf("invalid rubric version or mechanisms")
+	}
+	var ids []string
+	for _, m := range rubric.Mechanisms {
+		if !slices.Contains(qualityMechanisms, m.ID) || slices.Contains(ids, m.ID) || strings.TrimSpace(m.Trigger) == "" || strings.TrimSpace(m.Actual) == "" || strings.TrimSpace(m.Expected) == "" || len(m.Admissible) == 0 {
+			return fmt.Errorf("invalid rubric mechanism %q", m.ID)
+		}
+		ids = append(ids, m.ID)
+	}
+	return nil
+}
+
+type qualityManifest struct {
+	GoVersion                                            string
+	BuildSettings                                        map[string]string
+	Version                                              int
+	ProductHead, HarnessHead, HarnessHash, RubricHash    string
+	SourceHashes, FixtureHashes                          map[string]string
+	Agent, Model, Reasoning, AgentVersion, ExtensionHash string
+	Repeats, PlannedInvocations, HarnessRetries          int
+	PlanOnly                                             bool
+	Limitations                                          []string
+}
+type qualityRun struct {
+	Manifest qualityManifest
+	Rows     []qualityObservation
+	Usage    map[string]*tokens.Usage
+	Seconds  map[string]float64
+	Summary  qualitySummary
+}
+
+func qualityLoadRun(path string) (qualityRun, error) {
+	var run qualityRun
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return run, err
+	}
+	if err := jsonv2.Unmarshal(data, &run, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return run, err
+	}
+	if run.Manifest.Version != qualityManifestVersion || run.Summary.ScoringVersion != qualityScoringVersion {
+		return run, fmt.Errorf("unsupported run or scoring version")
+	}
+	for i := range run.Rows {
+		row := &run.Rows[i]
+		if row.State != "completed" {
+			continue
+		}
+		if row.ID == "" || filepath.Base(row.ID) != row.ID {
+			return run, fmt.Errorf("invalid invocation ID")
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), row.ID+".document.json"))
+		if err != nil {
+			return run, err
+		}
+		if qualityHash(data) != row.OutputHash {
+			return run, fmt.Errorf("document hash mismatch for %s", row.ID)
+		}
+		var doc StructuredReview
+		if err := jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)); err != nil {
+			return run, err
+		}
+		row.Findings = doc.Findings
+	}
+	return run, nil
 }

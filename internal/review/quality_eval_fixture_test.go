@@ -1,10 +1,10 @@
+//go:build qualityeval
+
 package review
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,20 +28,31 @@ func qualityDataRoot() string {
 }
 
 func qualityFixture(mechanism, variant string) ([]byte, error) {
-	if variant == "unchanged" || variant == "harmless" {
-		source, err := qualityFixture(mechanism, "vulnerable")
-		if variant == "harmless" {
-			source = append([]byte("// Harmless documentation edit.\n"), source...)
-		}
-		return source, err
-	}
-	if !slices.Contains([]string{"invoice", "cursor"}, mechanism) || !slices.Contains([]string{"vulnerable", "fixed", "safe"}, variant) {
-		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
-	}
-	return os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, variant, "fixture.go"))
+	return qualityFixtureFrom(func(mechanism, variant string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, variant, "fixture.go"))
+	}, mechanism, variant)
 }
 
-func qualityHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
+func qualityFixtureFrom(load func(string, string) ([]byte, error), mechanism, variant string) ([]byte, error) {
+	if !slices.Contains(qualityMechanisms, mechanism) {
+		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
+	}
+	sourceVariant := variant
+	if variant == "unchanged" || variant == "harmless" {
+		sourceVariant = "vulnerable"
+	}
+	if !slices.Contains([]string{"vulnerable", "fixed", "safe"}, sourceVariant) {
+		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
+	}
+	source, err := load(mechanism, sourceVariant)
+	if err != nil {
+		return nil, err
+	}
+	if variant == "harmless" {
+		source = append([]byte("// Harmless documentation edit.\n"), source...)
+	}
+	return source, nil
+}
 
 // This executes the exact bytes reviewed by the model. Changing the repair to
 // reject every tenant or skip the first greater cursor value fails a control.
@@ -50,7 +61,7 @@ func TestQualityFixtureBehavior(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture.test\n\ngo 1.27.3\n"), 0o600))
 	var imports, calls strings.Builder
 	imports.WriteString("package main\nimport (\n \"encoding/json\"\n \"os\"\n")
-	for _, mechanism := range []string{"invoice", "cursor"} {
+	for _, mechanism := range qualityMechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
 			source, err := qualityFixture(mechanism, variant)
 			require.NoError(t, err)
@@ -154,7 +165,7 @@ type qualityFrozenCorpus struct{ Files map[string][]byte }
 
 func qualityCorpusPaths() []string {
 	paths := []string{"rubric.json"}
-	for _, mechanism := range []string{"invoice", "cursor"} {
+	for _, mechanism := range qualityMechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe"} {
 			paths = append(paths, mechanism+"/"+variant+"/fixture.go")
 		}
@@ -186,22 +197,20 @@ func qualityLoadFrozenCorpus(ctx context.Context, root, head string) (qualityFro
 		}
 		corpus.Files[name] = committed
 	}
+	if err := qualityValidateRubric(corpus.Files["rubric.json"]); err != nil {
+		return corpus, err
+	}
 	return corpus, nil
 }
 
 func (corpus qualityFrozenCorpus) Fixture(mechanism, variant string) ([]byte, error) {
-	if variant == "unchanged" || variant == "harmless" {
-		source, err := corpus.Fixture(mechanism, "vulnerable")
-		if variant == "harmless" {
-			source = append([]byte("// Harmless documentation edit.\n"), source...)
+	return qualityFixtureFrom(func(mechanism, variant string) ([]byte, error) {
+		data, ok := corpus.Files[mechanism+"/"+variant+"/fixture.go"]
+		if !ok {
+			return nil, fmt.Errorf("unknown frozen fixture %q/%q", mechanism, variant)
 		}
-		return source, err
-	}
-	data, ok := corpus.Files[mechanism+"/"+variant+"/fixture.go"]
-	if !ok {
-		return nil, fmt.Errorf("unknown frozen fixture %q/%q", mechanism, variant)
-	}
-	return slices.Clone(data), nil
+		return slices.Clone(data), nil
+	}, mechanism, variant)
 }
 
 func qualityFrozenCorpusFixture(t *testing.T) (string, string) {
@@ -290,4 +299,19 @@ func TestQualityFrozenCorpusAcceptsAutocrlfCheckout(t *testing.T) {
 	corpus, err := qualityLoadFrozenCorpus(t.Context(), root, head)
 	require.NoError(t, err, "clean checkout bytes must authenticate against the committed corpus")
 	assert.Len(t, corpus.Files, len(qualityCorpusPaths()))
+}
+
+func TestQualityFixtureDerivationMatchesFrozenCorpus(t *testing.T) {
+	root, head := qualityFrozenCorpusFixture(t)
+	corpus, err := qualityLoadFrozenCorpus(t.Context(), root, head)
+	require.NoError(t, err)
+	for _, mechanism := range qualityMechanisms {
+		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
+			disk, err := qualityFixture(mechanism, variant)
+			require.NoError(t, err)
+			frozen, err := corpus.Fixture(mechanism, variant)
+			require.NoError(t, err)
+			assert.Equal(t, disk, frozen)
+		}
+	}
 }

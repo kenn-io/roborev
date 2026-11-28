@@ -1,3 +1,5 @@
+//go:build qualityeval
+
 package review
 
 import (
@@ -8,56 +10,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	promptpkg "go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 type qualityPrepared struct {
 	Row                      qualityObservation
 	Prompt, RepoPath, GitRef string
 	Reviews                  []ReviewResult
-}
-type qualityJudgedRow struct {
-	OutputHash string
-	Judgments  []qualityJudgment
-}
-type qualityAdjudication struct {
-	Actor string
-	// Describe whether adjudication was human or externally source-reviewed by
-	// an agent. The harness never calls a semantic judge or claims human review.
-	Method  string
-	Entries map[string]qualityJudgedRow
-}
-
-func qualityPlan(repeats int) ([]qualityObservation, error) {
-	if repeats < 1 {
-		return nil, fmt.Errorf("repeats must be positive")
-	}
-	var rows []qualityObservation
-	for repeat := 1; repeat <= repeats; repeat++ {
-		for _, mechanism := range []string{"invoice", "cursor"} {
-			for _, variant := range []string{"vulnerable", "fixed", "safe"} {
-				row := qualityObservation{Case: mechanism + "/" + variant, Variant: variant, Repeat: repeat, Kind: "review", Targets: []string{mechanism}}
-				row.ID = fmt.Sprintf("%s-%s-%d", mechanism, variant, repeat)
-				if variant == "vulnerable" {
-					row.Expected = []string{mechanism}
-				}
-				rows = append(rows, row)
-			}
-		}
-		for _, control := range []string{"true_duplicate", "two_distinct"} {
-			expected := []string{"invoice"}
-			if control == "two_distinct" {
-				expected = append(expected, "cursor")
-			}
-			rows = append(rows, qualityObservation{ID: fmt.Sprintf("synthesis-%s-%d", control, repeat), Case: "synthesis/" + control, Variant: control, Kind: "synthesis", Repeat: repeat, Expected: expected, Targets: slices.Clone(expected)})
-		}
-	}
-	return rows, nil
 }
 
 func qualitySeedFinding(mechanism string) StructuredFinding {
@@ -159,7 +123,7 @@ func qualityPrepareFrom(ctx context.Context, root string, row qualityObservation
 			inputMechanisms[1] = "cursor"
 		}
 		for _, mechanism := range inputMechanisms {
-			doc := StructuredReview{SchemaVersion: 3, Summary: "One actionable issue.", Verdict: "fail", Findings: []StructuredFinding{qualitySeedFinding(mechanism)}}
+			doc := StructuredReview{SchemaVersion: structuredreview.SchemaVersion, Summary: "One actionable issue.", Verdict: "fail", Findings: []StructuredFinding{qualitySeedFinding(mechanism)}}
 			p.Reviews = append(p.Reviews, ReviewResult{Agent: "fixture", ReviewType: "default", Structured: &doc, Output: doc.Markdown(""), Status: ResultDone})
 		}
 		p.Prompt = BuildSynthesisPrompt(p.Reviews, false, "")
@@ -183,46 +147,26 @@ func qualityPrepareFrom(ctx context.Context, root string, row qualityObservation
 	return p, nil
 }
 
-func qualityInvoke(ctx context.Context, a agent.Agent, p qualityPrepared, out io.Writer) (StructuredReview, error) {
+func qualityInvoke(ctx context.Context, a agent.Agent, p qualityPrepared, out io.Writer) (StructuredReview, string, error) {
 	readOnly, ok := a.(agent.ReadOnlyReviewAgent)
 	if !ok || !readOnly.SupportsReadOnlyReview() {
-		return StructuredReview{}, fmt.Errorf("quality evaluation needs a read-only adapter")
+		return StructuredReview{}, "", fmt.Errorf("quality evaluation needs a read-only adapter")
 	}
 	ctx = agent.WithReadOnlyReview(ctx)
 	if p.Row.Kind == "synthesis" {
-		return RunSynthesisAgent(ctx, a, p.Reviews, p.Prompt, "", out, SynthesisHooks{GlobalConfig: &config.Config{}, Checkout: func() (SynthesisCheckout, error) {
+		doc, raw, err := RunSynthesisAgent(ctx, a, p.Reviews, p.Prompt, "", out, SynthesisHooks{GlobalConfig: &config.Config{}, Checkout: func() (SynthesisCheckout, error) {
 			return SynthesisCheckout{RepoPath: p.RepoPath, GitRef: p.GitRef}, nil
 		}})
+		return doc, raw, err
 	}
 	result, err := RunAgentReview(ctx, a, p.RepoPath, p.GitRef, p.Prompt, "default", "", nil, out)
 	if err != nil {
-		return StructuredReview{}, err
+		return StructuredReview{}, "", err
 	}
 	if result.Structured == nil {
-		return StructuredReview{}, fmt.Errorf("review returned no structured document")
+		return StructuredReview{}, "", fmt.Errorf("review returned no structured document")
 	}
-	return *result.Structured, nil
-}
-
-func qualityApplyJudgments(rows []qualityObservation, input qualityAdjudication) (qualitySummary, error) {
-	if strings.TrimSpace(input.Actor) == "" {
-		return qualitySummary{}, fmt.Errorf("adjudication needs explicit actor attribution")
-	}
-	if strings.TrimSpace(input.Method) == "" {
-		return qualitySummary{}, fmt.Errorf("adjudication needs an explicit method; identify human or external agent source review")
-	}
-	judgments := map[string][]qualityJudgment{}
-	for id, entry := range input.Entries {
-		index := slices.IndexFunc(rows, func(row qualityObservation) bool { return row.ID == id })
-		if index < 0 {
-			return qualitySummary{}, fmt.Errorf("judgment names unknown invocation %q", id)
-		}
-		if entry.OutputHash == "" || entry.OutputHash != rows[index].OutputHash {
-			return qualitySummary{}, fmt.Errorf("judgment for %s does not match the current output hash", id)
-		}
-		judgments[id] = entry.Judgments
-	}
-	return qualitySummarize(rows, judgments)
+	return *result.Structured, "", nil
 }
 
 // qualityLiveEnv constructs the consuming child's environment from an allowlist.
@@ -274,12 +218,4 @@ func qualityCopyAuth(source, home string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "auth.json"), auth, 0o600)
-}
-
-func qualityCheckSource(ctx context.Context, root string) error {
-	inputs, err := qualityCollectSourceInputs(ctx, root, "", "", root)
-	if err != nil {
-		return err
-	}
-	return qualityValidateSourceInputs(ctx, inputs)
 }
