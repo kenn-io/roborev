@@ -13,7 +13,7 @@ digraph roborev_triage {
   finish [label="Finish it first"];
   scope [label="Open only the named job IDs;\nnever roborev fix --open or --list"];
   hold [shape=diamond label="User asked to see findings first,\nto pause, or waiting on the user's answer?"];
-  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition"];
+  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition,\nunder any pending question"];
   triage [shape=diamond label="Which disposition fits\neach finding?"];
   fix [label="Fix: smallest change, tested"];
   decline [label="Decline: record why"];
@@ -22,6 +22,8 @@ digraph roborev_triage {
   record [label="Comment per finding;\nclose reviews with no Ask"];
   done [label="Run the completion command\nor tool, if given"];
   resume [shape=oval label="Return to the interrupted work"];
+  held [label="Run the completion command\nor tool, if given"];
+  wait [shape=oval label="Wait for the user's decision"];
   start -> hold;
   busy -> finish [label="yes"];
   busy -> scope [label="no"];
@@ -34,7 +36,8 @@ digraph roborev_triage {
   triage -> invalid [label="stale, unreachable, wrong"];
   triage -> ask [label="outside the task, unclear,\nor new surface"];
   fix -> record; decline -> record; invalid -> record; ask -> record;
-  record -> done; report -> done; done -> resume;
+  record -> done; done -> resume;
+  report -> held; held -> wait;
 }
 ~~~`
 
