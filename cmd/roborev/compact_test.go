@@ -269,8 +269,10 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, m.Sources, 2)
 	assert.Equal(t, int64(5), m.Sources[0].JobID)
+	assert.Equal(t, "F1", m.Sources[0].Findings[0].ID)
+	assert.Equal(t, "F2", m.Sources[1].Findings[0].ID)
 	assert.Equal(t, []string{"reviewer alpha"}, m.Sources[0].SourceLabels)
-	assert.Equal(t, []int{1}, m.Sources[0].Findings[0].Sources)
+	assert.Equal(t, []int{1}, m.Sources[0].Findings[0].Finding.Sources)
 	assert.Equal(t, int64(6), m.Sources[1].JobID)
 }
 

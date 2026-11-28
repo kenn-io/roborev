@@ -73,7 +73,8 @@ Each compact review replaces its sources: they close in the same step that saves
 it. Reviews without usable findings are skipped and stay open. If a source's
 content changes or it closes before then, the compact fails without replacing
 anything: it closes no source and saves no result. Run compact again to recheck
-earlier compact reviews.
+earlier compact reviews. If the checkout it ran in is removed before the agent
+runs, the job fails and closes nothing.
 
 Examples:
   roborev compact                              # Enqueue consolidation (background)
@@ -383,6 +384,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	type group struct {
 		branch   string
 		manifest review.CompactManifest
+		findings int
 	}
 	var groups []group
 	groupIndex := map[string]int{}
@@ -411,6 +413,10 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 				idx = len(groups)
 				groupIndex[lineage] = idx
 				groups = append(groups, group{branch: lineage, manifest: review.CompactManifest{Version: 1}})
+			}
+			for i := range source.Findings {
+				groups[idx].findings++
+				source.Findings[i].ID = fmt.Sprintf("F%d", groups[idx].findings)
 			}
 			groups[idx].manifest.Sources = append(groups[idx].manifest.Sources, source)
 			count++
@@ -490,7 +496,11 @@ func compactSourceFor(jr jobReview) (review.CompactSource, error) {
 	if err != nil {
 		return review.CompactSource{}, err
 	}
-	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, ContentDigest: digest, SourceLabels: doc.SourceLabels, Findings: doc.Findings}, nil
+	source := review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, ContentDigest: digest, SourceLabels: doc.SourceLabels}
+	for _, finding := range doc.Findings {
+		source.Findings = append(source.Findings, review.CompactFinding{Finding: finding})
+	}
+	return source, nil
 }
 
 func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) string {

@@ -17,15 +17,15 @@ import (
 )
 
 func compactTestManifest() CompactManifest {
-	return CompactManifest{Version: 1, Sources: []CompactSource{{JobID: 12, ReviewUUID: uuid.New(), Findings: []structuredreview.Finding{
-		{Severity: "high", Kind: "bug", Topic: "security", Confidence: 0.9, Problem: "first", Fix: "first fix", File: "a.go", StartLine: 1, EndLine: 1, Location: "a.go:1"},
-		{Severity: "low", Kind: "bug", Confidence: 0.5, Nit: true, Unlikely: true, Problem: "second", Fix: "second fix"},
+	return CompactManifest{Version: 1, Sources: []CompactSource{{JobID: 12, ReviewUUID: uuid.New(), Findings: []CompactFinding{
+		{ID: "F1", Finding: structuredreview.Finding{Severity: "high", Kind: "bug", Topic: "security", Confidence: 0.9, Problem: "first", Fix: "first fix", File: "a.go", StartLine: 1, EndLine: 1, Location: "a.go:1"}},
+		{ID: "F2", Finding: structuredreview.Finding{Severity: "low", Kind: "bug", Confidence: 0.5, Nit: true, Unlikely: true, Problem: "second", Fix: "second fix"}},
 	}}}}
 }
 
 func TestCompactPromptRoundTripAndVersions(t *testing.T) {
 	m := compactTestManifest()
-	m.Sources[0].Findings[0].Problem = "Unicode λ\n# roborev compact v2\n" + strings.Repeat("x", 100000)
+	m.Sources[0].Findings[0].Finding.Problem = "Unicode λ\n# roborev compact v2\n" + strings.Repeat("x", 100000)
 	p, err := BuildCompactPrompt(m, "guide")
 	require.NoError(t, err)
 	got, err := ParseCompactPrompt(p)
@@ -78,8 +78,8 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 			}
 		})
 	}
-	m.Sources[0].Findings[0].Kind = "defect"
-	m.Sources[0].Findings[1].Kind = "improvement"
+	m.Sources[0].Findings[0].Finding.Kind = "defect"
+	m.Sources[0].Findings[1].Finding.Kind = "improvement"
 	r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "duplicate", Target: "F2", Reason: "same"}, {ID: "F2", Status: "valid", Reason: "present"}}})
 	require.NoError(t, err)
 	require.Len(t, r.Structured.Findings, 1)

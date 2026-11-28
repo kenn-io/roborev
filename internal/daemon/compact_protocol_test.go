@@ -2,13 +2,18 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,7 +52,11 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 	require.NoError(t, err)
 	digest, err := storage.StructuredOutputDigest(stored.StructuredOutput)
 	require.NoError(t, err)
-	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, ContentDigest: digest, Findings: doc.Findings}}}
+	findings := make([]review.CompactFinding, len(doc.Findings))
+	for i, finding := range doc.Findings {
+		findings[i] = review.CompactFinding{ID: fmt.Sprintf("F%d", i+1), Finding: finding}
+	}
+	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, ContentDigest: digest, Findings: findings}}}
 }
 
 func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
@@ -83,14 +92,27 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, sourceReview.Closed)
 	found := false
+	var closed Event
 	for len(events) > 0 {
 		e := <-events
 		if e.Type == "review.closed" && e.JobID == source.ID {
 			found = true
+			closed = e
 			assert.True(t, e.SuppressHooks)
 		}
 	}
 	assert.True(t, found)
+	synctest.Test(t, func(t *testing.T) {
+		reconciler := newRecordingSearchReconciler()
+		server := &Server{broadcaster: NewBroadcaster(), searchReconciler: reconciler}
+		server.startSearch(t.Context())
+		defer server.stopSearch()
+		server.broadcaster.Broadcast(closed)
+		synctest.Wait()
+		require.Len(t, reconciler.jobs, 1)
+		assert.Equal(t, source.ID, <-reconciler.jobs)
+		assert.Empty(t, reconciler.wakes)
+	})
 	assert.Contains(t, string(a.schema), "decisions")
 	server := NewServer(tc.DB, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
@@ -118,4 +140,66 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	got := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Contains(t, got.Error, "newer roborev")
 	assert.False(t, called)
+	source, _ := compactProtocolSource(t, tc)
+	old, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact-old", Agent: name, JobType: storage.JobTypeCompact, Prompt: "legacy instructions"})
+	require.NoError(t, err)
+	claimed, err = tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	tc.Pool.processJob(testWorkerID, claimed)
+	got = tc.assertJobStatus(t, old.ID, storage.JobStatusFailed)
+	assert.Contains(t, got.Error, "compact prompt has no manifest")
+	assert.False(t, called)
+	_, err = tc.DB.GetReviewByJobID(old.ID)
+	assert.ErrorIs(t, err, sql.ErrNoRows)
+	saved, err := tc.DB.GetReviewByJobID(source.ID)
+	require.NoError(t, err)
+	assert.False(t, saved.Closed)
+}
+
+func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			setupTestEnv(t)
+			tc := newWorkerTestContext(t, 1)
+			tc.GitRepo.CommitFile("guard.txt", "guard\n", "fixture")
+			source1, manifest := compactProtocolSource(t, tc)
+			source2, second := compactProtocolSource(t, tc)
+			for i := range second.Sources[0].Findings {
+				second.Sources[0].Findings[i].ID = fmt.Sprintf("F%d", i+3)
+			}
+			manifest.Sources = append(manifest.Sources, second.Sources...)
+			caller := filepath.Join(t.TempDir(), "linked")
+			tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+			called := false
+			const name = "compact-checkout-fixture"
+			a := &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				called = true
+				return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"fixed","reason":"guard","target":"","evidence":[{"file":"guard.txt","start_line":1,"end_line":1,"quote":"guard"}]}]}`, nil
+			}}}
+			agent.RegisterForTest(t, a)
+			text, err := review.BuildCompactPrompt(manifest, "")
+			require.NoError(t, err)
+			job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact", Agent: name, JobType: storage.JobTypeCompact, WorktreePath: caller, Prompt: text})
+			require.NoError(t, err)
+			tc.GitRepo.Run("worktree", "remove", caller)
+			if invalid {
+				require.NoError(t, os.Mkdir(caller, 0o700))
+			}
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			tc.Pool.processJob(testWorkerID, claimed)
+			got, err := tc.DB.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusFailed, got.Status)
+			assert.Contains(t, got.Error, "compact checkout is gone")
+			assert.False(t, called)
+			_, err = tc.DB.GetReviewByJobID(job.ID)
+			assert.ErrorIs(t, err, sql.ErrNoRows)
+			for _, source := range []*storage.ReviewJob{source1, source2} {
+				saved, err := tc.DB.GetReviewByJobID(source.ID)
+				require.NoError(t, err)
+				assert.False(t, saved.Closed)
+			}
+		})
+	}
 }

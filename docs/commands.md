@@ -1136,6 +1136,8 @@ If a source's content changes or it closes before the compact finishes, for
 example because it was converted to a structured review, a sync replaced it, or
 another compact got there first, the job fails without replacing anything. It
 closes no source and saves no result, and you can run `roborev compact` again.
+If the checkout it ran in is removed before the agent runs, the job fails and
+closes nothing.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and

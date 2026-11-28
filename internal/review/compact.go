@@ -23,54 +23,15 @@ type CompactManifest struct {
 	Sources []CompactSource `json:"sources"`
 }
 type CompactSource struct {
-	JobID         int64                      `json:"job_id"`
-	ReviewUUID    uuid.UUID                  `json:"review_uuid"`
-	ContentDigest string                     `json:"content_digest"`
-	SourceLabels  []string                   `json:"source_labels,omitempty"`
-	Findings      []structuredreview.Finding `json:"findings"`
+	JobID         int64            `json:"job_id"`
+	ReviewUUID    uuid.UUID        `json:"review_uuid"`
+	ContentDigest string           `json:"content_digest"`
+	SourceLabels  []string         `json:"source_labels,omitempty"`
+	Findings      []CompactFinding `json:"findings"`
 }
-
-// The request carries an explicit ID beside every finding. IDs are private to
-// the compact protocol and derived from manifest order.
-type compactWireFinding struct {
+type CompactFinding struct {
 	ID      string                   `json:"id"`
 	Finding structuredreview.Finding `json:"finding"`
-}
-type compactWireSource struct {
-	CompactSource
-	Findings []compactWireFinding `json:"findings"`
-}
-type compactWireManifest struct {
-	Version int                 `json:"version"`
-	Sources []compactWireSource `json:"sources"`
-}
-
-func compactFindingID(n int) string { return fmt.Sprintf("F%d", n) }
-
-func (m CompactManifest) wire() compactWireManifest {
-	w := compactWireManifest{Version: m.Version}
-	n := 0
-	for _, s := range m.Sources {
-		ws := compactWireSource{CompactSource: s}
-		for _, f := range s.Findings {
-			n++
-			ws.Findings = append(ws.Findings, compactWireFinding{ID: compactFindingID(n), Finding: f})
-		}
-		w.Sources = append(w.Sources, ws)
-	}
-	return w
-}
-
-func (w compactWireManifest) manifest() *CompactManifest {
-	m := &CompactManifest{Version: w.Version}
-	for _, ws := range w.Sources {
-		s := ws.CompactSource
-		for _, f := range ws.Findings {
-			s.Findings = append(s.Findings, f.Finding)
-		}
-		m.Sources = append(m.Sources, s)
-	}
-	return m
 }
 
 type CompactEvidence struct {
@@ -117,7 +78,7 @@ func decodeCompactResponse(data []byte) (compactResponse, error) {
 }
 
 func BuildCompactPrompt(m CompactManifest, guidelines string) (string, error) {
-	raw, err := json.Marshal(m.wire())
+	raw, err := json.Marshal(m)
 	if err != nil {
 		return "", err
 	}
@@ -135,14 +96,14 @@ func ParseCompactPrompt(s string) (*CompactManifest, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid compact manifest")
 	}
-	var w compactWireManifest
-	if err := json.Unmarshal([]byte(line), &w, json.RejectUnknownMembers(true)); err != nil {
+	var m CompactManifest
+	if err := json.Unmarshal([]byte(line), &m, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode compact manifest: %w", err)
 	}
-	if w.Version != 1 {
+	if m.Version != 1 {
 		return nil, fmt.Errorf("compact manifest written by a newer roborev")
 	}
-	return w.manifest(), nil
+	return &m, nil
 }
 
 var compactSchema = jsontext.Value(`{"type":"object","additionalProperties":false,"required":["version","summary","decisions"],"properties":{"version":{"type":"integer","const":1},"summary":{"type":"string"},"decisions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","status","reason","evidence","target"],"properties":{"id":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},"target":{"type":"string"},"evidence":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","start_line","end_line","quote"],"properties":{"file":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"quote":{"type":"string"}}}}}}}}}`)
@@ -211,9 +172,10 @@ func compactOriginals(m CompactManifest) ([]compactOriginal, []string) {
 	for i, s := range m.Sources {
 		base := len(labels)
 		labels = append(append(labels, fmt.Sprintf("job %d", s.JobID)), s.SourceLabels...)
-		for n, f := range s.Findings {
+		for n, entry := range s.Findings {
+			f := entry.Finding
 			f.Sources = compactAttribution(base, len(s.SourceLabels), f.Sources)
-			originals = append(originals, compactOriginal{id: compactFindingID(len(originals) + 1), source: i, ordinal: n + 1, finding: f})
+			originals = append(originals, compactOriginal{id: entry.ID, source: i, ordinal: n + 1, finding: f})
 		}
 	}
 	return originals, labels

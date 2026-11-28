@@ -17,9 +17,9 @@ import (
 
 func TestCompactRequestIDsMatchDecisions(t *testing.T) {
 	m := compactTestManifest()
-	m.Sources[0].Findings[0].Problem = "issuealpha"
-	m.Sources[0].Findings[1].Problem = "issuebeta"
-	m.Sources = append(m.Sources, CompactSource{JobID: 13, ReviewUUID: uuid.New(), Findings: []structuredreview.Finding{{Severity: "low", Problem: "issuegamma", Fix: "fix"}}})
+	m.Sources[0].Findings[0].Finding.Problem = "issuealpha"
+	m.Sources[0].Findings[1].Finding.Problem = "issuebeta"
+	m.Sources = append(m.Sources, CompactSource{JobID: 13, ReviewUUID: uuid.New(), Findings: []CompactFinding{{ID: "F3", Finding: structuredreview.Finding{Severity: "low", Problem: "issuegamma", Fix: "fix"}}}})
 	prompt, err := BuildCompactPrompt(m, "")
 	require.NoError(t, err)
 	var gotPrompt string
@@ -69,8 +69,8 @@ func resolvedCompactLabels(labels []string, sources []int) []string {
 
 func TestCompactPreservesAttribution(t *testing.T) {
 	m := CompactManifest{Version: 1, Sources: []CompactSource{
-		{JobID: 1, SourceLabels: []string{"reviewer alpha", "reviewer beta", "reviewer gamma"}, Findings: []structuredreview.Finding{{Severity: "low", Problem: "original", Fix: "fix", Sources: []int{2, 3}}}},
-		{JobID: 2, SourceLabels: []string{"reviewer delta", "reviewer epsilon"}, Findings: []structuredreview.Finding{{Severity: "low", Problem: "other", Fix: "fix", Sources: []int{1}}}},
+		{JobID: 1, SourceLabels: []string{"reviewer alpha", "reviewer beta", "reviewer gamma"}, Findings: []CompactFinding{{ID: "F1", Finding: structuredreview.Finding{Severity: "low", Problem: "original", Fix: "fix", Sources: []int{2, 3}}}}},
+		{JobID: 2, SourceLabels: []string{"reviewer delta", "reviewer epsilon"}, Findings: []CompactFinding{{ID: "F2", Finding: structuredreview.Finding{Severity: "low", Problem: "other", Fix: "fix", Sources: []int{1}}}}},
 	}}
 	result, err := reconcileCompact(t.Context(), t.TempDir(), m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "valid", Reason: "present"}, {ID: "F2", Status: "unresolved", Reason: "present"}}})
 	require.NoError(t, err)
