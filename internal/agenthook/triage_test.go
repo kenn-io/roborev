@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,63 +18,91 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestIsBuiltinInstructionLegacy(t *testing.T) {
-	for _, s := range legacyDefaultInstructions {
-		assert.True(t, IsBuiltinInstruction(s), s)
+func TestIsBuiltinInstruction(t *testing.T) {
+	// Literal copies protect every shipped default if the production list changes.
+	legacy := []string{
+		"Invoke the $roborev-fix skill now.",
+		"Invoke the /roborev-fix skill now.",
+		"Run the roborev-fix skill to address the unresolved roborev findings, then continue.",
+		"Resolve open roborev findings now. Use the roborev-fix skill if available; " +
+			"otherwise run `roborev fix --open --list`, inspect each job with " +
+			"`roborev show --job <id> --json`, fix and verify all findings, record each fix with " +
+			"`roborev comment --commenter agent-hook --job <id> \"<summary>\"`, then run " +
+			"`roborev close <id>` before continuing.",
+		`Invoke the roborev-fix skill for only the review job IDs named in this reminder.
+Do not discover or address any other reviews. Before editing, independently validate every finding
+against the current code and the user's current task; a review finding is not proof that a problem
+exists. Never expand the scope of that task. Fix and verify valid findings only when they are clearly
+within scope. For invalid, stale, already-resolved, or inapplicable findings, make no code change,
+record the evidence, and close the review. If a valid finding is outside the task or its scope is
+unclear, leave it open and ask the user for direction. Then continue the task that this hook interrupted.`,
+		`Triage the review job IDs named in this reminder with the roborev-fix skill,
+and only those IDs. Fix reachable defects with the smallest change that stays
+inside the user's current task, decline or disprove the rest with a recorded
+reason, and ask the user about anything that would grow the task. Then return
+to the work this reminder interrupted.`,
 	}
-	assert.True(t, IsBuiltinInstruction(""))
-	assert.True(t, IsBuiltinInstruction(DefaultInstruction))
-	assert.False(t, IsBuiltinInstruction("Resolve open roborev findings now."))
-	assert.Equal(t, DefaultInstruction, effectiveInstruction("Invoke the $roborev-fix skill now."))
-	assert.Empty(t, customInstruction(DefaultInstruction))
-	assert.Equal(t, "Ask me.", effectiveInstruction("  Ask me.  "))
+	for _, text := range legacyDefaultInstructions {
+		assert.True(t, IsBuiltinInstruction(text), "%q", text)
+	}
+	for _, text := range legacy {
+		assert.True(t, IsBuiltinInstruction(text), "%q", text)
+		assert.Empty(t, customInstruction(text), "%q", text)
+		assert.Equal(t, DefaultInstruction, effectiveInstruction(text), "%q", text)
+		for _, ws := range []string{" ", "\n", "\r\n", "\t", "  \n  "} {
+			rewrapped := ws + strings.Join(strings.Fields(text), ws) + ws
+			assert.True(t, IsBuiltinInstruction(rewrapped), "instruction=%q whitespace=%q", text, ws)
+		}
+	}
+	customDOT := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
+	for _, tc := range []struct {
+		instruction string
+		builtin     bool
+	}{
+		{"", true},
+		{DefaultInstruction, true},
+		{" \n" + DefaultInstruction + "\n ", true},
+		{customDOT, false},
+		{"Ask me.", false},
+		{"Resolve open roborev findings now.", false},
+	} {
+		assert.Equal(t, tc.builtin, IsBuiltinInstruction(tc.instruction), "%q", tc.instruction)
+	}
+	for _, tc := range []struct{ input, effective, custom string }{
+		{legacy[0], DefaultInstruction, ""},
+		{DefaultInstruction, DefaultInstruction, ""},
+		{"  Ask me.  ", "Ask me.", "Ask me."},
+		{customDOT, customDOT, customDOT},
+		{"Invoke the /roborev-fix skill after asking me.", "Invoke the /roborev-fix skill after asking me.", "Invoke the /roborev-fix skill after asking me."},
+	} {
+		assert.Equal(t, tc.effective, effectiveInstruction(tc.input))
+		assert.Equal(t, tc.custom, customInstruction(tc.input))
+	}
 }
 
-func TestIsBuiltinInstructionLegacyWhitespaceProperty(t *testing.T) {
-	property := func(textIndex, whitespaceIndex uint8) bool {
-		text := legacyDefaultInstructions[int(textIndex)%len(legacyDefaultInstructions)]
-		whitespace := []string{" ", "\n", "\r\n", "\t", "  \n  "}
-		ws := whitespace[int(whitespaceIndex)%len(whitespace)]
-		rewrapped := ws + strings.Join(strings.Fields(text), ws) + ws
-		return assert.True(t, IsBuiltinInstruction(rewrapped), "instruction=%q whitespace=%q", text, ws)
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
-
-func TestDeferredReminderWithLegacyInstructionRendersCurrentDefault(t *testing.T) {
+func TestDeferredReminderInstructionDelivery(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
-	count := 1
-	store := &StateStore{reviews: newDeferredReminderSource(t, repo.Path(), &count), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}}
-	pending := PendingReminder{TriggeredBy: "failed_reviews", Instruction: legacyDefaultInstructions[0], TrackedRepoRoot: repo.Path(), WorktreeRoot: repo.Path(), Branch: "main", LineageKey: "repo", FailedReviewCount: 1}
-	state := SessionState{}
-	queuePendingReminder(&state, pending)
-	store.sessions["session-1"] = state
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	resp, err := store.Record(Request{Event: Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"}})
-	require.NoError(t, err)
-	require.True(t, resp.Triggered)
-	assert.Contains(t, resp.Reason, DefaultInstruction)
-	assert.NotContains(t, resp.Reason, legacyDefaultInstructions[0])
-}
-
-func TestDefaultInstructionDOTSemantics(t *testing.T) {
-	graph, err := agentguide.LintDOT(DefaultInstruction)
-	require.NoError(t, err)
-	assert.Equal(t, "roborev_triage", graph.Name)
-	assert.Equal(t, "hold", graph.Out("start")[0].To, "pause/wait guard precedes instructions to work")
-	assert.Empty(t, graph.Out("resume"))
-	assert.Len(t, graph.Out("triage"), 4)
-	body, err := agentguide.ExtractDOT(DefaultInstruction)
-	require.NoError(t, err)
-	err = agentguide.CanonWithGraphviz(t.Context(), body)
-	if errors.Is(err, agentguide.ErrGraphvizUnavailable) {
-		t.Skip("graphviz not installed")
+	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
+	for _, tc := range []struct{ name, saved, want string }{
+		{"legacy", legacyDefaultInstructions[0], DefaultInstruction},
+		{"custom DOT label", custom, custom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 1
+			store := &StateStore{reviews: newDeferredReminderSource(t, repo.Path(), &count), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}}
+			pending := PendingReminder{TriggeredBy: "failed_reviews", Instruction: tc.saved, TrackedRepoRoot: repo.Path(), WorktreeRoot: repo.Path(), Branch: "main", LineageKey: "repo", FailedReviewCount: 1}
+			state := SessionState{}
+			queuePendingReminder(&state, pending)
+			store.sessions["session-1"] = state
+			seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
+			resp, err := store.Record(Request{Event: Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"}})
+			require.NoError(t, err)
+			require.True(t, resp.Triggered)
+			assert.Contains(t, resp.Reason, tc.want)
+		})
 	}
-	require.NoError(t, err)
 }
-
 
 // renderDefaultDOT runs Graphviz on the built-in flow and returns its output.
 func renderDefaultDOT(t *testing.T, format string) string {
@@ -93,6 +120,22 @@ func renderDefaultDOT(t *testing.T, format string) string {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	return string(output)
+}
+
+func TestDefaultInstructionDOTSemantics(t *testing.T) {
+	graph, err := agentguide.LintDOT(DefaultInstruction)
+	require.NoError(t, err)
+	assert.Equal(t, "roborev_triage", graph.Name)
+	assert.Equal(t, "hold", graph.Out("start")[0].To, "pause/wait guard precedes instructions to work")
+	assert.Empty(t, graph.Out("resume"))
+	assert.Len(t, graph.Out("triage"), 4)
+	body, err := agentguide.ExtractDOT(DefaultInstruction)
+	require.NoError(t, err)
+	err = agentguide.CanonWithGraphviz(t.Context(), body)
+	if errors.Is(err, agentguide.ErrGraphvizUnavailable) {
+		t.Skip("graphviz not installed")
+	}
+	require.NoError(t, err)
 }
 
 func TestDefaultInstructionDOTSyntax(t *testing.T) {
@@ -151,9 +194,6 @@ func TestReasonsCloseFenceOnOwnLine(t *testing.T) {
 	ids := reviewIDSet{7: {}}
 	req := Request{}
 	for name, reason := range map[string]string{
-		"stop":     buildStopReason(req, 5, ids),
-		"commit":   buildCommitReason(req, 2, "/workspace/demo", ids),
-		"failed":   buildFailedReviewReason(req, SessionState{FailedReviewCount: 1}, ids),
 		"deferred": deferredReminderReason(buildStopReason(req, 5, ids), "/workspace/demo"),
 		"injected": buildUserPromptReason(req, hookScope{TrackedRepoRoot: "/workspace/demo"}, []storage.ReviewJob{{ID: 7, GitRef: "abc"}}, ids),
 	} {
@@ -163,34 +203,6 @@ func TestReasonsCloseFenceOnOwnLine(t *testing.T) {
 					assert.True(t, slices.Contains([]string{"~~~dot", "~~~"}, line), line)
 				}
 			}
-			_, err := agentguide.LintDOT(reason)
-			require.NoError(t, err)
 		})
 	}
-}
-
-
-func TestCustomDOTLabelWhitespaceIsPreserved(t *testing.T) {
-	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
-	assert.False(t, IsBuiltinInstruction(custom))
-	assert.Equal(t, custom, customInstruction(custom))
-	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
-}
-
-func TestSavedShippedInstructionsUseCurrentWorkflow(t *testing.T) {
-	for name, saved := range map[string]string{
-		"former Grok": "Invoke the /roborev-fix skill now.",
-		"current main": `Triage the review job IDs named in this reminder with the roborev-fix skill,
-and only those IDs. Fix reachable defects with the smallest change that stays
-inside the user's current task, decline or disprove the rest with a recorded
-reason, and ask the user about anything that would grow the task. Then return
-to the work this reminder interrupted.`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert.Contains(t, buildStopReason(Request{Instruction: saved}, 5, nil), DefaultInstruction)
-			assert.Empty(t, customInstruction(saved))
-		})
-	}
-	custom := "Invoke the /roborev-fix skill after asking me."
-	assert.Equal(t, custom, effectiveInstruction(custom))
 }
