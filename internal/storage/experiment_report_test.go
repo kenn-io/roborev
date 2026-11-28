@@ -434,11 +434,19 @@ func TestExperimentReportMixedPendingCoverage(t *testing.T) {
 	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, r.Experiment.PendingUnits)
-	for _, name := range []string{"cost_per_review", "job_failure_rate", "off_plan_rate", "findings_high_per_review"} {
+	for _, name := range []string{"cost_per_review", "job_failure_rate", "off_plan_rate"} {
 		m := reportMetric(t, r, name)
 		assert.Equal(t, "not enough data", m.State, name)
 		assert.False(t, m.Experiment.Complete, name)
 		assert.Nil(t, m.PValue, name)
+	}
+	for _, name := range []string{"fail_verdict_rate", "findings_high_per_review"} {
+		m := reportMetric(t, r, name)
+		assert.Equal(t, "no detectable difference", m.State, name)
+		assert.False(t, m.Experiment.Complete, name)
+		assert.Equal(t, 4, m.Experiment.Units, name)
+		assert.Equal(t, 5, m.Experiment.ExpectedUnits, name)
+		assert.NotNil(t, m.PValue, name)
 	}
 }
 
@@ -485,6 +493,135 @@ func TestExperimentReportConflictingSubjects(t *testing.T) {
 	cost := reportMetric(t, r, "cost_per_review")
 	assert.Equal(t, "not enough data", cost.State)
 	assert.Nil(t, cost.PValue)
+}
+
+func TestExperimentReportUnknownStoredVerdict(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "unknown-verdict")
+	for _, arm := range []string{"default", "experiment"} {
+		for i := range 4 {
+			subject := fmt.Sprintf("%s-%d", arm, i)
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: subject, Agent: "test", Experiment: reportAssignment(arm, subject, `{"Agent":"test"}`)})
+			require.NoError(t, err)
+			reportFinish(t, db, job.ID, "done", new(1.0), `{"schema_version":1,"summary":"issue","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity='critical' WHERE id=?`, job.ID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool=NULL WHERE job_id=?`, job.ID)
+			require.NoError(t, err)
+		}
+	}
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	verdict := reportMetric(t, r, "fail_verdict_rate")
+	assert.Nil(t, verdict.Default.Value)
+	assert.Nil(t, verdict.Experiment.Value)
+	assert.Equal(t, "not enough data", verdict.State)
+	assert.Nil(t, verdict.PValue)
+	findings := reportMetric(t, r, "findings_high_per_review")
+	require.NotNil(t, findings.Default.Value)
+	require.NotNil(t, findings.Experiment.Value)
+	assert.Equal(t, 1.0, *findings.Default.Value)
+	assert.Equal(t, 1.0, *findings.Experiment.Value)
+
+	// The stored verdict is authoritative even when the findings suggest a
+	// different result, as with a different severity threshold.
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool=1`)
+	require.NoError(t, err)
+	r, err = db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	verdict = reportMetric(t, r, "fail_verdict_rate")
+	require.NotNil(t, verdict.Default.Value)
+	assert.Zero(t, *verdict.Default.Value)
+}
+
+func TestExperimentReportFailedReviewDoesNotBlankVerdictAndFindings(t *testing.T) {
+	t.Parallel()
+	for _, version := range []struct{ name, pass, fail string }{
+		{"v1", `{"schema_version":1,"summary":"clean","findings":[]}`, `{"schema_version":1,"summary":"issue","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`},
+		{"v2", `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`, `{"schema_version":2,"summary":"issue","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`},
+	} {
+		t.Run(version.name, func(t *testing.T) {
+			db, repo := setupDBAndRepo(t, "partial-output")
+			for _, arm := range []string{"default", "experiment"} {
+				for i := range 5 {
+					subject := fmt.Sprintf("%s-%d", arm, i)
+					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: subject, Agent: "test", Experiment: reportAssignment(arm, subject, `{"Agent":"test"}`)})
+					require.NoError(t, err)
+					if arm == "default" && i == 4 {
+						reportFinish(t, db, job.ID, "failed", nil, "")
+						continue
+					}
+					claimed, err := db.ClaimJob("report-worker")
+					require.NoError(t, err)
+					require.Equal(t, job.ID, claimed.ID)
+					output := version.pass
+					if arm == "experiment" {
+						output = version.fail
+					}
+					require.NoError(t, db.CompleteJob(job.ID, "test", output))
+				}
+			}
+			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			for _, name := range []string{"fail_verdict_rate", "findings_critical_per_review", "findings_high_per_review", "findings_medium_per_review", "findings_low_per_review"} {
+				m := reportMetric(t, r, name)
+				assert.Equal(t, 4, m.Default.Subjects)
+				assert.Equal(t, 4, m.Default.Units)
+				assert.Equal(t, 5, m.Default.ExpectedUnits)
+				require.NotNil(t, m.Default.Coverage)
+				assert.InDelta(t, .8, *m.Default.Coverage, 1e-12)
+				assert.False(t, m.Default.Complete)
+				assert.NotEqual(t, "not enough data", m.State, name)
+				assert.NotNil(t, m.PValue, name)
+			}
+			m := reportMetric(t, r, "fail_verdict_rate")
+			assert.Equal(t, "higher", m.State)
+			require.NotNil(t, m.Default.Value)
+			require.NotNil(t, m.Experiment.Value)
+			assert.Zero(t, *m.Default.Value)
+			assert.Equal(t, 1.0, *m.Experiment.Value)
+			failure := reportMetric(t, r, "job_failure_rate")
+			require.NotNil(t, failure.Default.Value)
+			assert.InDelta(t, .2, *failure.Default.Value, 1e-12)
+			limited, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{MinSubjects: 5})
+			require.NoError(t, err)
+			assert.Equal(t, "not enough data", reportMetric(t, limited, "fail_verdict_rate").State)
+			assert.Equal(t, "not enough data", reportMetric(t, limited, "findings_high_per_review").State)
+		})
+	}
+}
+
+func TestExperimentReportPartialFindingAverage(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "partial-findings")
+	for _, arm := range []string{"default", "experiment"} {
+		for i := range 5 {
+			subject := fmt.Sprintf("%s-%d", arm, i)
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: subject, Agent: "test", Experiment: reportAssignment(arm, subject, `{"Agent":"test"}`)})
+			require.NoError(t, err)
+			if i == 4 {
+				reportFinish(t, db, job.ID, "failed", nil, "")
+				continue
+			}
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity='critical' WHERE id=?`, job.ID)
+			require.NoError(t, err)
+			claimed, err := db.ClaimJob("report-worker")
+			require.NoError(t, err)
+			require.Equal(t, job.ID, claimed.ID)
+			require.NoError(t, db.CompleteJobResult(job.ID, "test", ReviewCompletion{MinSeverity: "critical", Output: `{"schema_version":2,"summary":"issues","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":"f","location":null},{"severity":"high","problem":"q","fix":"f","location":null}]}`}))
+			stored, err := db.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			require.Equal(t, VerdictPass, stored.Verdict())
+		}
+	}
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	m := reportMetric(t, r, "findings_high_per_review")
+	require.NotNil(t, m.Default.Value)
+	assert.Equal(t, 2.0, *m.Default.Value)
+	assert.Equal(t, 4, m.Default.Units)
+	assert.Equal(t, 5, m.Default.ExpectedUnits)
+	assert.NotNil(t, m.PValue)
 }
 
 func TestExperimentReportTerminalOutputCoverage(t *testing.T) {
@@ -549,11 +686,11 @@ func TestExperimentReportTerminalOutputCoverage(t *testing.T) {
 						assert.InDelta(4.0/7, *arm.Coverage, 1e-12)
 						assert.False(arm.Complete)
 					}
-					assert.Equal("not enough data", metric.State)
-					assert.Nil(metric.Delta)
-					assert.Nil(metric.Interval)
-					assert.Nil(metric.PValue)
-					assert.Nil(metric.RandomizationThreshold)
+					assert.NotEqual("not enough data", metric.State)
+					assert.NotNil(metric.Delta)
+					assert.NotNil(metric.Interval)
+					assert.NotNil(metric.PValue)
+					assert.NotNil(metric.RandomizationThreshold)
 				})
 			}
 		})
