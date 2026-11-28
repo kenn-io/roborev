@@ -950,7 +950,7 @@ evidence makes the bar `bar not met`, even when other requirements are
 `not enough data`:
 
 - A job-failure or off-plan regression is detectable.
-- The primary has no detected improvement, or its improvement bound misses
+- The primary has no detected improvement, or its raw improvement bound misses
     `min_effect`. This holds even when a relative `min_effect` is unavailable
     for a zero baseline. A detected improvement then gives `not enough data`
     unless another requirement fails.
@@ -961,18 +961,20 @@ The bar's reason names the first failure in that order. The bar is
 unavailable. Each guard keeps its own state and reason, so every failure and
 every unknown stays visible.
 
-An explicit guard needs evidence that the change is bounded. The bootstrap
-cannot provide it when an arm's values are all at one extreme, because
-resampling identical values always yields the same value. For the bounded rates
-`job_failure_rate`, `off_plan_rate`, and `fail_verdict_rate`, an all-zero arm's
-true rate could be above zero, and an all-100% arm's true rate could be below
-100%. The report widens the guard's endpoint for each arm whose extreme could
-hide an adverse change:
+An explicit guard, and a primary with a positive `min_effect`, needs evidence
+that the change is bounded. The bootstrap cannot provide it when an arm's values
+are all at one extreme, because resampling identical values always yields the
+same value. For the bounded rates `job_failure_rate`, `off_plan_rate`, and
+`fail_verdict_rate`, an all-zero arm's true rate could be above zero, and an
+all-100% arm's true rate could be below 100%. The report widens the endpoint for
+each arm whose extreme could hide an adverse change. A `lower` primary is
+checked like a `<=` guard at `-min_effect`, and a `higher` primary like a `>=`
+guard at `+min_effect`:
 
-| Guard | Experiment arm widens when | Default arm widens when |
+| Bar | Experiment arm widens when | Default arm widens when |
 |---|---|---|
-| `<=` (upper endpoint, widened up) | all zero | all 100% |
-| `>=` (lower endpoint, widened down) | all 100% | all zero |
+| `<=` guard or `lower` primary (upper endpoint, widened up) | all zero | all 100% |
+| `>=` guard or `higher` primary (lower endpoint, widened down) | all 100% | all zero |
 
 - Each widening is the exact bound `1 - 0.025^(1/n)` for that arm's `n`
     subjects: the one-sided 97.5% distance the true rate can lie above zero or
@@ -980,16 +982,29 @@ hide an adverse change:
     so rounding cannot hide it.
 - When both arms widen, which needs opposite extremes, each bound uses half the
     tail: `1 - 0.0125^(1/n)`, one-sided 98.75%.
+- An arm near an extreme, such as one failure in 71 subjects or nine zeros and
+    one 0.04, clears no more easily than the same cohort with that arm exactly
+    at the extreme. The report uses the less favorable of the arm's own endpoint
+    and that exact-extreme endpoint, which keeps the other arm's uncertainty.
+    The both-arms-at-opposite-extremes endpoint applies the same way, so an
+    all-zero arm against an arm near 100% can be held to it. With 10 subjects
+    per arm, for example, no `<=` bound below about `-0.29` clears. This rule
+    only orders results; it does not make the interval exact for arms with a few
+    events.
 - For other metrics, an all-zero arm in the endpoint-setting position (the
-    experiment arm for `<=`, the default arm for `>=`) cannot bound the change,
-    so the guard reports `not enough data`. All-100% values have no special
-    meaning for these metrics.
+    experiment arm for `<=` or `lower`, the default arm for `>=` or `higher`)
+    cannot bound the change, so the guard or positive-minimum primary reports
+    `not enough data`. All-100% values have no special meaning for these
+    metrics.
 
-A guard whose raw endpoint already misses its bound reports `bar not met`. A
-guard that meets it only before widening reports `not enough data`, with a
-reason that names each widened arm, its `n`, and its bound. A guard's tolerance
-is the change it allows in its adverse direction. With both arms all zero, or
-both all 100%, only one arm widens. Examples:
+A guard whose raw endpoint already misses its bound reports `bar not met`, and
+so does a primary whose raw improvement bound misses `min_effect`. A guard or
+primary that meets its bound only before widening reports `not enough data`,
+with a reason that names the arm or arms that set the bound, each arm's `n`, the
+one-sided confidence level, and the bound. A zero `min_effect` asks only for
+detected improvement, so the primary is not widened. A guard's tolerance is the
+change it allows in its adverse direction. With both arms all zero, or both all
+100%, only one arm widens. Examples:
 
 | Subjects in the widened arm | Bound | Guard it can clear |
 |---|---|---|
@@ -998,7 +1013,9 @@ both all 100%, only one arm widens. Examples:
 | 36 | about 9.7% | `<= +0.10` |
 | 72 | about 5.0% | `<= +0.05` |
 
-A tolerance of zero or less, such as `job_failure_rate <= +0`, never clears when
+A cohort near zero, such as one failure in 72 subjects, can still clear
+`<= +0.05` when both its own endpoint and the all-zero bound meet it. A
+tolerance of zero or less, such as `job_failure_rate <= +0`, never clears when
 both arms are all zero or both are all 100%, at any `n`. It clears only when the
 interval shows a favorable change larger than the widening, for example an
 experiment failure rate detectably below a nonzero default.

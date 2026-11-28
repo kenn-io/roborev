@@ -1309,15 +1309,18 @@ unavailable. Each guard line shows its own state and reason. A detected
 reliability regression blocks success even when reliability itself is the
 primary objective. Unavailable label metrics only block bars that request them.
 
-Explicit guards account for uncertainty at the extremes. For a
-`job_failure_rate`, `off_plan_rate`, or `fail_verdict_rate` guard, an all-zero
-or all-100% arm widens the guard's endpoint by an exact one-sided bound when
-that extreme could hide an adverse change. When both arms widen, each uses half
-the confidence tail. A guard on any other metric reports `not enough data` when
-its endpoint-setting arm is all zero, because zero observations cannot bound it.
-A guard that clears only before widening reports `not enough data`, not
-`bar met`. The implicit reliability gate tests only for a detectable regression
-and still passes all-zero or all-100% cohorts.
+Explicit guards, and a primary with a positive minimum, account for uncertainty
+at the extremes. For `job_failure_rate`, `off_plan_rate`, or
+`fail_verdict_rate`, an all-zero or all-100% arm widens the endpoint by an exact
+one-sided bound when that extreme could hide an adverse change. When both arms
+widen, each uses half the confidence tail. An arm near an extreme clears no more
+easily than the same cohort with that arm exactly at the extreme; this orders
+results and is not a coverage guarantee. On any other metric, an all-zero
+endpoint-setting arm gives `not enough data`, because zero observations cannot
+bound it. A guard or primary that clears only before widening reports
+`not enough data`; one whose raw bound misses reports `bar not met`. A zero
+minimum asks only for detected improvement. The implicit reliability gate tests
+only for a detectable regression and still passes all-zero or all-100% cohorts.
 
 Each report is an exploratory, unadjusted look at its selected assignment cohort
 at `as_of`: `bar met` does not control error across repeated looks, promise the

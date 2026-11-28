@@ -347,12 +347,14 @@ relative conditions unavailable, so prefer absolute tolerances such as `+0.05`
 when the default may be zero. The primary must have detected improvement, even
 with a zero minimum, and its conservative 95% improvement bound must meet the
 minimum. Each guard's conservative interval endpoint must meet its bound.
-Rate guards need enough subjects to bound all-zero or all-100% arms: with both
-arms at zero, `<= +0.05` needs 72 experiment subjects, and four subjects bound
-the rate only to about 60%. With both arms at 100%, the same guard needs 72
-default subjects. A zero tolerance cannot clear when both arms sit at the same
-extreme, and guards on other metrics report `not enough data` when the
-endpoint-setting arm is all zero. Any requirement that fails on available
+Rate guards, and rate primaries with a positive minimum, need enough subjects to
+bound all-zero or all-100% arms: with both arms at zero, `<= +0.05` needs 72
+experiment subjects, and four subjects bound the rate only to about 60%. With
+both arms at 100%, the same guard needs 72 default subjects. An arm near an
+extreme, such as one failure in 71 subjects, clears no more easily than an arm
+exactly at it. A zero tolerance cannot clear when both arms sit at the same
+extreme, and guards or positive-minimum primaries on other metrics report
+`not enough data` when the endpoint-setting arm is all zero. Any requirement that fails on available
 evidence reports `bar not met` when other evidence is unavailable: a detected
 reliability regression, a primary without detected improvement or below its
 minimum, or a guard whose raw endpoint misses its bound. The bar reports

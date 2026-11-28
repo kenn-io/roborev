@@ -270,18 +270,20 @@ func experimentWorstFloor(raw, confidence float64, zero, one experimentEdgeArm) 
 }
 
 // describe states what an arm's floor assumes: an exactly degenerate arm
-// reports its zero-event or all-100% observations, and a near-degenerate arm
-// reports that it is held to the degenerate arm's bound. confidence is the
-// two-sided level whose one-sided half bound applies.
+// reports its zero-event or all-100% observations, and any other arm reports
+// that it is held to the degenerate arm's bound. A held arm's distance from
+// its edge uses two significant digits so a small positive mean never reads
+// as zero events or all 100%. confidence is the two-sided level whose
+// one-sided half bound applies.
 func (a experimentEdgeArm) describe(hundred bool, confidence, bound float64) string {
 	level := 50 * (1 + confidence)
 	switch {
 	case !hundred && *a.Value == 0:
 		return fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, a.Subjects, level, 100*bound)
 	case !hundred:
-		return fmt.Sprintf("the %s arm's observed mean of %.1f%% is no more favorable than an all-zero arm of %d subjects, whose one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
+		return fmt.Sprintf("the %s arm's observed mean of %.2g%% is judged no more favorably than an all-zero arm of %d subjects, whose one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
 	case *a.Value >= 1-1e-9:
 		return fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, a.Subjects, level, 100*bound)
 	}
-	return fmt.Sprintf("the %s arm's observed mean of %.1f%% is no more favorable than an all-100%% arm of %d subjects, whose one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
+	return fmt.Sprintf("the %s arm's observed mean, %.2g%% below 100%%, is judged no more favorably than an all-100%% arm of %d subjects, whose one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, 100*(1-*a.Value), a.Subjects, level, 100*bound)
 }
