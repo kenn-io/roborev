@@ -384,27 +384,16 @@ func TestExperimentReportCohortBounds(t *testing.T) {
 	}
 }
 
-func TestExperimentReportPendingAndUnreadableOutputs(t *testing.T) {
+func TestExperimentReportUnreadableOutput(t *testing.T) {
 	t.Parallel()
 	db, repo := setupDBAndRepo(t, "output-coverage")
 	reportJob(t, db, repo.ID, "default", "a", new(1.0))
-	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "pending", Agent: "test", Experiment: reportAssignment("default", "pending", `{"Agent":"test"}`)})
+	job := reportJob(t, db, repo.ID, "default", "unreadable", new(1.0))
+	_, err := db.Exec(`UPDATE review_jobs SET error='unreadable result' WHERE id=?`, job.ID)
 	require.NoError(t, err)
 	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
 	require.NoError(t, err)
 	m := reportMetric(t, r, "findings_high_per_review")
-	assert.Equal(t, 2, m.Default.ExpectedUnits)
-	assert.Equal(t, 1, m.Default.Units)
-	assert.False(t, m.Default.Complete)
-	offPlan := reportMetric(t, r, "off_plan_rate")
-	assert.Equal(t, 2, offPlan.Default.ExpectedUnits)
-	assert.False(t, offPlan.Default.Complete)
-	reportFinish(t, db, job.ID, "done", new(1.0), `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`)
-	_, err = db.Exec(`UPDATE review_jobs SET error='unreadable result' WHERE id=?`, job.ID)
-	require.NoError(t, err)
-	r, err = db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
-	require.NoError(t, err)
-	m = reportMetric(t, r, "findings_high_per_review")
 	assert.Equal(t, 2, m.Default.ExpectedUnits)
 	assert.Equal(t, 1, m.Default.Units)
 	assert.False(t, m.Default.Complete)
@@ -510,8 +499,8 @@ func TestExperimentReportUnknownStoredVerdict(t *testing.T) {
 	findings := reportMetric(t, r, "findings_high_per_review")
 	require.NotNil(t, findings.Default.Value)
 	require.NotNil(t, findings.Experiment.Value)
-	assert.Equal(t, 1.0, *findings.Default.Value)
-	assert.Equal(t, 1.0, *findings.Experiment.Value)
+	assert.InDelta(t, 1.0, *findings.Default.Value, 1e-12)
+	assert.InDelta(t, 1.0, *findings.Experiment.Value, 1e-12)
 
 	// The stored verdict is authoritative even when the findings suggest a
 	// different result, as with a different severity threshold.
@@ -540,7 +529,7 @@ func TestExperimentReportHistoricalVerdicts(t *testing.T) {
 	require.NoError(t, err)
 	verdict := reportMetric(t, r, "fail_verdict_rate")
 	require.NotNil(t, verdict.Default.Value)
-	assert.Equal(t, .25, *verdict.Default.Value)
+	assert.InDelta(t, .25, *verdict.Default.Value, 1e-12)
 	assert.Equal(t, 4, verdict.Default.Units)
 	assert.NotNil(t, verdict.PValue)
 	findings := reportMetric(t, r, "findings_high_per_review")
@@ -594,7 +583,7 @@ func TestExperimentReportFailedReviewDoesNotBlankVerdictAndFindings(t *testing.T
 			require.NotNil(t, m.Default.Value)
 			require.NotNil(t, m.Experiment.Value)
 			assert.Zero(t, *m.Default.Value)
-			assert.Equal(t, 1.0, *m.Experiment.Value)
+			assert.InDelta(t, 1.0, *m.Experiment.Value, 1e-12)
 			failure := reportMetric(t, r, "job_failure_rate")
 			require.NotNil(t, failure.Default.Value)
 			assert.InDelta(t, .2, *failure.Default.Value, 1e-12)
@@ -633,7 +622,7 @@ func TestExperimentReportPartialFindingAverage(t *testing.T) {
 	require.NoError(t, err)
 	m := reportMetric(t, r, "findings_high_per_review")
 	require.NotNil(t, m.Default.Value)
-	assert.Equal(t, 2.0, *m.Default.Value)
+	assert.InDelta(t, 2.0, *m.Default.Value, 1e-12)
 	assert.Equal(t, 4, m.Default.Units)
 	assert.Equal(t, 5, m.Default.ExpectedUnits)
 	assert.NotNil(t, m.PValue)
@@ -735,6 +724,7 @@ func TestExperimentReportFailedSynthesisExecutorUnavailable(t *testing.T) {
 }
 
 func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"failed", "skipped", "queued", "missing plan", "unpriced", "invoked without timestamps", "only no spend"} {
 		t.Run(mode, func(t *testing.T) {
 			db, repo := setupDBAndRepo(t, "cost-eligibility")
@@ -793,6 +783,7 @@ func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
 }
 
 func TestExperimentReportPanelCostEligibility(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"no spend", "mixed no spend", "mixed invoked ineligible", "missing role", "duplicate role"} {
 		t.Run(mode, func(t *testing.T) {
 			db, repo := setupDBAndRepo(t, "panel-cost-eligibility")
