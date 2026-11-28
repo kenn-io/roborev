@@ -139,11 +139,15 @@ func TestExperimentsReport(t *testing.T) {
 	}
 }
 
-func TestExperimentsReportInvalidArguments(t *testing.T) {
+func TestExperimentsReportArgumentCount(t *testing.T) {
+	cmd := experimentsReportCmd()
 	for _, args := range [][]string{nil, {"one", "two"}} {
-		cmd := experimentsReportCmd()
 		require.EqualError(t, cmd.Args(cmd, args), fmt.Sprintf("accepts 1 arg(s), received %d", len(args)))
 	}
+	require.NoError(t, cmd.Args(cmd, []string{"one"}))
+}
+
+func TestExperimentsReportInvalidArguments(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		args      []string

@@ -422,6 +422,26 @@ func TestExperimentReportPendingAndUnreadableOutputs(t *testing.T) {
 	assert.False(t, m.Default.Complete)
 }
 
+func TestExperimentReportMixedPendingCoverage(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "mixed-pending")
+	for i := range 4 {
+		reportJob(t, db, repo.ID, "default", string(rune('a'+i)), new(1.0))
+		reportJob(t, db, repo.ID, "experiment", string(rune('k'+i)), new(2.0))
+	}
+	_, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "pending", Agent: "test", Experiment: reportAssignment("experiment", "pending", `{"Agent":"test"}`)})
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, r.Experiment.PendingUnits)
+	for _, name := range []string{"cost_per_review", "job_failure_rate", "off_plan_rate", "findings_high_per_review"} {
+		m := reportMetric(t, r, name)
+		assert.Equal(t, "not enough data", m.State, name)
+		assert.False(t, m.Experiment.Complete, name)
+		assert.Nil(t, m.PValue, name)
+	}
+}
+
 func TestExperimentReportReliabilityGate(t *testing.T) {
 	t.Parallel()
 	for _, failures := range []int{1, 4} {

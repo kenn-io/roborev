@@ -390,7 +390,7 @@ func TestSynthesisAvailabilityFallbackExperimentReport(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wc := newWorkerTestContext(t, 1)
-			const clean = `{"schema_version":3,"summary":"No issues found.","verdict":"pass","findings":[]}`
+			const clean = `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`
 			backup := &synthesisEntrypointTestAgent{name: "report-synthesis-backup", result: clean}
 			agent.RegisterForTest(t, backup)
 			selectedAgent := backup
@@ -427,7 +427,7 @@ func TestSynthesisAvailabilityFallbackExperimentReport(t *testing.T) {
 				require.NoError(t, wc.DB.MarkJobAgentInvokedContext(t.Context(), member.ID, testWorkerID, "test"))
 				output := "No issues found."
 				if i == 0 {
-					output = `{"schema_version":3,"summary":"Found an issue.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A value is lost.","fix":"Preserve the value.","file":"test.txt","start_line":1,"end_line":1}]}`
+					output = `{"schema_version":4,"summary":"Found an issue.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A value is lost.","fix":"Preserve the value.","file":"test.txt","start_line":1,"end_line":1}]}`
 				}
 				require.NoError(t, testutil.CompleteReviewFixture(wc.DB, member.ID, "test", "", output))
 			}
