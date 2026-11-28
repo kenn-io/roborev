@@ -48,8 +48,8 @@ Discovers all completed review jobs still open, including earlier compact
 reviews, and asks an agent to check each of their findings against the current
 codebase. Every original finding gets one outcome: valid, fixed, false
 positive, duplicate of another finding, or unresolved. Each compact review
-keeps every valid and unresolved finding unchanged, so 'roborev fix' can still
-act on them, and its summary lists each outcome with its reason. The review's
+keeps every valid and unresolved finding, so 'roborev fix' can still act on
+them, and its summary lists each outcome with its reason. The review's
 check record keeps the complete text of every original finding. The findings
 that 'roborev fix' reads are only the kept ones, but fix also reads the whole
 summary, including reasons and the agent's commentary, which roborev does not

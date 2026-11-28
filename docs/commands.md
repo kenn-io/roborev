@@ -1064,16 +1064,17 @@ original finding gets one outcome:
 
 | Outcome | Meaning | Kept in the compact review |
 |---------|---------|----------------------------|
-| Valid | The finding still applies | Yes, unchanged |
+| Valid | The finding still applies | Yes |
 | Fixed | The current code no longer has the problem | No |
 | False positive | The finding was wrong | No |
 | Duplicate | Another original finding reports the same problem | Merged into that finding |
-| Unresolved | The agent could not decide, or its decision was rejected | Yes, unchanged |
+| Unresolved | The agent could not decide, or its decision was rejected | Yes |
 
 The agent returns only decisions, so it never rewrites a finding, and one it
-leaves out stays unresolved. roborev copies kept findings word for word, with
-their severity, location, original job and the reviewers that first reported
-them.
+leaves out stays unresolved. roborev copies each kept finding's text, severity,
+location, original job and reviewers from its source review. Only a merged
+duplicate, described below, can raise its severity, kind or confidence, add
+original jobs and reviewers, or append text.
 
 The compact review's summary starts with finding counts and the agent's
 commentary. It then has one line per original finding with its id, original job,
