@@ -162,7 +162,9 @@ func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 	}
 	var working string
 	var workingErr error
-	if env.repoCfg != nil {
+	// Reminders read only this checkout's own file, so skip a config that
+	// ordinary loading inherited from the main checkout.
+	if env.repoCfg != nil && config.RepoConfigPath(env.repoPath) == filepath.Join(env.repoPath, ".roborev.toml") {
 		working, workingErr = config.AgentHookFlowValue(env.repoCfg.AgentHook.ReviewFlow)
 	}
 	switch {

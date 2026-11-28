@@ -735,3 +735,38 @@ func TestDoctorAgentHookFlowStates(t *testing.T) {
 		})
 	}
 }
+
+// A linked worktree's hook flow comes only from the default branch or its own
+// .roborev.toml, so doctor must not report the main checkout's untracked file,
+// which ordinary config loading still inherits.
+func TestDoctorAgentHookFlowIgnoresMainCheckoutConfigInWorktree(t *testing.T) {
+	for _, tc := range []struct{ name, mainFlow string }{
+		{"flow", "'digraph { main_only }'"},
+		{"wrong type", "17"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
+			repo.CommitFile(".roborev.toml", "review_guidelines = 'g'\n", "config")
+			repo.RunGit("checkout", "-b", "untracked-config")
+			repo.RunGit("rm", "-q", ".roborev.toml")
+			repo.RunGit("commit", "-q", "-m", "drop config")
+			worktree := filepath.Join(t.TempDir(), "wt")
+			repo.RunGit("worktree", "add", "-b", "feature", worktree, "untracked-config")
+			worktree, err := filepath.EvalSymlinks(worktree)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"),
+				[]byte("review_guidelines = 'g'\n[agent_hook]\nreview_flow = "+tc.mainFlow+"\n"), 0o600))
+			cfg, raw, err := config.LoadRepoConfigWithRaw(worktree)
+			require.NoError(t, err)
+			require.NotNil(t, cfg, "ordinary loading still inherits the main checkout's untracked config")
+			require.NotNil(t, cfg.AgentHook.ReviewFlow)
+			env := &doctorEnv{ctx: t.Context(), repoPath: worktree, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: config.DefaultConfig()}
+
+			got := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+
+			assert.Equal(t, doctorOK, got.Status, got.Details)
+			assert.Contains(t, got.Summary, "not set")
+			assert.Empty(t, got.Details)
+		})
+	}
+}
