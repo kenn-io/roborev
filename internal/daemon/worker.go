@@ -1381,10 +1381,13 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			})
 			return
 		}
+		// Fail before the agent runs, so nothing closes. A prompt without a
+		// manifest was queued by an older roborev. A missing linked worktree
+		// must not fall back to the main checkout, whose code may differ.
 		if compactManifest == nil || (job.WorktreePath != "" && resolveEffectiveRepoPath(workerID, job) != job.WorktreePath) {
-			message := "compact prompt has no manifest; run roborev compact again"
+			message := "compact prompt has no manifest because an older roborev queued it, so no reviews were closed; run roborev compact again"
 			if compactManifest != nil {
-				message = "compact checkout is gone; run roborev compact again"
+				message = "compact checkout is gone: the worktree it was queued from was removed, so no reviews were closed; run roborev compact again from a checkout that exists"
 			}
 			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 			return
