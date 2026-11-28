@@ -467,6 +467,7 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	failures := 0
 	invoked, deviations := 0, 0
 	offPlanUnknown := false
+	invokedIneligible := false
 	dollars := 0.0
 	recorded := false
 	for i, j := range u.jobs {
@@ -493,6 +494,9 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 		}
 		if j.status == "failed" || j.status == "canceled" {
 			failures++
+		}
+		if j.invoked && !j.eligible {
+			invokedIneligible = true
 		}
 		if j.invoked {
 			compare, known := true, true
@@ -536,14 +540,17 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 			u.attributed = false
 		}
 	}
-	u.cost.Complete = u.attributed && u.terminal && u.cost.EligibleComponents > 0 && u.cost.EligibleComponents == u.cost.PricedComponents
+	u.cost.Complete = u.attributed && u.terminal && !invokedIneligible && u.cost.EligibleComponents == u.cost.PricedComponents
 	if recorded {
 		u.cost.RecordedUSD = new(dollars)
 	}
-	u.expected["cost_per_review"] = true
+	// A complete unit with no eligible work has no cost observation.
+	u.expected["cost_per_review"] = u.cost.EligibleComponents > 0 || !u.cost.Complete
 	if u.cost.Complete {
-		u.values["cost_per_review"] = dollars
 		u.cost.CompleteUnits = 1
+		if u.cost.EligibleComponents > 0 {
+			u.values["cost_per_review"] = dollars
+		}
 	}
 	u.expected["job_failure_rate"] = true
 	if u.terminal {
@@ -670,7 +677,7 @@ func aggregateExperimentArm(units []experimentReportUnit, arm string) Experiment
 		}
 	}
 	a.Subjects = len(subjects)
-	a.Cost.Complete = a.ReviewUnits > 0 && a.Cost.CompleteUnits == a.ReviewUnits
+	a.Cost.Complete = a.ReviewUnits > 0 && a.Cost.CompleteUnits == a.ReviewUnits && a.Cost.EligibleComponents > 0
 	if hasRecorded {
 		a.Cost.RecordedUSD = new(recorded)
 	}
