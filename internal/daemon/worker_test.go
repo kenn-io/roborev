@@ -4141,6 +4141,7 @@ func TestAutoClosePassingReviews(t *testing.T) {
 func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
+	sha := tc.GitRepo.CommitFile("coverage.go", "package coverage\n", "coverage input")
 	source, manifest := compactProtocolSource(t, tc)
 	const agentName = "compact-verdict-agent"
 	agent.RegisterForTest(t, &compactProtocolAgent{NameStr: agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
@@ -4148,7 +4149,7 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	}})
 	text, err := review.BuildCompactPrompt(manifest, "")
 	require.NoError(t, err)
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "main", Agent: agentName, JobType: storage.JobTypeCompact, Prompt: text})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: sha, Agent: agentName, JobType: storage.JobTypeCompact, Prompt: text})
 	require.NoError(t, err)
 	claimed, err := tc.DB.ClaimJob(testWorkerID)
 	require.NoError(t, err)
