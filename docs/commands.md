@@ -1072,7 +1072,8 @@ Each original finding gets one outcome:
 
 The agent returns only decisions, so it never rewrites a finding, and one it
 leaves out stays unresolved. roborev copies kept findings word for word, with
-their severity, location and original job.
+their severity, location, original job and the reviewers that first reported
+them.
 
 The compact review's summary starts with finding counts and the agent's
 commentary. It then has one line per original finding with its id, original job, finding number,
@@ -1082,10 +1083,11 @@ every original finding's full problem and fix text, with its outcome, reason
 and quoted evidence, so a dismissed finding survives even if its source review
 is later rerun.
 
-`roborev fix` reads the Markdown review. It holds the full text of kept
-findings only, but its summary includes the audit lines and the agent's
-commentary and reasons for dismissed findings. The prompt asks the agent not to
-repeat dismissed finding text there; roborev does not filter what it writes.
+`roborev fix` reads the Markdown review. Its findings section holds only the
+kept findings. `fix` also reads the whole summary, with the audit lines and the
+agent's commentary and reasons, including those for dismissed findings. The
+prompt asks the agent not to repeat dismissed finding text there; roborev does
+not filter what it writes.
 
 A fixed or false-positive decision must cite a file, a line range and an exact
 quote. After the agent answers, roborev reads the file from the checkout
