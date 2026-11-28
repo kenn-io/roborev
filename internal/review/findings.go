@@ -93,7 +93,7 @@ func anchorFindings(read fileReader, repoPath string, findings []structuredrevie
 			continue
 		}
 		cited := finding.File
-		name, data, err := readCitedFile(read, repoPath, cited)
+		name, lines, err := readCitedFile(read, repoPath, cited)
 		if errors.Is(err, fs.ErrNotExist) {
 			log.Printf("review: finding cites %q, which is not a file in the reviewed code; dropping its location", cited)
 			finding.SetLocation("", 0, 0)
@@ -103,7 +103,6 @@ func anchorFindings(read fileReader, repoPath string, findings []structuredrevie
 			log.Printf("review: cannot check the location of a finding in %q: %v", cited, err)
 			continue
 		}
-		lines := countLines(data)
 		start, end := finding.StartLine, finding.EndLine
 		if start > lines {
 			start, end = 0, 0
@@ -113,8 +112,8 @@ func anchorFindings(read fileReader, repoPath string, findings []structuredrevie
 }
 
 // readCitedFile resolves a cited path to a file in the reviewed code and
-// returns its repository-relative path and contents.
-func readCitedFile(read fileReader, repoPath, cited string) (string, []byte, error) {
+// returns its repository-relative path and line count.
+func readCitedFile(read fileReader, repoPath, cited string) (string, int, error) {
 	lastErr := fs.ErrNotExist
 	for _, name := range pathSpellings(repoPath, cited) {
 		data, err := read(name)
@@ -125,9 +124,9 @@ func readCitedFile(read fileReader, repoPath, cited string) (string, []byte, err
 			lastErr = err
 			continue
 		}
-		return name, data, nil
+		return name, countLines(data), nil
 	}
-	return "", nil, lastErr
+	return "", 0, lastErr
 }
 
 // pathSpellings returns the repository-relative spellings worth trying for a
