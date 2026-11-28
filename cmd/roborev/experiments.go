@@ -139,7 +139,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 	if report.Success != nil {
 		bar := report.Success
 		showReason := func(reason string) bool {
-			if reason == "" || reason == "Success evaluation is gated." || (reason == "cost_per_review: Required metric coverage is incomplete." && (report.Default.Cost.Reason != "" || report.Experiment.Cost.Reason != "")) || seenReasons[reason] || (!report.Labels.Available && report.Labels.Reason != "" && strings.Contains(reason, report.Labels.Reason)) {
+			if reason == "" || reason == storage.ExperimentSuccessGatedReason || (reason == "cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason && (report.Default.Cost.Reason != "" || report.Experiment.Cost.Reason != "")) || seenReasons[reason] || (!report.Labels.Available && report.Labels.Reason != "" && strings.Contains(reason, report.Labels.Reason)) {
 				return false
 			}
 			for _, metric := range report.Metrics {
@@ -160,7 +160,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 		out.WriteByte('\n')
 		guardExplanation := false
 		for _, guard := range bar.Guards {
-			if guard.Reason != "" && guard.Reason != "Success evaluation is gated." && ((bar.Reason == "One or more conservative guard bounds are not met." && guard.State == "bar not met") || (bar.Reason == "Required guard evidence is unavailable or insufficient." && guard.State == "not enough data")) {
+			if guard.Reason != "" && guard.Reason != storage.ExperimentSuccessGatedReason && ((bar.Reason == storage.ExperimentSuccessGuardsFailedReason && guard.State == "bar not met") || (bar.Reason == storage.ExperimentSuccessGuardUnavailableReason && guard.State == "not enough data")) {
 				guardExplanation = true
 			}
 		}

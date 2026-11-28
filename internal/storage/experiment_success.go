@@ -1,12 +1,19 @@
 package storage
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"math"
+	"strings"
 
 	"go.kenn.io/roborev/internal/config"
+)
+
+// Shared reason strings used by report rendering.
+const (
+	ExperimentSuccessGatedReason             = "Success evaluation is gated."
+	ExperimentSuccessGuardsFailedReason      = "One or more conservative guard bounds are not met."
+	ExperimentSuccessGuardUnavailableReason  = "Required guard evidence is unavailable or insufficient."
+	ExperimentMetricCoverageIncompleteReason = "Required metric coverage is incomplete."
 )
 
 // ExperimentSuccessResult evaluates the enrolled definition's objective. The
@@ -27,21 +34,17 @@ type ExperimentGuardResult struct {
 }
 
 func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
-	var definition struct {
-		Success jsontext.Value `json:"success"`
+	bar, err := config.StoredExperimentSuccess(r.definitionJSON)
+	if err != nil {
+		return &ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
 	}
-	err := json.Unmarshal([]byte(r.definitionJSON), &definition)
-	if err == nil && (len(definition.Success) == 0 || string(definition.Success) == "null") {
+	if bar == nil {
 		return nil
 	}
-	result := &ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
-	var bar config.ExperimentSuccess
-	if err != nil || json.Unmarshal(definition.Success, &bar, json.RejectUnknownMembers(true)) != nil || config.ValidateExperimentSuccess(&bar) != nil {
-		return result
-	}
+	result := &ExperimentSuccessResult{State: "not enough data"}
 	result.Metric, result.Direction, result.MinEffect = bar.Metric, bar.Direction, bar.MinEffect
 	for _, guard := range bar.Guards {
-		result.Guards = append(result.Guards, ExperimentGuardResult{Guard: guard, State: "not enough data", Reason: "Success evaluation is gated."})
+		result.Guards = append(result.Guards, ExperimentGuardResult{Guard: guard, State: "not enough data", Reason: ExperimentSuccessGatedReason})
 	}
 	if !r.Integrity.Complete {
 		result.Reason = r.Integrity.Reason
@@ -55,25 +58,26 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 	for _, m := range r.Metrics {
 		metrics[m.Metric] = m
 	}
-	// Both reliability observations are required, even when the primary is
-	// itself a reliability metric. A regression in either one gates the bar.
+	// Record unavailable required evidence, but evaluate independent guards and
+	// detected reliability regressions before returning it.
+	var missing string
 	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
-		m := metrics[name]
-		if !experimentSuccessDataAvailable(m) {
-			result.Reason = fmt.Sprintf("%s: reliability observations are incomplete.", name)
-			return result
+		if !experimentSuccessDataAvailable(metrics[name]) && missing == "" {
+			missing = fmt.Sprintf("%s: reliability observations are incomplete.", name)
 		}
 	}
 	primary := metrics[bar.Metric]
-	if !experimentSuccessDataAvailable(primary) {
-		result.Reason = fmt.Sprintf("%s: %s", bar.Metric, primary.Reason)
-		return result
+	if !experimentSuccessDataAvailable(primary) && missing == "" {
+		missing = fmt.Sprintf("%s: %s", bar.Metric, experimentSuccessDataReason(primary))
 	}
-	minimum, _ := config.ParseExperimentMinEffect(bar.MinEffect)
-	threshold, ok := experimentSuccessThreshold(minimum, primary.Default.Value)
-	if !ok {
-		result.Reason = "Primary relative effect is unavailable for a zero or undefined default baseline."
-		return result
+	var threshold float64
+	if experimentSuccessDataAvailable(primary) {
+		minimum, _ := config.ParseExperimentMinEffect(bar.MinEffect)
+		var ok bool
+		threshold, ok = experimentSuccessThreshold(minimum, primary.Default.Value)
+		if !ok && missing == "" {
+			missing = "Primary relative effect is unavailable for a zero or undefined default baseline."
+		}
 	}
 	// Evaluate every requested guard's data before declaring a failed or met bar.
 	// Unrelated unavailable metrics (including finding labels) do not gate it.
@@ -83,10 +87,7 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 		m := metrics[guard.Metric]
 		g := &result.Guards[i]
 		if !experimentSuccessDataAvailable(m) {
-			reason := m.Reason
-			if m.State != "not enough data" && (!m.Default.Complete || !m.Experiment.Complete) {
-				reason = "Required metric coverage is incomplete."
-			}
+			reason := experimentSuccessDataReason(m)
 			g.Reason = fmt.Sprintf("%s: %s", guard.Metric, reason)
 			unavailable = true
 			continue
@@ -97,9 +98,9 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			unavailable = true
 			continue
 		}
-		raw, arm, armName := m.Interval.High, m.Experiment, "experiment"
+		raw := m.Interval.High
 		if guard.Operator == ">=" {
-			raw, arm, armName = m.Interval.Low, m.Default, "default"
+			raw = m.Interval.Low
 		}
 		meets := func(endpoint float64) bool {
 			return (guard.Operator == "<=" && endpoint <= bound) || (guard.Operator == ">=" && endpoint >= bound)
@@ -110,40 +111,73 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			guardsMet = false
 			continue
 		}
-		if *arm.Value == 0 {
-			switch guard.Metric {
-			case "job_failure_rate", "off_plan_rate", "fail_verdict_rate":
-				zeroBound := experimentZeroEventBound(arm.Subjects, r.Method.Confidence)
-				adjusted := raw + zeroBound
+		bounded := guard.Metric == "job_failure_rate" || guard.Metric == "off_plan_rate" || guard.Metric == "fail_verdict_rate"
+		type edge struct {
+			name string
+			arm  ExperimentMetricValue
+			one  bool
+		}
+		edges := []edge{{"experiment", m.Experiment, false}, {"default", m.Default, true}}
+		if guard.Operator == ">=" {
+			edges = []edge{{"default", m.Default, false}, {"experiment", m.Experiment, true}}
+		}
+		var hit []edge
+		for _, e := range edges {
+			if (!e.one && *e.arm.Value == 0) || (e.one && bounded && *e.arm.Value >= 1-1e-9) {
+				hit = append(hit, e)
+			}
+		}
+		if len(hit) > 0 {
+			if !bounded {
+				g.State, g.Reason = "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", hit[0].name)
+				unavailable = true
+				continue
+			}
+			confidence := 1 - (1-r.Method.Confidence)/float64(len(hit))
+			adjusted := raw
+			var descriptions []string
+			for _, e := range hit {
+				z := experimentZeroEventBound(e.arm.Subjects, confidence)
 				if guard.Operator == ">=" {
-					adjusted = raw - zeroBound
+					adjusted -= z
+				} else {
+					adjusted += z
 				}
-				if !meets(adjusted) {
-					g.State = "not enough data"
-					g.Reason = fmt.Sprintf("The %s arm has %d subjects with zero events; their one-sided %.1f%% upper bound of %.1f%% on the rate does not establish this guard.", armName, arm.Subjects, 50*(1+r.Method.Confidence), 100*zeroBound)
-					if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
-						g.Reason += " A guard that allows no adverse change clears on zero events only after a detected favorable difference; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
-					} else {
-						g.Reason += " Collect more subjects or declare a wider tolerance."
-					}
-					unavailable = true
+				edgeName := "zero events"
+				if e.one {
+					edgeName = "all 100% observations"
 				}
-			default:
-				g.State, g.Reason = "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", armName)
+				descriptions = append(descriptions, fmt.Sprintf("the %s arm has %d subjects with %s; their one-sided %.1f%% bound is %.1f%%", e.name, e.arm.Subjects, edgeName, 50*(1+confidence), 100*z))
+			}
+			if !meets(adjusted) {
+				g.State = "not enough data"
+				g.Reason = strings.Join(descriptions, "; ") + " on the rate; this does not establish the guard."
+				if (guard.Operator == "<=" && bound <= 0) || (guard.Operator == ">=" && bound >= 0) {
+					g.Reason += " A guard that allows no adverse change clears on zero events only after a detected favorable difference; declare a positive tolerance, or rely on the implicit reliability gate for job failures and off-plan execution."
+				} else {
+					g.Reason += " Collect more subjects or declare a wider tolerance."
+				}
 				unavailable = true
 			}
 		}
 	}
-	if unavailable {
-		result.Reason = "Required guard evidence is unavailable or insufficient."
-		return result
-	}
 	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
-		m := metrics[name]
-		if m.State == "worse" {
+		if experimentSuccessDataAvailable(metrics[name]) && metrics[name].State == "worse" {
 			result.State, result.Reason = "bar not met", "A statistically detectable increase in job failure or off-plan execution gates success."
 			return result
 		}
+	}
+	if !guardsMet && (missing != "" || unavailable) {
+		result.State, result.Reason = "bar not met", ExperimentSuccessGuardsFailedReason
+		return result
+	}
+	if missing != "" {
+		result.Reason = missing
+		return result
+	}
+	if unavailable {
+		result.Reason = ExperimentSuccessGuardUnavailableReason
+		return result
 	}
 	// A zero minimum still requires a detected improvement in the declared
 	// direction; a positive bootstrap interval alone cannot establish it.
@@ -158,11 +192,18 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 	case orientedLow < threshold:
 		result.Reason = "The primary confidence bound does not establish the minimum improvement."
 	case !guardsMet:
-		result.Reason = "One or more conservative guard bounds are not met."
+		result.Reason = ExperimentSuccessGuardsFailedReason
 	default:
 		result.State, result.Reason = "bar met", "Detected improvement meets the minimum confidence bound and every guard."
 	}
 	return result
+}
+
+func experimentSuccessDataReason(m ExperimentMetricComparison) string {
+	if m.State != "not enough data" && (!m.Default.Complete || !m.Experiment.Complete) {
+		return ExperimentMetricCoverageIncompleteReason
+	}
+	return m.Reason
 }
 
 func experimentSuccessDataAvailable(m ExperimentMetricComparison) bool {

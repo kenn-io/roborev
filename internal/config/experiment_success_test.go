@@ -154,3 +154,14 @@ func TestExperimentSuccessTOMLRoundtrip(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredExperimentSuccessCanonicalRoundTrip(t *testing.T) {
+	t.Parallel()
+	bar := &ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", Guards: []string{"job_failure_rate <= +0.05"}}
+	definition := ExperimentDefinition{Enabled: new(true), Ratio: new(.5), Workflows: []ExperimentWorkflow{ExperimentWorkflowReview}, Config: map[string]any{"reuse_review_session": true}, Success: bar}
+	encoded, _, err := canonicalizeExperimentDefinition(definition)
+	require.NoError(t, err)
+	got, err := StoredExperimentSuccess(string(encoded))
+	require.NoError(t, err)
+	assert.Equal(t, bar, got)
+}

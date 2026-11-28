@@ -206,7 +206,7 @@ func experimentDataReason(m ExperimentMetricComparison, minSubjects int, integri
 	case !integrity:
 		return integrityReason
 	case !experimentDescriptiveMetric(m.Metric) && (!m.Default.Complete || !m.Experiment.Complete):
-		return "Required metric coverage is incomplete."
+		return ExperimentMetricCoverageIncompleteReason
 	case m.Default.Subjects < minSubjects || m.Experiment.Subjects < minSubjects:
 		return "Too few contributing subjects in one or both arms."
 	case m.Default.Value == nil || m.Experiment.Value == nil:

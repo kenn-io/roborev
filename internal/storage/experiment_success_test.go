@@ -249,6 +249,11 @@ func TestExperimentSuccessRejectsUnknownStoredFields(t *testing.T) {
 	require.NotNil(t, result)
 	assert.Equal(t, "not enough data", result.State)
 	assert.Contains(t, result.Reason, "invalid")
+	r.definitionJSON = `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0"}}`
+	result = evaluateExperimentSuccess(r)
+	require.NotNil(t, result)
+	assert.Equal(t, "not enough data", result.State)
+	assert.Contains(t, result.Reason, "invalid")
 	r.definitionJSON = `{"future_definition_field":true}`
 	assert.Nil(t, evaluateExperimentSuccess(r))
 }
@@ -260,6 +265,22 @@ func TestExperimentGuardZeroEvidence(t *testing.T) {
 		n                                  int
 		def, exp, low, high                float64
 	}{
+		{"one small", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "default", 4, 1, 1, 0, 0},
+		{"one below", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "71", 71, 1, 1, 0, 0},
+		{"one met", "job_failure_rate <= +0.05", "job_failure_rate", "bar met", "", 72, 1, 1, 0, 0},
+		{"one zero margin", "job_failure_rate <= +0", "job_failure_rate", "not enough data", "positive tolerance", 100, 1, 1, 0, 0},
+		{"one ge below", "job_failure_rate >= -0.05", "job_failure_rate", "not enough data", "experiment", 71, 1, 1, 0, 0},
+		{"one ge met", "job_failure_rate >= -0.05", "job_failure_rate", "bar met", "", 72, 1, 1, 0, 0},
+		{"opposite below", "job_failure_rate <= +0", "job_failure_rate", "not enough data", "default", 6, 1, 0, -1, -1},
+		{"opposite met", "job_failure_rate <= +0", "job_failure_rate", "bar met", "", 7, 1, 0, -1, -1},
+		{"opposite ge below", "job_failure_rate >= +0", "job_failure_rate", "not enough data", "experiment", 6, 0, 1, 1, 1},
+		{"opposite ge met", "job_failure_rate >= +0", "job_failure_rate", "bar met", "", 7, 0, 1, 1, 1},
+		{"opposite adverse", "job_failure_rate <= +0.05", "job_failure_rate", "bar not met", "", 4, 0, 1, 1, 1},
+		{"opposite adverse ge", "job_failure_rate >= -0.05", "job_failure_rate", "bar not met", "", 4, 1, 0, -1, -1},
+		{"partial", "job_failure_rate <= +0", "job_failure_rate", "not enough data", "default", 40, 1, .95, -.05, -.05},
+		{"partial met", "job_failure_rate <= +0", "job_failure_rate", "bar met", "", 40, 1, .5, -.5, -.5},
+		{"unbounded one", "findings_critical_per_review <= +0", "findings_critical_per_review", "bar met", "", 4, 1, 1, 0, 0},
+		{"float one", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "default", 4, .9999999999999999, .9999999999999999, 0, 0},
 		{"small", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "4", 4, 0, 0, 0, 0},
 		{"zero margin", "job_failure_rate <= +0", "job_failure_rate", "not enough data", "positive tolerance", 100, 0, 0, 0, 0},
 		{"boundary below", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "71", 71, 0, 0, 0, 0},
@@ -272,7 +293,16 @@ func TestExperimentGuardZeroEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			value := func(v float64) *float64 { return &v }
 			metric := func(name string, def, exp float64, n int, low, high float64) ExperimentMetricComparison {
-				return ExperimentMetricComparison{Metric: name, State: "no detectable difference", Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(.01)}
+				state, p := "no detectable difference", 1.0
+				if def != exp {
+					p = 2.0 / 70
+					if exp > def {
+						state = "worse"
+					} else {
+						state = "better"
+					}
+				}
+				return ExperimentMetricComparison{Metric: name, State: state, Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(p)}
 			}
 			r := &ExperimentReport{definitionJSON: fmt.Sprintf(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","guards":[%q]}}`, tc.guard), Ratio: value(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}, Metrics: []ExperimentMetricComparison{metric("cost_per_review", 10, 5, 4, -5, -5), metric("job_failure_rate", 0, 0, 4, 0, 0), metric("off_plan_rate", 0, 0, 4, 0, 0)}}
 			m := metric(tc.metric, tc.def, tc.exp, tc.n, tc.low, tc.high)
@@ -284,11 +314,15 @@ func TestExperimentGuardZeroEvidence(t *testing.T) {
 			result := evaluateExperimentSuccess(r)
 			require.Len(t, result.Guards, 1)
 			assert.Equal(t, tc.state, result.Guards[0].State)
-			assert.Equal(t, tc.state, result.State)
+			overall := tc.state
+			if tc.metric == "job_failure_rate" && tc.exp > tc.def {
+				overall = "bar not met"
+			}
+			assert.Equal(t, overall, result.State)
 			if tc.reason != "" {
 				assert.Contains(t, result.Guards[0].Reason, tc.reason)
 			}
-			if tc.name == "small" {
+			if tc.name == "small" || tc.name == "one small" {
 				assert.Contains(t, result.Guards[0].Reason, "60.2%")
 			}
 		})
@@ -313,6 +347,8 @@ func TestExperimentGuardRequiresOwnCoverage(t *testing.T) {
 func TestExperimentZeroEventBound(t *testing.T) {
 	t.Parallel()
 	assert.InDelta(t, 0.602, experimentZeroEventBound(4, .95), .001)
+	assert.InDelta(t, 0.465, experimentZeroEventBound(7, .975), .001)
+	assert.InDelta(t, 0.518, experimentZeroEventBound(6, .975), .001)
 	assert.Greater(t, experimentZeroEventBound(71, .95), .05)
 	assert.LessOrEqual(t, experimentZeroEventBound(72, .95), .05)
 }
@@ -331,4 +367,126 @@ func FuzzExperimentZeroEventBound(f *testing.F) {
 			assert.GreaterOrEqual(t, experimentZeroEventBound(n/2, .95), bound)
 		}
 	})
+}
+
+func TestExperimentSuccessMixedEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		guards         []string
+		failExperiment bool
+		want           string
+		states         []string
+	}{
+		{"worse and unavailable", []string{"findings_critical_per_review <= +0"}, true, "bar not met", []string{"not enough data"}},
+		{"failed and unavailable", []string{"cost_per_review <= -6", "findings_critical_per_review <= +0"}, false, "bar not met", []string{"bar not met", "not enough data"}},
+		{"zero and worse", []string{"off_plan_rate <= +0.05"}, true, "bar not met", []string{"not enough data"}},
+		{"unavailable only", []string{"findings_critical_per_review <= +0"}, false, "not enough data", []string{"not enough data"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar := successBar()
+			bar.Guards = tc.guards
+			db, _ := successReportFixture(t, bar, 4, 10, 5)
+			if tc.failExperiment {
+				_, err := db.Exec(`UPDATE review_jobs SET status='failed' WHERE git_ref LIKE 'experiment-%'`)
+				require.NoError(t, err)
+			}
+			r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, r.Success.State)
+			require.Len(t, r.Success.Guards, len(tc.states))
+			for i, state := range tc.states {
+				assert.Equal(t, state, r.Success.Guards[i].State)
+			}
+			if tc.failExperiment {
+				assert.Contains(t, r.Success.Reason, "job failure or off-plan")
+			}
+		})
+	}
+}
+
+func TestExperimentSuccessAllFailedRounding(t *testing.T) {
+	t.Parallel()
+	bar := successBar()
+	bar.Guards = []string{"job_failure_rate <= +0.05"}
+	db, _ := successReportFixture(t, bar, 10, 10, 5)
+	_, err := db.Exec(`UPDATE review_jobs SET status='failed'`)
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "not enough data", r.Success.State)
+	assert.Equal(t, "not enough data", r.Success.Guards[0].State)
+}
+
+func TestExperimentSuccessPrimaryIncompleteCoverageReason(t *testing.T) {
+	t.Parallel()
+	bar := &config.ExperimentSuccess{Metric: "fail_verdict_rate", Direction: "lower", MinEffect: "0"}
+	db, _ := successReportFixture(t, bar, 5, 10, 5)
+	_, err := db.Exec(`DELETE FROM reviews WHERE job_id IN (SELECT id FROM review_jobs WHERE git_ref='experiment-0')`)
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "not enough data", r.Success.State)
+	assert.Contains(t, r.Success.Reason, "Required metric coverage is incomplete.")
+}
+
+func TestExperimentSuccessAdverseBeforeMissingPrimary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		fail   bool
+		guards []string
+	}{
+		{"reliability worse", true, nil},
+		{"guard failed", false, []string{"cost_per_review <= -6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar := &config.ExperimentSuccess{Metric: "confirmed_per_review", Direction: "higher", MinEffect: "0", Guards: tc.guards}
+			db, _ := successReportFixture(t, bar, 4, 10, 5)
+			if tc.fail {
+				_, err := db.Exec(`UPDATE review_jobs SET status='failed' WHERE git_ref LIKE 'experiment-%'`)
+				require.NoError(t, err)
+			}
+			r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, "bar not met", r.Success.State)
+			if tc.fail {
+				assert.Equal(t, "worse", reportMetric(t, r, "job_failure_rate").State)
+			} else {
+				require.Len(t, r.Success.Guards, 1)
+				assert.Equal(t, "bar not met", r.Success.Guards[0].State)
+			}
+		})
+	}
+}
+
+func TestExperimentSuccessAdverseBeforeMissingReliability(t *testing.T) {
+	t.Parallel()
+	db, _ := successReportFixture(t, successBar(), 4, 10, 5)
+	_, err := db.Exec(`UPDATE review_jobs SET status='failed' WHERE git_ref LIKE 'experiment-%'`)
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	small, _ := successReportFixture(t, successBar(), 3, 10, 5)
+	missing, err := small.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	for i := range r.Metrics {
+		if r.Metrics[i].Metric == "off_plan_rate" {
+			r.Metrics[i] = reportMetric(t, missing, "off_plan_rate")
+		}
+	}
+	assert.Equal(t, "worse", reportMetric(t, r, "job_failure_rate").State)
+	assert.Equal(t, "not enough data", reportMetric(t, r, "off_plan_rate").State)
+	assert.Equal(t, "bar not met", evaluateExperimentSuccess(r).State)
+}
+
+func TestExperimentSuccessAdverseBeforeZeroPrimaryBaseline(t *testing.T) {
+	t.Parallel()
+	bar := &config.ExperimentSuccess{Metric: "cost_per_review", Direction: "higher", MinEffect: "10%", Guards: []string{"job_failure_rate <= -0.1"}}
+	db, _ := successReportFixture(t, bar, 4, 0, 5)
+	r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "bar not met", r.Success.State)
+	require.Len(t, r.Success.Guards, 1)
+	assert.Equal(t, "bar not met", r.Success.Guards[0].State)
 }

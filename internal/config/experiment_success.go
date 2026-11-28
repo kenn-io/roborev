@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"math"
 	"regexp"
@@ -157,4 +159,26 @@ func (s *ExperimentSuccess) UnmarshalTOML(value any) error {
 	}
 	*s = decoded
 	return nil
+}
+
+// StoredExperimentSuccess decodes a stored bar using the producer's schema.
+// Bar-less definitions ignore unknown members for compatibility.
+func StoredExperimentSuccess(definitionJSON string) (*ExperimentSuccess, error) {
+	var probe struct {
+		Success jsontext.Value `json:"success"`
+	}
+	if err := json.Unmarshal([]byte(definitionJSON), &probe); err != nil {
+		return nil, err
+	}
+	if len(probe.Success) == 0 || string(probe.Success) == "null" {
+		return nil, nil
+	}
+	var definition canonicalExperimentDefinition
+	if err := json.Unmarshal([]byte(definitionJSON), &definition, json.RejectUnknownMembers(true)); err != nil {
+		return nil, err
+	}
+	if err := ValidateExperimentSuccess(definition.Success); err != nil {
+		return nil, err
+	}
+	return definition.Success, nil
 }
