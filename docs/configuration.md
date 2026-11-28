@@ -587,7 +587,7 @@ described in [Stored prompts and retention](#stored-prompts-and-retention).
 Turning the setting off affects new reviews only.
 
 Daemon-free `roborev review --local` includes the context without storing it.
-CI, dirty, synthesis, goal, and rebuttal jobs do not include session context.
+CI, dirty, synthesis, goal, or rebuttal jobs add none; rebuttals may keep it.
 
 ### Kata Integration
 
