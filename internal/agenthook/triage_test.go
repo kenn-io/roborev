@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,6 +79,63 @@ func TestDefaultInstructionDOTSemantics(t *testing.T) {
 		t.Skip("graphviz not installed")
 	}
 	require.NoError(t, err)
+}
+
+
+// renderDefaultDOT runs Graphviz on the built-in flow and returns its output.
+func renderDefaultDOT(t *testing.T, format string) string {
+	t.Helper()
+	path, err := exec.LookPath("dot")
+	if err != nil {
+		t.Skip("Graphviz dot is not installed")
+	}
+	_, body, ok := strings.Cut(DefaultInstruction, "~~~dot\n")
+	require.True(t, ok)
+	body, _, ok = strings.Cut(body, "\n~~~")
+	require.True(t, ok)
+	cmd := exec.CommandContext(t.Context(), path, format)
+	cmd.Stdin = strings.NewReader(body)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	return string(output)
+}
+
+func TestDefaultInstructionDOTSyntax(t *testing.T) {
+	renderDefaultDOT(t, "-Tcanon")
+}
+
+// A report-only hold must end waiting for the user, while ordinary triage
+// returns to the interrupted work.
+func TestDefaultInstructionHoldPathWaits(t *testing.T) {
+	edges := map[string][]string{}
+	for line := range strings.SplitSeq(renderDefaultDOT(t, "-Tplain"), "\n") {
+		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "edge" {
+			edges[fields[1]] = append(edges[fields[1]], fields[2])
+		}
+	}
+	reach := func(from string) (reached, terminals []string) {
+		seen := map[string]bool{from: true}
+		for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+			node := queue[0]
+			reached = append(reached, node)
+			if len(edges[node]) == 0 {
+				terminals = append(terminals, node)
+			}
+			for _, next := range edges[node] {
+				if !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+		return reached, terminals
+	}
+	assert := assert.New(t)
+	reached, terminals := reach("report")
+	assert.NotContains(reached, "resume")
+	assert.Equal([]string{"wait"}, terminals)
+	_, terminals = reach("record")
+	assert.Equal([]string{"resume"}, terminals)
 }
 
 var updateGolden = flag.Bool("update-golden", false, "regenerate agent hook golden files")

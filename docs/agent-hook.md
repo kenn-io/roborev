@@ -108,7 +108,7 @@ digraph roborev_triage {
   finish [label="Finish it first"];
   scope [label="Open only the named job IDs;\nnever roborev fix --open or --list"];
   hold [shape=diamond label="User asked to see findings first,\nto pause, or waiting on the user's answer?"];
-  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition"];
+  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition,\nunder any pending question"];
   triage [shape=diamond label="Which disposition fits\neach finding?"];
   fix [label="Fix: smallest change, tested"];
   decline [label="Decline: record why"];
@@ -117,6 +117,8 @@ digraph roborev_triage {
   record [label="Comment per finding;\nclose reviews with no Ask"];
   done [label="Run the completion command\nor tool, if given"];
   resume [shape=oval label="Return to the interrupted work"];
+  held [label="Run the completion command\nor tool, if given"];
+  wait [shape=oval label="Wait for the user's decision"];
   start -> hold;
   busy -> finish [label="yes"];
   busy -> scope [label="no"];
@@ -129,9 +131,16 @@ digraph roborev_triage {
   triage -> invalid [label="stale, unreachable, wrong"];
   triage -> ask [label="outside the task, unclear,\nor new surface"];
   fix -> record; decline -> record; invalid -> record; ask -> record;
-  record -> done; report -> done; done -> resume;
+  record -> done; done -> resume;
+  report -> held; held -> wait;
 }
 ```
+
+The flow has two endings, and both run the completion command when the reminder
+gives one. If the user asked to see findings first, asked to pause, or is
+waiting on an answer, the agent triages without editing, reports each
+disposition under any pending question, and waits for the user's decision.
+Otherwise it records each finding and returns to the interrupted work.
 
 Stop, commit, failed-review, and deferred reminders put their trigger counts and
 review job IDs after the flow. UserPromptSubmit and SessionStart injections put
@@ -193,8 +202,10 @@ discovery.
 
 The bundled `roborev-fix` skill runs that command after its final review audit,
 including when no code changed or an Ask finding remains open. The command
-releases ownership immediately. Repeating it for the same current fix session is
-safe, while an old ID cannot release a newer owner.
+releases ownership immediately. Completion stops the hook from blocking later
+Stops. It does not close reviews or mean the findings are fixed; closing a
+review records that. Repeating it for the same current fix session is safe,
+while an old ID cannot release a newer owner.
 
 If the owner reaches a normal `Stop` event before completion, Agent Hook blocks
 with a reminder naming the original review job IDs and the same completion
