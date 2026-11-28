@@ -73,7 +73,7 @@ func TestIntegration_PushLookupBatch(t *testing.T) { //nolint:paralleltest // sh
 	pool := &PgPool{pool: traced}
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	cur := &pushCursor{}
-	for range 3 {
+	for range (jobCount + syncBatchSize - 1) / syncBatchSize {
 		_, err = worker.pushChangesWithStats(t.Context(), pool, cur)
 		require.NoError(t, err)
 	}
