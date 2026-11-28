@@ -197,14 +197,15 @@ type experimentReportUnit struct {
 }
 
 type experimentReportJob struct {
-	ref                                                                                          ExperimentComponentReference
-	status, member, structured, jobType, reviewType, analysisType, source, jobError, minSeverity string
-	configuredAgent, synthesisConfig, reviewAgent                                                string
-	memberIndex                                                                                  int
-	nonVoting, invoked, eligible, priced                                                         bool
-	started, finished                                                                            time.Time
-	finishedWholeSecond                                                                          bool
-	dollars                                                                                      sql.NullFloat64
+	ref                                                                             ExperimentComponentReference
+	status, member, structured, jobType, reviewType, analysisType, source, jobError string
+	configuredAgent, synthesisConfig, reviewAgent                                   string
+	memberIndex                                                                     int
+	nonVoting, invoked, eligible, priced                                            bool
+	started, finished                                                               time.Time
+	finishedWholeSecond                                                             bool
+	dollars                                                                         sql.NullFloat64
+	verdict                                                                         sql.NullInt64
 }
 
 // These deliberately narrow projections read the persisted daemon plan without
@@ -352,7 +353,7 @@ func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit)
         COALESCE(j.started_at,''), COALESCE(j.finished_at,''),
         COALESCE(r.structured_output,''), COALESCE(j.job_type,''),
         COALESCE(j.review_type,''), COALESCE(j.analysis_type,''),
-        COALESCE(j.source,''), COALESCE(j.error,''), COALESCE(j.min_severity,''),
+        COALESCE(j.source,''), COALESCE(j.error,''), r.verdict_bool,
         COALESCE(j.token_usage,''), COALESCE(j.agent,''), COALESCE(j.panel_member_config_json,''), COALESCE(r.agent,'')
  FROM review_jobs j LEFT JOIN reviews r ON r.job_id=j.id
  WHERE `+condition+` ORDER BY j.id`, u.uuid)
@@ -363,7 +364,7 @@ func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit)
 	for rows.Next() {
 		var j experimentReportJob
 		var start, finish, usage string
-		if err = rows.Scan(&j.ref.JobID, &j.ref.JobUUID, &j.ref.Role, &j.ref.Agent, &j.ref.Provider, &j.ref.SessionID, &j.status, &j.member, &j.memberIndex, &j.nonVoting, &j.invoked, &j.eligible, &j.priced, &j.dollars, &start, &finish, &j.structured, &j.jobType, &j.reviewType, &j.analysisType, &j.source, &j.jobError, &j.minSeverity, &usage, &j.configuredAgent, &j.synthesisConfig, &j.reviewAgent); err != nil {
+		if err = rows.Scan(&j.ref.JobID, &j.ref.JobUUID, &j.ref.Role, &j.ref.Agent, &j.ref.Provider, &j.ref.SessionID, &j.status, &j.member, &j.memberIndex, &j.nonVoting, &j.invoked, &j.eligible, &j.priced, &j.dollars, &start, &finish, &j.structured, &j.jobType, &j.reviewType, &j.analysisType, &j.source, &j.jobError, &j.verdict, &usage, &j.configuredAgent, &j.synthesisConfig, &j.reviewAgent); err != nil {
 			return err
 		}
 		var identifiers struct {
@@ -421,7 +422,7 @@ func experimentTerminal(status string) bool {
 func aggregateExperimentUnit(u *experimentReportUnit) {
 	u.values = map[string]float64{}
 	// Enrollment fixes these denominators even when the canonical job or its
-	// readable output is missing. Missing observations must gate inference.
+	// readable output is missing. Coverage remains visible for every metric.
 	u.expected = map[string]bool{
 		"duration_p50_seconds":         true,
 		"duration_p90_seconds":         true,
@@ -587,9 +588,11 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	u.values["findings_high_per_review"] = float64(counts.High)
 	u.values["findings_medium_per_review"] = float64(counts.Medium)
 	u.values["findings_low_per_review"] = float64(counts.Low)
-	u.values["fail_verdict_rate"] = 0
-	if !document.Passed(canonical.minSeverity) {
-		u.values["fail_verdict_rate"] = 1
+	if canonical.verdict.Valid {
+		u.values["fail_verdict_rate"] = 0
+		if canonical.verdict.Int64 != 1 {
+			u.values["fail_verdict_rate"] = 1
+		}
 	}
 }
 

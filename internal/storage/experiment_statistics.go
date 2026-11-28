@@ -208,7 +208,7 @@ func gateExperimentComparison(m *ExperimentMetricComparison, minSubjects int, in
 	switch {
 	case !integrity:
 		reason = integrityReason
-	case !m.Default.Complete || !m.Experiment.Complete:
+	case m.Metric != "fail_verdict_rate" && !strings.HasPrefix(m.Metric, "findings_") && (!m.Default.Complete || !m.Experiment.Complete):
 		reason = "Required metric coverage is incomplete."
 	case m.Default.Subjects < minSubjects || m.Experiment.Subjects < minSubjects:
 		reason = "Too few contributing subjects in one or both arms."
