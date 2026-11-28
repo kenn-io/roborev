@@ -83,7 +83,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 	}
 	cmd.Flags().StringVar(&since, "since", "", "inclusive assignment-time lower bound (RFC3339); default all time")
 	cmd.Flags().StringVar(&until, "until", "", "exclusive assignment-time upper bound (RFC3339); default all time")
-	cmd.Flags().IntVar(&minSubjects, "min-subjects", 4, "minimum contributing subjects per arm for each metric (positive integer)")
+	cmd.Flags().IntVar(&minSubjects, "min-subjects", storage.DefaultExperimentMinSubjects, "minimum contributing subjects per arm for each metric (positive integer)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "full structured report for scripting")
 	return cmd
 }

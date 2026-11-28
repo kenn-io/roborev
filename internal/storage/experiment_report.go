@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"go.kenn.io/roborev/internal/agentname"
@@ -18,6 +17,9 @@ import (
 
 // ErrInvalidExperimentReportOptions distinguishes invalid cohorts from missing experiments.
 var ErrInvalidExperimentReportOptions = errors.New("invalid experiment report options")
+
+// DefaultExperimentMinSubjects is the default minimum contributing subjects per arm.
+const DefaultExperimentMinSubjects = 4
 
 // ExperimentReportOptions selects enrollment cohorts, not historical result snapshots.
 // A nil bound is omitted; an explicit zero time remains a bound.
@@ -201,7 +203,6 @@ type experimentReportJob struct {
 	memberIndex                                                                     int
 	nonVoting, invoked, eligible, priced                                            bool
 	started, finished                                                               time.Time
-	finishedWholeSecond                                                             bool
 	dollars                                                                         sql.NullFloat64
 	verdict                                                                         sql.NullInt64
 }
@@ -225,7 +226,7 @@ func (db *DB) GetExperimentReport(ctx context.Context, id string, opts Experimen
 		return nil, ErrInvalidExperimentReportOptions
 	}
 	if opts.MinSubjects == 0 {
-		opts.MinSubjects = 4
+		opts.MinSubjects = DefaultExperimentMinSubjects
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -373,7 +374,6 @@ func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit)
 		}
 		j.started = parseSQLiteTime(start)
 		j.finished = parseSQLiteTime(finish)
-		j.finishedWholeSecond = finish != "" && !strings.ContainsAny(finish, ".,")
 		if j.dollars.Valid && (math.IsNaN(j.dollars.Float64) || math.IsInf(j.dollars.Float64, 0)) {
 			j.priced = false
 			j.dollars.Valid = false
@@ -563,12 +563,6 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 		return
 	}
 	canonical := u.jobs[u.canonical]
-	// Older terminal writes truncated to whole seconds. A same-second finish
-	// that predates a precise start is a zero-duration observation at that
-	// resolution; genuinely earlier finishes remain unavailable.
-	if canonical.finishedWholeSecond && canonical.finished.Equal(firstVoting.Truncate(time.Second)) {
-		canonical.finished = firstVoting
-	}
 	// A canonical result may be available while advisory work is still running.
 	for _, metric := range []string{"duration_p50_seconds", "duration_p90_seconds"} {
 		if !firstVoting.IsZero() && !canonical.finished.IsZero() && !canonical.finished.Before(firstVoting) {

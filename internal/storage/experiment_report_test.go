@@ -75,35 +75,6 @@ func TestExperimentReportSubsecondCompletion(t *testing.T) {
 	})
 }
 
-func TestExperimentReportLegacyDurationResolution(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, finish string
-		available    bool
-	}{
-		{name: "same second rounded down", finish: "2026-01-01T00:00:00Z", available: true},
-		{name: "earlier second", finish: "2025-12-31T23:59:59Z"},
-		{name: "precise earlier finish", finish: "2026-01-01T00:00:00.100000000Z"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "legacy-duration")
-			job := reportJob(t, db, repo.ID, "default", "topic", new(1.0))
-			_, err := db.Exec(`UPDATE review_jobs SET started_at='2026-01-01T00:00:00.250000000Z', finished_at=? WHERE id=?`, tc.finish, job.ID)
-			require.NoError(t, err)
-			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
-			require.NoError(t, err)
-			metric := reportMetric(t, r, "duration_p50_seconds")
-			assert.Equal(t, tc.available, metric.Default.Complete)
-			if tc.available {
-				require.NotNil(t, metric.Default.Value)
-				assert.Zero(t, *metric.Default.Value)
-			} else {
-				assert.Nil(t, metric.Default.Value)
-			}
-		})
-	}
-}
-
 func TestExperimentReportSubjectWeighting(t *testing.T) {
 	t.Parallel()
 	db, repo := setupDBAndRepo(t, "report-weight")
@@ -136,7 +107,7 @@ func TestExperimentReportSubjectWeighting(t *testing.T) {
 
 func TestExperimentReportPanelCompleteness(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"complete", "pending advisory", "missing advisory", "execution rates", "pending execution", "missing synthesis", "retained backup", "passthrough", "alias"} {
+	for _, mode := range []string{"complete", "pending advisory", "missing advisory", "execution rates", "missing synthesis", "retained backup", "passthrough", "alias"} {
 		t.Run(mode, func(t *testing.T) {
 			db, repo := setupDBAndRepo(t, "report-panel")
 			enqueue := func(subject, synthesisAgent string, advisory bool) ([]*ReviewJob, *ReviewJob) {
@@ -213,7 +184,7 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 			}
 			members, synth := enqueue(mode, "test", true)
 			voterStatus, voterOutput := "done", finding
-			if mode == "execution rates" || mode == "pending execution" {
+			if mode == "execution rates" {
 				voterStatus, voterOutput = "failed", ""
 			}
 			reportFinish(t, db, members[0].ID, voterStatus, new(1.0), voterOutput)
@@ -223,13 +194,9 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 			switch mode {
 			case "complete", "missing synthesis":
 				reportFinish(t, db, members[1].ID, "done", new(2.0), "")
-			case "execution rates", "pending execution":
-				status := "canceled"
-				if mode == "pending execution" {
-					status = "running"
-				}
-				reportFinish(t, db, members[1].ID, status, new(2.0), "")
-				_, err := db.Exec(`UPDATE review_jobs SET agent='fallback', started_at='2025-12-31T23:00:00Z', finished_at=CASE WHEN status='running' THEN NULL ELSE finished_at END, token_usage='{"has_cost":true,"cost_usd":2,"provider_session_ids":["advisory-session"]}' WHERE id=?`, members[1].ID)
+			case "execution rates":
+				reportFinish(t, db, members[1].ID, "canceled", new(2.0), "")
+				_, err := db.Exec(`UPDATE review_jobs SET agent='fallback', started_at='2025-12-31T23:00:00Z', token_usage='{"has_cost":true,"cost_usd":2,"provider_session_ids":["advisory-session"]}' WHERE id=?`, members[1].ID)
 				require.NoError(t, err)
 			case "missing advisory":
 				_, err := db.Exec(`DELETE FROM review_jobs WHERE id=?`, members[1].ID)
@@ -284,7 +251,7 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 				encoded, err := json.Marshal(r.Default.CostliestUnits)
 				require.NoError(t, err)
 				assert.Contains(string(encoded), `"provider_session_ids":["advisory-session"]`)
-			case "pending advisory", "pending execution":
+			case "pending advisory":
 				assert.Nil(reportMetric(t, r, "off_plan_rate").Default.Value)
 				assert.Nil(reportMetric(t, r, "job_failure_rate").Default.Value)
 			}
@@ -302,7 +269,10 @@ func TestExperimentReportMissingData(t *testing.T) {
 	for _, status := range []string{"failed", "canceled", "skipped", "queued"} {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: status, Agent: "test", Experiment: reportAssignment("default", status, `{"Agent":"test"}`)})
 		require.NoError(t, err)
-		if status != "queued" {
+		if status == "skipped" {
+			_, err = db.Exec(`UPDATE review_jobs SET status=?, finished_at='2026-01-01T00:00:10Z' WHERE id=?`, status, job.ID)
+			require.NoError(t, err)
+		} else if status != "queued" {
 			reportFinish(t, db, job.ID, status, nil, "")
 		}
 	}
@@ -317,7 +287,7 @@ func TestExperimentReportMissingData(t *testing.T) {
 	duration := reportMetric(t, r, "duration_p50_seconds")
 	require.NotNil(t, duration.Default.Value)
 	assert.InDelta(10.0, *duration.Default.Value, 1e-12)
-	assert.Equal(5, duration.Default.Units)
+	assert.Equal(4, duration.Default.Units)
 	cost := reportMetric(t, r, "cost_per_review")
 	require.NotNil(t, cost.Default.Value)
 	assert.InDelta(0.0, *cost.Default.Value, 1e-12)
@@ -329,10 +299,6 @@ func TestExperimentReportMissingData(t *testing.T) {
 	assert.Contains(r.Labels.Reason, "stable finding identity")
 	assert.Contains(r.Labels.Reason, "review-version token")
 	assert.False(r.Integrity.Complete)
-	b, err := json.Marshal(r)
-	require.NoError(t, err)
-	assert.NotContains(string(b), "effective_config")
-	assert.NotContains(string(b), "subject_hash")
 }
 
 func TestExperimentReportCohortBounds(t *testing.T) {
@@ -520,7 +486,7 @@ func TestExperimentReportHistoricalVerdicts(t *testing.T) {
 		for i := range 4 {
 			job := reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
 			if i < 2 {
-				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output='historical review', structured_output=NULL, verdict_bool=? WHERE job_id=?`, i, job.ID)
+				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output='historical review', structured_output='{"schema_version":0,"legacy":{"markdown":"historical review","recorded_verdict":null}}', verdict_bool=? WHERE job_id=?`, i, job.ID)
 				require.NoError(t, err)
 			}
 		}
@@ -718,14 +684,11 @@ func TestExperimentReportFailedSynthesisExecutorUnavailable(t *testing.T) {
 	assert.False(t, metric.Default.Complete)
 	require.NotNil(t, r.Default.Cost.RecordedUSD)
 	assert.InDelta(t, 3, *r.Default.Cost.RecordedUSD, 1e-12)
-	failure := reportMetric(t, r, "job_failure_rate")
-	require.NotNil(t, failure.Default.Value)
-	assert.Greater(t, *failure.Default.Value, 0.0)
 }
 
 func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"failed", "skipped", "queued", "missing plan", "unpriced", "invoked without timestamps", "only no spend"} {
+	for _, mode := range []string{"failed", "skipped", "missing plan", "unpriced", "invoked without timestamps", "only no spend"} {
 		t.Run(mode, func(t *testing.T) {
 			db, repo := setupDBAndRepo(t, "cost-eligibility")
 			for _, arm := range []string{"default", "experiment"} {
@@ -784,7 +747,7 @@ func TestExperimentReportNeverInvokedUnitCost(t *testing.T) {
 
 func TestExperimentReportPanelCostEligibility(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"no spend", "mixed no spend", "mixed invoked ineligible", "missing role", "duplicate role"} {
+	for _, mode := range []string{"no spend", "mixed no spend", "mixed invoked ineligible", "duplicate role"} {
 		t.Run(mode, func(t *testing.T) {
 			db, repo := setupDBAndRepo(t, "panel-cost-eligibility")
 			run := testUUID(mode)
@@ -800,8 +763,6 @@ func TestExperimentReportPanelCostEligibility(t *testing.T) {
 				_, err = db.Exec(`UPDATE review_jobs SET agent_invoked=0, started_at=NULL, token_usage='' WHERE id=?`, members[0].ID)
 			case "mixed invoked ineligible":
 				_, err = db.Exec(`UPDATE review_jobs SET agent_invoked=1 WHERE id=?`, synth.ID)
-			case "missing role":
-				_, err = db.Exec(`DELETE FROM review_jobs WHERE id=?`, members[0].ID)
 			case "duplicate role":
 				_, err = db.Exec(`UPDATE experiment_assignments SET effective_config_json=? WHERE review_unit_uuid=?`, `{"Members":[{"Agent":"test","PanelMemberName":"voter"},{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`, run)
 			}

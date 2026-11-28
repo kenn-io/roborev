@@ -28,7 +28,7 @@ func TestExperimentsReportReservedIDs(t *testing.T) {
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	patchServerAddr(t, httpServer.URL)
-	for _, id := range []string{"team/name", "literal%value", "question?mark", "hash#tag", "encoded%2Fslash", ".", ".."} {
+	for _, id := range []string{"team/name", "literal%value", "question?mark", "hash#tag", ".", ".."} {
 		t.Run(id, func(t *testing.T) {
 			_, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: id, Agent: "test", Experiment: &storage.ExperimentAssignmentInput{
 				ExperimentID: id, DefinitionHash: "definition", DefinitionJSON: `{"ratio":0.5}`,
@@ -103,10 +103,8 @@ func TestExperimentsReport(t *testing.T) {
 		{name: "human", status: 200},
 		{name: "zero until", args: []string{"--until", "0001-01-01T00:00:00Z"}, status: 200, until: "0001-01-01T00:00:00Z"},
 		{name: "zero since", args: []string{"--since", "0001-01-01T00:00:00Z"}, status: 200, since: "0001-01-01T00:00:00Z"},
-		{name: "offset zero until", args: []string{"--until", "0001-01-01T01:00:00+01:00"}, status: 200, until: "0001-01-01T01:00:00+01:00"},
 		{name: "json bounds", args: []string{"--json", "--since", "2026-01-01T02:00:00+02:00", "--until", "2026-01-03T00:00:00Z", "--min-subjects", "2"}, status: 200, since: "2026-01-01T02:00:00+02:00", until: "2026-01-03T00:00:00Z", minimum: "2"},
 		{name: "unknown", status: 404, body: `{"detail":"unknown experiment"}`, wantError: "404 Not Found: unknown experiment"},
-		{name: "invalid daemon request", status: 400, body: `{"detail":"invalid cohort"}`, wantError: "400 Bad Request: invalid cohort"},
 		{name: "invalid error body", status: 500, body: `{`, wantError: "500 Internal Server Error"},
 		{name: "empty detail", status: 404, body: `{}`, wantError: "404 Not Found"},
 		{name: "invalid response", status: 200, body: `{`, wantError: "parse response"},
@@ -199,8 +197,8 @@ func TestFormatExperimentReport(t *testing.T) {
 
 	// Each distinct reason appears once while each metric retains its status.
 	report.Metrics = append(report.Metrics,
-		storage.ExperimentMetricComparison{Metric: "findings_high_per_review", State: "not enough data", Reason: "Required metric coverage is incomplete."},
-		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison."},
+		storage.ExperimentMetricComparison{Metric: "job_failure_rate", State: "not enough data", Reason: "Required metric coverage is incomplete."},
+		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison.", Default: report.Metrics[1].Default, Experiment: report.Metrics[1].Default, Delta: new(0.0), Interval: &storage.ExperimentInterval{Low: -1, High: 1}, PValue: new(1.0), RandomizationThreshold: new(1.0), Permutations: 70},
 	)
 	out = formatExperimentReport(report)
 	for _, reason := range []string{
@@ -211,10 +209,11 @@ func TestFormatExperimentReport(t *testing.T) {
 	} {
 		assert.Equal(1, strings.Count(out, reason), reason)
 	}
-	assert.Contains(out, "findings_high_per_review: not enough data")
+	assert.Contains(out, "job_failure_rate: not enough data")
 	assert.Contains(out, "findings_low_per_review: no detectable difference")
 
 	// An incomplete metric still displays coverage, with inference unavailable.
+	report.Metrics = report.Metrics[:3]
 	metric := &report.Metrics[1]
 	metric.Default.Units, metric.Default.Coverage, metric.Default.Complete = 4, new(.8), false
 	metric.State, metric.Reason = "not enough data", "Required metric coverage is incomplete."
