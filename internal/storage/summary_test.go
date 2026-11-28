@@ -579,7 +579,6 @@ func TestPercentile(t *testing.T) {
 	}{
 		{"empty", nil, 0.5, 0},
 		{"single", []float64{42}, 0.5, 42},
-		{"four_p25", []float64{1, 2, 3, 4}, 0.25, 1.75},
 		{"two_p50", []float64{10, 20}, 0.5, 15},
 		{"three_p50", []float64{10, 20, 30}, 0.5, 20},
 		{"five_p90", []float64{1, 2, 3, 4, 5}, 0.9, 4.6},

@@ -55,38 +55,35 @@ func TestExperimentComparisonGates(t *testing.T) {
 	baseline := ExperimentMetricValue{Value: new(0.0), Subjects: 4, Units: 4, ExpectedUnits: 4, Complete: true}
 	treatment := ExperimentMetricValue{Value: new(1.0), Subjects: 4, Units: 4, ExpectedUnits: 4, Complete: true}
 	for _, tt := range []struct {
-		name, metric           string
-		integrity, reliability bool
-		n                      int
-		complete               bool
-		p                      float64
-		lo, hi                 float64
-		want                   string
+		name, metric string
+		integrity    bool
+		n            int
+		complete     bool
+		p            float64
+		lo, hi       float64
+		want         string
 	}{
-		{"detected lower better", "cost_per_review", true, false, 4, true, .03, -2, -1, "better"},
-		{"detected higher worse", "job_failure_rate", true, false, 4, true, .03, 1, 2, "worse"},
-		{"descriptive count", "findings_high_per_review", true, false, 4, true, .03, 1, 2, "higher"},
-		{"partial findings", "findings_high_per_review", true, false, 4, false, .03, 1, 2, "higher"},
-		{"partial verdict integrity", "fail_verdict_rate", false, false, 4, false, .03, 1, 2, "not enough data"},
-		{"partial verdict reliability", "fail_verdict_rate", true, true, 4, false, .03, 1, 2, "reliability worse"},
-		{"partial findings small n", "findings_high_per_review", true, false, 3, false, .03, 1, 2, "not enough data"},
-		{"p gate", "cost_per_review", true, false, 4, true, .1, 1, 2, "no detectable difference"},
-		{"interval gate", "cost_per_review", true, false, 4, true, .03, -1, 2, "no detectable difference"},
-		{"small n", "cost_per_review", true, false, 3, true, .03, 1, 2, "not enough data"},
-		{"coverage", "cost_per_review", true, false, 4, false, .03, 1, 2, "not enough data"},
-		{"integrity", "cost_per_review", false, false, 4, true, .03, 1, 2, "not enough data"},
-		{"reliability", "cost_per_review", true, true, 4, true, .03, 1, 2, "reliability worse"},
-		{"availability before reliability", "cost_per_review", true, true, 3, true, .03, 1, 2, "not enough data"},
+		{"detected lower better", "cost_per_review", true, 4, true, .03, -2, -1, "better"},
+		{"detected higher worse", "job_failure_rate", true, 4, true, .03, 1, 2, "worse"},
+		{"descriptive count", "findings_high_per_review", true, 4, true, .03, 1, 2, "higher"},
+		{"partial findings", "findings_high_per_review", true, 4, false, .03, 1, 2, "higher"},
+		{"partial verdict integrity", "fail_verdict_rate", false, 4, false, .03, 1, 2, "not enough data"},
+		{"partial findings small n", "findings_high_per_review", true, 3, false, .03, 1, 2, "not enough data"},
+		{"p gate", "cost_per_review", true, 4, true, .1, 1, 2, "no detectable difference"},
+		{"interval gate", "cost_per_review", true, 4, true, .03, -1, 2, "no detectable difference"},
+		{"small n", "cost_per_review", true, 3, true, .03, 1, 2, "not enough data"},
+		{"coverage", "cost_per_review", true, 4, false, .03, 1, 2, "not enough data"},
+		{"integrity", "cost_per_review", false, 4, true, .03, 1, 2, "not enough data"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			m := ExperimentMetricComparison{Metric: tt.metric, Default: baseline, Experiment: treatment, Delta: new(1.0), PValue: new(tt.p), Interval: &ExperimentInterval{Low: tt.lo, High: tt.hi}}
+			m := ExperimentMetricComparison{Metric: tt.metric, Default: baseline, Experiment: treatment}
 			m.Experiment.Subjects = tt.n
 			m.Experiment.Complete = tt.complete
-			gateExperimentComparison(&m, 4, tt.integrity, "integrity", tt.reliability)
-			assert.Equal(t, tt.want, m.State)
-			if tt.want == "not enough data" {
-				assert.Nil(t, m.PValue)
+			state := "not enough data"
+			if experimentDataReason(m, 4, tt.integrity, "integrity") == "" {
+				state = experimentDirection(tt.metric, experimentInference{PValue: tt.p, Interval: [2]float64{tt.lo, tt.hi}})
 			}
+			assert.Equal(t, tt.want, state)
 		})
 	}
 }

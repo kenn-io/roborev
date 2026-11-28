@@ -38,30 +38,15 @@ Time bounds select assignment cohorts, not historical snapshots of results.
 Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 		Example: "  roborev experiments report review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if minSubjects <= 0 {
-				return fmt.Errorf("min-subjects must be a positive integer")
-			}
-			var bounds [2]time.Time
-			for index, bound := range []struct{ name, value string }{{"since", since}, {"until", until}} {
-				if cmd.Flags().Changed(bound.name) {
-					parsed, err := time.Parse(time.RFC3339, bound.value)
-					if err != nil {
-						return fmt.Errorf("%s must be an RFC3339 timestamp", bound.name)
-					}
-					bounds[index] = parsed
-				}
-			}
-			if cmd.Flags().Changed("since") && cmd.Flags().Changed("until") && bounds[0].After(bounds[1]) {
-				return fmt.Errorf("since must not be after until")
-			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)
 			}
 			query := generated.GetExperimentReportQuery{MinSubjects: new(strconv.Itoa(minSubjects))}
-			if since != "" {
+			// Explicit empty bounds reach the daemon, which rejects them.
+			if cmd.Flags().Changed("since") {
 				query.Since = new(since)
 			}
-			if until != "" {
+			if cmd.Flags().Changed("until") {
 				query.Until = new(until)
 			}
 			ep := getDaemonEndpoint()

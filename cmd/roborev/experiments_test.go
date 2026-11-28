@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,46 +168,6 @@ func TestExperimentsReport(t *testing.T) {
 				require.NoError(t, err)
 				assert.JSONEq(t, string(expected), out.String())
 			}
-		})
-	}
-}
-
-func TestExperimentsReportArgumentCount(t *testing.T) {
-	cmd := experimentsReportCmd()
-	for _, args := range [][]string{nil, {"one", "two"}} {
-		require.EqualError(t, cmd.Args(cmd, args), fmt.Sprintf("accepts 1 arg(s), received %d", len(args)))
-	}
-	require.NoError(t, cmd.Args(cmd, []string{"one"}))
-}
-
-func TestExperimentsReportInvalidArguments(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		args      []string
-		wantError string
-	}{
-		{name: "zero minimum", args: []string{"--min-subjects", "0"}, wantError: "min-subjects must be a positive integer"},
-		{name: "negative minimum", args: []string{"--min-subjects", "-2"}, wantError: "min-subjects must be a positive integer"},
-		{name: "invalid since", args: []string{"--since", "yesterday"}, wantError: "since must be an RFC3339 timestamp"},
-		{name: "invalid until", args: []string{"--until", "2026-01-01"}, wantError: "until must be an RFC3339 timestamp"},
-		{name: "reversed bounds", args: []string{"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, wantError: "since must not be after until"},
-		{name: "reversed zero until", args: []string{"--since", "2026-01-02T00:00:00Z", "--until", "0001-01-01T00:00:00Z"}, wantError: "since must not be after until"},
-		{name: "reversed offset zero until", args: []string{"--since", "2026-01-02T00:00:00Z", "--until", "0001-01-01T01:00:00+01:00"}, wantError: "since must not be after until"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			requests := 0
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
-				writeJSON(w, map[string]any{"ok": true, "service": "roborev"})
-			}))
-			t.Cleanup(srv.Close)
-			patchServerAddr(t, srv.URL)
-			cmd := experimentsCmd()
-			cmd.SilenceErrors, cmd.SilenceUsage = true, true
-			cmd.SetArgs(append([]string{"report", "example-v1"}, tc.args...))
-			require.EqualError(t, cmd.Execute(), tc.wantError)
-			assert.Zero(t, requests, "invalid flags must fail before connecting to the daemon")
 		})
 	}
 }

@@ -27,17 +27,15 @@ func (input *GetExperimentReportInput) Resolve(ctx huma.Context) []error {
 	u := ctx.URL()
 	query := u.Query()
 	for _, bound := range []struct {
-		name     string
-		dest     *time.Time
-		provided *bool
-	}{{"since", &input.options.Since, &input.options.SinceProvided}, {"until", &input.options.Until, &input.options.UntilProvided}} {
+		name string
+		dest **time.Time
+	}{{"since", &input.options.Since}, {"until", &input.options.Until}} {
 		if query.Has(bound.name) {
 			parsed, err := time.Parse(time.RFC3339, query.Get(bound.name))
 			if err != nil {
 				return []error{huma.Error400BadRequest(bound.name + " must be an RFC3339 timestamp")}
 			}
-			*bound.dest = parsed.UTC()
-			*bound.provided = true
+			*bound.dest = new(parsed.UTC())
 		}
 	}
 	if query.Has("min_subjects") {

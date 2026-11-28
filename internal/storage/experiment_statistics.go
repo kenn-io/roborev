@@ -202,54 +202,41 @@ func experimentMetricSubjects(ctx context.Context, units []experimentReportUnit,
 	return result, values, ctx.Err()
 }
 
-func gateExperimentComparison(m *ExperimentMetricComparison, minSubjects int, integrity bool, integrityReason string, reliabilityWorse bool) {
-	m.State = "not enough data"
-	reason := ""
+// experimentDataReason explains why integrity, coverage or contributors block
+// inference. Verdict and finding comparisons use their known observations.
+func experimentDataReason(m ExperimentMetricComparison, minSubjects int, integrity bool, integrityReason string) string {
 	switch {
 	case !integrity:
-		reason = integrityReason
-	case m.Metric != "fail_verdict_rate" && !strings.HasPrefix(m.Metric, "findings_") && (!m.Default.Complete || !m.Experiment.Complete):
-		reason = "Required metric coverage is incomplete."
+		return integrityReason
+	case !experimentDescriptiveMetric(m.Metric) && (!m.Default.Complete || !m.Experiment.Complete):
+		return "Required metric coverage is incomplete."
 	case m.Default.Subjects < minSubjects || m.Experiment.Subjects < minSubjects:
-		reason = "Too few contributing subjects in one or both arms."
+		return "Too few contributing subjects in one or both arms."
 	case m.Default.Value == nil || m.Experiment.Value == nil:
-		reason = "Metric observations are unavailable."
+		return "Metric observations are unavailable."
 	}
-	if reason != "" {
-		m.Reason = reason
-		m.Delta = nil
-		m.Interval = nil
-		m.PValue = nil
-		m.RandomizationThreshold = nil
-		m.Permutations = 0
-		m.Approximate = false
-		return
+	return ""
+}
+
+func experimentDescriptiveMetric(metric string) bool {
+	return metric == "fail_verdict_rate" || strings.HasPrefix(metric, "findings_")
+}
+
+// experimentDirection needs both p <= .05 and an interval excluding zero.
+func experimentDirection(metric string, result experimentInference) string {
+	if result.PValue > .05 || (result.Interval[0] <= 0 && result.Interval[1] >= 0) {
+		return "no detectable difference"
 	}
-	if reliabilityWorse {
-		m.State = "reliability worse"
-		m.Reason = "A statistically detectable increase in job failure or off-plan execution gates effect conclusions."
-		return
+	lower := result.Interval[1] < 0
+	switch {
+	case experimentDescriptiveMetric(metric) && lower:
+		return "lower"
+	case experimentDescriptiveMetric(metric):
+		return "higher"
+	case lower:
+		return "better"
 	}
-	m.State = "no detectable difference"
-	m.Reason = "Exploratory, unadjusted comparison."
-	if m.PValue == nil || m.Interval == nil || *m.PValue > .05 || (m.Interval.Low <= 0 && m.Interval.High >= 0) {
-		return
-	}
-	lower := m.Interval.High < 0
-	descriptive := m.Metric == "fail_verdict_rate" || strings.HasPrefix(m.Metric, "findings_")
-	if descriptive {
-		if lower {
-			m.State = "lower"
-		} else {
-			m.State = "higher"
-		}
-	} else {
-		if lower {
-			m.State = "better"
-		} else {
-			m.State = "worse"
-		}
-	}
+	return "worse"
 }
 
 func buildExperimentComparisons(ctx context.Context, units []experimentReportUnit, r *ExperimentReport) ([]ExperimentMetricComparison, error) {
@@ -276,8 +263,9 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 			return nil, err
 		}
 		// Resolve integrity and coverage before doing numerical inference.
-		gateExperimentComparison(&m, r.MinSubjects, integrity, reason, false)
-		if m.State != "not enough data" {
+		if dataReason := experimentDataReason(m, r.MinSubjects, integrity, reason); dataReason != "" {
+			m.State, m.Reason = "not enough data", dataReason
+		} else {
 			result, err := compareExperimentSubjects(ctx, defaults, experimental)
 			if err != nil {
 				return nil, err
@@ -288,8 +276,8 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 			m.RandomizationThreshold = new(result.Threshold)
 			m.Approximate = result.Approximate
 			m.Permutations = result.Permutations
+			m.State, m.Reason = experimentDirection(name, result), "Exploratory, unadjusted comparison."
 		}
-		gateExperimentComparison(&m, r.MinSubjects, integrity, reason, false)
 		if name == "refuted_per_100" || name == "confirmed_per_review" || name == "cost_per_confirmed" {
 			m.Reason = r.Labels.Reason
 		}
@@ -305,7 +293,8 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 		for i := range metrics {
 			m := &metrics[i]
 			if m.Metric != "job_failure_rate" && m.Metric != "off_plan_rate" && m.State != "not enough data" {
-				gateExperimentComparison(m, r.MinSubjects, integrity, reason, true)
+				m.State = "reliability worse"
+				m.Reason = "A statistically detectable increase in job failure or off-plan execution gates effect conclusions."
 			}
 		}
 	}
