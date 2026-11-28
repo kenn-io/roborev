@@ -119,8 +119,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 			a.AttributionCompleteUnits, a.ReviewUnits, a.OutputUnits, a.ReviewUnits)
 	}
 	for _, cost := range []storage.ExperimentCostCoverage{report.Default.Cost, report.Experiment.Cost} {
-		const commonCostReason = "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."
-		if cost.Reason != "" && cost.Reason != commonCostReason && !seenReasons[cost.Reason] {
+		if cost.Reason != "" && !seenReasons[cost.Reason] {
 			fmt.Fprintf(&out, "Cost: %s\n", cost.Reason)
 			seenReasons[cost.Reason] = true
 		}
@@ -141,13 +140,9 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 		seenReasons[report.Allocation.Warning] = true
 		fmt.Fprintf(&out, "  %s\n", report.Allocation.Warning)
 	}
-	if !report.Labels.Available {
-		out.WriteString("Finding labels and refuted-review lists are unavailable because rebuttals do not identify individual findings.\n")
+	if !report.Labels.Available && report.Labels.Reason != "" {
+		fmt.Fprintf(&out, "Labels: %s\n", report.Labels.Reason)
 		seenReasons[report.Labels.Reason] = true
-	}
-	incompleteCost := (!report.Default.Cost.Complete && report.Default.ReviewUnits > 0) || (!report.Experiment.Cost.Complete && report.Experiment.ReviewUnits > 0)
-	if incompleteCost {
-		out.WriteString("Cost comparison requires full coverage in both arms. Run roborev backfill-tokens for missing usage; prices may remain unavailable.\n")
 	}
 	out.WriteString("\nMetrics (experiment minus default; costs in USD, durations in seconds, rates as fractions):\n")
 	for _, metric := range report.Metrics {
@@ -163,8 +158,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 				metric.Interval.Low, metric.Interval.High, experimentReportNumber(metric.PValue),
 				experimentReportNumber(metric.RandomizationThreshold), method, metric.Permutations)
 		}
-		costCoverageReason := incompleteCost && metric.Metric == "cost_per_review" && metric.Reason == "Required metric coverage is incomplete."
-		if metric.Reason != "" && metric.Reason != "Exploratory, unadjusted comparison." && !costCoverageReason && !seenReasons[metric.Reason] {
+		if metric.Reason != "" && !seenReasons[metric.Reason] {
 			fmt.Fprintf(&out, "  %s\n", metric.Reason)
 			seenReasons[metric.Reason] = true
 		}

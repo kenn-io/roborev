@@ -1235,10 +1235,14 @@ advisory members keep panel cost incomplete.
 
 Missing outputs, invalid verdicts, unknown plans, and unknown dollars stay
 unknown. Each metric shows its contributing subject and unit counts and
-coverage. Cost comparison requires complete units and full priced/eligible
-component coverage in both arms. Run `roborev backfill-tokens` when stored usage
-is missing; a provider may still lack prices. Off-plan attribution detects
-final-agent changes, not changed models or earlier retries.
+coverage. A metric is `not enough data` when any required unit has no
+observation for that metric, even if enough other subjects contribute. Pending,
+failed, canceled, and skipped units stay visible in the counts. Failure rates
+can be compared once their status observations are complete. Cost comparison
+requires complete units and full priced/eligible component coverage in both
+arms. Run `roborev backfill-tokens` when stored usage is missing; a provider may
+still lack prices. Off-plan attribution detects final-agent changes, not changed
+models or earlier retries.
 
 New rebuttals return a review-version token, but finding labels and
 refuted-review lists remain unavailable because rebuttals lack stable finding
