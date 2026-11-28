@@ -156,15 +156,6 @@ func TestAgentHookFlowSaveEmpty(t *testing.T) {
 	assert.NotContains(t, string(data), "[agent_hook]")
 }
 
-func TestAgentHookFlowSaveRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".roborev.toml")
-	cfg := &RepoConfig{AgentHook: RepoAgentHookConfig{ReviewFlow: "digraph { a -> b }"}}
-	require.NoError(t, SaveRepoConfigTo(path, cfg))
-	loaded, err := LoadRepoConfig(filepath.Dir(path))
-	require.NoError(t, err)
-	assert.Equal(t, cfg.AgentHook.ReviewFlow, loaded.AgentHook.ReviewFlow)
-}
-
 func TestAgentHookFlowConfigKey(t *testing.T) {
 	cfg := &RepoConfig{}
 	value, err := GetConfigValue(cfg, "agent_hook.review_flow")

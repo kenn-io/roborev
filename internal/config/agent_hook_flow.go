@@ -14,14 +14,6 @@ import (
 // An empty Ref identifies the worktree fallback.
 type AgentHookReviewFlow struct{ Text, Ref string }
 
-// AgentHookRepoConfig is the repository config Agent Hook reminders trust.
-type AgentHookRepoConfig struct {
-	Config *RepoConfig
-	// Ref names the default branch Config came from; empty when Config came
-	// from the worktree's own .roborev.toml or no config exists.
-	Ref string
-}
-
 // AgentHookFlowValue returns the configured flow text. roborev does not check
 // its DOT syntax; the agent reads the flow as written.
 func AgentHookFlowValue(value any) (string, error) {
@@ -67,39 +59,24 @@ func resolveDefaultBranchRef(ctx context.Context, repoPath string) (ref, fullRef
 	}
 }
 
-// LoadAgentHookRepoConfig reads config from the default branch, falling back
-// to worktree/.roborev.toml only when that branch has no config or no default
-// branch resolves. Unlike ordinary loading, a linked worktree never inherits
-// the main checkout's config. An error on the default branch never falls
-// back.
-func LoadAgentHookRepoConfig(ctx context.Context, worktree string) (AgentHookRepoConfig, error) {
+// LoadAgentHookReviewFlow loads agent_hook.review_flow from the default
+// branch, falling back to worktree/.roborev.toml only when that branch has no
+// config or no default branch resolves. Unlike ordinary loading, a linked
+// worktree never inherits the main checkout's config. An error on the default
+// branch never falls back.
+func LoadAgentHookReviewFlow(ctx context.Context, worktree string) (AgentHookReviewFlow, error) {
 	ref, readRef, err := resolveDefaultBranchRef(ctx, worktree)
 	if err != nil {
-		return AgentHookRepoConfig{Ref: ref}, err
+		return AgentHookReviewFlow{Ref: ref}, err
 	}
 	src, err := loadRepoConfigRefOrPath(ctx, worktree, readRef, filepath.Join(worktree, ".roborev.toml"))
 	if err == nil {
 		err = ctx.Err()
 	}
-	var result AgentHookRepoConfig
+	var result AgentHookReviewFlow
 	if src.Ref != "" {
 		result.Ref = ref
 	}
-	if err != nil {
-		return AgentHookRepoConfig{Ref: result.Ref}, err
-	}
-	result.Config = src.Config
-	return result, nil
-}
-
-// LoadAgentHookReviewFlow loads agent_hook.review_flow from the config
-// LoadAgentHookRepoConfig trusts.
-func LoadAgentHookReviewFlow(ctx context.Context, worktree string) (AgentHookReviewFlow, error) {
-	if strings.TrimSpace(worktree) == "" {
-		return AgentHookReviewFlow{}, nil
-	}
-	src, err := LoadAgentHookRepoConfig(ctx, worktree)
-	result := AgentHookReviewFlow{Ref: src.Ref}
 	if err != nil || src.Config == nil {
 		return result, err
 	}

@@ -799,7 +799,7 @@ type RepoAgentHookConfig struct {
 	ReviewFlow any `toml:"review_flow,omitempty"`
 }
 
-// RepoConfig holds per-repo overrides.
+// RepoConfig holds per-repo overrides
 type RepoConfig struct {
 	AgentHook                       RepoAgentHookConfig `toml:"agent_hook,omitempty"`
 	experimentOverlay               map[string]any
