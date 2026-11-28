@@ -111,8 +111,10 @@ func TestSetupReviewExperimentExampleValidates(t *testing.T) {
 		name   string
 		source fs.FS
 	}{
-		{"claude", claudeSkills}, {"codex", codexSkills},
-		{"droid", droidSkills}, {"grok", grokSkills},
+		{"claude", claudeSkills},
+		{"codex", codexSkills},
+		{"droid", droidSkills},
+		{"grok", grokSkills},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
 			repo := setupReviewExampleRepo(t, spec.source, spec.name, "# Experiment with an immutable success bar")
