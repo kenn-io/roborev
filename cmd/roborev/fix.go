@@ -832,6 +832,19 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch)
+	if err != nil {
+		return nil, err
+	}
+	return filterFixCandidateJobs(jobs), nil
+}
+
+// queryOpenJobMetadata lists the open completed jobs without choosing among
+// them, so each command applies its own eligibility rule.
+func queryOpenJobMetadata(
+	ctx context.Context,
+	repoRoot, branch string,
+) ([]storage.ReviewJob, error) {
 	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
 		// omit_prompt: discovery only needs job metadata; prompts would add
 		// megabytes of JSON on repos with a long review history.
@@ -864,7 +877,7 @@ func queryOpenJobs(
 			return nil, fmt.Errorf("decode response: %w", err)
 		}
 
-		return filterFixCandidateJobs(jobsResp.Jobs), nil
+		return jobsResp.Jobs, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query jobs: %w", err)

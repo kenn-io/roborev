@@ -317,7 +317,7 @@ func TestCompactGroupingAndRepeat(t *testing.T) {
 	require.Len(t, enqueued, 1)
 	assert.Equal(t, current, enqueued[0].Branch)
 	require.Len(t, requested, 1)
-	assert.Len(t, requested[0], 1)
+	assert.Contains(t, requested[0], int64(1))
 	manifest, err := review.ParseCompactPrompt(enqueued[0].CustomPrompt)
 	require.NoError(t, err)
 	require.Len(t, manifest.Sources, 1)

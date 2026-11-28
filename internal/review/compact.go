@@ -26,8 +26,54 @@ type CompactSource struct {
 	JobID         int64                      `json:"job_id"`
 	ReviewUUID    uuid.UUID                  `json:"review_uuid"`
 	ContentDigest string                     `json:"content_digest"`
+	SourceLabels  []string                   `json:"source_labels,omitempty"`
 	Findings      []structuredreview.Finding `json:"findings"`
 }
+
+// The request carries an explicit ID beside every finding. IDs are private to
+// the compact protocol and derived from manifest order.
+type compactWireFinding struct {
+	ID      string                   `json:"id"`
+	Finding structuredreview.Finding `json:"finding"`
+}
+type compactWireSource struct {
+	CompactSource
+	Findings []compactWireFinding `json:"findings"`
+}
+type compactWireManifest struct {
+	Version int                 `json:"version"`
+	Sources []compactWireSource `json:"sources"`
+}
+
+func compactFindingID(n int) string { return fmt.Sprintf("F%d", n) }
+
+func (m CompactManifest) wire() compactWireManifest {
+	w := compactWireManifest{Version: m.Version}
+	n := 0
+	for _, s := range m.Sources {
+		ws := compactWireSource{CompactSource: s}
+		for _, f := range s.Findings {
+			n++
+			ws.Findings = append(ws.Findings, compactWireFinding{ID: compactFindingID(n), Finding: f})
+		}
+		w.Sources = append(w.Sources, ws)
+	}
+	return w
+}
+
+func (w compactWireManifest) manifest() *CompactManifest {
+	m := &CompactManifest{Version: w.Version}
+	for _, ws := range w.Sources {
+		s := ws.CompactSource
+		s.Findings = nil
+		for _, f := range ws.Findings {
+			s.Findings = append(s.Findings, f.Finding)
+		}
+		m.Sources = append(m.Sources, s)
+	}
+	return m
+}
+
 type CompactEvidence struct {
 	File      string `json:"file"`
 	StartLine int    `json:"start_line"`
@@ -72,7 +118,7 @@ func decodeCompactResponse(data []byte) (compactResponse, error) {
 }
 
 func BuildCompactPrompt(m CompactManifest, guidelines string) (string, error) {
-	raw, err := json.Marshal(m)
+	raw, err := json.Marshal(m.wire())
 	if err != nil {
 		return "", err
 	}
@@ -89,14 +135,14 @@ func ParseCompactPrompt(s string) (*CompactManifest, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid compact manifest")
 	}
-	var m CompactManifest
-	if err := json.Unmarshal([]byte(line), &m, json.RejectUnknownMembers(true)); err != nil {
+	var w compactWireManifest
+	if err := json.Unmarshal([]byte(line), &w, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode compact manifest: %w", err)
 	}
-	if m.Version != 1 {
+	if w.Version != 1 {
 		return nil, fmt.Errorf("compact manifest written by a newer roborev")
 	}
-	return &m, nil
+	return w.manifest(), nil
 }
 
 var compactSchema = jsontext.Value(`{"type":"object","additionalProperties":false,"required":["version","summary","decisions"],"properties":{"version":{"type":"integer","const":1},"summary":{"type":"string"},"decisions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","status","reason","evidence","target"],"properties":{"id":{"type":"string"},"status":{"type":"string"},"reason":{"type":"string"},"target":{"type":"string"},"evidence":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","start_line","end_line","quote"],"properties":{"file":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"quote":{"type":"string"}}}}}}}}}`)
@@ -158,6 +204,163 @@ type compactOriginal struct {
 	decision CompactDecision
 }
 
+// compactOriginals lists every source finding with its ID and returns the
+// combined SourceLabels. Each source contributes its job label followed by its
+// own reviewer labels, and a finding cites its job plus its original
+// reviewers renumbered into that combined list.
+func compactOriginals(m CompactManifest) ([]compactOriginal, []string) {
+	var originals []compactOriginal
+	var labels []string
+	for i, s := range m.Sources {
+		base := len(labels)
+		labels = append(append(labels, fmt.Sprintf("job %d", s.JobID)), s.SourceLabels...)
+		for n, f := range s.Findings {
+			f.Sources = compactAttribution(base, len(s.SourceLabels), f.Sources)
+			originals = append(originals, compactOriginal{id: compactFindingID(len(originals) + 1), source: i, ordinal: n + 1, finding: f})
+		}
+	}
+	return originals, labels
+}
+
+func compactAttribution(base, reviewers int, original []int) []int {
+	sources := []int{base + 1}
+	for _, n := range original {
+		if n >= 1 && n <= reviewers {
+			sources = append(sources, base+1+n)
+		}
+	}
+	return sources
+}
+
+func compactKept(status string) bool { return status == "valid" || status == "unresolved" }
+
+// rejectCompactDecision turns an unusable decision into an unresolved one and
+// keeps what the agent said.
+func rejectCompactDecision(d CompactDecision, why string) CompactDecision {
+	agentReason := ""
+	if strings.TrimSpace(d.Reason) != "" {
+		agentReason = fmt.Sprintf(" (agent reason: %s)", d.Reason)
+	}
+	d.Reason = fmt.Sprintf("agent said %s; rejected: %s%s", d.Status, why, agentReason)
+	d.Status = "unresolved"
+	return d
+}
+
+func checkCompactDecision(ctx context.Context, repoPath string, d CompactDecision) CompactDecision {
+	reason := ""
+	switch {
+	case strings.TrimSpace(d.Reason) == "":
+		reason = "decision has no reason"
+	case d.Status != "valid" && d.Status != "unresolved" && d.Status != "duplicate" && d.Status != "fixed" && d.Status != "false_positive":
+		reason = "unknown status"
+	case d.Status == "fixed" || d.Status == "false_positive" || len(d.Evidence) > 0:
+		if err := validateCompactEvidence(ctx, repoPath, d.Evidence); err != nil {
+			reason = err.Error()
+		}
+	}
+	if reason == "" {
+		return d
+	}
+	d = rejectCompactDecision(d, reason)
+	d.Evidence = nil
+	return d
+}
+
+// rejectBadDuplicates demotes duplicates whose target is not another kept
+// finding, judging every duplicate by the decisions as the agent made them.
+func rejectBadDuplicates(originals []compactOriginal, indexes map[string]int) {
+	var bad []int
+	for i, o := range originals {
+		if o.decision.Status != "duplicate" {
+			continue
+		}
+		j, ok := indexes[o.decision.Target]
+		if !ok || j == i || !compactKept(originals[j].decision.Status) {
+			bad = append(bad, i)
+		}
+	}
+	for _, i := range bad {
+		originals[i].decision = rejectCompactDecision(originals[i].decision, "target is not another kept finding")
+	}
+}
+
+func compactRetained(m CompactManifest, originals []compactOriginal, indexes map[string]int) []structuredreview.Finding {
+	retained := map[int]structuredreview.Finding{}
+	for i, o := range originals {
+		if compactKept(o.decision.Status) {
+			retained[i] = o.finding
+		}
+	}
+	for _, o := range originals {
+		if o.decision.Status != "duplicate" {
+			continue
+		}
+		j := indexes[o.decision.Target]
+		other := o.finding
+		f := mergeFinding(retained[j], other)
+		if other.Problem != f.Problem {
+			f.Problem += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Problem)
+		}
+		if other.Fix != f.Fix {
+			f.Fix += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Fix)
+		}
+		retained[j] = f
+	}
+	findings := []structuredreview.Finding{}
+	for i := range originals {
+		if f, ok := retained[i]; ok {
+			findings = append(findings, f)
+		}
+	}
+	return findings
+}
+
+func compactAudit(m CompactManifest, originals []compactOriginal, retained, unknown int, summary string) string {
+	var audit strings.Builder
+	fmt.Fprintf(&audit, "%d original findings; %d retained; %d unknown decisions ignored.\n\n%s\n", len(originals), retained, unknown, summary)
+	for _, o := range originals {
+		location := o.finding.Location
+		if location == "" {
+			location = structuredreview.FormatLocation(o.finding.File, o.finding.StartLine, o.finding.EndLine)
+		}
+		outcome := o.decision.Status
+		if outcome == "duplicate" {
+			outcome = "duplicate of " + o.decision.Target
+		}
+		fmt.Fprintf(&audit, "\n%s (job %d, finding %d, %s, %s): %s — %s", o.id, m.Sources[o.source].JobID, o.ordinal, o.finding.Severity, location, outcome, o.decision.Reason)
+		for _, e := range o.decision.Evidence {
+			fmt.Fprintf(&audit, " Evidence: %s:%d-%d", e.File, e.StartLine, e.EndLine)
+		}
+	}
+	return audit.String()
+}
+
+// compactCheck records each original finding. Kept and dropped are the only
+// outcomes the check allows, so the reason names the decision: valid,
+// unresolved, fixed, false positive, or duplicate of its target.
+func compactCheck(originals []compactOriginal) *structuredreview.Check {
+	check := &structuredreview.Check{Status: structuredreview.CheckCompleted}
+	for _, o := range originals {
+		keep := compactKept(o.decision.Status)
+		outcome := structuredreview.CheckDropped
+		if keep {
+			outcome = structuredreview.CheckKept
+		}
+		decision := strings.ReplaceAll(o.decision.Status, "_", " ")
+		var evidence []string
+		for _, e := range o.decision.Evidence {
+			evidence = append(evidence, fmt.Sprintf("%s:%d-%d: %s", e.File, e.StartLine, e.EndLine, e.Quote))
+		}
+		if o.decision.Status == "duplicate" {
+			decision += " of " + o.decision.Target
+			evidence = append(evidence, "duplicate of "+o.decision.Target)
+		}
+		verdict := structuredreview.CheckVerdict{Keep: &keep, Reason: decision + ": " + o.decision.Reason, Evidence: strings.Join(evidence, "\n")}
+		check.Findings = append(check.Findings, structuredreview.CheckedFinding{Outcome: outcome, Finding: o.finding, Verdicts: []structuredreview.CheckVerdict{verdict}})
+	}
+	return check
+}
+
 func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, response compactResponse) (ReviewResult, error) {
 	if response.Version != 1 {
 		return ReviewResult{}, fmt.Errorf("unsupported compact response version")
@@ -165,17 +368,10 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 	if err := ctx.Err(); err != nil {
 		return ReviewResult{}, err
 	}
-	var originals []compactOriginal
+	originals, labels := compactOriginals(m)
 	indexes := map[string]int{}
-	labels := make([]string, len(m.Sources))
-	for i, s := range m.Sources {
-		labels[i] = fmt.Sprintf("job %d", s.JobID)
-		for n, f := range s.Findings {
-			id := fmt.Sprintf("F%d", len(originals)+1)
-			indexes[id] = len(originals)
-			f.Sources = []int{i + 1}
-			originals = append(originals, compactOriginal{id: id, source: i, ordinal: n + 1, finding: f})
-		}
+	for i, o := range originals {
+		indexes[o.id] = i
 	}
 	decisions := map[string][]CompactDecision{}
 	unknown := 0
@@ -188,115 +384,15 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 	}
 	for i := range originals {
 		o := &originals[i]
-		ds := decisions[o.id]
 		o.decision = CompactDecision{Status: "unresolved", Reason: "no unique decision was provided"}
-		if len(ds) != 1 {
-			continue
-		}
-		o.decision = ds[0]
-		d := &o.decision
-		reason := ""
-		if strings.TrimSpace(d.Reason) == "" {
-			reason = "decision has no reason"
-		} else {
-			switch d.Status {
-			case "valid", "unresolved", "duplicate":
-			case "fixed", "false_positive":
-			default:
-				reason = "unknown status"
-			}
-		}
-		if reason == "" && (d.Status == "fixed" || d.Status == "false_positive" || len(d.Evidence) > 0) {
-			if err := validateCompactEvidence(ctx, repoPath, d.Evidence); err != nil {
-				reason = err.Error()
-			}
-		}
-		if reason != "" {
-			status := d.Status
-			d.Status = "unresolved"
-			d.Reason = fmt.Sprintf("agent said %s; rejected: %s", status, reason)
-			d.Evidence = nil
+		if ds := decisions[o.id]; len(ds) == 1 {
+			o.decision = checkCompactDecision(ctx, repoPath, ds[0])
 		}
 	}
-	invalid := map[int]bool{}
-	for i, o := range originals {
-		if o.decision.Status != "duplicate" {
-			continue
-		}
-		j, ok := indexes[o.decision.Target]
-		if !ok || j == i || (originals[j].decision.Status != "valid" && originals[j].decision.Status != "unresolved") {
-			invalid[i] = true
-		}
-	}
-	for i := range invalid {
-		originals[i].decision.Status = "unresolved"
-		originals[i].decision.Reason = "agent said duplicate; rejected: target is not another kept finding"
-	}
-	retained := map[int]structuredreview.Finding{}
-	for i, o := range originals {
-		if o.decision.Status == "valid" || o.decision.Status == "unresolved" {
-			retained[i] = o.finding
-		}
-	}
-	for _, o := range originals {
-		if o.decision.Status != "duplicate" {
-			continue
-		}
-		j := indexes[o.decision.Target]
-		f := retained[j]
-		other := o.finding
-		f = mergeFinding(f, other)
-		if other.Problem != f.Problem {
-			f.Problem += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Problem)
-		}
-		if other.Fix != f.Fix {
-			f.Fix += fmt.Sprintf("\n\nAlso reported (job %d):\n%s", m.Sources[o.source].JobID, other.Fix)
-		}
-		retained[j] = f
-	}
-	var findings []structuredreview.Finding
-	for i := range originals {
-		if f, ok := retained[i]; ok {
-			findings = append(findings, f)
-		}
-	}
-	if findings == nil {
-		findings = []structuredreview.Finding{}
-	}
-	var audit strings.Builder
-	fmt.Fprintf(&audit, "%d original findings; %d retained; %d unknown decisions ignored.\n\n%s\n", len(originals), len(findings), unknown, response.Summary)
-	for _, o := range originals {
-		s := m.Sources[o.source]
-		location := o.finding.Location
-		if location == "" {
-			location = structuredreview.FormatLocation(o.finding.File, o.finding.StartLine, o.finding.EndLine)
-		}
-		outcome := o.decision.Status
-		if outcome == "duplicate" {
-			outcome = "duplicate of " + o.decision.Target
-		}
-		fmt.Fprintf(&audit, "\n%s (job %d, finding %d, %s, %s): %s — %s", o.id, s.JobID, o.ordinal, o.finding.Severity, location, outcome, o.decision.Reason)
-		for _, e := range o.decision.Evidence {
-			fmt.Fprintf(&audit, " Evidence: %s:%d-%d", e.File, e.StartLine, e.EndLine)
-		}
-	}
-	check := &structuredreview.Check{Status: structuredreview.CheckCompleted}
-	for _, o := range originals {
-		keep := o.decision.Status == "valid" || o.decision.Status == "unresolved"
-		outcome := structuredreview.CheckDropped
-		if keep {
-			outcome = structuredreview.CheckKept
-		}
-		var evidence []string
-		for _, e := range o.decision.Evidence {
-			evidence = append(evidence, fmt.Sprintf("%s:%d-%d: %s", e.File, e.StartLine, e.EndLine, e.Quote))
-		}
-		if o.decision.Status == "duplicate" {
-			evidence = append(evidence, "duplicate of "+o.decision.Target)
-		}
-		check.Findings = append(check.Findings, structuredreview.CheckedFinding{Outcome: outcome, Finding: o.finding, Verdicts: []structuredreview.CheckVerdict{{Keep: &keep, Reason: o.decision.Reason, Evidence: strings.Join(evidence, "\n")}}})
-	}
-	doc := StructuredReview{SchemaVersion: structuredreview.SchemaVersion, Summary: audit.String(), Verdict: structuredreview.VerdictPass, Findings: findings, SourceLabels: labels, Check: check}
+	rejectBadDuplicates(originals, indexes)
+	findings := compactRetained(m, originals, indexes)
+	audit := compactAudit(m, originals, len(findings), unknown, response.Summary)
+	doc := StructuredReview{SchemaVersion: structuredreview.SchemaVersion, Summary: audit, Verdict: structuredreview.VerdictPass, Findings: findings, SourceLabels: labels, Check: compactCheck(originals)}
 	if len(findings) > 0 {
 		doc.Verdict = structuredreview.VerdictFail
 	}

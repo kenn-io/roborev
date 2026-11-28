@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -337,7 +338,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 
 	// Query open review jobs, including previous compact results.
-	allJobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
+	allJobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, apiBranch)
 	if err != nil {
 		return err
 	}
@@ -390,9 +391,6 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	count := 0
 	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
 		end := min(i+maxBatchFetch, len(jobIDs))
-		if opts.limit > 0 {
-			end = min(end, i+opts.limit-count)
-		}
 		reviews, _, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
 		if err != nil {
 			return err
@@ -467,34 +465,34 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	return nil
 }
 
-func compactSourceFor(jr jobReview) (review.CompactSource, error) {
-	var doc structuredreview.Document
-	var err error
-	if jr.review == nil || jr.review.UUID == nil || *jr.review.UUID == uuid.Nil() || jr.job == nil {
-		err = fmt.Errorf("missing review identity")
-	} else if len(jr.review.StructuredOutput) > 0 {
-		var raw []byte
-		raw, err = json.Marshal(jr.review.StructuredOutput)
-		if err == nil {
-			doc, err = structuredreview.Decode(raw)
-		}
-		if err == nil && doc.Legacy != nil {
-			doc, err = structuredreview.ParseMarkdown(doc.Legacy.Markdown, structuredreview.ParseMarkdownOptions{})
-		}
-	} else {
-		doc, err = structuredreview.ParseMarkdown(jr.review.Output, structuredreview.ParseMarkdownOptions{})
+func decodeCompactSourceDocument(output storage.StructuredOutput) (structuredreview.Document, error) {
+	raw, err := json.Marshal(output)
+	if err != nil {
+		return structuredreview.Document{}, err
 	}
+	doc, err := structuredreview.Decode(raw)
+	if err == nil && doc.Legacy != nil {
+		doc, err = structuredreview.ParseMarkdown(doc.Legacy.Markdown, structuredreview.ParseMarkdownOptions{})
+	}
+	return doc, err
+}
+
+func compactSourceFor(jr jobReview) (review.CompactSource, error) {
+	if jr.review == nil || jr.review.UUID == nil || *jr.review.UUID == uuid.Nil() || jr.job == nil {
+		return review.CompactSource{}, fmt.Errorf("missing review identity")
+	}
+	digest, err := storage.StructuredOutputDigest(jr.review.StructuredOutput)
+	if err != nil || len(jr.review.StructuredOutput) == 0 {
+		return review.CompactSource{}, fmt.Errorf("missing structured output")
+	}
+	doc, err := decodeCompactSourceDocument(jr.review.StructuredOutput)
 	if err == nil && (doc.UnableToReview() || len(doc.Findings) == 0) {
 		err = fmt.Errorf("no usable findings")
 	}
 	if err != nil {
 		return review.CompactSource{}, err
 	}
-	digest, err := storage.StructuredOutputDigest(jr.review.StructuredOutput)
-	if err != nil || len(jr.review.StructuredOutput) == 0 {
-		return review.CompactSource{}, fmt.Errorf("missing structured output")
-	}
-	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, ContentDigest: digest, Findings: doc.Findings}, nil
+	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, ContentDigest: digest, SourceLabels: doc.SourceLabels, Findings: doc.Findings}, nil
 }
 
 func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) string {
@@ -555,19 +553,19 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 	return &job, nil
 }
 
-// filterReviewJobs excludes non-review job types and goal reviews from the
-// source list so compaction only reconciles code-review findings.
+// filterReviewJobs excludes non-review job types, goal reviews and CI reviews
+// from the source list so compaction only reconciles code-review findings. A
+// passed review stays: its verdict does not decide whether it has findings.
 func filterReviewJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
-	filtered := make([]storage.ReviewJob, 0, len(jobs))
-	for _, j := range jobs {
-		switch j.JobType {
-		case "task", storage.JobTypeGoalReview:
-			continue
-		default:
-			filtered = append(filtered, j)
-		}
+	return slices.DeleteFunc(slices.Clone(jobs), isNonCompactSourceJob)
+}
+
+func isNonCompactSourceJob(job storage.ReviewJob) bool {
+	switch job.JobType {
+	case storage.JobTypeTask, storage.JobTypeGoalReview, storage.JobTypeInsights, storage.JobTypeFix, storage.JobTypeClassify:
+		return true
 	}
-	return filtered
+	return job.IsCIReview()
 }
 
 // cancelJob cancels a job by ID via the daemon API
