@@ -579,11 +579,7 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 			u.values["fail_verdict_rate"] = 1
 		}
 	}
-	document, err := structuredreview.Decode(jsontext.Value(canonical.structured))
-	if err != nil {
-		return
-	}
-	counts := documentFindingCounts(document)
+	counts := ReviewFindingCounts(&canonical.structured)
 	if counts == nil {
 		return
 	}
@@ -661,8 +657,6 @@ func aggregateExperimentArm(units []experimentReportUnit, arm string) Experiment
 			}
 			if len(a.CostliestUnits) == 0 || candidate.RecordedUSD > a.CostliestUnits[0].RecordedUSD {
 				a.CostliestUnits = []ExperimentCostliestUnit{candidate}
-			} else if candidate.RecordedUSD == a.CostliestUnits[0].RecordedUSD {
-				a.CostliestUnits = append(a.CostliestUnits, candidate)
 			}
 		}
 	}

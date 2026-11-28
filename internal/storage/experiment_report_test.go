@@ -594,6 +594,52 @@ func TestExperimentReportPartialFindingAverage(t *testing.T) {
 	assert.NotNil(t, m.PValue)
 }
 
+func TestExperimentReportCostliestUnitTies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                        string
+		maximum, lower, total, mean float64
+	}{
+		{"zero", 0, 0, 0, 0},
+		{"positive", 2, 1, 6, 1.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, repo := setupDBAndRepo(t, "costliest-ties")
+			reportJob(t, db, repo.ID, "default", "z", new(tc.maximum))
+			run := testUUID("costliest-panel")
+			members, synth, err := db.EnqueuePanelRun(
+				[]EnqueueOpts{{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
+				EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("default", "a", `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`)},
+			)
+			require.NoError(t, err)
+			clean := `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`
+			reportFinish(t, db, members[0].ID, "done", new(tc.maximum/2), clean)
+			reportFinish(t, db, synth.ID, "done", new(tc.maximum/2), clean)
+			for _, subject := range []string{"b", "c"} {
+				reportJob(t, db, repo.ID, "default", subject, new(tc.lower))
+			}
+			for _, subject := range []string{"e", "f", "g", "h"} {
+				reportJob(t, db, repo.ID, "experiment", subject, new(1.0))
+			}
+			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			require.Len(t, r.Default.CostliestUnits, 1)
+			unit := r.Default.CostliestUnits[0]
+			assert.Equal(t, run.String(), unit.UUID)
+			assert.InDelta(t, tc.maximum, unit.RecordedUSD, 1e-12)
+			require.Len(t, unit.Components, 2)
+			assert.Equal(t, members[0].ID, unit.Components[0].JobID)
+			assert.Equal(t, synth.ID, unit.Components[1].JobID)
+			require.NotNil(t, r.Default.Cost.RecordedUSD)
+			assert.InDelta(t, tc.total, *r.Default.Cost.RecordedUSD, 1e-12)
+			metric := reportMetric(t, r, "cost_per_review")
+			require.NotNil(t, metric.Default.Value)
+			assert.InDelta(t, tc.mean, *metric.Default.Value, 1e-12)
+			assert.NotNil(t, metric.PValue)
+		})
+	}
+}
+
 func TestExperimentReportPartialSessionCost(t *testing.T) {
 	t.Parallel()
 	for _, cost := range []float64{0, 2.5} {
