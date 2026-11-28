@@ -152,6 +152,10 @@ type ExperimentMetricValue struct {
 	ExpectedUnits int      `json:"expected_units"`
 	Coverage      *float64 `json:"coverage"`
 	Complete      bool     `json:"complete"`
+	// bootstrap holds the arm's own 2.5% and 97.5% resample-mean quantiles.
+	// It is unexported evidence for success evaluation, so it never reaches
+	// the wire, and nil means the report did not come from the producer.
+	bootstrap *[2]float64
 }
 
 type ExperimentInterval struct {

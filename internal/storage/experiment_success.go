@@ -3,7 +3,6 @@ package storage
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"go.kenn.io/roborev/internal/config"
 )
@@ -184,62 +183,105 @@ func experimentZeroEventBound(subjects int, confidence float64) float64 {
 	return 1 - math.Pow((1-confidence)/2, 1/float64(subjects))
 }
 
-// experimentEndpointState owns conservative endpoint selection and the exact
-// zero-event correction for every bar that trusts a bootstrap interval. The
+// experimentEndpointState owns conservative endpoint selection and the
+// dominance floors for every bar that trusts a bootstrap interval. The
 // operator "<=" relies on the interval's High endpoint and ">=" on its Low
 // endpoint. The result is "bar not met" when the raw endpoint misses bound,
-// "not enough data" when it meets bound only because an all-zero (or, for the
-// opposite side, all-100%) arm collapsed the bootstrap and the corrected
-// endpoint does not, and "bar met" otherwise. what names the claim in the
-// reason, and advice follows a corrected-endpoint shortfall.
+// "not enough data" when it meets bound but a floor does not, and "bar met"
+// otherwise. A bounded rate is never judged more favorably than the same
+// cohort with an arm replaced by an all-zero (or all-100%) arm; see
+// experimentWorstFloor. what names the claim in the reason, and advice
+// follows a floor shortfall.
 func experimentEndpointState(metric string, m ExperimentMetricComparison, op string, bound, confidence float64, what, advice string) (string, string) {
-	raw := m.Interval.High
+	// Orient so that a larger value is always less favorable. The "zero" arm
+	// is the one whose all-zero observations favor the bar: the experiment arm
+	// for "<=", the default arm for ">=".
+	sign, raw := 1.0, m.Interval.High
+	zero, one := experimentEdgeArm{"experiment", m.Experiment}, experimentEdgeArm{"default", m.Default}
 	if op == ">=" {
-		raw = m.Interval.Low
+		sign, raw, zero, one = -1, m.Interval.Low, one, zero
 	}
-	meets := func(endpoint float64) bool {
-		return (op == "<=" && endpoint <= bound) || (op == ">=" && endpoint >= bound)
-	}
-	if !meets(raw) {
+	if sign*raw > sign*bound {
 		return "bar not met", "Conservative confidence bound does not meet " + what + "."
 	}
-	bounded := metric == "job_failure_rate" || metric == "off_plan_rate" || metric == "fail_verdict_rate"
-	type edge struct {
-		name string
-		arm  ExperimentMetricValue
-		one  bool
-	}
-	edges := []edge{{"experiment", m.Experiment, false}, {"default", m.Default, true}}
-	if op == ">=" {
-		edges = []edge{{"default", m.Default, false}, {"experiment", m.Experiment, true}}
-	}
-	var hit []edge
-	for _, e := range edges {
-		if (!e.one && *e.arm.Value == 0) || (e.one && bounded && *e.arm.Value >= 1-1e-9) {
-			hit = append(hit, e)
+	if metric != "job_failure_rate" && metric != "off_plan_rate" && metric != "fail_verdict_rate" {
+		if *zero.Value == 0 {
+			return "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", zero.name)
 		}
+		return "bar met", "Conservative confidence bound meets " + what + "."
 	}
-	if len(hit) > 0 && !bounded {
-		return "not enough data", fmt.Sprintf("Zero observations in the %s arm do not bound this metric.", hit[0].name)
-	}
-	confidence = 1 - (1-confidence)/float64(max(len(hit), 1))
-	adjusted := raw
-	var descriptions []string
-	for _, e := range hit {
-		z := experimentZeroEventBound(e.arm.Subjects, confidence)
-		if op == ">=" {
-			adjusted -= z
-		} else {
-			adjusted += z
-		}
-		description := fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
-		if e.one {
-			description = fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", e.name, e.arm.Subjects, 50*(1+confidence), 100*z)
-		}
-		descriptions = append(descriptions, description)
-	}
-	if !meets(adjusted) {
-		return "not enough data", strings.Join(descriptions, "; ") + "; this does not establish " + what + "." + advice
+	if floor := experimentWorstFloor(sign*raw, confidence, zero, one); floor.value > sign*bound {
+		return "not enough data", floor.description + "; this does not establish " + what + "." + advice
 	}
 	return "bar met", "Conservative confidence bound meets " + what + "."
+}
+
+type experimentEdgeArm struct {
+	name string
+	ExperimentMetricValue
+}
+
+type experimentFloor struct {
+	value       float64
+	description string
+}
+
+// experimentWorstFloor returns the least favorable oriented endpoint of a
+// bounded-rate bar among its dominance floors. Each floor is the endpoint the
+// same cohort would get with an arm replaced by an all-zero or all-100% arm,
+// plus the exact zero-event bound for that replacement, so an arm one
+// observation away from degenerate is never held to less than the degenerate
+// arm. Replacing one arm keeps the other arm's own bootstrap noise; replacing
+// both is the constant -1 plus both split bounds. Each floor is nondecreasing
+// as the zero arm's observations rise or the one arm's fall, because the
+// bootstrap streams are value-independent, so the result is an ordering rule,
+// not a coverage guarantee. An arm that is already degenerate reuses the raw
+// endpoint, which also serves reports without arm quantiles. A non-degenerate
+// arm without quantiles skips that floor. The 1e-9 all-100% tolerance, which
+// absorbs float error in an all-one mean, applies only without quantiles:
+// producer reports use the arm's real quantiles, so a mean just inside the
+// tolerance is a near-degenerate arm, not an exact one. confidence is the report's
+// two-sided level, so experimentZeroEventBound yields one-sided 97.5% for one
+// replaced arm and 98.75% each for both.
+func experimentWorstFloor(raw, confidence float64, zero, one experimentEdgeArm) experimentFloor {
+	split := 1 - (1-confidence)/2
+	zeroBound, oneBound := experimentZeroEventBound(zero.Subjects, confidence), experimentZeroEventBound(one.Subjects, confidence)
+	splitZero, splitOne := experimentZeroEventBound(zero.Subjects, split), experimentZeroEventBound(one.Subjects, split)
+	floors := []experimentFloor{{-1 + splitZero + splitOne, zero.describe(false, split, splitZero) + "; " + one.describe(true, split, splitOne)}}
+	switch {
+	case *zero.Value == 0:
+		floors = append(floors, experimentFloor{raw + zeroBound, zero.describe(false, confidence, zeroBound)})
+	case one.bootstrap != nil:
+		floors = append(floors, experimentFloor{-one.bootstrap[0] + zeroBound, zero.describe(false, confidence, zeroBound)})
+	}
+	switch {
+	case zero.bootstrap != nil:
+		floors = append(floors, experimentFloor{zero.bootstrap[1] - 1 + oneBound, one.describe(true, confidence, oneBound)})
+	case *one.Value >= 1-1e-9:
+		floors = append(floors, experimentFloor{raw + oneBound, one.describe(true, confidence, oneBound)})
+	}
+	worst := floors[0]
+	for _, f := range floors[1:] {
+		if f.value > worst.value {
+			worst = f
+		}
+	}
+	return worst
+}
+
+// describe states what an arm's floor assumes: an exactly degenerate arm
+// reports its zero-event or all-100% observations, and a near-degenerate arm
+// reports that it is held to the degenerate arm's bound. confidence is the
+// two-sided level whose one-sided half bound applies.
+func (a experimentEdgeArm) describe(hundred bool, confidence, bound float64) string {
+	level := 50 * (1 + confidence)
+	switch {
+	case !hundred && *a.Value == 0:
+		return fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, a.Subjects, level, 100*bound)
+	case !hundred:
+		return fmt.Sprintf("the %s arm's observed mean of %.1f%% is no more favorable than an all-zero arm of %d subjects, whose one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
+	case *a.Value >= 1-1e-9:
+		return fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, a.Subjects, level, 100*bound)
+	}
+	return fmt.Sprintf("the %s arm's observed mean of %.1f%% is no more favorable than an all-100%% arm of %d subjects, whose one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
 }

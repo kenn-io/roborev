@@ -23,6 +23,9 @@ type experimentInference struct {
 	Threshold    float64
 	Approximate  bool
 	Permutations int
+	// DefaultBounds and ExperimentBounds are each arm's own bootstrap
+	// resample-mean quantiles (2.5% and 97.5%), from the same resamples.
+	DefaultBounds, ExperimentBounds [2]float64
 }
 
 func experimentMean(values []float64) float64 {
@@ -126,12 +129,22 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 	}
 	slices.Sort(differences)
 	result.Threshold = percentileSorted(differences, .95)
-	// Independent fixed streams preserve within-arm sampling variation; neither
-	// stream depends on database row order. Finite bootstrap draws need not
-	// produce exactly mirrored endpoints when arms are swapped.
+	var err error
+	if result.Interval, result.DefaultBounds, result.ExperimentBounds, err = experimentBootstrap(ctx, defaults, experimental); err != nil {
+		return experimentInference{}, err
+	}
+	return result, nil
+}
+
+// experimentBootstrap resamples each arm with its own fixed stream. Independent
+// fixed streams preserve within-arm sampling variation; neither stream depends
+// on database row order. Finite bootstrap draws need not produce exactly
+// mirrored endpoints when arms are swapped. It returns the delta interval and
+// each arm's resample-mean quantiles, which come from the same resamples.
+func experimentBootstrap(ctx context.Context, defaults, experimental []float64) (interval, defaultBounds, experimentBounds [2]float64, err error) {
 	defaultRNG := rand.New(rand.NewPCG(0x626f6f74, 0x7374726170))
 	experimentRNG := rand.New(rand.NewPCG(0x7375626a, 0x65637473))
-	bootstrap := make([]float64, experimentResamples)
+	deltas, defaultMeans, experimentMeans := make([]float64, experimentResamples), make([]float64, experimentResamples), make([]float64, experimentResamples)
 	resampleMean := func(values []float64, rng *rand.Rand) float64 {
 		sample := make([]float64, len(values))
 		for i := range sample {
@@ -143,15 +156,19 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 		slices.Sort(sample)
 		return experimentMean(sample)
 	}
-	for i := range bootstrap {
+	for i := range deltas {
 		if err := ctx.Err(); err != nil {
-			return experimentInference{}, err
+			return interval, defaultBounds, experimentBounds, err
 		}
-		bootstrap[i] = resampleMean(experimental, experimentRNG) - resampleMean(defaults, defaultRNG)
+		experimentMeans[i] = resampleMean(experimental, experimentRNG)
+		defaultMeans[i] = resampleMean(defaults, defaultRNG)
+		deltas[i] = experimentMeans[i] - defaultMeans[i]
 	}
-	slices.Sort(bootstrap)
-	result.Interval = [2]float64{percentileSorted(bootstrap, .025), percentileSorted(bootstrap, .975)}
-	return result, ctx.Err()
+	quantiles := func(values []float64) [2]float64 {
+		slices.Sort(values)
+		return [2]float64{percentileSorted(values, .025), percentileSorted(values, .975)}
+	}
+	return quantiles(deltas), quantiles(defaultMeans), quantiles(experimentMeans), ctx.Err()
 }
 
 func experimentMetricSubjects(ctx context.Context, units []experimentReportUnit, arm, metric string) (ExperimentMetricValue, []float64, error) {
@@ -236,6 +253,19 @@ func experimentDirection(metric string, result experimentInference) string {
 	return "worse"
 }
 
+// setExperimentInference records a comparison on its metric. The arm bootstrap
+// bounds stay unexported, so the wire and report hash are unchanged.
+func setExperimentInference(m *ExperimentMetricComparison, result experimentInference) {
+	m.Delta = new(result.Delta)
+	m.Interval = &ExperimentInterval{Low: result.Interval[0], High: result.Interval[1]}
+	m.PValue = new(result.PValue)
+	m.RandomizationThreshold = new(result.Threshold)
+	m.Approximate = result.Approximate
+	m.Permutations = result.Permutations
+	m.State, m.Reason = experimentDirection(m.Metric, result), "Exploratory, unadjusted comparison."
+	m.Default.bootstrap, m.Experiment.bootstrap = &result.DefaultBounds, &result.ExperimentBounds
+}
+
 func buildExperimentComparisons(ctx context.Context, units []experimentReportUnit, r *ExperimentReport) ([]ExperimentMetricComparison, error) {
 	metrics := make([]ExperimentMetricComparison, 0, len(experimentReportMetrics))
 	integrity := r.Integrity.Complete
@@ -267,13 +297,7 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 			if err != nil {
 				return nil, err
 			}
-			m.Delta = new(result.Delta)
-			m.Interval = &ExperimentInterval{Low: result.Interval[0], High: result.Interval[1]}
-			m.PValue = new(result.PValue)
-			m.RandomizationThreshold = new(result.Threshold)
-			m.Approximate = result.Approximate
-			m.Permutations = result.Permutations
-			m.State, m.Reason = experimentDirection(name, result), "Exploratory, unadjusted comparison."
+			setExperimentInference(&m, result)
 		}
 		if name == "refuted_per_100" || name == "confirmed_per_review" || name == "cost_per_confirmed" {
 			m.Reason = r.Labels.Reason

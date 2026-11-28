@@ -580,3 +580,165 @@ func TestExperimentSuccessDecidedFailureBeforeUnknown(t *testing.T) {
 		})
 	}
 }
+
+// cliffArm returns n subject rates equal to base, with the last len(tail)
+// subjects replaced by tail.
+func cliffArm(n int, base float64, tail ...float64) []float64 {
+	arm := make([]float64, n)
+	for i := range arm {
+		arm[i] = base
+	}
+	copy(arm[n-len(tail):], tail)
+	return arm
+}
+
+// cliffSuccess evaluates a stored bar from explicit per-subject values pushed
+// through the real bootstrap producer. Required reliability and cost metrics
+// default to an all-zero reliability pair and a clear cost improvement.
+func cliffSuccess(t *testing.T, definition string, subjects map[string][2][]float64) *ExperimentSuccessResult {
+	t.Helper()
+	n := 0
+	for _, arms := range subjects {
+		n = len(arms[0])
+	}
+	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
+		if _, ok := subjects[name]; !ok {
+			subjects[name] = [2][]float64{cliffArm(n, 0), cliffArm(n, 0)}
+		}
+	}
+	if _, ok := subjects["cost_per_review"]; !ok {
+		subjects["cost_per_review"] = [2][]float64{cliffArm(n, 10), cliffArm(n, 5)}
+	}
+	var units []experimentReportUnit
+	for i := range n {
+		for a, arm := range []string{"default", "experiment"} {
+			u := experimentReportUnit{arm: arm, subject: fmt.Sprintf("%s-%d", arm, i), values: map[string]float64{}, expected: map[string]bool{}}
+			for name, arms := range subjects {
+				u.values[name], u.expected[name] = arms[a][i], true
+			}
+			units = append(units, u)
+		}
+	}
+	r := &ExperimentReport{definitionJSON: definition, MinSubjects: 4, Ratio: new(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}}
+	metrics, err := buildExperimentComparisons(t.Context(), units, r)
+	require.NoError(t, err)
+	r.Metrics = metrics
+	result := evaluateExperimentSuccess(r)
+	require.NotNil(t, result)
+	return result
+}
+
+func cliffGuardDefinition(guard string) string {
+	return fmt.Sprintf(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","guards":[%q]}}`, guard)
+}
+
+// A bounded-rate guard must never clear on evidence that is strictly less
+// favorable than an arm it already refuses to clear: an arm one small
+// observation away from all-zero or all-100% is held to the exact-edge bound.
+func TestExperimentGuardNearDegenerateEvidence(t *testing.T) {
+	t.Parallel()
+	rampDefault := []float64{.1, .1, .1, .1, .1, .5, .5, .5, .5, .5}
+	wide := []float64{.1, .3, .5, .7, .9, .1, .3, .5, .7, .9}
+	for _, tc := range []struct {
+		name, guard, metric, state, reason string
+		def, exp                           []float64
+	}{
+		{"fractional ten", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "10 subjects", cliffArm(10, 0), cliffArm(10, 0, .04)},
+		{"fractional ten ge", "job_failure_rate >= -0.05", "job_failure_rate", "not enough data", "10 subjects", cliffArm(10, 0, .04), cliffArm(10, 0)},
+		{"zero of 71", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "71", cliffArm(71, 0), cliffArm(71, 0)},
+		{"one of 71", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "71", cliffArm(71, 0), cliffArm(71, 0, 1)},
+		{"two of 71", "job_failure_rate <= +0.05", "job_failure_rate", "bar not met", "", cliffArm(71, 0), cliffArm(71, 0, 1, 1)},
+		{"zero of 72", "job_failure_rate <= +0.05", "job_failure_rate", "bar met", "", cliffArm(72, 0), cliffArm(72, 0)},
+		{"one of 72", "job_failure_rate <= +0.05", "job_failure_rate", "bar met", "", cliffArm(72, 0), cliffArm(72, 0, 1)},
+		{"two of 72", "job_failure_rate <= +0.05", "job_failure_rate", "bar not met", "", cliffArm(72, 0), cliffArm(72, 0, 1, 1)},
+		{"one of 71 ge", "job_failure_rate >= -0.05", "job_failure_rate", "not enough data", "71", cliffArm(71, 0, 1), cliffArm(71, 0)},
+		{"one of 72 ge", "job_failure_rate >= -0.05", "job_failure_rate", "bar met", "", cliffArm(72, 0, 1), cliffArm(72, 0)},
+		{"two of 71 ge", "job_failure_rate >= -0.05", "job_failure_rate", "bar not met", "", cliffArm(71, 0, 1, 1), cliffArm(71, 0)},
+		// The experiment arm's near-zero edge must keep the default arm's own
+		// bootstrap noise, so a nonzero default is held like an all-zero arm.
+		{"nonzero default exact zero", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "experiment", rampDefault, cliffArm(10, 0)},
+		{"nonzero default near zero", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "experiment", rampDefault, cliffArm(10, 0, .04)},
+		{"near zero default ge", "fail_verdict_rate >= +0.1", "fail_verdict_rate", "not enough data", "default", cliffArm(10, 0, .04), wide},
+		{"near 100 default", "fail_verdict_rate <= -0.2", "fail_verdict_rate", "not enough data", "default", cliffArm(10, 1, .96), wide},
+		{"near 100 experiment ge", "fail_verdict_rate >= +0.2", "fail_verdict_rate", "not enough data", "experiment", wide, cliffArm(10, 1, .96)},
+		{"both near edges", "fail_verdict_rate <= -0.5", "fail_verdict_rate", "not enough data", "", cliffArm(10, 1, .96), cliffArm(10, 0, .04)},
+		// Moving the default from exactly 100% to near 100% can only make the
+		// pair less favorable, so the combined floor must bind here.
+		{"exact zero experiment near 100 default", "fail_verdict_rate <= -0.5", "fail_verdict_rate", "not enough data", "", cliffArm(10, 1, .96), cliffArm(10, 0)},
+		{"exact both edges", "fail_verdict_rate <= -0.5", "fail_verdict_rate", "not enough data", "", cliffArm(10, 1), cliffArm(10, 0)},
+		// A real decrease keeps clearing a zero margin, near-zero or not.
+		{"real decrease exact zero", "job_failure_rate <= +0", "job_failure_rate", "bar met", "", cliffArm(40, 0, cliffArm(20, 1)...), cliffArm(40, 0)},
+		{"real decrease near zero", "job_failure_rate <= +0", "job_failure_rate", "bar met", "", cliffArm(40, 0, cliffArm(20, 1)...), cliffArm(40, 0, .04)},
+		// A raw miss stays a failure and is never softened to unknown.
+		{"raw failure near zero", "job_failure_rate <= -0.1", "job_failure_rate", "bar not met", "", cliffArm(10, 0), cliffArm(10, 0, .04)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := cliffSuccess(t, cliffGuardDefinition(tc.guard), map[string][2][]float64{tc.metric: {tc.def, tc.exp}})
+			require.Len(t, result.Guards, 1)
+			assert.Equal(t, tc.state, result.Guards[0].State, result.Guards[0].Reason)
+			assert.Equal(t, tc.state, result.State, result.Reason)
+			assert.Contains(t, result.Guards[0].Reason, tc.reason)
+		})
+	}
+}
+
+// With the experiment arm exactly zero, a default arm moving toward 100% is
+// strictly more favorable for a "<=" guard, so no default level below an exact
+// all-100% arm may clear a bound that the exact arm does not.
+func TestExperimentGuardNearEdgeOrdering(t *testing.T) {
+	t.Parallel()
+	for _, level := range []float64{1, 1 - 1e-9, 1 - 1e-6, .996, .98} {
+		t.Run(fmt.Sprint(level), func(t *testing.T) {
+			result := cliffSuccess(t, cliffGuardDefinition("fail_verdict_rate <= -0.5"), map[string][2][]float64{"fail_verdict_rate": {cliffArm(10, level), cliffArm(10, 0)}})
+			require.Len(t, result.Guards, 1)
+			assert.Equal(t, "not enough data", result.Guards[0].State, result.Guards[0].Reason)
+		})
+	}
+}
+
+// The positive primary minimum shares the endpoint owner, so a near-degenerate
+// arm needs the same evidence as an exactly degenerate one.
+func TestExperimentPrimaryNearDegenerateMinimum(t *testing.T) {
+	t.Parallel()
+	mixed := cliffArm(20, 0, cliffArm(12, 1)...)
+	for _, tc := range []struct {
+		name, metric, direction, minimum, state, reason string
+		def, exp                                        []float64
+	}{
+		{"lower near zero", "job_failure_rate", "lower", "0.3", "not enough data", "minimum improvement", mixed, cliffArm(20, 0, .04)},
+		{"lower exact zero", "job_failure_rate", "lower", "0.3", "not enough data", "minimum improvement", mixed, cliffArm(20, 0)},
+		{"higher near zero", "fail_verdict_rate", "higher", "0.3", "not enough data", "minimum improvement", cliffArm(20, 0, .04), mixed},
+		{"lower raw shortfall", "job_failure_rate", "lower", "0.5", "bar not met", "minimum improvement", mixed, cliffArm(20, 0, .04)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition := fmt.Sprintf(`{"success":{"metric":%q,"direction":%q,"min_effect":%q}}`, tc.metric, tc.direction, tc.minimum)
+			result := cliffSuccess(t, definition, map[string][2][]float64{tc.metric: {tc.def, tc.exp}})
+			assert.Equal(t, tc.state, result.State, result.Reason)
+			assert.Contains(t, result.Reason, tc.reason)
+		})
+	}
+}
+
+// A zero quantile is valid arm evidence, not a missing marker, while a crafted
+// report without arm quantiles skips the floor that needs them.
+func TestExperimentGuardArmQuantilePresence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		bounds *[2]float64
+		want   string
+	}{
+		{"zero quantiles", &[2]float64{0, 0}, "not enough data"},
+		{"absent quantiles", nil, "bar met"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metric := craftedSuccessMetric
+			near := metric("job_failure_rate", 0, .004, 10, 0, .04)
+			near.Default.bootstrap = tc.bounds
+			r := &ExperimentReport{definitionJSON: cliffGuardDefinition("job_failure_rate <= +0.05"), Ratio: new(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}, Metrics: []ExperimentMetricComparison{metric("cost_per_review", 10, 5, 10, -5, -5), near, metric("off_plan_rate", 0, 0, 10, 0, 0)}}
+			result := evaluateExperimentSuccess(r)
+			require.Len(t, result.Guards, 1)
+			assert.Equal(t, tc.want, result.Guards[0].State, result.Guards[0].Reason)
+		})
+	}
+}
