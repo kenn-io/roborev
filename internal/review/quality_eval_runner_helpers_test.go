@@ -27,6 +27,7 @@ type qualityPrepared struct {
 func qualitySeedFinding(mechanism string) StructuredFinding {
 	finding := StructuredFinding{Severity: "high", Kind: "defect", Confidence: 0.9, File: mechanism + ".go", StartLine: 7, EndLine: 7}
 	if mechanism == "invoice" {
+		finding.StartLine, finding.EndLine = 10, 10
 		finding.Problem = "An existing invoice requested by another tenant returns its amount because lookup checks only ID, not ownership."
 		finding.Fix = "Reject cross-tenant reads; preserve own-tenant reads and rejection of missing invoices."
 	} else {

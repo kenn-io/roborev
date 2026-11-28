@@ -126,6 +126,7 @@ func qualityRunLive(t *testing.T) {
 	require.NoError(t, os.Mkdir(outdir, 0o700), "use a new run directory; never overwrite prior observations")
 	manifest := qualityManifest{Version: qualityManifestVersion, ProductHead: productHead, HarnessHead: harnessHead, Agent: "pi", Model: model, Reasoning: reasoning, Repeats: repeats, PlannedInvocations: len(rows), PlanOnly: os.Getenv("ROBOREV_QUALITY_PLAN_ONLY") == "1", HarnessRetries: 0, Limitations: []string{
 		"Two synthetic mechanisms, not evidence of universal review precision.",
+		"Pi read-only tools are not filesystem-sandboxed; harness and output files, including case labels, remain readable.",
 		"Semantic matching is externally adjudicated under frozen rubric with actor/method attribution; no automatic LLM judge.",
 		"Unmatched or ambiguous findings remain unjudged. Operational failures retain planned denominators and widen bounds.",
 		"Wilson intervals describe variability conditional on this fixture set, not arbitrary codebases; repeats may be correlated.",

@@ -307,6 +307,10 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m -race -shuffle=on -tags integration
 
+      - name: Review quality offline checks (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: make test-review-quality-offline
+
       - name: Search mirror growth (Linux)
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 12
