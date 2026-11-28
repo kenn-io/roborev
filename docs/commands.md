@@ -1238,10 +1238,10 @@ failure, and off-plan metrics require complete coverage. Each is
 other subjects contribute. Verdict comparisons use only units with a known
 verdict, and findings use only readable structured outputs. These metrics
 compare the outcomes that exist and show partial coverage. Every metric still
-needs the minimum number of contributing subjects. Cost comparison
-requires complete units and full priced/eligible component coverage in both
-arms. Run `roborev backfill-tokens` when stored usage is missing; a provider may
-still lack prices. Off-plan attribution detects final-agent changes, not changed
+needs the minimum number of contributing subjects. Cost comparison requires
+complete units and full priced/eligible component coverage in both arms. Run
+`roborev backfill-tokens` when stored usage is missing; a provider may still
+lack prices. Off-plan attribution detects final-agent changes, not changed
 models or earlier retries.
 
 New rebuttals return a review-version token, but finding labels and
