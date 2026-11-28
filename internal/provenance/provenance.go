@@ -40,13 +40,22 @@ var (
 func Lookup(ctx context.Context, client *http.Client, endpoint, token string, inputs []Input) (output string, lookupErr error) {
 	var b strings.Builder
 	matched := make(map[int]map[string]bool)
+	indices := make(map[string]int, len(inputs))
+	for i, in := range inputs {
+		indices[strings.ToLower(in.SHA)] = i
+	}
 	defer func() {
 		var fallback strings.Builder
 		for i, in := range inputs {
 			for _, line := range strings.Split(in.Message, "\n") {
 				if m := trailerLine.FindStringSubmatch(line); m != nil {
 					value := strings.TrimSpace(m[1])
-					if trailerValue.MatchString(value) && !matched[i][value] {
+					id := archiveID(value)
+					if trailerValue.MatchString(value) && !matched[i][id] {
+						if matched[i] == nil {
+							matched[i] = make(map[string]bool)
+						}
+						matched[i][id] = true
 						fmt.Fprintf(&fallback, "Commit %s: session %s (commit trailer only)\n", in.SHA, value)
 					}
 				}
@@ -96,6 +105,7 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 		}
 		var payload struct {
 			Commits []struct {
+				SHA   string `json:"sha"`
 				Links []link `json:"links"`
 			} `json:"commits"`
 		}
@@ -105,32 +115,40 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 			return b.String(), fmt.Errorf("invalid AgentsView response")
 		}
 		for _, match := range payload.Commits {
-			for i, in := range batch {
-				for _, l := range match.Links {
-					if !sameSHA(in.SHA, l.SHA) {
-						continue
-					}
-					if matched[start+i] == nil {
-						matched[start+i] = make(map[string]bool)
-					}
-					matched[start+i][l.SessionID] = true
-					fmt.Fprintf(&b, "Commit %s: session %s (%s", in.SHA, l.SessionID, l.Source)
-					if l.Missing {
-						b.WriteString("; session deleted or unavailable")
-					}
-					if l.Ambiguous {
-						b.WriteString("; ambiguous commit match")
-					}
-					b.WriteString(")\n")
-					if !l.Missing && !l.Ambiguous && l.Turn != nil && l.Turn.Text != "" {
-						if l.Turn.Heuristic {
-							b.WriteString("Writing prompt excerpt (estimated; may be incomplete):\n")
-						} else {
-							b.WriteString("Writing prompt excerpt (may be incomplete):\n")
+			i, ok := indices[strings.ToLower(match.SHA)]
+			if !ok {
+				continue
+			}
+			in := inputs[i]
+			for _, l := range match.Links {
+				if len(l.SHA) < len(in.SHA) {
+					for j, other := range inputs {
+						if j != i && !strings.EqualFold(in.SHA, other.SHA) && strings.HasPrefix(strings.ToLower(other.SHA), strings.ToLower(l.SHA)) {
+							l.Ambiguous = true
+							break
 						}
-						b.WriteString(l.Turn.Text)
-						b.WriteByte('\n')
 					}
+				}
+				if matched[i] == nil {
+					matched[i] = make(map[string]bool)
+				}
+				matched[i][l.SessionID] = true
+				fmt.Fprintf(&b, "Commit %s: session %s (%s", in.SHA, l.SessionID, l.Source)
+				if l.Missing {
+					b.WriteString("; session deleted or unavailable")
+				}
+				if l.Ambiguous {
+					b.WriteString("; ambiguous commit match")
+				}
+				b.WriteString(")\n")
+				if !l.Missing && !l.Ambiguous && l.Turn != nil && l.Turn.Text != "" {
+					if l.Turn.Heuristic {
+						b.WriteString("Writing prompt excerpt (estimated; may be incomplete):\n")
+					} else {
+						b.WriteString("Writing prompt excerpt (may be incomplete):\n")
+					}
+					b.WriteString(l.Turn.Text)
+					b.WriteByte('\n')
 				}
 			}
 		}
@@ -138,8 +156,7 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 	return b.String(), nil
 }
 
-func sameSHA(a, b string) bool {
-	a = strings.ToLower(a)
-	b = strings.ToLower(b)
-	return len(a) >= 7 && len(b) >= 7 && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a))
+// AgentsView v0.48.0 trailerIdentityOwners stores Claude IDs without the prefix.
+func archiveID(value string) string {
+	return strings.TrimPrefix(value, "claude:")
 }

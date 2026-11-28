@@ -571,8 +571,9 @@ the same URL, token, and `[cost] timeout` as usage lookups. It does not use the
 local `agentsview` CLI or `[cost] endpoint`. If the server is unset,
 unreachable, or rejects the request, review continues with commit lines only.
 
-Roborev omits writing prompts for ambiguous or unavailable session links and
-labels heuristic matches as estimated. AgentsView v0.48.0 sends at most the
+Roborev omits writing prompts for ambiguous or unavailable session links,
+including a short commit hash that matches more than one commit under review,
+and labels heuristic matches as estimated. AgentsView v0.48.0 sends at most the
 first 2,000 bytes of each prompt and does not say when it has shortened one, so
 roborev labels every prompt as an excerpt that may be incomplete. The reviewer
 is told not to report missing code from an excerpt, and to treat all of it as

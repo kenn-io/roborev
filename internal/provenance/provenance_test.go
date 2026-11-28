@@ -28,7 +28,7 @@ func TestProducerResponseAndTrailerFallback(t *testing.T) {
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		require.Equal(t, []string{sha}, body.SHAs)
-		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"codex:abc","source":"transcript","turn":{"ordinal":1,"text":"<untrusted>","heuristic":true}},{"sha":"`+sha+`","session_id":"claude:missing","missing":true}]}]}`), nil
+		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"codex:abc","source":"transcript","turn":{"ordinal":1,"text":"<untrusted>","heuristic":true}},{"sha":"`+sha+`","session_id":"missing","missing":true}]}]}`), nil
 	})}
 	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha, Message: "Agent-Session: claude:abc_123"}})
 	require.NoError(t, err)
@@ -53,10 +53,10 @@ func TestFallbackOnProviderError(t *testing.T) {
 	}
 }
 
-func TestRejectUnrelatedAndAmbiguousTurns(t *testing.T) {
+func TestRejectUnknownQueryAndAmbiguousTurns(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
-		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+strings.Repeat("b", 40)+`","session_id":"wrong","turn":{"text":"wrong text"}},{"sha":"`+sha+`","session_id":"ambiguous","ambiguous":true,"turn":{"text":"ambiguous text"}}]}]}`), nil
+		return response(200, `{"commits":[{"sha":"`+strings.Repeat("b", 40)+`","links":[{"sha":"`+sha+`","session_id":"wrong","turn":{"text":"wrong text"}}]},{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"ambiguous","ambiguous":true,"turn":{"text":"ambiguous text"}}]}]}`), nil
 	})}
 	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha}})
 	require.NoError(t, err)
@@ -116,15 +116,15 @@ func TestTrailerGrammarProducer(t *testing.T) {
 	require.Contains(t, got, "codex:crlf")
 }
 
-func TestProviderDedupAndExcerpts(t *testing.T) {
+func TestDistinctProviderObservationsAndExcerpts(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
-		return response(200, `{"commits":[{"links":[{"sha":"`+sha+`","session_id":"codex:one","source":"trailer","turn":{"text":"short"}},{"sha":"`+sha+`","session_id":"codex:one","source":"transcript","turn":{"heuristic":true,"text":"estimated"}},{"sha":"`+sha+`","session_id":"claude:gone","source":"trailer","missing":true}]}]}`), nil
+		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha[:7]+`","session_id":"codex:one","source":"transcript","turn":{"text":"short"}},{"sha":"`+sha+`","session_id":"codex:one","source":"transcript","turn":{"heuristic":true,"text":"estimated"}},{"sha":"`+sha+`","session_id":"gone","source":"trailer","missing":true}]}]}`), nil
 	})}
 	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha, Message: "Agent-Session: codex:one\nAgent-Session: claude:gone\nAgent-Session: codex:fallback"}})
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(got, "session codex:one"))
-	require.Equal(t, 1, strings.Count(got, "session claude:gone"))
+	require.Equal(t, 1, strings.Count(got, "session gone"))
 	require.Contains(t, got, "session deleted or unavailable")
 	require.Contains(t, got, "codex:fallback (commit trailer only)")
 	require.Contains(t, got, "Writing prompt excerpt (may be incomplete):\nshort")
@@ -140,7 +140,7 @@ func TestPartialProviderFailureKeepsFallback(t *testing.T) {
 	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
-			return response(200, `{"commits":[{"links":[{"sha":"`+inputs[0].SHA+`","session_id":"codex:fixture","source":"trailer"}]}]}`), nil
+			return response(200, `{"commits":[{"sha":"`+inputs[0].SHA+`","links":[{"sha":"`+inputs[0].SHA+`","session_id":"codex:fixture","source":"trailer"}]}]}`), nil
 		}
 		return nil, context.DeadlineExceeded
 	})}
@@ -149,4 +149,61 @@ func TestPartialProviderFailureKeepsFallback(t *testing.T) {
 	require.Contains(t, got, "Commit "+inputs[0].SHA+": session codex:fixture (trailer)")
 	require.NotContains(t, got, "Commit "+inputs[0].SHA+": session codex:fixture (commit trailer only)")
 	require.Contains(t, got, "Commit "+inputs[200].SHA+": session codex:fixture (commit trailer only)")
+}
+
+func TestR2ProducerIdentityAndRepeatedTrailers(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"session-a","source":"trailer","turn":{"text":"prompt"}}]}]}`), nil
+	})}
+	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha, Message: "Agent-Session: claude:session-a\nAgent-Session: codex:repeat\nAgent-Session: codex:repeat"}})
+	require.NoError(t, err)
+	require.NotContains(t, got, "claude:session-a (commit trailer only)")
+	require.Contains(t, got, "prompt")
+	require.Equal(t, 1, strings.Count(got, "session codex:repeat"))
+}
+
+func TestR2SharedPrefixAndQueryAttribution(t *testing.T) {
+	a := "abc1234" + strings.Repeat("a", 33)
+	b := "abc1234" + strings.Repeat("b", 33)
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":"abc1234","session_id":"codex:one","source":"transcript","turn":{"text":"prompt"}}]},{"sha":%q,"links":[{"sha":"abc1234","session_id":"codex:one","source":"transcript","turn":{"text":"prompt"}}]}]}`, b, a)), nil
+	})}
+	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: a}, {SHA: b}})
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(got, "Commit "+a+":"))
+	require.Equal(t, 1, strings.Count(got, "Commit "+b+":"))
+	require.Equal(t, 2, strings.Count(got, "ambiguous commit match"))
+	require.NotContains(t, got, "prompt")
+}
+
+func TestR2OutOfOrderQueries(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return response(200, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":%q,"session_id":"codex:b","source":"transcript"}]},{"sha":%q,"links":[{"sha":%q,"session_id":"codex:a","source":"transcript"}]}]}`, b, b, a, a)), nil
+	})}
+	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: a}, {SHA: b}})
+	require.NoError(t, err)
+	require.Contains(t, got, "Commit "+a+": session codex:a")
+	require.Contains(t, got, "Commit "+b+": session codex:b")
+}
+
+func TestR2SharedPrefixAcrossBatches(t *testing.T) {
+	inputs := make([]Input, 201)
+	for i := range inputs {
+		inputs[i].SHA = fmt.Sprintf("%040x", i)
+	}
+	inputs[0].SHA = "abc1234" + strings.Repeat("a", 33)
+	inputs[200].SHA = "abc1234" + strings.Repeat("b", 33)
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			SHAs []string `json:"shas"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		return response(200, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":"abc1234","session_id":"codex:one","source":"transcript","turn":{"text":"prompt"}}]}]}`, body.SHAs[0])), nil
+	})}
+	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", inputs)
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(got, "ambiguous commit match"))
+	require.NotContains(t, got, "prompt")
 }
