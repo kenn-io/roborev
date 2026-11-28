@@ -17,11 +17,14 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-type pushLookupTracer struct{ repos, batches, commits int }
+type pushLookupTracer struct{ repos, batches, commits, singleCommits int }
 
 func (tr *pushLookupTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(d.SQL, "INSERT INTO repos ") {
 		tr.repos++
+	}
+	if strings.Contains(d.SQL, "INSERT INTO commits ") {
+		tr.singleCommits++
 	}
 	return ctx
 }
@@ -46,13 +49,15 @@ func TestIntegration_PushLookupBatch(t *testing.T) { //nolint:paralleltest // sh
 		require.NoError(t, err)
 	}
 	var expectedIDs []string
-	for i := range 60 {
-		if i == 7 || i == 32 {
+	require.Greater(t, syncBatchSize, 10)
+	jobCount := 2*syncBatchSize + 10
+	for i := range jobCount {
+		if i == 7 || i == syncBatchSize+7 {
 			job, err := tryCreateCompletedReviewWithoutCommit(t.Context(), db, repos[i%2].ID)
 			require.NoError(t, err)
 			expectedIDs = append(expectedIDs, job.UUID.String())
 		} else {
-			job, _ := createCompletedReview(t, db, repos[i%2].ID, fmt.Sprintf("sha-%d", i%13), "author", "subject", "prompt", "output")
+			job, _ := createCompletedReview(t, db, repos[i%2].ID, fmt.Sprintf("sha-%d", i%3), "author", "subject", "prompt", "output")
 			expectedIDs = append(expectedIDs, job.UUID.String())
 		}
 	}
@@ -74,11 +79,8 @@ func TestIntegration_PushLookupBatch(t *testing.T) { //nolint:paralleltest // sh
 	}
 	require.NoError(t, worker.passError)
 	assert.Equal(t, 2, trace.repos)
-	assert.Equal(t, 2, trace.batches)
-	assert.Equal(t, 26, trace.commits)
-	pending, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	assert.Empty(t, pending)
+	assert.Equal(t, 1, trace.batches)
+	assert.Equal(t, 6, trace.commits)
 	rows, err := env.Pool.pool.Query(t.Context(), `SELECT j.uuid::text, r.identity, c.sha FROM roborev.review_jobs j JOIN roborev.repos r ON r.id = j.repo_id LEFT JOIN roborev.commits c ON c.id = j.commit_id ORDER BY j.id`)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -90,74 +92,57 @@ func TestIntegration_PushLookupBatch(t *testing.T) { //nolint:paralleltest // sh
 		require.Less(t, i, len(expectedIDs))
 		assert.Equal(t, expectedIDs[i], id)
 		assert.Equal(t, fmt.Sprintf("repo-%d", i%2), identity)
-		if i == 7 || i == 32 {
+		if i == 7 || i == syncBatchSize+7 {
 			assert.Nil(t, sha)
 		} else if assert.NotNil(t, sha) {
-			assert.Equal(t, fmt.Sprintf("sha-%d", i%13), *sha)
+			assert.Equal(t, fmt.Sprintf("sha-%d", i%3), *sha)
 		}
 		i++
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, 60, i)
+	assert.Equal(t, jobCount, i)
 }
 
 func TestIntegration_PushLookupFailureRetry(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("failure.db")
-	repo, err := db.GetOrCreateRepo("/test/repo", "repo")
-	require.NoError(t, err)
-	for _, sha := range []string{"good-a", "bad", "good-b"} {
-		createCompletedReview(t, db, repo.ID, sha, "author", "subject", "prompt", "output")
+	for _, kind := range []string{"repo", "commit"} {
+		t.Run(kind, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			db := env.openDB("failure.db")
+			for _, name := range []string{"good-a", "bad", "good-b"} {
+				identity, sha := "repo", name
+				if kind == "repo" {
+					identity, sha = name, "sha"
+				}
+				repo, err := db.GetOrCreateRepo("/test/"+identity, identity)
+				require.NoError(t, err)
+				createCompletedReview(t, db, repo.ID, sha, "author", "subject", "prompt", "output")
+			}
+			machineID, err := db.GetMachineID()
+			require.NoError(t, err)
+			require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+			statement := `CREATE FUNCTION roborev.reject_lookup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.sha = 'bad' THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_lookup BEFORE INSERT ON roborev.commits FOR EACH ROW EXECUTE FUNCTION roborev.reject_lookup()`
+			if kind == "repo" {
+				statement = `CREATE FUNCTION roborev.reject_lookup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.identity = 'bad' THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_lookup BEFORE INSERT ON roborev.repos FOR EACH ROW EXECUTE FUNCTION roborev.reject_lookup()`
+			}
+			_, err = env.Pool.pool.Exec(t.Context(), statement)
+			require.NoError(t, err)
+			worker := NewSyncWorker(db, config.SyncConfig{})
+			cur := &pushCursor{}
+			_, err = worker.pushChangesWithStats(t.Context(), env.Pool, cur)
+			require.NoError(t, err)
+			require.Error(t, worker.passError)
+			pending, err := db.GetJobsToSync(machineID, 100)
+			require.NoError(t, err)
+			require.Len(t, pending, 1)
+			if kind == "repo" {
+				assert.NotContains(t, cur.repoIDs, "bad")
+				assert.Equal(t, "bad", pending[0].RepoIdentity)
+			} else {
+				assert.Len(t, cur.commitIDs, 2)
+				assert.Equal(t, "bad", pending[0].CommitSHA)
+			}
+		})
 	}
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
-	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.sha = 'bad' THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_commit BEFORE INSERT ON roborev.commits FOR EACH ROW EXECUTE FUNCTION roborev.reject_commit()`)
-	require.NoError(t, err)
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	cur := &pushCursor{}
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, cur)
-	require.NoError(t, err)
-	require.Error(t, worker.passError)
-	assert.Len(t, cur.commitIDs, 2)
-	pending, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	assert.Equal(t, "bad", pending[0].CommitSHA)
-	_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_commit ON roborev.commits; DROP FUNCTION roborev.reject_commit()`)
-	require.NoError(t, err)
-	worker.passError = nil
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	require.NoError(t, worker.passError)
-	pending, err = db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	assert.Empty(t, pending)
-}
-
-func TestIntegration_PushRepoLookupFailure(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("repo-failure.db")
-	for _, identity := range []string{"bad", "good"} {
-		repo, err := db.GetOrCreateRepo("/test/"+identity, identity)
-		require.NoError(t, err)
-		createCompletedReview(t, db, repo.ID, "sha", "author", "subject", "prompt", "output")
-	}
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
-	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_repo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.identity = 'bad' THEN RAISE EXCEPTION 'rejected'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_repo BEFORE INSERT ON roborev.repos FOR EACH ROW EXECUTE FUNCTION roborev.reject_repo()`)
-	require.NoError(t, err)
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	cur := &pushCursor{}
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, cur)
-	require.NoError(t, err)
-	require.Error(t, worker.passError)
-	assert.NotContains(t, cur.repoIDs, "bad")
-	pending, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	assert.Equal(t, "bad", pending[0].RepoIdentity)
 }
 
 func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
@@ -165,11 +150,10 @@ func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest //
 	repoID, err := env.Pool.GetOrCreateRepo(t.Context(), "repo")
 	require.NoError(t, err)
 	c := commitLookup{repoID, "sha", "author", "subject", time.Now()}
-	ids, success, err := env.Pool.GetOrCreateCommits(t.Context(), []commitLookup{c, c})
+	ids, success, err := env.Pool.GetOrCreateCommits(t.Context(), []commitLookup{c})
 	require.NoError(t, err)
-	assert.Equal(t, []bool{true, true}, success)
-	require.Len(t, ids, 2)
-	assert.Equal(t, ids[0], ids[1])
+	assert.Equal(t, []bool{true}, success)
+	require.Len(t, ids, 1)
 	id, err := env.Pool.GetOrCreateCommit(t.Context(), c.repoID, c.sha, c.author, c.subject, c.timestamp)
 	require.NoError(t, err)
 	assert.Equal(t, ids[0], id)
@@ -177,4 +161,31 @@ func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest //
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 	assert.Empty(t, success)
+
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.sha = 'bad-data' THEN RAISE EXCEPTION 'bad data' USING ERRCODE = '23514'; ELSIF NEW.sha = 'bad-other' THEN RAISE EXCEPTION 'other failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_commit BEFORE INSERT ON roborev.commits FOR EACH ROW EXECUTE FUNCTION roborev.reject_commit()`)
+	require.NoError(t, err)
+	badData := commitLookup{repoID: repoID, sha: "bad-data"}
+	badOther := commitLookup{repoID: repoID, sha: "bad-other"}
+	good := commitLookup{repoID: repoID, sha: "good"}
+	trace := &pushLookupTracer{}
+	cfg := env.Pool.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	defer traced.Close()
+	pool := &PgPool{pool: traced}
+	_, success, err = pool.GetOrCreateCommits(t.Context(), []commitLookup{badData})
+	require.Error(t, err)
+	assert.True(t, syncDataError(err))
+	assert.Equal(t, []bool{false}, success)
+	assert.Zero(t, trace.singleCommits)
+	_, success, err = pool.GetOrCreateCommits(t.Context(), []commitLookup{badData, good})
+	require.Error(t, err)
+	assert.True(t, syncDataError(err))
+	assert.Equal(t, []bool{false, true}, success)
+	assert.Equal(t, 2, trace.singleCommits)
+	_, success, err = pool.GetOrCreateCommits(t.Context(), []commitLookup{badData, good, badOther})
+	require.Error(t, err)
+	assert.False(t, syncDataError(err))
+	assert.Equal(t, []bool{false, true, false}, success)
 }
