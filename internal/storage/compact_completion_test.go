@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"testing"
-	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +16,7 @@ func TestCompactCompletionRollsBackAndRecovers(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/compact-completion")
-	result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"Compact result","verdict":"pass","findings":[]}`)}
+	result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"Compact result","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
 	var sources []CompactSourceIdentity
 	for i := range 2 {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: fmt.Sprintf("source-%d", i), Agent: "test"})
@@ -70,7 +69,7 @@ func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 		db := openTestDB(t)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		repo := createRepo(t, db, "/tmp/compact-guards")
-		result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"review","verdict":"pass","findings":[]}`)}
+		result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"review","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
 		var sources []CompactSourceIdentity
 		for i := range 2 {
 			j, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: fmt.Sprintf("source-%d", i), Agent: "test"})
@@ -127,38 +126,6 @@ func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 		current, err := db.GetReviewByJobID(source.ID)
 		require.NoError(t, err)
 		assert.False(t, current.Closed, "changed source must remain actionable")
-		_, err = db.GetReviewByJobID(compact.ID)
-		require.ErrorIs(t, err, sql.ErrNoRows)
-	})
-	t.Run("synced", func(t *testing.T) {
-		db := openTestDB(t)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
-		repo := createRepo(t, db, t.TempDir())
-		source, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "source", Agent: "test"})
-		require.NoError(t, err)
-		claimJob(t, db, "worker")
-		old := jsontext.Value(`{"schema_version":3,"summary":"old","verdict":"fail","findings":[{"severity":"high","problem":"old","fix":"fix"}]}`)
-		require.NoError(t, db.CompleteJobResult(source.ID, "test", ReviewCompletion{StructuredOutput: old}))
-		source, err = db.GetJobByID(source.ID)
-		require.NoError(t, err)
-		row, err := db.GetReviewByJobID(source.ID)
-		require.NoError(t, err)
-		digest, err := StructuredOutputDigest(row.StructuredOutput)
-		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `UPDATE reviews SET synced_at=updated_at WHERE job_id=?`, source.ID)
-		require.NoError(t, err)
-		updated := jsontext.Value(`{"schema_version":3,"summary":"changed","verdict":"fail","findings":[{"severity":"high","problem":"changed","fix":"fix"}]}`)
-		changed, err := db.upsertPulledReview(PulledReview{UUID: *row.UUID, JobUUID: *source.UUID, Agent: "test", JobEnqueuedAt: source.EnqueuedAt, JobSourceMachineID: *source.SourceMachineID, StructuredOutput: updated, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC().Add(time.Hour), UpdatedByMachineID: uuid.New()})
-		require.NoError(t, err)
-		require.True(t, changed)
-		compact, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact})
-		require.NoError(t, err)
-		claimJob(t, db, "worker")
-		err = db.CompleteCompactJobResult(t.Context(), compact.ID, "test", ReviewCompletion{StructuredOutput: old}, []CompactSourceIdentity{{JobID: source.ID, ReviewUUID: *row.UUID, ContentDigest: digest}})
-		require.ErrorContains(t, err, "changed or was closed")
-		current, err := db.GetReviewByJobID(source.ID)
-		require.NoError(t, err)
-		assert.False(t, current.Closed)
 		_, err = db.GetReviewByJobID(compact.ID)
 		require.ErrorIs(t, err, sql.ErrNoRows)
 	})

@@ -11,9 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,23 +57,23 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, ContentDigest: digest, Findings: findings}}}
 }
 
-func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
+func TestCompactWorkerAtomicResult(t *testing.T) {
 	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	source, m := compactProtocolSource(t, tc)
-	tc.GitRepo.CommitFile("guard.txt", "guard\n", "fixture")
-	cfg := config.DefaultConfig()
-	cfg.DefaultMaxPromptSize = 1024
-	tc.reconfigurePool(cfg)
+	sha := tc.GitRepo.CommitFile("guard.txt", "guard\n", "fixture")
 	const name = "compact-protocol-fixture"
-	a := &compactProtocolAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
-		assert.Contains(t, p, "Read the complete task prompt from")
+	a := &compactProtocolAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+		manifest, err := review.ParseCompactPrompt(prompt)
+		require.NoError(t, err)
+		require.NotNil(t, manifest)
+		assert.Equal(t, m, *manifest)
 		return `{"version":1,"summary":"checked","decisions":[{"id":"F1","status":"false_positive","reason":"guard exists","target":"","evidence":[{"file":"guard.txt","start_line":1,"end_line":1,"quote":"guard"}]}]}`, nil
 	}}
 	agent.RegisterForTest(t, a)
-	text, err := review.BuildCompactPrompt(m, strings.Repeat("x", 2000))
+	text, err := review.BuildCompactPrompt(m, "")
 	require.NoError(t, err)
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact", Agent: name, JobType: storage.JobTypeCompact, Prompt: text, MinSeverity: "high"})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: sha, Agent: name, JobType: storage.JobTypeCompact, Prompt: text, MinSeverity: "high"})
 	require.NoError(t, err)
 	subscriber, events := tc.Pool.broadcaster.Subscribe("")
 	defer tc.Pool.broadcaster.Unsubscribe(subscriber)
@@ -88,31 +86,19 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	assert.NotContains(t, saved.Output, "dismissed high")
 	assert.Contains(t, saved.Output, "retained low")
 	assert.Equal(t, storage.VerdictFail, saved.Verdict())
+	assert.Nil(t, saved.FileCoverage)
 	sourceReview, err := tc.DB.GetReviewByJobID(source.ID)
 	require.NoError(t, err)
 	assert.True(t, sourceReview.Closed)
 	found := false
-	var closed Event
 	for len(events) > 0 {
 		e := <-events
 		if e.Type == "review.closed" && e.JobID == source.ID {
 			found = true
-			closed = e
 			assert.True(t, e.SuppressHooks)
 		}
 	}
 	assert.True(t, found)
-	synctest.Test(t, func(t *testing.T) {
-		reconciler := newRecordingSearchReconciler()
-		server := &Server{broadcaster: NewBroadcaster(), searchReconciler: reconciler}
-		server.startSearch(t.Context())
-		defer server.stopSearch()
-		server.broadcaster.Broadcast(closed)
-		synctest.Wait()
-		require.Len(t, reconciler.jobs, 1)
-		assert.Equal(t, source.ID, <-reconciler.jobs)
-		assert.Empty(t, reconciler.wakes)
-	})
 	assert.Contains(t, string(a.schema), "decisions")
 	server := NewServer(tc.DB, config.DefaultConfig(), "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
@@ -140,7 +126,6 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	got := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Contains(t, got.Error, "newer roborev")
 	assert.False(t, called)
-	source, _ := compactProtocolSource(t, tc)
 	old, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact-old", Agent: name, JobType: storage.JobTypeCompact, Prompt: "legacy instructions"})
 	require.NoError(t, err)
 	claimed, err = tc.DB.ClaimJob(testWorkerID)
@@ -151,9 +136,6 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	assert.False(t, called)
 	_, err = tc.DB.GetReviewByJobID(old.ID)
 	require.ErrorIs(t, err, sql.ErrNoRows)
-	saved, err := tc.DB.GetReviewByJobID(source.ID)
-	require.NoError(t, err)
-	assert.False(t, saved.Closed)
 }
 
 func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {

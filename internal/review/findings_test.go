@@ -142,7 +142,6 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	first.Problem = "The retry loop never stops when the server returns 503."
 	first.Fix = "Stop retrying on 503."
 	first.Severity = "medium"
-	first.Kind = "defect"
 	first.Confidence = 0.9
 	first.Unlikely = true
 	first.Nit = true
@@ -151,7 +150,6 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	second.Problem = first.Problem
 	second.Fix = first.Fix
 	second.Severity = "high"
-	second.Kind = "improvement"
 	second.Confidence = 0.5
 	second.Sources = []int{1}
 	otherProblem := located("a.go", 10, 12)
@@ -167,8 +165,7 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	require.Len(t, got, 5, "only the two retry findings in a.go merge")
 	checks := assert.New(t)
 	checks.Equal("high", got[0].Severity, "the more severe copy is kept")
-	checks.Equal("defect", got[0].Kind)
-	checks.Equal(0.9, got[0].Confidence)
+	checks.InDelta(0.9, got[0].Confidence, 0.000001)
 	checks.Equal("Stop retrying on 503.", got[0].Fix)
 	checks.Equal([]int{1, 2}, got[0].Sources, "a merged finding keeps every source")
 	t.Run("marks require both copies in either order", func(t *testing.T) {

@@ -2888,6 +2888,7 @@ func setupWorktreeMockDaemon(t *testing.T) (receivedRepo *string) {
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			repo = r.URL.Query().Get("repo")
+			assert.Empty(t, r.URL.Query().Get("include_findings"))
 			writeJSON(w, map[string]any{
 				"jobs":     []storage.ReviewJob{},
 				"has_more": false,

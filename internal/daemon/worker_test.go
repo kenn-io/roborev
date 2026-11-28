@@ -4138,35 +4138,6 @@ func TestAutoClosePassingReviews(t *testing.T) {
 	})
 }
 
-func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
-	setupTestEnv(t)
-	tc := newWorkerTestContext(t, 1)
-	sha := tc.GitRepo.CommitFile("coverage.go", "package coverage\n", "coverage input")
-	source, manifest := compactProtocolSource(t, tc)
-	const agentName = "compact-verdict-agent"
-	agent.RegisterForTest(t, &compactProtocolAgent{NameStr: agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"valid","reason":"present"},{"id":"F2","status":"valid","reason":"present"}]}`, nil
-	}})
-	text, err := review.BuildCompactPrompt(manifest, "")
-	require.NoError(t, err)
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: sha, Agent: agentName, JobType: storage.JobTypeCompact, Prompt: text})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	tc.Pool.processJob(testWorkerID, claimed)
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	compactReview, err := tc.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assert.Nil(t, compactReview.FileCoverage)
-	var verdict sql.NullInt64
-	require.NoError(t, tc.DB.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdict))
-	require.True(t, verdict.Valid)
-	assert.Equal(t, int64(0), verdict.Int64)
-	saved, err := tc.DB.GetReviewByJobID(source.ID)
-	require.NoError(t, err)
-	assert.True(t, saved.Closed)
-}
-
 func TestProcessJob_MinSeverityCascade(t *testing.T) {
 	t.Parallel()
 	tc := newWorkerTestContext(t, 1)

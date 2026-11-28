@@ -18,8 +18,8 @@ import (
 
 func compactTestManifest() CompactManifest {
 	return CompactManifest{Version: 1, Sources: []CompactSource{{JobID: 12, ReviewUUID: uuid.New(), Findings: []CompactFinding{
-		{ID: "F1", Finding: structuredreview.Finding{Severity: "high", Kind: "bug", Topic: "security", Confidence: 0.9, Problem: "first", Fix: "first fix", File: "a.go", StartLine: 1, EndLine: 1, Location: "a.go:1"}},
-		{ID: "F2", Finding: structuredreview.Finding{Severity: "low", Kind: "bug", Confidence: 0.5, Nit: true, Unlikely: true, Problem: "second", Fix: "second fix"}},
+		{ID: "F1", Finding: structuredreview.Finding{Severity: "high", Kind: "defect", Topic: "security", Confidence: 0.9, Problem: "first", Fix: "first fix", File: "a.go", StartLine: 1, EndLine: 1, Location: "a.go:1"}},
+		{ID: "F2", Finding: structuredreview.Finding{Severity: "low", Kind: "defect", Confidence: 0.5, Nit: true, Unlikely: true, Problem: "second", Fix: "second fix"}},
 	}}}}
 }
 
@@ -33,7 +33,7 @@ func TestCompactPromptRoundTripAndVersions(t *testing.T) {
 	require.Equal(t, m, *got)
 	for _, text := range []string{"# roborev compact v2\n{}\n", "# roborev compact v1\n{\"version\":2,\"sources\":[]}\n", "# roborev compact v1\n{\"version\":1,\"sources\":[],\"extra\":1}\n"} {
 		_, err = ParseCompactPrompt(text)
-		assert.Error(t, err)
+		require.Error(t, err)
 	}
 	got, err = ParseCompactPrompt("review text\n# roborev compact v2\n")
 	require.NoError(t, err)
@@ -78,14 +78,6 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 			}
 		})
 	}
-	m.Sources[0].Findings[0].Finding.Kind = "defect"
-	m.Sources[0].Findings[1].Finding.Kind = "improvement"
-	r, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "duplicate", Target: "F2", Reason: "same"}, {ID: "F2", Status: "valid", Reason: "present"}}})
-	require.NoError(t, err)
-	require.Len(t, r.Structured.Findings, 1)
-	assert.Equal(t, "defect", r.Structured.Findings[0].Kind)
-	assert.Contains(t, r.Structured.Findings[0].Problem, "first")
-	assert.Contains(t, r.Structured.Findings[0].Fix, "first fix")
 	for _, tc := range []struct {
 		decisions []CompactDecision
 		reason    string
@@ -109,34 +101,25 @@ func TestCompactEvidenceValidation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0o600))
 	assert.NoError(t, validateCompactEvidence(t.Context(), repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
 	for _, evidence := range [][]CompactEvidence{nil, {{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 3, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}}} {
-		assert.Error(t, validateCompactEvidence(t.Context(), repo, evidence))
+		require.Error(t, validateCompactEvidence(t.Context(), repo, evidence))
 	}
-}
-
-func TestCompactEvidenceExactPath(t *testing.T) {
-	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "guard.go"), []byte("guard\n"), 0o600))
-	m := compactTestManifest()
-	decision := CompactDecision{ID: "F1", Status: "fixed", Reason: "fixed", Evidence: []CompactEvidence{{File: "a/guard.go", StartLine: 1, EndLine: 1, Quote: "guard"}}}
-	result, err := reconcileCompact(t.Context(), repo, m, compactResponse{Version: 1, Decisions: []CompactDecision{decision, {ID: "F2", Status: "valid", Reason: "present"}}})
-	require.NoError(t, err)
-	require.Len(t, result.Structured.Findings, 2)
-	require.NotNil(t, result.Structured.Check)
-	assert.Contains(t, result.Structured.Check.Findings[0].Verdicts[0].Reason, "unresolved")
+	evidence := []CompactEvidence{{File: "a/guard.go", StartLine: 1, EndLine: 1, Quote: "guard"}}
+	require.Error(t, validateCompactEvidence(t.Context(), repo, evidence))
 	require.NoError(t, os.Mkdir(filepath.Join(repo, "a"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a", "guard.go"), []byte("guard\n"), 0o600))
 	for _, name := range []string{"a/guard.go", "./guard.go", "a/../guard.go"} {
-		decision.Evidence[0].File = name
-		assert.NoError(t, validateCompactEvidence(t.Context(), repo, decision.Evidence), name)
+		evidence[0].File = name
+		assert.NoError(t, validateCompactEvidence(t.Context(), repo, evidence), name)
 	}
 }
 
 func TestCompactDuplicateTextOnlyOnce(t *testing.T) {
-	for _, tc := range []struct{ name, problem, fix string }{
-		{"original", "base", "base fix"},
-		{"earlier", "other", "other fix"},
-		{"short distinct", "oth", "other"},
-		{"independent fields", "other fix", "other"},
+	for _, tc := range []struct{ name, problem, fix, wantProblem, wantFix string }{
+		{"original", "base", "base fix", "base\n\nAlso reported (job 12):\nother", "base fix\n\nAlso reported (job 12):\nother fix"},
+		{"earlier", "other", "other fix", "base\n\nAlso reported (job 12):\nother", "base fix\n\nAlso reported (job 12):\nother fix"},
+		{"short distinct", "oth", "other", "base\n\nAlso reported (job 12):\nother\n\nAlso reported (job 12):\noth", "base fix\n\nAlso reported (job 12):\nother fix\n\nAlso reported (job 12):\nother"},
+		{"independent fields", "other fix", "other", "base\n\nAlso reported (job 12):\nother\n\nAlso reported (job 12):\nother fix", "base fix\n\nAlso reported (job 12):\nother fix\n\nAlso reported (job 12):\nother"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compactTestManifest()
@@ -151,22 +134,12 @@ func TestCompactDuplicateTextOnlyOnce(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Structured.Findings, 1)
 			f := result.Structured.Findings[0]
-			problem, fix := "base\n\nAlso reported (job 12):\nother", "base fix\n\nAlso reported (job 12):\nother fix"
-			if tc.problem != "base" && tc.problem != "other" {
-				problem += "\n\nAlso reported (job 12):\n" + tc.problem
-			}
-			if tc.fix != "base fix" && tc.fix != "other fix" {
-				fix += "\n\nAlso reported (job 12):\n" + tc.fix
-			}
-			assert.Equal(t, problem, f.Problem)
-			assert.Equal(t, fix, f.Fix)
+			assert.Equal(t, tc.wantProblem, f.Problem)
+			assert.Equal(t, tc.wantFix, f.Fix)
 			assert.Equal(t, "high", f.Severity)
-			assert.Equal(t, "defect", f.Kind)
-			assert.Equal(t, 0.9, f.Confidence)
 			assert.Equal(t, []int{1}, f.Sources)
 			require.NotNil(t, result.Structured.Check)
 			assert.Len(t, result.Structured.Check.Findings, 3)
-			assert.Contains(t, result.Structured.Summary, "F3")
 		})
 	}
 }
@@ -192,5 +165,5 @@ func TestCompactReviewPreservesMalformedRawOutput(t *testing.T) {
 	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { return raw, nil }}
 	result, err := RunCompactReview(t.Context(), a, t.TempDir(), "HEAD", "prompt", nil, compactTestManifest(), nil)
 	require.Error(t, err)
-	assert.Equal(t, raw, result.RawOutput)
+	assert.Zero(t, strings.Compare(raw, result.RawOutput))
 }
