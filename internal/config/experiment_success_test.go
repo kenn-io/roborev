@@ -168,7 +168,7 @@ func TestStoredExperimentSuccessCanonicalRoundTrip(t *testing.T) {
 		name, definition string
 		wantError        bool
 	}{
-		{"unknown success field", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","future_success_field":true}}`, true},
+		{"unknown success field", `{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","future_success_field":true}}`, true},
 		{"unknown definition field", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0"}}`, true},
 		{"no success", `{"future_definition_field":true}`, false},
 	} {
