@@ -1406,7 +1406,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	_, err := db.completeJob(context.Background(), context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
+	_, err := db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
 	return err
 }
 
@@ -1426,7 +1426,7 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	_, err := db.completeJob(context.Background(), context.Background(), jobID, agent, result, nil)
+	_, err := db.completeJob(context.Background(), jobID, agent, result, nil)
 	return err
 }
 
@@ -1437,21 +1437,14 @@ type CompactSourceIdentity struct {
 }
 
 // CompleteCompactJobResult commits the result and matching open source closures
-// together. Busy attempts retry the same result in a fresh transaction. A nil
-// slice means the job was no longer running; a non-nil slice lists changed IDs.
+// together. A nil slice means the job was no longer running; a non-nil slice
+// lists changed IDs.
 func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) ([]int64, error) {
-	if sources == nil {
-		sources = []CompactSourceIdentity{}
-	}
-	operationCtx, cancel := context.WithTimeout(ctx, claimJobRetryWindow)
-	defer cancel()
-	return retryOnSQLiteBusy(operationCtx, claimJobBusyAttempts, claimJobBusyAttemptTimeout, claimJobBusyBackoff, nil, func(attemptCtx context.Context) ([]int64, error) {
-		return db.completeJob(attemptCtx, operationCtx, jobID, agent, result, sources)
-	})
+	return db.completeJob(ctx, jobID, agent, result, sources)
 }
 
 func (db *DB) completeJob(
-	ctx, commitCtx context.Context,
+	ctx context.Context,
 	jobID int64,
 	agent string,
 	completion ReviewCompletion,
@@ -1474,13 +1467,6 @@ func (db *DB) completeJob(
 		return nil, err
 	}
 	defer conn.Close()
-	if _, ok := ctx.Deadline(); ok {
-		restore, err := limitSQLiteBusyTimeout(ctx, conn)
-		if err != nil {
-			return nil, err
-		}
-		defer restore()
-	}
 
 	if err := beginImmediate(ctx, conn); err != nil {
 		return nil, err
@@ -1579,34 +1565,19 @@ func (db *DB) completeJob(
 		return nil, err
 	}
 
-	// A trigger or other database-side change must not remove the result before
-	// its source reviews are closed.
-	if sources != nil {
-		var exists bool
-		if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM review_jobs j JOIN reviews r ON r.job_id = j.id WHERE j.id = ? AND j.status = 'done' AND r.uuid = ?)`, jobID, reviewUUID).Scan(&exists); err != nil {
-			return nil, err
-		}
-		if !exists {
-			return nil, fmt.Errorf("compact result disappeared during completion")
-		}
-	}
-
 	closedIDs := make([]int64, 0, len(sources))
 	for _, source := range sources {
-		result, err := conn.ExecContext(ctx, `UPDATE reviews SET closed = 1, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ? AND uuid = ? AND closed = 0`, machineID, preciseTimestampAt(finished), source.JobID, source.ReviewUUID)
+		rows, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, true, machineID, preciseTimestampAt(finished))
 		if err != nil {
 			return nil, err
 		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return nil, err
+		if rows != 1 {
+			return nil, fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		if rows > 0 {
-			closedIDs = append(closedIDs, source.JobID)
-		}
+		closedIDs = append(closedIDs, source.JobID)
 	}
 
-	_, err = conn.ExecContext(commitCtx, "COMMIT")
+	_, err = conn.ExecContext(ctx, "COMMIT")
 	if err != nil {
 		return nil, err
 	}
@@ -1772,8 +1743,8 @@ type ReenqueueOpts struct {
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
-// sources may have closed and its per-run manifest has been cleaned up.
-var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; its findings and history are preserved")
+// sources may have closed and it is their only remaining actionable carrier.
+var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
 
 // ReenqueueJob resets a completed, failed, or canceled job back to queued status.
 // This allows manual re-running of jobs to get a fresh review.
@@ -1832,19 +1803,19 @@ func (db *DB) ReenqueueJobWithRequest(
 	if db.attempts.active[jobID] != nil {
 		return 0, false, sql.ErrNoRows
 	}
-	var previousEnqueuedAt, jobType, storedPrompt string
+	var previousEnqueuedAt, jobType, storedPrompt, jobStatus string
 	var hasReview bool
-	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type,
+	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
 		COALESCE(zstd_decompress(jc.prompt), ''),
 		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
 		FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id
-		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &storedPrompt, &hasReview); err != nil {
+		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &storedPrompt, &hasReview); err != nil {
 		return 0, false, err
 	}
 	// Reject under the same transaction lock as deletion/reset, including direct
 	// storage callers. Keeping a manifest alone would still allow a failed rerun
 	// to erase the only actionable result while its originals remain closed.
-	if jobType == JobTypeCompact && strings.HasPrefix(storedPrompt, CompactPromptPrefix) && hasReview {
+	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && strings.HasPrefix(storedPrompt, "# roborev compact v1\n") && hasReview {
 		return 0, false, ErrAccountableCompactRerun
 	}
 	// Delete any existing review for this job (for done jobs being rerun)

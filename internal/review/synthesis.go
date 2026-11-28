@@ -66,11 +66,6 @@ func SynthesisSourceLabels(reviews []ReviewResult) []string {
 	return labels
 }
 
-// VerifyDedupePreamble returns the instruction block used by the compact
-// command's consolidation prompt: verify each finding against the current
-// codebase, consolidate duplicates, and re-emit every still-valid finding
-// using the regular review output format so downstream verdict parsing and
-// fix flows keep working.
 func VerifyDedupePreamble() string {
 	return "## Instructions\n\n" +
 		"1. **Verify each finding against the current codebase:**\n" +

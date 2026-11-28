@@ -25,7 +25,7 @@ func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 			raw := jsontext.Value(`{"schema_version":3,"summary":"Source","verdict":"pass","findings":[]}`)
 			require.NoError(t, db.CompleteJobResult(source.ID, "test", ReviewCompletion{StructuredOutput: raw}))
 			require.NoError(t, db.MarkReviewClosedByJobID(source.ID, closed))
-			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: CompactPromptPrefix + "source snapshot"})
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: "# roborev compact v1\n" + "source snapshot"})
 			require.NoError(t, err)
 			_, err = db.ClaimJob("worker")
 			require.NoError(t, err)
@@ -40,7 +40,7 @@ func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 			requestID := uuid.New()
 			_, _, err = db.ReenqueueJobWithRequest(job.ID, ReenqueueOpts{Agent: "test"}, requestID)
 			require.ErrorIs(t, err, ErrAccountableCompactRerun)
-			require.EqualError(t, err, "this completed compact review cannot be rerun; its findings and history are preserved")
+			require.EqualError(t, err, "this completed compact review cannot be rerun; run roborev compact again")
 			require.ErrorIs(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}), ErrAccountableCompactRerun)
 			after, err := db.GetReviewByJobID(job.ID)
 			require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestCompactRerunGuardKeepsOrdinaryAndLegacyBehavior(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			repo, err := db.GetOrCreateRepo("/tmp/rerun-compatibility-fixture")
 			require.NoError(t, err)
-			text := CompactPromptPrefix + "ordinary prompt with similar text"
+			text := "# roborev compact v1\n" + "ordinary prompt with similar text"
 			if kind == JobTypeCompact {
 				text = "legacy custom compact instructions"
 			}

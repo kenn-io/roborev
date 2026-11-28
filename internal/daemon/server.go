@@ -4061,7 +4061,7 @@ func (s *Server) humaFixJob(
 			reviewedRef = parentJob.GitRef
 		}
 		fixPrompt = buildFixPromptWithInstructions(
-			storage.FixReviewContext(review), req.Prompt, fixMinSev, comments, reviewedRef,
+			review.Output, req.Prompt, fixMinSev, comments, reviewedRef,
 		)
 		planReview, planComments = review, comments
 	}

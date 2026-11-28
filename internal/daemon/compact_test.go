@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,8 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestCompactSourceClosureRefreshesSearch(t *testing.T) {
@@ -26,19 +25,10 @@ func TestCompactSourceClosureRefreshesSearch(t *testing.T) {
 		defer server.stopSearch()
 		subscriber, events := server.broadcaster.Subscribe("")
 		defer server.broadcaster.Unsubscribe(subscriber)
-		source, err := server.db.GetReviewByJobID(job.ID)
-		require.NoError(t, err)
-		require.NotNil(t, source.UUID)
-		compact, err := server.db.EnqueueJob(storage.EnqueueOpts{RepoID: job.RepoID, GitRef: "compact", Agent: "test", JobType: storage.JobTypeCompact})
-		require.NoError(t, err)
-		claimed, err := server.db.ClaimJob("test")
-		require.NoError(t, err)
-		require.Equal(t, compact.ID, claimed.ID)
-		ids, err := server.db.CompleteCompactJobResult(t.Context(), compact.ID, "test", storage.ReviewCompletion{StructuredOutput: []byte(`{"schema_version":3,"summary":"Compact","verdict":"pass","findings":[]}`)}, []storage.CompactSourceIdentity{{JobID: job.ID, ReviewUUID: *source.UUID}})
-		require.NoError(t, err)
-		require.Equal(t, []int64{job.ID}, ids)
+		require.NoError(t, os.WriteFile(compactMetadataPath(900),
+			[]byte(fmt.Sprintf(`{"source_job_ids":[%d,999999]}`, job.ID)), 0o600))
 		worker := &WorkerPool{db: server.db, broadcaster: server.broadcaster}
-		worker.notifyCompactSourcesClosed(t.Context(), "test", ids)
+		require.NoError(t, worker.markCompactSourceJobs("test", 900))
 		synctest.Wait()
 		require.Len(t, reconciler.jobs, 1)
 		assert.Equal(t, job.ID, <-reconciler.jobs)
