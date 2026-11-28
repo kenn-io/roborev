@@ -1234,11 +1234,15 @@ advisory members keep panel cost incomplete.
 | `refuted_per_100`, `confirmed_per_review`, `cost_per_confirmed` | Unavailable until durable finding labels can be read |
 
 Missing outputs, invalid verdicts, unknown plans, and unknown dollars stay
-unknown. Each metric shows its contributing subject and unit counts and
-coverage. A metric is `not enough data` when any required unit has no
-observation for that metric, even if enough other subjects contribute. Pending,
-failed, canceled, and skipped units stay visible in the counts. Failure rates
-can be compared once their status observations are complete. Cost comparison
+unknown; a missing outcome never counts as a pass or as zero findings. Each
+metric shows its contributing subject and unit counts and coverage. Pending,
+failed, canceled, and skipped units stay visible in the counts. Cost, duration,
+failure, and off-plan metrics require complete coverage. Each is
+`not enough data` when any required unit has no observation, even if enough
+other subjects contribute. Verdict comparisons use only units with a known
+verdict, and findings use only readable structured outputs. These metrics
+compare the outcomes that exist and show partial coverage. Every metric still
+needs the minimum number of contributing subjects. Cost comparison
 requires complete units and full priced/eligible component coverage in both
 arms. Run `roborev backfill-tokens` when stored usage is missing; a provider may
 still lack prices. Off-plan attribution detects final-agent changes, not changed
