@@ -178,3 +178,28 @@ func TestBuildPromptReasonCustomInstructionWithFenceIsVerbatim(t *testing.T) {
 	custom := "Do this:\n\n~~~dot\ndigraph mine { a -> b; }\n~~~"
 	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
 }
+
+func TestCustomDOTLabelWhitespaceIsPreserved(t *testing.T) {
+	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
+	assert.False(t, IsBuiltinInstruction(custom))
+	assert.Equal(t, custom, customInstruction(custom))
+	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
+}
+
+func TestSavedShippedInstructionsUseCurrentWorkflow(t *testing.T) {
+	for name, saved := range map[string]string{
+		"former Grok": "Invoke the /roborev-fix skill now.",
+		"current main": `Triage the review job IDs named in this reminder with the roborev-fix skill,
+and only those IDs. Fix reachable defects with the smallest change that stays
+inside the user's current task, decline or disprove the rest with a recorded
+reason, and ask the user about anything that would grow the task. Then return
+to the work this reminder interrupted.`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, buildStopReason(Request{Instruction: saved}, 5, nil), DefaultInstruction)
+			assert.Empty(t, customInstruction(saved))
+		})
+	}
+	custom := "Invoke the /roborev-fix skill after asking me."
+	assert.Equal(t, custom, effectiveInstruction(custom))
+}

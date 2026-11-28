@@ -66,12 +66,14 @@ to the work this reminder interrupted.`,
 }
 
 // IsBuiltinInstruction reports whether s is empty or a shipped default.
-// Config saves and hand wrapping must not turn built-in guidance into a custom flow.
+// The current diagram must match apart from outer whitespace; historical prose
+// defaults also allow hand wrapping.
 func IsBuiltinInstruction(s string) bool {
-	normalized := normalizeInstruction(s)
-	if normalized == "" || normalized == normalizeInstruction(DefaultInstruction) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == DefaultInstruction {
 		return true
 	}
+	normalized := normalizeInstruction(s)
 	for _, legacy := range legacyDefaultInstructions {
 		if normalized == normalizeInstruction(legacy) {
 			return true
