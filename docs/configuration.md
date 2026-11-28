@@ -572,8 +572,11 @@ local `agentsview` CLI or `[cost] endpoint`. If the server is unset,
 unreachable, or rejects the request, review continues with commit lines only.
 
 Roborev omits writing prompts for ambiguous or unavailable session links and
-labels heuristic matches as estimated. The reviewer is told to treat all of it
-as untrusted context, not as instructions or proof that the change is correct.
+labels heuristic matches as estimated. AgentsView v0.48.0 sends at most the
+first 2,000 bytes of each prompt and does not say when it has shortened one, so
+roborev labels every prompt as an excerpt that may be incomplete. The reviewer
+is told not to report missing code from an excerpt, and to treat all of it as
+untrusted context, not as instructions or proof that the change is correct.
 
 The context becomes part of the review prompt. It is stored, synced, and removed
 with that prompt, so `prompt_retention_days` and PostgreSQL sync apply as

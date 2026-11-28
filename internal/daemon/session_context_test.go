@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"testing"
+
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
-	"testing"
 )
 
 func TestSessionContextJobGating(t *testing.T) {
@@ -19,9 +21,13 @@ func TestSessionContextJobGating(t *testing.T) {
 		name, kind, source string
 		want               bool
 	}{
-		{"review", storage.JobTypeReview, "", true}, {"range", storage.JobTypeRange, "", true},
-		{"ci", storage.JobTypeReview, storage.JobSourceCI, false}, {"rebuttal", storage.JobTypeReview, storage.JobSourceRebuttal, false},
-		{"dirty", storage.JobTypeDirty, "", false}, {"goal", storage.JobTypeGoalReview, "", false}, {"synthesis", storage.JobTypeSynthesis, "", false},
+		{"review", storage.JobTypeReview, "", true},
+		{"range", storage.JobTypeRange, "", true},
+		{"ci", storage.JobTypeReview, storage.JobSourceCI, false},
+		{"rebuttal", storage.JobTypeReview, storage.JobSourceRebuttal, false},
+		{"dirty", storage.JobTypeDirty, "", false},
+		{"goal", storage.JobTypeGoalReview, "", false},
+		{"synthesis", storage.JobTypeSynthesis, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

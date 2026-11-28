@@ -11,12 +11,15 @@ import (
 	"strings"
 )
 
-type Input struct{ SHA, Message string }
-type turn struct {
-	Heuristic bool   `json:"heuristic"`
-	Text      string `json:"text"`
-	Ordinal   int    `json:"ordinal"`
-}
+type (
+	Input struct{ SHA, Message string }
+	turn  struct {
+		Heuristic bool   `json:"heuristic"`
+		Text      string `json:"text"`
+		Ordinal   int    `json:"ordinal"`
+	}
+)
+
 type link struct {
 	SHA       string `json:"sha"`
 	SessionID string `json:"session_id"`
@@ -27,19 +30,30 @@ type link struct {
 }
 
 // AgentsView v0.48.0 internal/db/git/trailers.go defines the trailer grammar.
-var trailer = regexp.MustCompile(`(?i)^Agent-Session[ \t]*[:=][ \t]*([a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9:._-]{0,127})[ \t]*$`)
+var (
+	trailerLine  = regexp.MustCompile(`(?i)^Agent-Session[ \t]*[:=][ \t]*(.*)$`)
+	trailerValue = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$`)
+)
 
 // Lookup returns all local trailer evidence and any matching provider evidence.
 // A provider error leaves trailer evidence intact.
-func Lookup(ctx context.Context, client *http.Client, endpoint, token string, inputs []Input) (string, error) {
+func Lookup(ctx context.Context, client *http.Client, endpoint, token string, inputs []Input) (output string, lookupErr error) {
 	var b strings.Builder
-	for _, in := range inputs {
-		for _, line := range strings.Split(in.Message, "\n") {
-			if m := trailer.FindStringSubmatch(line); m != nil {
-				fmt.Fprintf(&b, "Commit %s: session %s (commit trailer only)\n", in.SHA, m[1])
+	matched := make(map[int]map[string]bool)
+	defer func() {
+		var fallback strings.Builder
+		for i, in := range inputs {
+			for _, line := range strings.Split(in.Message, "\n") {
+				if m := trailerLine.FindStringSubmatch(line); m != nil {
+					value := strings.TrimSpace(m[1])
+					if trailerValue.MatchString(value) && !matched[i][value] {
+						fmt.Fprintf(&fallback, "Commit %s: session %s (commit trailer only)\n", in.SHA, value)
+					}
+				}
 			}
 		}
-	}
+		output = fallback.String() + b.String()
+	}()
 	if endpoint == "" || len(inputs) == 0 {
 		return b.String(), nil
 	}
@@ -82,7 +96,6 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 		}
 		var payload struct {
 			Commits []struct {
-				SHA   string `json:"sha"`
 				Links []link `json:"links"`
 			} `json:"commits"`
 		}
@@ -92,14 +105,15 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 			return b.String(), fmt.Errorf("invalid AgentsView response")
 		}
 		for _, match := range payload.Commits {
-			for _, in := range batch {
-				if !sameSHA(in.SHA, match.SHA) {
-					continue
-				}
+			for i, in := range batch {
 				for _, l := range match.Links {
 					if !sameSHA(in.SHA, l.SHA) {
 						continue
 					}
+					if matched[start+i] == nil {
+						matched[start+i] = make(map[string]bool)
+					}
+					matched[start+i][l.SessionID] = true
 					fmt.Fprintf(&b, "Commit %s: session %s (%s", in.SHA, l.SessionID, l.Source)
 					if l.Missing {
 						b.WriteString("; session deleted or unavailable")
@@ -110,9 +124,9 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 					b.WriteString(")\n")
 					if !l.Missing && !l.Ambiguous && l.Turn != nil && l.Turn.Text != "" {
 						if l.Turn.Heuristic {
-							b.WriteString("Writing prompt (estimated):\n")
+							b.WriteString("Writing prompt excerpt (estimated; may be incomplete):\n")
 						} else {
-							b.WriteString("Writing prompt:\n")
+							b.WriteString("Writing prompt excerpt (may be incomplete):\n")
 						}
 						b.WriteString(l.Turn.Text)
 						b.WriteByte('\n')
@@ -123,6 +137,7 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 	}
 	return b.String(), nil
 }
+
 func sameSHA(a, b string) bool {
 	a = strings.ToLower(a)
 	b = strings.ToLower(b)

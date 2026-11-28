@@ -12,6 +12,7 @@ func (c SessionContextConfig) Validate() error {
 	}
 	return nil
 }
+
 func SessionContextEnabled(repo *RepoConfig, global *Config) bool {
 	return global != nil && global.SessionContext.Mode == "on" && (repo == nil || repo.SessionContext.Mode != "off")
 }
