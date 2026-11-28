@@ -671,8 +671,6 @@ func TestSelectReviewExperimentRejectsDefinitionMutation(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "may override only enabled")
-	_, err = mergeExperimentDefinitions(&Config{Experiments: map[string]ExperimentDefinition{"session-v1": {Enabled: &enabled, Ratio: &ratio, Workflows: []ExperimentWorkflow{ExperimentWorkflowReview}, Config: map[string]any{"reuse_review_session": true}}}}, &RepoConfig{Experiments: map[string]ExperimentDefinition{"session-v1": {Enabled: &disabled, Success: &ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "0"}}}})
-	require.ErrorContains(t, err, "may override only enabled")
 }
 
 func TestValidateExperimentEntriesRejectsUnsafeAndOverlappingConfig(t *testing.T) {

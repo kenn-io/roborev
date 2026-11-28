@@ -33,12 +33,7 @@ func TestInstallSetupReviewWorkflow(t *testing.T) {
 // load and validate as roborev reads it, and its hook panel must resolve to the
 // custom review types it names.
 func TestSetupReviewConfigExampleValidates(t *testing.T) {
-	content, err := fs.ReadFile(codexSkills, path.Join("codex", "roborev-setup-review", "SKILL.md"))
-	require.NoError(t, err)
-	example := setupReviewTOMLExample(t, string(content), "# .roborev.toml")
-
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
+	repo := setupReviewExampleRepo(t, codexSkills, "codex", "# .roborev.toml")
 	repoCfg, err := config.LoadRepoConfig(repo)
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
@@ -75,6 +70,16 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 	}
 }
 
+func setupReviewExampleRepo(t *testing.T, source fs.FS, dir, marker string) string {
+	t.Helper()
+	content, err := fs.ReadFile(source, path.Join(dir, "roborev-setup-review", "SKILL.md"))
+	require.NoError(t, err)
+	example := setupReviewTOMLExample(t, string(content), marker)
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
+	return repo
+}
+
 // setupReviewTOMLExample returns the one fenced TOML block whose first line is
 // the given file marker comment.
 func setupReviewTOMLExample(t *testing.T, content, marker string) string {
@@ -100,18 +105,17 @@ func setupReviewTOMLExample(t *testing.T, content, marker string) string {
 	return matches[0]
 }
 
-// Both authored setup workflows propose real, loadable experiment settings.
+// Each distinct embedded setup workflow proposes loadable experiment settings.
 func TestSetupReviewExperimentExampleValidates(t *testing.T) {
-	for _, agent := range []Agent{AgentCodex, AgentClaude} {
-		t.Run(string(agent), func(t *testing.T) {
-			destination := t.TempDir()
-			_, err := InstallToPath(agent, destination, nil)
-			require.NoError(t, err)
-			content, err := os.ReadFile(filepath.Join(destination, "roborev-setup-review", "SKILL.md"))
-			require.NoError(t, err)
-			example := setupReviewTOMLExample(t, string(content), "# Experiment with an immutable success bar")
-			repo := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
+	for _, spec := range []struct {
+		name   string
+		source fs.FS
+	}{
+		{"claude", claudeSkills}, {"codex", codexSkills},
+		{"droid", droidSkills}, {"grok", grokSkills},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			repo := setupReviewExampleRepo(t, spec.source, spec.name, "# Experiment with an immutable success bar")
 			cfg, raw, err := config.LoadRepoConfigWithRaw(repo)
 			require.NoError(t, err)
 			require.NoError(t, config.ValidateRepoExperimentConfigs(cfg, raw, nil))

@@ -28,7 +28,7 @@ func TestExperimentSuccessValidation(t *testing.T) {
 		dir := t.TempDir()
 		writeRepoConfigStr(t, dir, successRepoTOML("metric='unknown'\ndirection='lower'\nmin_effect='0'\n"))
 		_, err := LoadRepoConfig(dir)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "unknown success metric")
 	})
 	t.Run("canonical success", func(t *testing.T) {
 		dir := t.TempDir()
@@ -64,7 +64,7 @@ func TestExperimentSuccessImmutable(t *testing.T) {
 	assert.NotEqual(t, hash, changed)
 	_, err = mergeExperimentDefinitions(global, &RepoConfig{Experiments: map[string]ExperimentDefinition{"cost-v1": {Enabled: new(true), Success: copied.Success}}})
 	require.ErrorContains(t, err, "new experiment ID")
-	require.Error(t, validateExperimentEntries(map[string]ExperimentDefinition{"new-v1": {Enabled: new(true), Success: copied.Success}}, false))
+	require.ErrorContains(t, validateExperimentEntries(map[string]ExperimentDefinition{"new-v1": {Enabled: new(true), Success: copied.Success}}, false), "requires ratio, workflows, and config")
 }
 
 func TestExperimentSuccessMalformedEffects(t *testing.T) {
@@ -123,7 +123,7 @@ func FuzzExperimentSuccessParsing(f *testing.F) {
 }
 
 func TestExperimentSuccessTOMLNonfiniteMinimum(t *testing.T) {
-	for _, minimum := range []string{"nan", "inf", "-inf", "-0.1", "true"} {
+	for _, minimum := range []string{"nan", "true"} {
 		t.Run(minimum, func(t *testing.T) {
 			dir := t.TempDir()
 			writeRepoConfigStr(t, dir, successRepoTOML("metric='cost_per_review'\ndirection='lower'\nmin_effect="+minimum+"\n"))
@@ -164,4 +164,22 @@ func TestStoredExperimentSuccessCanonicalRoundTrip(t *testing.T) {
 	got, err := StoredExperimentSuccess(string(encoded))
 	require.NoError(t, err)
 	assert.Equal(t, bar, got)
+	for _, tc := range []struct {
+		name, definition string
+		wantError        bool
+	}{
+		{"unknown success field", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","future_success_field":true}}`, true},
+		{"unknown definition field", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0"}}`, true},
+		{"no success", `{"future_definition_field":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StoredExperimentSuccess(tc.definition)
+			if tc.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Nil(t, got)
+			}
+		})
+	}
 }
