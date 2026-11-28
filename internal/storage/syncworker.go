@@ -854,9 +854,16 @@ const defaultSyncCursorLookback = 5 * time.Minute
 
 const syncCursorLookbackEnv = "ROBOREV_SYNC_CURSOR_LOOKBACK"
 
+type pgCommitKey struct {
+	repoID int64
+	sha    string
+}
+
 // pushCursor lasts one push pass. Earlier rows that change or fail retry next pass.
 type pushCursor struct {
 	job, reviewJob int64
+	repoIDs        map[string]int64
+	commitIDs      map[pgCommitKey]int64
 }
 
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
@@ -897,41 +904,69 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		// Resolve PostgreSQL repo and commit IDs for each job
-		var preparedJobs []JobWithPgIDs
-		for _, j := range jobs {
+		if cur.repoIDs == nil {
+			cur.repoIDs = make(map[string]int64)
+			cur.commitIDs = make(map[pgCommitKey]int64)
+		}
+		var commits []commitLookup
+		pending := make(map[pgCommitKey]bool)
+		resolvedRepos := make([]bool, len(jobs))
+		for i, j := range jobs {
 			if j.RepoIdentity == "" {
 				log.Printf("Sync: job %s has no repo identity, skipping", j.UUID)
 				continue
 			}
-
-			pgRepoID, err := pool.GetOrCreateRepo(ctx, j.RepoIdentity)
-			if err != nil {
-				if !syncDataError(err) || w.passError == nil {
-					w.passError = &syncSourceError{err}
-				}
-				log.Printf("Sync: failed to get/create repo for job %s: %v", j.UUID, err)
-				continue
-			}
-
-			var pgCommitID *int64
-			if j.CommitSHA != "" {
-				id, err := pool.GetOrCreateCommit(ctx, pgRepoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp)
+			repoID, ok := cur.repoIDs[j.RepoIdentity]
+			if !ok {
+				repoID, err = pool.GetOrCreateRepo(ctx, j.RepoIdentity)
 				if err != nil {
 					if !syncDataError(err) || w.passError == nil {
 						w.passError = &syncSourceError{err}
 					}
+					log.Printf("Sync: failed to get/create repo for job %s: %v", j.UUID, err)
+					continue
+				}
+				cur.repoIDs[j.RepoIdentity] = repoID
+			}
+			resolvedRepos[i] = true
+			key := pgCommitKey{repoID, j.CommitSHA}
+			if j.CommitSHA != "" && !pending[key] {
+				if _, ok := cur.commitIDs[key]; !ok {
+					commits = append(commits, commitLookup{repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp})
+					pending[key] = true
+				}
+			}
+		}
+		ids, success, err := pool.GetOrCreateCommits(ctx, commits)
+		if err != nil {
+			if !syncDataError(err) || w.passError == nil {
+				w.passError = &syncSourceError{err}
+			}
+		}
+		for i, c := range commits {
+			if success[i] {
+				cur.commitIDs[pgCommitKey{c.repoID, c.sha}] = ids[i]
+			}
+		}
+		var preparedJobs []JobWithPgIDs
+		for i, j := range jobs {
+			if !resolvedRepos[i] {
+				continue
+			}
+			repoID, ok := cur.repoIDs[j.RepoIdentity]
+			if !ok {
+				continue
+			}
+			var commitID *int64
+			if j.CommitSHA != "" {
+				id, ok := cur.commitIDs[pgCommitKey{repoID, j.CommitSHA}]
+				if !ok {
 					log.Printf("Sync: failed to get/create commit for job %s: %v", j.UUID, err)
 					continue
 				}
-				pgCommitID = &id
+				commitID = &id
 			}
-
-			preparedJobs = append(preparedJobs, JobWithPgIDs{
-				Job:        j,
-				PgRepoID:   pgRepoID,
-				PgCommitID: pgCommitID,
-			})
+			preparedJobs = append(preparedJobs, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
 		}
 
 		// Batch insert jobs
