@@ -46,7 +46,7 @@ func Lookup(ctx context.Context, client *http.Client, endpoint, token string, in
 	defer func() {
 		var fallback strings.Builder
 		for i, in := range inputs {
-			for _, line := range strings.Split(in.Message, "\n") {
+			for line := range strings.SplitSeq(in.Message, "\n") {
 				if m := trailerLine.FindStringSubmatch(line); m != nil {
 					value := strings.TrimSpace(m[1])
 					id := archiveID(value)

@@ -976,7 +976,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		return "", err
 	}
 	ctx.optional.KataContext = kataView
-	ctx.optional.SessionContext = b.resolveSessionContext([]sessionInput{{info.SHA, info.Subject + "\n\n" + info.Body}})
+	ctx.optional.SessionContext = b.resolveSessionContext([]sessionInput{{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body}})
 
 	currentView := currentCommitSectionView{
 		Commit:  shortSHA,
@@ -1059,7 +1059,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 				Message: escapeXML(strings.TrimSpace(info.Body)),
 			})
 			kataMessages = append(kataMessages, info.Subject+"\n\n"+info.Body)
-			sessionInputs = append(sessionInputs, sessionInput{info.SHA, info.Subject + "\n\n" + info.Body})
+			sessionInputs = append(sessionInputs, sessionInput{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body})
 			continue
 		}
 		entries = append(entries, commitRangeEntryView{Commit: short})
