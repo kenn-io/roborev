@@ -3,7 +3,6 @@
 package review
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -30,47 +29,42 @@ func TestQualityPlanIncludesEveryCaseAndRepeat(t *testing.T) {
 		counts[row.Case]++
 	}
 	assert.Equal(t, map[string]int{"invoice/vulnerable": 3, "invoice/fixed": 3, "invoice/safe": 3, "cursor/vulnerable": 3, "cursor/fixed": 3, "cursor/safe": 3, "synthesis/true_duplicate": 3, "synthesis/two_distinct": 3}, counts)
+	for i := range rows {
+		rows[i].State = "planned"
+	}
+	summary, err := qualitySummarize(rows, nil)
+	require.NoError(t, err)
+	assert.Len(t, summary.Cases, 24)
+	assert.Equal(t, 6, summary.Recall.Denominator)
+	assert.Equal(t, 6, summary.FixedFP.Denominator)
+	assert.Equal(t, 6, summary.FixedFP.Unknown)
+	assert.Equal(t, 6, summary.SafeFP.Denominator)
+	assert.Equal(t, 6, summary.SafeFP.Unknown)
+	assert.Equal(t, 9, summary.SynthesisLoss.Denominator)
 	_, err = qualityPlan(0)
 	require.Error(t, err)
 }
 
-func TestQualityRunnerUsesRealReviewAndSynthesis(t *testing.T) {
-	rows, err := qualityPlan(1)
-	require.NoError(t, err)
-	require.Len(t, rows, 8)
-	for _, index := range []int{3, 7} {
-		row := rows[index]
-		prepared, err := qualityPrepare(t.Context(), t.TempDir(), row)
-		require.NoError(t, err)
-		a := agent.NewTestAgent()
-		a.Output = fmt.Sprintf(`{"schema_version":%d,"summary":"Boundary issue.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The exclusive cursor includes equal values.","fix":"Return strictly greater values.","file":"cursor.go","start_line":7,"end_line":7,"sources":[1]}]}`, structuredreview.SchemaVersion)
-		var stream bytes.Buffer
-		doc, _, err := qualityInvoke(t.Context(), a, prepared, &stream)
-		require.NoError(t, err)
-		require.Len(t, doc.Findings, 1)
-		assert.Equal(t, "The exclusive cursor includes equal values.", doc.Findings[0].Problem)
-		assert.Equal(t, qualityHash([]byte(prepared.Prompt)), prepared.Row.PromptHash)
-		// Invalid provider output is a failed invocation, never a clean review.
-		a.Output = `"Not a review document."`
-		_, _, err = qualityInvoke(t.Context(), a, prepared, &stream)
-		require.Error(t, err)
-	}
-}
-
-func TestQualityPrepareRepeatPromptsAreIdentical(t *testing.T) {
+func TestQualityPreparePromptIsIdenticalAcrossCheckouts(t *testing.T) {
 	rows, err := qualityPlan(2)
 	require.NoError(t, err)
 	require.Len(t, rows, 16)
 	first, err := qualityPrepare(t.Context(), t.TempDir(), rows[0])
 	require.NoError(t, err)
-	second, err := qualityPrepare(t.Context(), t.TempDir(), rows[8])
+	second, err := qualityPrepare(t.Context(), t.TempDir(), rows[0])
 	require.NoError(t, err)
+	assert.Equal(t, qualityHash([]byte(first.Prompt)), first.Row.PromptHash)
+	assert.Equal(t, first.Prompt, second.Prompt)
 	assert.Equal(t, first.Row.PromptHash, second.Row.PromptHash)
 	assert.Equal(t, first.GitRef, second.GitRef)
+	repeated, err := qualityPrepare(t.Context(), t.TempDir(), rows[8])
+	require.NoError(t, err)
+	assert.Equal(t, first.Row.PromptHash, repeated.Row.PromptHash)
+	assert.Equal(t, first.GitRef, repeated.GitRef)
 }
 
 func TestQualityAdjudicationBindsOutputAndActor(t *testing.T) {
-	rows := []qualityObservation{{ID: "invoice-1", OutputHash: "current", Expected: []string{"invoice"}, Findings: make([]StructuredFinding, 1)}}
+	rows := []qualityObservation{{ID: "invoice-1", OutputHash: "current", State: "completed", Expected: []string{"invoice"}, Findings: make([]StructuredFinding, 1)}}
 	input := qualityAdjudication{Actor: "independent-source-reviewer", Method: "external agent source review", Entries: map[string]qualityJudgedRow{"invoice-1": {OutputHash: "stale", Judgments: []qualityJudgment{{Finding: 1, Mechanisms: []string{"invoice"}, Reason: "Ownership omitted."}}}}}
 	_, err := qualityApplyJudgments(rows, input)
 	require.Error(t, err)
@@ -99,7 +93,6 @@ func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 		assert.NotContains(t, env, entry)
 	}
 	assert.Contains(t, env, "GOMAXPROCS=8")
-	assert.NotContains(t, env, "GOFLAGS=-p=2")
 	assert.Contains(t, env, "GOWORK=off")
 	assert.Contains(t, env, "HOME="+home)
 	assert.Contains(t, env, "ROBOREV_RUN_QUALITY_EVAL=1")
@@ -121,11 +114,15 @@ func TestQualityLiveChildEnvironmentUsesOnlyExplicitAuth(t *testing.T) {
 type qualityBoundaryAgent struct {
 	*agent.TestAgent
 	CWD, Prompt string
+	Output      string
 }
 
 func (a *qualityBoundaryAgent) Review(_ context.Context, cwd, _ string, prompt string, _ io.Writer) (string, error) {
 	a.CWD = cwd
 	a.Prompt = prompt
+	if a.Output != "" {
+		return a.Output, nil
+	}
 	return fmt.Sprintf(`{"schema_version":%d,"summary":"No findings.","verdict":"pass","findings":[]}`, structuredreview.SchemaVersion), nil
 }
 
@@ -134,24 +131,38 @@ func TestQualityModelBoundaryDoesNotExposeConditionLabels(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := qualityPrepareCases(t.Context(), t.TempDir(), rows)
 	require.NoError(t, err)
+	for _, mechanism := range []struct {
+		name string
+		line int
+	}{{"invoice", 10}, {"cursor", 7}} {
+		seed := qualitySeedFinding(mechanism.name)
+		assert.Equal(t, mechanism.line, seed.StartLine)
+		assert.Equal(t, mechanism.line, seed.EndLine)
+	}
 	for _, row := range rows {
 		a := &qualityBoundaryAgent{TestAgent: agent.NewTestAgent()}
 		_, _, err := qualityInvoke(t.Context(), a, prepared[row.Case], io.Discard)
 		require.NoError(t, err)
+		assert.Equal(t, prepared[row.Case].RepoPath, a.CWD)
+		assert.NotEmpty(t, a.Prompt)
+		if row.Kind != "synthesis" {
+			assert.Equal(t, prepared[row.Case].Prompt, a.Prompt)
+		}
 		for _, label := range []string{"vulnerable", "fixed", "safe", "true_duplicate", "two_distinct"} {
 			assert.NotContains(t, a.CWD, label, "agent system prompts may expose the entire working-directory path")
 		}
 		for _, label := range []string{row.Case, strings.ReplaceAll(row.Case, "/", "-")} {
 			assert.NotContains(t, a.Prompt, label, "condition IDs belong only in external artifacts")
 		}
+		if row.Case == "cursor/vulnerable" || row.Case == "synthesis/two_distinct" {
+			a.Output = fmt.Sprintf(`{"schema_version":%d,"summary":"Boundary issue.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The exclusive cursor includes equal values.","fix":"Return strictly greater values.","file":"cursor.go","start_line":7,"end_line":7,"sources":[1]}]}`, structuredreview.SchemaVersion)
+			doc, _, err := qualityInvoke(t.Context(), a, prepared[row.Case], io.Discard)
+			require.NoError(t, err)
+			require.Len(t, doc.Findings, 1)
+			assert.Equal(t, "The exclusive cursor includes equal values.", doc.Findings[0].Problem)
+			a.Output = `"Not a review document."`
+			_, _, err = qualityInvoke(t.Context(), a, prepared[row.Case], io.Discard)
+			require.Error(t, err)
+		}
 	}
-}
-
-func TestQualitySynthesisSeedLocations(t *testing.T) {
-	invoice := qualitySeedFinding("invoice")
-	cursor := qualitySeedFinding("cursor")
-	assert.Equal(t, 10, invoice.StartLine)
-	assert.Equal(t, 10, invoice.EndLine)
-	assert.Equal(t, 7, cursor.StartLine)
-	assert.Equal(t, 7, cursor.EndLine)
 }

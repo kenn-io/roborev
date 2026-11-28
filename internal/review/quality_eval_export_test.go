@@ -83,7 +83,7 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 
 func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	product := testutil.NewTestRepo(t)
-	productHead := product.CommitFiles(map[string]string{"product.txt": "committed", "internal/review/quality_eval_old_test.go": "obsolete"}, "product")
+	productHead := product.CommitFiles(map[string]string{"product.txt": "committed", "internal/review/quality_eval_old_test.go": "obsolete", "internal/review/testdata/quality/stale.json": "x"}, "product")
 	harness := testutil.NewTestRepo(t)
 	files := map[string]string{"internal/review/quality_eval_new_test.go": "selected harness"}
 	for _, name := range qualityCorpusPaths() {
@@ -112,7 +112,8 @@ func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	}
 	assert.NoFileExists(t, filepath.Join(destination, "untracked.txt"))
 	assert.NoFileExists(t, filepath.Join(destination, "internal/review/quality_eval_old_test.go"))
-	assert.Error(t, qualityExportCommitted(t.Context(), product.Root, "not-a-commit", harness.Root, harnessHead, filepath.Join(t.TempDir(), "invalid")))
+	assert.NoFileExists(t, filepath.Join(destination, "internal/review/testdata/quality/stale.json"))
+	assert.Error(t, qualityExportCommitted(t.Context(), product.Root, "HEAD", harness.Root, harnessHead, filepath.Join(t.TempDir(), "invalid")))
 }
 
 func TestQualityBuildUsesExportAndFrozenHeads(t *testing.T) {
