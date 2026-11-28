@@ -689,7 +689,9 @@ func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
 	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: global}
 	flow := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
 	assert.Equal(t, doctorWarn, flow.Status)
-	assert.Contains(t, strings.Join(flow.Details, " "), "custom instruction")
+	assert.Contains(t, strings.Join(flow.Details, " "),
+		"agent_hook.instruction in global config or ROBOREV_AGENT_HOOK_INSTRUCTION is a custom instruction",
+		"doctor names only the sources it can see, not installed hook flags")
 	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorOK, guidelines.Status, "a hook-only note must not downgrade the check")
 	assert.Equal(t, "review guidelines are configured", guidelines.Summary)

@@ -1280,42 +1280,15 @@ func LoadGuidelinesWithConfig(ctx context.Context, repoPath string, globalCfg *c
 // where the user's current local config is expected to apply.
 func LoadGuidelinesLocal(repoPath string, globalCfg *config.Config) string {
 	var repo loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil {
-		repo = guidelinesFromConfig(fsCfg)
+	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+		repo = loadedGuidelines{
+			text:            fsCfg.ReviewGuidelines,
+			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),
+			supersedeGlobal: fsCfg.ReviewGuidelinesSupersedeGlobal,
+		}
 	}
 	repo = withReviewMD(repo, func() string { return reviewMDFromDisk(repoPath) })
 	return mergeGuidelines(globalGuidelines(globalCfg), repo.text, repo.supersedeGlobal)
-}
-
-// LoadAgentHookGuidelines loads repo review guidelines from the config Agent
-// Hook reminders trust: the default branch, else the worktree's own
-// .roborev.toml, never the main checkout's. REVIEW.md comes from the default
-// branch when one resolves, else from the worktree. Any error reading trusted
-// config yields no guidelines.
-func LoadAgentHookGuidelines(ctx context.Context, worktree string) string {
-	src, err := config.LoadAgentHookRepoConfig(ctx, worktree)
-	if err != nil {
-		log.Printf("prompt: agent hook guidelines unavailable for %s: %v", worktree, err)
-		return ""
-	}
-	read := func() string { return reviewMDFromDisk(worktree) }
-	if src.ReadRef != "" {
-		read = func() string { return reviewMDFromRef(worktree, src.ReadRef) }
-	}
-	return withReviewMD(guidelinesFromConfig(src.Config), read).text
-}
-
-// guidelinesFromConfig reads the guideline fields of a repo config; a nil
-// config has none and falls back to REVIEW.md.
-func guidelinesFromConfig(cfg *config.RepoConfig) loadedGuidelines {
-	if cfg == nil {
-		return loadedGuidelines{}
-	}
-	return loadedGuidelines{
-		text:            cfg.ReviewGuidelines,
-		configured:      strings.TrimSpace(cfg.ReviewGuidelines) != "" || !cfg.UsesReviewMDFallback(),
-		supersedeGlobal: cfg.ReviewGuidelinesSupersedeGlobal,
-	}
 }
 
 func globalGuidelines(globalCfg *config.Config) string {
@@ -1366,7 +1339,11 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 			log.Printf("prompt: failed to read .roborev.toml from %s: %v"+
 				" (will try filesystem)", defaultBranch, err)
 		} else if cfg != nil {
-			return withReviewMD(guidelinesFromConfig(cfg), readReviewMD)
+			return withReviewMD(loadedGuidelines{
+				text:            cfg.ReviewGuidelines,
+				configured:      strings.TrimSpace(cfg.ReviewGuidelines) != "" || !cfg.UsesReviewMDFallback(),
+				supersedeGlobal: cfg.ReviewGuidelinesSupersedeGlobal,
+			}, readReviewMD)
 		}
 	}
 
@@ -1375,8 +1352,12 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// review_guidelines still win over REVIEW.md here, including the
 	// supersede flag that comes with them.
 	var fs loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil {
-		fs = guidelinesFromConfig(fsCfg)
+	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+		fs = loadedGuidelines{
+			text:            fsCfg.ReviewGuidelines,
+			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),
+			supersedeGlobal: fsCfg.ReviewGuidelinesSupersedeGlobal,
+		}
 	}
 	return withReviewMD(fs, readReviewMD)
 }

@@ -20,9 +20,6 @@ type AgentHookRepoConfig struct {
 	// Ref names the default branch Config came from; empty when Config came
 	// from the worktree's own .roborev.toml or no config exists.
 	Ref string
-	// ReadRef is the fully qualified default branch ref, set whenever one
-	// resolves, so REVIEW.md can be read from the same trusted revision.
-	ReadRef string
 }
 
 // AgentHookFlowValue returns the configured flow text. roborev does not check
@@ -84,7 +81,7 @@ func LoadAgentHookRepoConfig(ctx context.Context, worktree string) (AgentHookRep
 	if err == nil {
 		err = ctx.Err()
 	}
-	result := AgentHookRepoConfig{ReadRef: readRef}
+	var result AgentHookRepoConfig
 	if src.Ref != "" {
 		result.Ref = ref
 	}

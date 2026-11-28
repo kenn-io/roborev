@@ -80,13 +80,11 @@ adding guidance later does not cause a burst of catch-up reminders.
 
 If the default branch has no `.roborev.toml`, guideline loading falls back to
 the working tree's file. This lets a repository keep local review guidance
-without committing it to the default branch. The working tree is the one that
-triggered the reminder, including for deferred reminders. A linked worktree
-reads only its own `.roborev.toml`, not the main checkout's.
+without committing it to the default branch.
 
-When global guidelines are set but the repository has none of its own,
-`roborev doctor` adds a note to its guidelines check that reminders stay silent
-there. Reviews still use the global guidelines, so the check stays OK.
+When the repository has no guidelines of its own, `roborev doctor` adds a note
+to its guidelines check that reminders stay off there. Global guidelines alone
+keep that check OK, because reviews still use them.
 
 The rule exists because the agent fixes what the reviewer flags. A reviewer
 without project guidance flags generic concerns, such as defensive checks, extra
@@ -209,11 +207,13 @@ arrive without a repository flow, and the daemon log records why. A TOML syntax
 error or another invalid setting in `.roborev.toml` still affects reviews the
 way it always has.
 
-`roborev doctor` reports whether reminders use a flow and whether it comes from
-the default branch or the working tree. It warns when the trusted flow cannot be
-loaded, when the working tree value is not a string, when the working tree flow
-differs from the default branch or waits to be merged there, and when a
-profile's custom instruction omits it.
+`roborev doctor` reports which flow reminders include when they are on, and
+whether it comes from the default branch or the working tree. It warns when the
+flow cannot be loaded, when the working tree value is not a string, and when the
+working tree flow differs from the default branch or waits to be merged there.
+It also warns when global config or doctor's own environment sets a custom
+`agent_hook` or `droid_hook` instruction. Doctor does not read installed hooks,
+so it cannot see an `--instruction` flag passed there.
 
 ### Coordinating hook-triggered fixes
 

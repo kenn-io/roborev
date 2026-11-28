@@ -112,62 +112,27 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 	}
 }
 
-// Immediate reminders pass the hook's worktree root and deferred reminders
-// pass PendingReminder.WorktreeRoot, so both reach this gate with the
-// originating worktree. Without default-branch config, only that worktree's
-// own files count; the main checkout's config, tracked or untracked, does not.
-func TestAgentHookSourceReadsGuidelinesFromOriginatingWorktree(t *testing.T) {
-	const guidance = "review_guidelines = 'guidance'\n"
-	for _, tc := range []struct {
-		name                    string
-		inA, inB, untrackedMain bool
-		trackedMain             bool
-		missingA, missingB      bool
-	}{
-		{name: "only in worktree A", inA: true, missingB: true},
-		{name: "only in worktree B", inB: true, missingA: true},
-		{name: "tracked on main checkout branch", trackedMain: true, missingA: true, missingB: true},
-		{name: "untracked in main checkout", untrackedMain: true, missingA: true, missingB: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, db, _ := newTestServer(t)
-			repo := testutil.NewTestRepo(t)
-			repo.CommitFile("base.txt", "base", "initial")
-			worktreeA := filepath.Join(t.TempDir(), "a")
-			worktreeB := filepath.Join(t.TempDir(), "b")
-			repo.RunGit("worktree", "add", "-b", "a", worktreeA)
-			repo.RunGit("worktree", "add", "-b", "b", worktreeB)
-			write := func(dir string) {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(guidance), 0o600))
-			}
-			if tc.inA {
-				write(worktreeA)
-			}
-			if tc.inB {
-				write(worktreeB)
-			}
-			if tc.trackedMain {
-				repo.RunGit("checkout", "-b", "main-checkout-feature")
-				repo.CommitFile(".roborev.toml", guidance, "main checkout guidance")
-			}
-			if tc.untrackedMain {
-				write(repo.Root)
-			}
-			mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
-			require.NoError(t, err)
-			_, err = db.GetOrCreateRepo(mainRoot)
-			require.NoError(t, err)
-			src := daemonAgentHookSource{db: db}
+// Immediate and deferred reminders both reach this gate, which checks repo
+// guidance the way reviews do. A linked worktree whose only guidelines are in
+// the main checkout's untracked .roborev.toml keeps reminders on, because
+// reviews of that worktree use those guidelines.
+func TestAgentHookSourceKeepsInheritedMainCheckoutGuidelines(t *testing.T) {
+	_, db, _ := newTestServer(t)
+	repo := testutil.NewTestRepo(t)
+	repo.CommitFile("base.txt", "base", "initial")
+	worktree := filepath.Join(t.TempDir(), "wt")
+	repo.RunGit("worktree", "add", "-b", "feature", worktree)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte("review_guidelines = 'guidance'\n"), 0o600))
+	mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
+	_, err = db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+	src := daemonAgentHookSource{db: db}
 
-			for _, check := range []struct {
-				path, branch string
-				missing      bool
-			}{{worktreeA, "a", tc.missingA}, {worktreeB, "b", tc.missingB}} {
-				resolved, ok := src.ResolveTrackedRepo(t.Context(), check.path, check.branch)
-				require.True(t, ok)
-				require.True(t, resolved.Tracked)
-				assert.Equal(t, check.missing, resolved.ReviewGuidelinesMissing, check.branch)
-			}
-		})
+	for _, check := range []struct{ path, branch string }{{worktree, "feature"}, {repo.Root, "main"}} {
+		resolved, ok := src.ResolveTrackedRepo(t.Context(), check.path, check.branch)
+		require.True(t, ok)
+		require.True(t, resolved.Tracked)
+		assert.False(t, resolved.ReviewGuidelinesMissing, check.path)
 	}
 }

@@ -63,7 +63,7 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 	}
 	// Reminders need repository guidelines, whatever reviews read. This is a
 	// note, not a warning: most repositories never use the hook.
-	if strings.TrimSpace(prompt.LoadAgentHookGuidelines(env.ctx, env.repoPath)) == "" {
+	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
 		c.Details = append(c.Details, fmt.Sprintf("Agent Hook reminders stay off here: they need repository review guidelines "+
 			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote))
 	}
@@ -201,7 +201,7 @@ func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 			}
 			if !agenthook.IsBuiltinInstruction(value) {
 				c.Status = doctorWarn
-				c.Details = append(c.Details, profile.key+" uses a custom instruction and omits the repository flow")
+				c.Details = append(c.Details, profile.key+" in global config or "+profile.envKey+" is a custom instruction, so that profile's reminders omit the repository flow")
 			}
 		}
 	}
