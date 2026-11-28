@@ -20,14 +20,12 @@ import (
 var ErrInvalidExperimentReportOptions = errors.New("invalid experiment report options")
 
 // ExperimentReportOptions selects enrollment cohorts, not historical result snapshots.
-// A bound is omitted only when its time is zero and its Provided flag is false.
+// A nil bound is omitted; an explicit zero time remains a bound.
 // Zero MinSubjects uses the default of four per arm.
 type ExperimentReportOptions struct {
-	Since         time.Time
-	Until         time.Time
-	SinceProvided bool
-	UntilProvided bool
-	MinSubjects   int
+	Since       *time.Time
+	Until       *time.Time
+	MinSubjects int
 }
 
 type ExperimentReport struct {
@@ -223,9 +221,7 @@ type experimentReportPanelPlan struct {
 // GetExperimentReport reads attribution and current retained attempts in one
 // database snapshot. Retries can replace earlier status, timing and spend.
 func (db *DB) GetExperimentReport(ctx context.Context, id string, opts ExperimentReportOptions) (*ExperimentReport, error) {
-	hasSince := opts.SinceProvided || !opts.Since.IsZero()
-	hasUntil := opts.UntilProvided || !opts.Until.IsZero()
-	if opts.MinSubjects < 0 || (hasSince && hasUntil && opts.Since.After(opts.Until)) {
+	if opts.MinSubjects < 0 || (opts.Since != nil && opts.Until != nil && opts.Since.After(*opts.Until)) {
 		return nil, ErrInvalidExperimentReportOptions
 	}
 	if opts.MinSubjects == 0 {
@@ -237,10 +233,10 @@ func (db *DB) GetExperimentReport(ctx context.Context, id string, opts Experimen
 	}
 	defer func() { _ = tx.Rollback() }()
 	r := &ExperimentReport{ID: id, AsOf: time.Now().UTC(), MinSubjects: opts.MinSubjects, Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Resamples: experimentResamples, Confidence: .95, Exploratory: true, OutcomeBasis: "latest retained attempts"}}
-	if hasSince {
+	if opts.Since != nil {
 		r.Since = new(opts.Since.UTC())
 	}
-	if hasUntil {
+	if opts.Until != nil {
 		r.Until = new(opts.Until.UTC())
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT definition_hash,definition_json FROM experiment_definitions WHERE experiment_id=?`, id).Scan(&r.DefinitionHash, &r.definitionJSON); err != nil {
@@ -268,7 +264,7 @@ func (db *DB) GetExperimentReport(ctx context.Context, id string, opts Experimen
 			return nil, err
 		}
 		at := parseSQLiteTime(assigned)
-		if (hasSince && at.Before(opts.Since)) || (hasUntil && !at.Before(opts.Until)) {
+		if (r.Since != nil && at.Before(*r.Since)) || (r.Until != nil && !at.Before(*r.Until)) {
 			continue
 		}
 		units = append(units, u)

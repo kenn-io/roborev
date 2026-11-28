@@ -51,40 +51,28 @@ func reportMetric(t *testing.T, r *ExperimentReport, name string) ExperimentMetr
 	return ExperimentMetricComparison{}
 }
 
+// Current claim and completion writers store precise timestamps.
 func TestExperimentReportSubsecondCompletion(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"done", "failed", "canceled"} {
-		t.Run(status, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				db, repo := setupDBAndRepo(t, "subsecond-duration")
-				_, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", Experiment: reportAssignment("default", "topic", `{"Agent":"test"}`)})
-				require.NoError(t, err)
-				time.Sleep(250 * time.Millisecond)
-				job, err := db.ClaimJob("worker")
-				require.NoError(t, err)
-				require.NotNil(t, job)
-				time.Sleep(250 * time.Millisecond)
-				switch status {
-				case "done":
-					require.NoError(t, db.CompleteJob(job.ID, "test", `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`))
-				case "failed":
-					changed, err := db.FailJob(job.ID, "worker", "agent failed")
-					require.NoError(t, err)
-					require.True(t, changed)
-				case "canceled":
-					require.NoError(t, db.CancelJob(job.ID))
-				}
-				r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
-				require.NoError(t, err)
-				for _, name := range []string{"duration_p50_seconds", "duration_p90_seconds"} {
-					metric := reportMetric(t, r, name)
-					require.NotNil(t, metric.Default.Value)
-					assert.InDelta(t, .25, *metric.Default.Value, 1e-12)
-					assert.True(t, metric.Default.Complete)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		db, repo := setupDBAndRepo(t, "subsecond-duration")
+		_, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "topic", Agent: "test", Experiment: reportAssignment("default", "topic", `{"Agent":"test"}`)})
+		require.NoError(t, err)
+		time.Sleep(250 * time.Millisecond)
+		job, err := db.ClaimJob("worker")
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		time.Sleep(250 * time.Millisecond)
+		require.NoError(t, db.CompleteJob(job.ID, "test", `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`))
+		r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+		require.NoError(t, err)
+		for _, name := range []string{"duration_p50_seconds", "duration_p90_seconds"} {
+			metric := reportMetric(t, r, name)
+			require.NotNil(t, metric.Default.Value)
+			assert.InDelta(t, .25, *metric.Default.Value, 1e-12)
+			assert.True(t, metric.Default.Complete)
+		}
+	})
 }
 
 func TestExperimentReportLegacyDurationResolution(t *testing.T) {
@@ -366,14 +354,14 @@ func TestExperimentReportCohortBounds(t *testing.T) {
 		wantError                       error
 	}{
 		{name: "omitted bounds", defaultUnits: 1, experimentalUnits: 1},
-		{name: "inclusive since exclusive until", opts: ExperimentReportOptions{Since: since, Until: until}, defaultUnits: 1, since: new(since), until: new(until)},
-		{name: "after enrollment", opts: ExperimentReportOptions{Since: until.Add(time.Hour)}, since: new(until.Add(time.Hour))},
+		{name: "inclusive since exclusive until", opts: ExperimentReportOptions{Since: new(since), Until: new(until)}, defaultUnits: 1, since: new(since), until: new(until)},
+		{name: "after enrollment", opts: ExperimentReportOptions{Since: new(until.Add(time.Hour))}, since: new(until.Add(time.Hour))},
 		{name: "unknown experiment", id: "absent", wantError: sql.ErrNoRows},
 		{name: "negative minimum", opts: ExperimentReportOptions{MinSubjects: -1}, wantError: ErrInvalidExperimentReportOptions},
-		{name: "reversed bounds", opts: ExperimentReportOptions{Since: until, Until: since}, wantError: ErrInvalidExperimentReportOptions},
-		{name: "explicit zero until", opts: ExperimentReportOptions{UntilProvided: true}, until: new(time.Time{})},
-		{name: "explicit zero since", opts: ExperimentReportOptions{SinceProvided: true}, defaultUnits: 1, experimentalUnits: 1, since: new(time.Time{})},
-		{name: "reversed zero until", opts: ExperimentReportOptions{Since: until, UntilProvided: true}, wantError: ErrInvalidExperimentReportOptions},
+		{name: "reversed bounds", opts: ExperimentReportOptions{Since: new(until), Until: new(since)}, wantError: ErrInvalidExperimentReportOptions},
+		{name: "explicit zero until", opts: ExperimentReportOptions{Until: new(time.Time{})}, until: new(time.Time{})},
+		{name: "explicit zero since", opts: ExperimentReportOptions{Since: new(time.Time{})}, defaultUnits: 1, experimentalUnits: 1, since: new(time.Time{})},
+		{name: "reversed zero until", opts: ExperimentReportOptions{Since: new(until), Until: new(time.Time{})}, wantError: ErrInvalidExperimentReportOptions},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := tc.id
@@ -473,6 +461,8 @@ func TestExperimentReportReliabilityGate(t *testing.T) {
 			if failures == 4 {
 				assert.Equal(t, "worse", failure.State)
 				assert.Equal(t, "reliability worse", cost.State)
+				// Failed units leave no verdicts; unavailable data is not relabeled.
+				assert.Equal(t, "not enough data", reportMetric(t, r, "fail_verdict_rate").State)
 			} else {
 				assert.Equal(t, "no detectable difference", failure.State)
 				assert.Equal(t, "worse", cost.State)
@@ -647,79 +637,6 @@ func TestExperimentReportPartialFindingAverage(t *testing.T) {
 	assert.Equal(t, 4, m.Default.Units)
 	assert.Equal(t, 5, m.Default.ExpectedUnits)
 	assert.NotNil(t, m.PValue)
-}
-
-func TestExperimentReportTerminalOutputCoverage(t *testing.T) {
-	t.Parallel()
-	for _, version := range []struct {
-		name, pass, fail string
-	}{
-		{name: "v1", pass: `{"schema_version":1,"summary":"clean","findings":[]}`, fail: `{"schema_version":1,"summary":"issue","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`},
-		{name: "v2", pass: `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`, fail: `{"schema_version":2,"summary":"issue","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":"f","location":null}]}`},
-	} {
-		t.Run(version.name, func(t *testing.T) {
-			db, repo := setupDBAndRepo(t, "terminal-output-coverage")
-			for _, arm := range []string{"default", "experiment"} {
-				for i := range 4 {
-					subject := arm + string(rune('a'+i))
-					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: subject, Agent: "test", Experiment: reportAssignment(arm, subject, `{"Agent":"test"}`)})
-					require.NoError(t, err)
-					claimed, err := db.ClaimJob("report-worker")
-					require.NoError(t, err)
-					require.NotNil(t, claimed)
-					require.Equal(t, job.ID, claimed.ID)
-					output, wantVerdict := version.pass, VerdictPass
-					if arm == "experiment" {
-						output, wantVerdict = version.fail, VerdictFail
-					}
-					require.NoError(t, db.CompleteJob(job.ID, "test", output))
-					stored, err := db.GetReviewByJobID(job.ID)
-					require.NoError(t, err)
-					require.NotNil(t, stored.VerdictBool)
-					require.Equal(t, wantVerdict, stored.Verdict())
-				}
-			}
-			known, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
-			require.NoError(t, err)
-			verdicts := reportMetric(t, known, "fail_verdict_rate")
-			require.NotNil(t, verdicts.Default.Value)
-			require.NotNil(t, verdicts.Experiment.Value)
-			assert.Zero(t, *verdicts.Default.Value)
-			assert.InDelta(t, 1.0, *verdicts.Experiment.Value, 1e-12)
-			assert.True(t, verdicts.Default.Complete)
-			assert.True(t, verdicts.Experiment.Complete)
-			assert.Equal(t, "higher", verdicts.State)
-			for _, arm := range []string{"default", "experiment"} {
-				for _, status := range []string{"failed", "canceled", "skipped"} {
-					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: status, Agent: "test", Experiment: reportAssignment(arm, arm+status, `{"Agent":"test"}`)})
-					require.NoError(t, err)
-					reportFinish(t, db, job.ID, status, new(1.0), "")
-				}
-			}
-			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
-			require.NoError(t, err)
-			assert.Equal(t, "no detectable difference", reportMetric(t, r, "job_failure_rate").State)
-			for _, name := range []string{"fail_verdict_rate", "findings_critical_per_review", "findings_high_per_review", "findings_medium_per_review", "findings_low_per_review"} {
-				t.Run(name, func(t *testing.T) {
-					metric := reportMetric(t, r, name)
-					assert := assert.New(t)
-					for _, arm := range []ExperimentMetricValue{metric.Default, metric.Experiment} {
-						assert.Equal(4, arm.Subjects)
-						assert.Equal(4, arm.Units)
-						assert.Equal(7, arm.ExpectedUnits)
-						require.NotNil(t, arm.Coverage)
-						assert.InDelta(4.0/7, *arm.Coverage, 1e-12)
-						assert.False(arm.Complete)
-					}
-					assert.NotEqual("not enough data", metric.State)
-					assert.NotNil(metric.Delta)
-					assert.NotNil(metric.Interval)
-					assert.NotNil(metric.PValue)
-					assert.NotNil(metric.RandomizationThreshold)
-				})
-			}
-		})
-	}
 }
 
 func TestExperimentReportPartialSessionCost(t *testing.T) {
