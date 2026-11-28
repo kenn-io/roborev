@@ -693,7 +693,7 @@ func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
 	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorOK, guidelines.Status, "a hook-only note must not downgrade the check")
 	assert.Equal(t, "review guidelines are configured", guidelines.Summary)
-	assert.Contains(t, strings.Join(guidelines.Details, " "), "global guidelines alone do not enable them")
+	assert.Contains(t, strings.Join(guidelines.Details, " "), "Agent Hook reminders stay off here")
 }
 
 func TestDoctorAgentHookFlowStates(t *testing.T) {
@@ -767,6 +767,52 @@ func TestDoctorAgentHookFlowIgnoresMainCheckoutConfigInWorktree(t *testing.T) {
 			assert.Equal(t, doctorOK, got.Status, got.Details)
 			assert.Contains(t, got.Summary, "not set")
 			assert.Empty(t, got.Details)
+		})
+	}
+}
+
+// A committed flow does not reach reminders when no guidelines exist anywhere,
+// so doctor must say reminders stay off and describe the flow conditionally.
+func TestDoctorAgentHookFlowWithoutAnyGuidelines(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	repo.CommitFile(".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { a -> b }'\n", "flow")
+	cfg, raw, err := config.LoadRepoConfigWithRaw(repo.Root)
+	require.NoError(t, err)
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: config.DefaultConfig()}
+
+	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
+	flow := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+
+	assert.Equal(t, doctorWarn, guidelines.Status)
+	assert.Contains(t, strings.Join(guidelines.Details, " "), "Agent Hook reminders stay off here")
+	assert.NotContains(t, strings.Join(guidelines.Details, " "), "global guidelines")
+	assert.Contains(t, flow.Summary, "from main")
+	assert.Contains(t, flow.Summary, "when they are on", "the flow must not be claimed as delivered while reminders are muted")
+}
+
+// Broken working-tree TOML must not hide a trusted flow, and a broken disk
+// fallback must be reported as an unloadable flow.
+func TestDoctorAgentHookFlowWithBrokenWorkingConfig(t *testing.T) {
+	const broken = "[agent_hook\nreview_flow = 'digraph { x }'\n"
+	for _, tc := range []struct{ name, committed, summary string }{
+		{"trusted flow", "review_guidelines = 'g'\n[agent_hook]\nreview_flow = 'digraph { a -> b }'\n", "from main"},
+		{"broken fallback", "", "could not be loaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
+			if tc.committed != "" {
+				repo.CommitFile(".roborev.toml", tc.committed, "config")
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte(broken), 0o600))
+			cfg, raw, repoErr := config.LoadRepoConfigWithRaw(repo.Root)
+			require.Error(t, repoErr)
+			env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, repoErr: repoErr, global: config.DefaultConfig()}
+
+			flow := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+			working := findDoctorCheck(t, checkDoctorRepoConfig(env), "config.repo")
+
+			assert.Contains(t, flow.Summary, tc.summary)
+			assert.Equal(t, doctorFail, working.Status, "the working-config diagnostic stays separate")
 		})
 	}
 }

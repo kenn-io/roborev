@@ -61,11 +61,11 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
-	// Global guidelines alone satisfy reviews but not Agent Hook reminders.
-	// This is a note, not a warning: most repositories never use the hook.
-	if guidelines != "" && strings.TrimSpace(prompt.LoadAgentHookGuidelines(env.ctx, env.repoPath)) == "" {
+	// Reminders need repository guidelines, whatever reviews read. This is a
+	// note, not a warning: most repositories never use the hook.
+	if strings.TrimSpace(prompt.LoadAgentHookGuidelines(env.ctx, env.repoPath)) == "" {
 		c.Details = append(c.Details, fmt.Sprintf("Agent Hook reminders stay off here: they need repository review guidelines "+
-			"(review_guidelines or REVIEW.md on %s), and global guidelines alone do not enable them", branchNote))
+			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote))
 	}
 	return []doctorCheck{c}
 }
@@ -139,10 +139,10 @@ func isSecurityReviewType(env *doctorEnv, reviewType string) bool {
 }
 
 // checkDoctorAgentHookFlow explains which repository flow reminders use and
-// why a working tree flow is not used; config checks own general repository
-// config errors.
+// why a working tree flow is not used. It reads the trusted flow even when the
+// working tree config fails; config checks own that error.
 func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
-	if env.repoPath == "" || env.repoErr != nil {
+	if env.repoPath == "" {
 		return nil
 	}
 	if _, ok := checkDoctorDefaultBranchConfig(env); ok {
@@ -169,9 +169,9 @@ func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 	}
 	switch {
 	case flow.Text != "" && flow.Ref != "":
-		c.Summary = "Agent Hook reminders use the review flow from " + flow.Ref
+		c.Summary = "Agent Hook reminders include the review flow from " + flow.Ref + " when they are on"
 	case flow.Text != "":
-		c.Summary = "Agent Hook reminders use the review flow from the working tree"
+		c.Summary = "Agent Hook reminders include the review flow from the working tree when they are on"
 	case working != "" || workingErr != nil:
 		c.Summary = "Agent Hook reminders use no repository review flow"
 	default:
