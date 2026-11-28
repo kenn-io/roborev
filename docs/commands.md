@@ -1296,6 +1296,14 @@ evidence yield `not enough data`. A detected reliability regression blocks
 success even when reliability itself is the primary objective. Unavailable label
 metrics only block bars that request them.
 
+Explicit guards on bounded reliability rates account for zero-event uncertainty;
+other metrics with a zero endpoint arm cannot be bounded by zero observations.
+The implicit reliability gate tests for detectable regression and still passes
+all-zero cohorts. Each report is an unadjusted look at its selected assignment
+cohort at `as_of`: `bar met` does not control error across repeated looks,
+promise the bar will stay met, or establish causality. See the configuration
+reference for the zero-event rule and examples.
+
 See
 [Review configuration experiments](/docs/configuration/#review-configuration-experiments)
 to enroll reviews. The API is `GET /api/experiments/{id}/report`, with `since`,

@@ -914,7 +914,7 @@ winner. An optional success bar evaluates a declared objective:
 metric = "cost_per_review"
 direction = "lower"
 min_effect = "20%"
-guards = ["job_failure_rate <= +0", "off_plan_rate <= +0"]
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
 ```
 
 Declare the bar before enrollment. `metric` must be one of the report's exact
@@ -940,6 +940,20 @@ meet its bound. Integrity and reliability gates still apply. Requested metrics
 with missing observations, insufficient subjects, or unavailable labels yield
 `not enough data`. Unrelated unavailable label metrics do not block a cost
 objective. Otherwise the report prints `bar met` or `bar not met`.
+
+For an explicit rate guard, zero events in the arm that determines its endpoint
+need more evidence than the bootstrap alone provides. The report adds an exact
+zero-event upper bound for `job_failure_rate`, `off_plan_rate`, and
+`fail_verdict_rate`. With both arms at zero, an absolute tolerance of 0.05
+requires 72 experiment subjects; 0.10 requires 36, and 0.20 requires 17.
+A zero or negative tolerance cannot clear on all-zero observations; it can clear
+when the experiment is sufficiently lower than default. Zero observations do
+not bound other metrics. The implicit reliability gate instead asks whether a
+regression is detectable and passes an all-zero cohort.
+
+Each report is an unadjusted look at its selected assignment cohort at `as_of`.
+`bar met` does not control error across repeated looks, promise the bar will
+stay met, or establish causality.
 
 Review, CI metrics, and CI cost exports include an `experiments` field. It is an
 array of assignments when an experiment applies and `null` otherwise. Each

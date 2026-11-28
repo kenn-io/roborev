@@ -242,7 +242,7 @@ func TestFormatExperimentReportSuccess(t *testing.T) {
 		{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: "Success evaluation is gated."},
 	}
 	out = formatExperimentReport(report)
-	assert.Equal(t, 1, strings.Count(out, "rebuttals do not identify individual findings"))
+	assert.Equal(t, 1, strings.Count(out, report.Labels.Reason))
 	assert.NotContains(t, out, "Success evaluation is gated.")
 	assert.Contains(t, out, "off_plan_rate <= 0: not enough data")
 }
@@ -257,7 +257,7 @@ func TestFormatExperimentReportSuccessUnavailableDetails(t *testing.T) {
 	out = formatExperimentReport(report)
 	assert.NotContains(t, out, "cost_per_review: Required metric coverage is incomplete.")
 	assert.Contains(t, out, "cost_per_review <= 0: not enough data")
-	report.Success.Reason = "Required guard observations or relative baselines are unavailable."
+	report.Success.Reason = "Required guard evidence is unavailable or insufficient."
 	report.Success.Guards[0].Reason = "Relative guard is unavailable for a zero or undefined default baseline."
 	out = formatExperimentReport(report)
 	assert.NotContains(t, out, report.Success.Reason)

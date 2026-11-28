@@ -114,7 +114,7 @@ func TestSetupReviewExperimentExampleValidates(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
 			cfg, raw, err := config.LoadRepoConfigWithRaw(repo)
 			require.NoError(t, err)
-			require.NoError(t, config.ValidateRepoExperimentConfigs(cfg, raw))
+			require.NoError(t, config.ValidateRepoExperimentConfigs(cfg, raw, nil))
 			selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{Workflow: config.ExperimentWorkflowReview, Subject: config.ExperimentSubject{Repository: "example/project", Branch: "topic"}, Repo: cfg, RawRepo: raw})
 			require.NoError(t, err)
 			require.NotNil(t, selection.Assignment)

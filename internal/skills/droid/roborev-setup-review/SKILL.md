@@ -335,7 +335,7 @@ reuse_review_session = true
 metric = "cost_per_review"
 direction = "lower"
 min_effect = "20%"
-guards = ["job_failure_rate <= +0", "off_plan_rate <= +0"]
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
 ```
 
 Use `higher` or `lower` for the objective. The minimum is a nonnegative absolute
@@ -346,6 +346,11 @@ experiment minus default; percentages use `abs(default)`. Zero baselines make
 relative conditions unavailable. The primary must have detected improvement,
 even with a zero minimum, and its conservative 95% improvement bound must meet
 the minimum. Each guard's conservative interval endpoint must meet its bound.
+Zero-event rate guards need enough subjects to bound uncertainty: all-zero arms
+need 72 experiment subjects to clear a +0.05 upper tolerance. A zero tolerance
+cannot clear on all-zero arms. The implicit reliability gate only requires no
+detectable regression. Each report is an unadjusted look at its `as_of` cohort,
+not a guarantee across repeated looks or evidence of causality.
 
 Accepted metrics are `cost_per_review`, `duration_p50_seconds`,
 `duration_p90_seconds`, `job_failure_rate`, `off_plan_rate`,

@@ -12,7 +12,7 @@ import (
 )
 
 func successBar() *config.ExperimentSuccess {
-	return &config.ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "20%", Guards: []string{"job_failure_rate <= +0"}}
+	return &config.ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "20%", Guards: []string{"job_failure_rate <= +1"}}
 }
 
 func successAssignment(t *testing.T, bar *config.ExperimentSuccess, arm, subject string) *ExperimentAssignmentInput {
@@ -251,4 +251,82 @@ func TestExperimentSuccessRejectsUnknownStoredFields(t *testing.T) {
 	assert.Contains(t, result.Reason, "invalid")
 	r.definitionJSON = `{"future_definition_field":true}`
 	assert.Nil(t, evaluateExperimentSuccess(r))
+}
+
+func TestExperimentGuardZeroEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, guard, metric, state, reason string
+		n                                  int
+		def, exp, low, high                float64
+	}{
+		{"small", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "4", 4, 0, 0, 0, 0},
+		{"zero margin", "job_failure_rate <= +0", "job_failure_rate", "not enough data", "positive tolerance", 100, 0, 0, 0, 0},
+		{"boundary below", "job_failure_rate <= +0.05", "job_failure_rate", "not enough data", "71", 71, 0, 0, 0, 0},
+		{"boundary met", "job_failure_rate <= +0.05", "job_failure_rate", "bar met", "", 72, 0, 0, 0, 0},
+		{"detected decrease", "job_failure_rate <= +0", "job_failure_rate", "bar met", "", 40, .5, 0, -.5, -.5},
+		{"raw failure", "job_failure_rate <= -0.1", "job_failure_rate", "bar not met", "", 4, 0, 0, 0, 0},
+		{"unbounded", "findings_critical_per_review <= +0", "findings_critical_per_review", "not enough data", "Zero observations", 4, 0, 0, 0, 0},
+		{"symmetric", "job_failure_rate >= -0.05", "job_failure_rate", "not enough data", "4", 4, 0, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := func(v float64) *float64 { return &v }
+			metric := func(name string, def, exp float64, n int, low, high float64) ExperimentMetricComparison {
+				return ExperimentMetricComparison{Metric: name, State: "no detectable difference", Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(.01)}
+			}
+			r := &ExperimentReport{definitionJSON: fmt.Sprintf(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","guards":[%q]}}`, tc.guard), Ratio: value(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}, Metrics: []ExperimentMetricComparison{metric("cost_per_review", 10, 5, 4, -5, -5), metric("job_failure_rate", 0, 0, 4, 0, 0), metric("off_plan_rate", 0, 0, 4, 0, 0)}}
+			m := metric(tc.metric, tc.def, tc.exp, tc.n, tc.low, tc.high)
+			if tc.metric == "job_failure_rate" {
+				r.Metrics[1] = m
+			} else {
+				r.Metrics = append(r.Metrics, m)
+			}
+			result := evaluateExperimentSuccess(r)
+			require.Len(t, result.Guards, 1)
+			assert.Equal(t, tc.state, result.Guards[0].State)
+			assert.Equal(t, tc.state, result.State)
+			if tc.reason != "" {
+				assert.Contains(t, result.Guards[0].Reason, tc.reason)
+			}
+			if tc.name == "small" {
+				assert.Contains(t, result.Guards[0].Reason, "60.2%")
+			}
+		})
+	}
+}
+
+func TestExperimentGuardRequiresOwnCoverage(t *testing.T) {
+	t.Parallel()
+	db, _ := successReportFixture(t, &config.ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "0", Guards: []string{"fail_verdict_rate <= +1"}}, 4, 10, 5)
+	r, err := db.GetExperimentReport(t.Context(), "success-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	for i := range r.Metrics {
+		if r.Metrics[i].Metric == "fail_verdict_rate" {
+			r.Metrics[i].Experiment.Complete = false
+		}
+	}
+	r.Success = evaluateExperimentSuccess(r)
+	assert.Equal(t, "not enough data", r.Success.State)
+	assert.Equal(t, "not enough data", r.Success.Guards[0].State)
+}
+
+func TestExperimentZeroEventBound(t *testing.T) {
+	t.Parallel()
+	assert.InDelta(t, 0.602, experimentZeroEventBound(4, .95), .001)
+	assert.Greater(t, experimentZeroEventBound(71, .95), .05)
+	assert.LessOrEqual(t, experimentZeroEventBound(72, .95), .05)
+}
+
+func FuzzExperimentZeroEventBound(f *testing.F) {
+	f.Add(uint16(4))
+	f.Add(uint16(71))
+	f.Fuzz(func(t *testing.T, n uint16) {
+		if n == 0 {
+			return
+		}
+		bound := experimentZeroEventBound(int(n), .95)
+		assert.Greater(t, bound, 0.0)
+		assert.LessOrEqual(t, bound, 1.0)
+		assert.Less(t, experimentZeroEventBound(int(n)+1, .95), bound)
+	})
 }

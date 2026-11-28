@@ -83,7 +83,11 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 		m := metrics[guard.Metric]
 		g := &result.Guards[i]
 		if !experimentSuccessDataAvailable(m) {
-			g.Reason = fmt.Sprintf("%s: %s", guard.Metric, m.Reason)
+			reason := m.Reason
+			if m.State != "not enough data" && (!m.Default.Complete || !m.Experiment.Complete) {
+				reason = "Required metric coverage is incomplete."
+			}
+			g.Reason = fmt.Sprintf("%s: %s", guard.Metric, reason)
 			unavailable = true
 			continue
 		}
@@ -93,15 +97,41 @@ func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 			unavailable = true
 			continue
 		}
-		met := (guard.Operator == "<=" && m.Interval.High <= bound) || (guard.Operator == ">=" && m.Interval.Low >= bound)
+		raw := m.Interval.High
+		arm := m.Experiment
+		if guard.Operator == ">=" {
+			raw, arm = m.Interval.Low, m.Default
+		}
+		meets := func(endpoint float64) bool {
+			return (guard.Operator == "<=" && endpoint <= bound) || (guard.Operator == ">=" && endpoint >= bound)
+		}
 		g.State, g.Reason = "bar met", "Conservative confidence bound meets the guard."
-		if !met {
+		if !meets(raw) {
 			g.State, g.Reason = "bar not met", "Conservative confidence bound does not meet the guard."
 			guardsMet = false
+			continue
+		}
+		if *arm.Value == 0 {
+			switch guard.Metric {
+			case "job_failure_rate", "off_plan_rate", "fail_verdict_rate":
+				zeroBound := experimentZeroEventBound(arm.Subjects, r.Method.Confidence)
+				adjusted := raw + zeroBound
+				if guard.Operator == ">=" {
+					adjusted = raw - zeroBound
+				}
+				if !meets(adjusted) {
+					g.State = "not enough data"
+					g.Reason = fmt.Sprintf("With %d zero-event subjects, the %.1f%% upper bound on the arm rate does not establish this guard; consider a positive tolerance or rely on the implicit reliability gate for job failures and off-plan execution.", arm.Subjects, 100*zeroBound)
+					unavailable = true
+				}
+			default:
+				g.State, g.Reason = "not enough data", "Zero observations do not bound this metric."
+				unavailable = true
+			}
 		}
 	}
 	if unavailable {
-		result.Reason = "Required guard observations or relative baselines are unavailable."
+		result.Reason = "Required guard evidence is unavailable or insufficient."
 		return result
 	}
 	for _, name := range []string{"job_failure_rate", "off_plan_rate"} {
@@ -144,4 +174,9 @@ func experimentSuccessThreshold(effect config.ExperimentEffect, baseline *float6
 		value = math.Abs(*baseline) * (value / 100)
 	}
 	return value, !math.IsInf(value, 0) && !math.IsNaN(value)
+}
+
+// experimentZeroEventBound is the one-sided exact upper bound for zero events.
+func experimentZeroEventBound(subjects int, confidence float64) float64 {
+	return 1 - math.Pow((1-confidence)/2, 1/float64(subjects))
 }
