@@ -103,17 +103,13 @@ in the review hooks guide for hook fields and event patterns.
 ## Confirm or refute findings with a swarm
 
 `/roborev-setup-review` can set up an optional swarm: teammates the user starts
-in separate sessions check each finding in a review's Kata issue and confirm or
-refute it with a typed reply, so the issue shows who answered and why. A lead
-records one outcome per finding: `confirmed`, `refuted`, `contested` or
-`unchecked`.
-
-It needs a Kata binding, a `kata` whose help lists the brief's options (typed
-replies, lexical search continuation and thread pages), and a `type = "kata"`
-hook that files the review's issue, as described in
-[Filing Findings as Kata Issues](#filing-findings-as-kata-issues). The skill
-proposes a committed brief, such as `review-rubrics/swarm.md`, that holds the
-roles, rules and every command; the brief is the reference for a run.
+in separate sessions confirm or refute each finding in a review's Kata issue
+with a typed reply, so the issue shows who answered and why. A lead records one
+outcome per finding: `confirmed`, `refuted`, `contested` or `unchecked`. It
+needs a Kata binding, a `kata` whose help lists the brief's options, and a hook
+that [files the review's issue](#filing-findings-as-kata-issues). The skill
+proposes a committed brief, such as `review-rubrics/swarm.md`, that holds every
+command.
 
 Limits:
 
