@@ -119,7 +119,7 @@ Examples:
 	cmd.Flags().StringVar(&branch, "branch", "", "filter by branch (default: current branch)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count open reviews without fetching or compacting them")
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of reviews with usable findings to compact, across all compact jobs")
-	cmd.Flags().BoolVar(&wait, "wait", false, "wait for every compact job to complete and show each result")
+	cmd.Flags().BoolVar(&wait, "wait", false, "wait for every enqueued compact job to complete, even after one fails, and show each result")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "timeout for --wait mode (e.g., 15m, 1h); 0 or negative values use the 10m default")
 
 	return cmd
@@ -484,8 +484,7 @@ func finishCompact(ctx context.Context, cmd *cobra.Command, ids []int64, enqueue
 	return err
 }
 
-// waitForCompactJobs waits for every job even when an earlier one fails,
-// stopping early only if the caller's context ends.
+// waitForCompactJobs waits for every job even when an earlier one fails.
 func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, opts compactOptions) error {
 	if !opts.quiet {
 		cmd.Println("\nWaiting for each consolidation job to complete...")
@@ -494,9 +493,6 @@ func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, op
 	for _, id := range ids {
 		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {
 			errs = append(errs, fmt.Errorf("job %d: %w", id, err))
-			if ctx.Err() != nil {
-				break
-			}
 			continue
 		}
 		if !opts.quiet {

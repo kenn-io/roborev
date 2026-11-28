@@ -1046,7 +1046,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 
 | Flag | Description |
 |------|-------------|
-| `--wait` | Block until every compact job completes |
+| `--wait` | Block until every enqueued compact job completes, even after one fails |
 | `--branch <name>` | Filter by branch (default: current branch) |
 | `--all-branches` | Compact jobs across all branches, one compact job per source branch plus one for reviews with no branch |
 | `--dry-run` | Count open reviews without fetching or compacting them |
