@@ -97,10 +97,19 @@ func TestCompactReconcileDispositionAndDuplicates(t *testing.T) {
 }
 
 func TestCompactEvidenceValidation(t *testing.T) {
-	repo := t.TempDir()
+	outer := t.TempDir()
+	repo := filepath.Join(outer, "repo")
+	require.NoError(t, os.Mkdir(repo, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(outer, "a.go"), []byte("one\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0o600))
 	assert.NoError(t, validateCompactEvidence(t.Context(), repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
-	for _, evidence := range [][]CompactEvidence{nil, {{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "one"}}, {{File: filepath.Join(repo, "a.go"), StartLine: 1, EndLine: 1, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 3, Quote: "one"}}, {{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}}} {
+	for _, evidence := range [][]CompactEvidence{
+		nil,
+		{{File: "../a.go", StartLine: 1, EndLine: 1, Quote: "one"}},
+		{{File: filepath.ToSlash(filepath.Join(outer, "a.go")), StartLine: 1, EndLine: 1, Quote: "one"}},
+		{{File: "a.go", StartLine: 1, EndLine: 3, Quote: "one"}},
+		{{File: "a.go", StartLine: 1, EndLine: 1, Quote: "other"}},
+	} {
 		require.Error(t, validateCompactEvidence(t.Context(), repo, evidence))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "guard.go"), []byte("guard\n"), 0o600))
