@@ -1,6 +1,8 @@
 package review
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -103,7 +106,7 @@ func TestCompactPreservesOriginalsAndRejectsInvalidEvidence(t *testing.T) {
 func TestCompactEvidenceNormalizesCRLF(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("one\r\ntwo\r\n"), 0600))
-	assert.NoError(t, validateCompactEvidence(repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
+	assert.NoError(t, validateCompactEvidence(t.Context(), repo, []CompactEvidence{{File: "a.go", StartLine: 1, EndLine: 2, Quote: "one\ntwo"}}))
 }
 
 func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
@@ -120,4 +123,29 @@ func TestCompactMalformedDecisionsAreIndependent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, result.Structured.Summary, "malformed decision")
 	assert.Contains(t, result.Structured.Summary, "valid — present")
+}
+
+func TestCompactDuplicateKindMerge(t *testing.T) {
+	for _, tc := range []struct{ kept, other, want string }{
+		{"improvement", "defect", "defect"}, {"defect", "improvement", "defect"},
+		{"", "improvement", "improvement"}, {"defect", "", "defect"}, {"", "", ""},
+	} {
+		t.Run(tc.kept+"-"+tc.other, func(t *testing.T) {
+			m := compactTestManifest()
+			m.Sources[0].Findings[0].Kind = tc.kept
+			m.Sources[0].Findings[1].Kind = tc.other
+			r, err := reconcileCompact(t.Context(), t.TempDir(), m, compactResponse{Version: 1, Decisions: []CompactDecision{{ID: "F1", Status: "valid", Reason: "present"}, {ID: "F2", Status: "duplicate", Target: "F1", Reason: "same"}}})
+			require.NoError(t, err)
+			require.Len(t, r.Structured.Findings, 1)
+			assert.Equal(t, tc.want, r.Structured.Findings[0].Kind)
+		})
+	}
+}
+
+func TestCompactReviewPreservesMalformedRawOutput(t *testing.T) {
+	const raw = `{"version":1,"summary":false,"decisions":[]}`
+	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { return raw, nil }}
+	result, err := RunCompactReview(t.Context(), a, t.TempDir(), "HEAD", "prompt", nil, compactTestManifest(), nil)
+	require.Error(t, err)
+	assert.Equal(t, raw, result.RawOutput)
 }

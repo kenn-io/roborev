@@ -48,13 +48,3 @@ func TestCompactBranchlessFixDiscovery(t *testing.T) {
 	repo.Run("checkout", "--detach", sha)
 	assert.Equal(t, []storage.ReviewJob{branchless}, filterReachableJobs(t.Context(), repo.Dir, "", []storage.ReviewJob{branchless}))
 }
-
-func TestCompactLineageGrouping(t *testing.T) {
-	jr := jobReview{job: &storage.ReviewJob{Branch: "feature"}}
-	assert.Equal(t, "", compactLineage(jr, "", false))
-	assert.Equal(t, "feature", compactLineage(jr, "main", false))
-	assert.Equal(t, "feature", compactLineage(jr, "", true))
-	jr.job.Branch = ""
-	assert.Equal(t, "", compactLineage(jr, "main", false))
-	assert.Equal(t, "", compactLineage(jr, "", true))
-}

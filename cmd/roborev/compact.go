@@ -330,8 +330,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		apiBranch = ""
 	}
 
-	// Query and limit jobs, excluding non-review types (compact, task)
-	// to prevent recursive self-compaction loops
+	// Query open review jobs, including previous compact results.
 	allJobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
 	if err != nil {
 		return err
@@ -383,12 +382,16 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	var groups []group
 	groupIndex := map[string]int{}
 	count := 0
-	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); i += maxBatchFetch {
+	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
 		end := min(i+maxBatchFetch, len(jobIDs))
+		if opts.limit > 0 {
+			end = min(end, i+opts.limit-count)
+		}
 		reviews, _, err := fetchJobReviews(ctx, jobIDs[i:end], opts.quiet, cmd)
 		if err != nil {
 			return err
 		}
+		i = end
 		for _, jr := range reviews {
 			source, err := compactSourceFor(jr)
 			if err != nil {
@@ -397,7 +400,10 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 				}
 				continue
 			}
-			lineage := compactLineage(jr, branchFilter, opts.allBranches)
+			lineage := branchFilter
+			if opts.allBranches {
+				lineage = jr.job.Branch
+			}
 			idx, ok := groupIndex[lineage]
 			if !ok {
 				idx = len(groups)
@@ -455,13 +461,6 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	return nil
 }
 
-func compactLineage(jr jobReview, branchFilter string, allBranches bool) string {
-	if !allBranches && branchFilter == "" {
-		return ""
-	}
-	return jr.job.Branch
-}
-
 func compactSourceFor(jr jobReview) (review.CompactSource, error) {
 	var doc structuredreview.Document
 	var err error
@@ -485,7 +484,11 @@ func compactSourceFor(jr jobReview) (review.CompactSource, error) {
 	if err != nil {
 		return review.CompactSource{}, err
 	}
-	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, Findings: doc.Findings}, nil
+	digest, err := storage.StructuredOutputDigest(jr.review.StructuredOutput)
+	if err != nil || len(jr.review.StructuredOutput) == 0 {
+		return review.CompactSource{}, fmt.Errorf("missing structured output")
+	}
+	return review.CompactSource{JobID: jr.jobID, ReviewUUID: *jr.review.UUID, ContentDigest: digest, Findings: doc.Findings}, nil
 }
 
 func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) string {
@@ -552,22 +555,13 @@ func filterReviewJobs(jobs []storage.ReviewJob) []storage.ReviewJob {
 	filtered := make([]storage.ReviewJob, 0, len(jobs))
 	for _, j := range jobs {
 		switch j.JobType {
-		case "compact", "task", storage.JobTypeGoalReview:
+		case "task", storage.JobTypeGoalReview:
 			continue
 		default:
 			filtered = append(filtered, j)
 		}
 	}
 	return filtered
-}
-
-// extractJobIDs extracts job IDs from jobReview slice
-func extractJobIDs(reviews []jobReview) []int64 {
-	ids := make([]int64, len(reviews))
-	for i, jr := range reviews {
-		ids[i] = jr.jobID
-	}
-	return ids
 }
 
 // cancelJob cancels a job by ID via the daemon API

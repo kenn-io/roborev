@@ -45,7 +45,9 @@ func compactProtocolSource(t *testing.T, tc *workerTestContext) (*storage.Review
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw}))
 	stored, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
-	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, Findings: doc.Findings}}}
+	digest, err := storage.StructuredOutputDigest(stored.StructuredOutput)
+	require.NoError(t, err)
+	return job, review.CompactManifest{Version: 1, Sources: []review.CompactSource{{JobID: job.ID, ReviewUUID: *stored.UUID, ContentDigest: digest, Findings: doc.Findings}}}
 }
 func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	setupTestEnv(t)

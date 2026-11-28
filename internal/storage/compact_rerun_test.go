@@ -76,6 +76,10 @@ func TestCompactRerunGuardKeepsOrdinaryAndLegacyBehavior(t *testing.T) {
 			_, err = db.ClaimJob("worker")
 			require.NoError(t, err)
 			require.NoError(t, db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"Historical custom content","verdict":"pass","findings":[]}`)}))
+			if kind == JobTypeCompact {
+				require.ErrorIs(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}), ErrAccountableCompactRerun)
+				return
+			}
 			require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
 			updated, err := db.GetJobByID(job.ID)
 			require.NoError(t, err)

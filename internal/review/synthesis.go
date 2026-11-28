@@ -66,24 +66,6 @@ func SynthesisSourceLabels(reviews []ReviewResult) []string {
 	return labels
 }
 
-func VerifyDedupePreamble() string {
-	return "## Instructions\n\n" +
-		"1. **Verify each finding against the current codebase:**\n" +
-		"   - Search the codebase to check if the issue still exists\n" +
-		"   - Use wide code search patterns (grep, find files, read context)\n" +
-		"   - Mark findings as VERIFIED or FALSE_POSITIVE\n\n" +
-		"2. **Consolidate related findings:**\n" +
-		"   - Group findings that address the same underlying issue\n" +
-		"   - Merge duplicate findings from different reviews\n" +
-		"   - Provide a single comprehensive description for each group\n\n" +
-		"3. **Output format:**\n" +
-		"   - Use the review output format above, including verdict-compatible finding structure\n" +
-		"   - Every verified finding that still applies must be repeated in the compact output\n" +
-		"   - Return the verified findings in the review JSON findings array\n" +
-		"   - Counts, totals, and summaries may accompany repeated findings, but must not replace them\n" +
-		"   - The summary may mention how many prior findings were dropped as fixed, duplicates, or false positives\n\n"
-}
-
 // BuildSynthesisPrompt creates the prompt for the synthesis agent. The
 // severity threshold is applied to the synthesized output afterwards and is
 // never shown to the agent, so every finding survives synthesis. When neutral

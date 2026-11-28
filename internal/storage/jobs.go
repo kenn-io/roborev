@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	stdjson "encoding/json"
@@ -1406,7 +1407,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	_, err := db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
+	err := db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
 	return err
 }
 
@@ -1426,20 +1427,33 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	_, err := db.completeJob(context.Background(), jobID, agent, result, nil)
+	err := db.completeJob(context.Background(), jobID, agent, result, nil)
 	return err
 }
 
 // CompactSourceIdentity binds a source job to the review version reconciled by compact.
 type CompactSourceIdentity struct {
-	JobID      int64
-	ReviewUUID uuid.UUID
+	JobID         int64
+	ReviewUUID    uuid.UUID
+	ContentDigest string
+}
+
+// StructuredOutputDigest identifies the canonical JSON content of a review.
+func StructuredOutputDigest(value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	canonical := jsontext.Value(raw)
+	if err := canonical.Canonicalize(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
 }
 
 // CompleteCompactJobResult commits the result and matching open source closures
-// together. A nil slice means the job was no longer running; a non-nil slice
-// lists changed IDs.
-func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) ([]int64, error) {
+// together. A canceled job remains unchanged.
+func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) error {
 	return db.completeJob(ctx, jobID, agent, result, sources)
 }
 
@@ -1449,9 +1463,9 @@ func (db *DB) completeJob(
 	agent string,
 	completion ReviewCompletion,
 	sources []CompactSourceIdentity,
-) ([]int64, error) {
+) error {
 	if err := validateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
-		return nil, err
+		return err
 	}
 	// Get machine ID and generate UUIDs before starting transaction
 	// to avoid potential lock conflicts with GetMachineID's writes
@@ -1464,12 +1478,12 @@ func (db *DB) completeJob(
 	// when concurrent goroutines (workers, sync) try to upgrade from read to write.
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer conn.Close()
 
 	if err := beginImmediate(ctx, conn); err != nil {
-		return nil, err
+		return err
 	}
 	committed := false
 	defer func() {
@@ -1488,7 +1502,7 @@ func (db *DB) completeJob(
 		completion.MinSeverity = storedThreshold
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return err
 	}
 
 	// Review documents are the only persisted review body. Free-form task
@@ -1500,14 +1514,14 @@ func (db *DB) completeJob(
 		}
 		doc, err := structuredreview.Decode(completion.StructuredOutput)
 		if err != nil {
-			return nil, fmt.Errorf("review JSON document is required; Markdown records are no longer accepted: %w", err)
+			return fmt.Errorf("review JSON document is required; Markdown records are no longer accepted: %w", err)
 		}
 		if doc.Legacy != nil {
-			return nil, fmt.Errorf("new reviews cannot use the legacy document format")
+			return fmt.Errorf("new reviews cannot use the legacy document format")
 		}
 		if jobType == JobTypeSynthesis {
 			if err := doc.RequireSources(len(doc.SourceLabels)); err != nil {
-				return nil, fmt.Errorf("synthesis JSON sources are required: %w", err)
+				return fmt.Errorf("synthesis JSON sources are required: %w", err)
 			}
 		}
 		if completion.Verdict == VerdictUnknown && !doc.UnableToReview() {
@@ -1526,17 +1540,17 @@ func (db *DB) completeJob(
 		WHERE id = ? AND status = 'running'
 	`, preciseTimestampAt(finished), now, normalizeMinSeverityForWrite(completion.MinSeverity), jobID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// Check if we actually updated (job wasn't canceled)
 	rows, err := result.RowsAffected()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if rows == 0 {
 		// Job was canceled or in unexpected state, don't store review
-		return nil, nil
+		return nil
 	}
 
 	// Insert review with sync columns. Task and insights output is free-form
@@ -1562,27 +1576,37 @@ func (db *DB) completeJob(
 		nullString(string(completion.StructuredOutput)), reviewedFileCount, excludedFileCount,
 		reviewUUID, machineID, now)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	closedIDs := make([]int64, 0, len(sources))
 	for _, source := range sources {
+		var raw sql.NullString
+		err := conn.QueryRowContext(ctx, `SELECT structured_output FROM reviews WHERE job_id=? AND uuid=? AND closed=0`, source.JobID, source.ReviewUUID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
+		if err != nil {
+			return err
+		}
+		digest, err := StructuredOutputDigest(jsontext.Value(raw.String))
+		if err != nil || digest != source.ContentDigest {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
 		rows, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, true, machineID, preciseTimestampAt(finished))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if rows != 1 {
-			return nil, fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
-		closedIDs = append(closedIDs, source.JobID)
 	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	committed = true
-	return closedIDs, nil
+	return nil
 }
 
 func validateStructuredOutputForWrite(raw jsontext.Value) error {
@@ -1742,9 +1766,6 @@ type ReenqueueOpts struct {
 	ScheduleRetry *AnalysisScheduleEntry
 }
 
-// CompactPromptFamilyPrefix identifies all versions of the compact protocol.
-const CompactPromptFamilyPrefix = "# roborev compact v"
-
 // ErrAccountableCompactRerun protects the sole saved compact result after its
 // sources may have closed and it is their only remaining actionable carrier.
 var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
@@ -1806,19 +1827,18 @@ func (db *DB) ReenqueueJobWithRequest(
 	if db.attempts.active[jobID] != nil {
 		return 0, false, sql.ErrNoRows
 	}
-	var previousEnqueuedAt, jobType, storedPrompt, jobStatus string
+	var previousEnqueuedAt, jobType, jobStatus string
 	var hasReview bool
 	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
-		COALESCE(zstd_decompress(jc.prompt), ''),
 		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
-		FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id
-		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &storedPrompt, &hasReview); err != nil {
+		FROM review_jobs j
+		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &hasReview); err != nil {
 		return 0, false, err
 	}
 	// Reject under the same transaction lock as deletion/reset, including direct
 	// storage callers. Keeping a manifest alone would still allow a failed rerun
 	// to erase the only actionable result while its originals remain closed.
-	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && strings.HasPrefix(storedPrompt, CompactPromptFamilyPrefix) && hasReview {
+	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
 	}
 	// Delete any existing review for this job (for done jobs being rerun)
