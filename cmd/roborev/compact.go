@@ -74,8 +74,9 @@ it. Reviews without usable findings are skipped and stay open. If a source's
 content changes or it closes before then, the compact fails without replacing
 anything: it closes no source and saves no result. Run compact again to recheck
 earlier compact reviews. If you ran compact from a linked worktree and that
-worktree is removed before the job starts, the job fails: it closes no source
-and saves no result. Run compact again from a checkout that exists.
+worktree is removed, or its path no longer holds a valid checkout, before the
+job starts, the job fails: it closes no source and saves no result. Run compact
+again from a valid checkout.
 
 Examples:
   roborev compact                              # Enqueue consolidation (background)

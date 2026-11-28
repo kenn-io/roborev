@@ -1136,9 +1136,10 @@ If a source's content changes or it closes before the compact finishes, for
 example because it was converted to a structured review, a sync replaced it, or
 another compact got there first, the job fails without replacing anything. It
 closes no source and saves no result, and you can run `roborev compact` again.
-If you ran compact from a linked worktree and that worktree is removed before
-the job starts, the job fails the same way instead of checking evidence against
-the main checkout. Run `roborev compact` again from a checkout that exists.
+If you ran compact from a linked worktree and that worktree is removed, or its
+path no longer holds a valid checkout, before the job starts, the job fails the
+same way instead of checking evidence against the main checkout. Run
+`roborev compact` again from a valid checkout.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
