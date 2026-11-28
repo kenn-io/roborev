@@ -82,6 +82,9 @@ If the default branch has no `.roborev.toml`, guideline loading falls back to
 the working tree's file. This lets a repository keep local review guidance
 without committing it to the default branch.
 
+`roborev doctor` warns when the repository has no guidance of its own, including
+when global guidelines are set, because reminders stay silent there.
+
 The rule exists because the agent fixes what the reviewer flags. A reviewer
 without project guidance flags generic concerns, such as defensive checks, extra
 abstraction, and unlikely edge cases, and a hook-driven agent that fixes all of
@@ -142,6 +145,76 @@ earlier built-in instruction: older versions wrote the default into
 preamble. A reminder separates the preamble, instruction, and trigger facts with
 blank lines. When it starts a fix session, roborev adds the completion command
 after those facts.
+
+### Repository review flow
+
+A repository can add its own DOT flow to reminders that use the built-in
+instruction. Use it to tell the agent handling findings what each reviewer
+checks against and what it may change. Set `review_flow` under `[agent_hook]` in
+`.roborev.toml`:
+
+```toml
+[agent_hook]
+review_flow = '''
+digraph {
+  finding -> "Cites a file in exhibits/?";
+  "Cites a file in exhibits/?" -> "Correct the draft. Never edit exhibits/." [label="yes"];
+  "Cites a file in exhibits/?" -> "Triage as usual" [label="no"];
+}
+'''
+```
+
+The value is one bare `graph` or `digraph` in DOT syntax. Roborev checks only
+the syntax; node names, labels, and shapes are yours, and the flow does not need
+to copy the built-in diagram.
+
+How reminders use it:
+
+- Stop, commit, failed-review, deferred, and injected reminders append the flow
+    after their trigger facts, labeled with the branch or working tree it came
+    from. It refines the disposition step of the built-in flow. A fix-session
+    continuation does not repeat it.
+- The flow covers every review that counts toward a reminder, whether a hook
+    queued it after a commit or someone ran `roborev review` by hand.
+- A custom `instruction` replaces the built-in workflow, so reminders for that
+    profile omit the repository flow. This applies to a custom instruction from
+    `[agent_hook]`, `[droid_hook]`, an environment variable, or `--instruction`.
+    Empty values and saved copies of a shipped default still count as the
+    built-in instruction.
+- Reminders still require
+    [repository review guidelines](#review-guidelines-are-required). A flow
+    alone does not enable them.
+
+Where the flow comes from:
+
+- Roborev reads `.roborev.toml` from the default branch commit each time it
+    builds a reminder, so a flow takes effect once it is pushed there.
+- It reads the working tree's `.roborev.toml` instead only when no default
+    branch resolves or the default branch has no `.roborev.toml`. A default
+    branch config without `review_flow` means no flow, even if the working tree
+    has one.
+- The working tree is the one that triggered the reminder. Deferred Hermes
+    reminders use the worktree they recorded, not the session's current
+    directory.
+
+A `review_flow` that is malformed DOT or not a string does not block ordinary
+reviews. Roborev loads the rest of the config as usual and checks the flow when
+it builds a reminder; reminders then arrive without a repository flow. This
+covers only the flow value. A TOML syntax error or another invalid setting in
+`.roborev.toml` still affects reviews the way it always has.
+
+When the default branch has a `.roborev.toml` that cannot be read or parsed, or
+whose flow is invalid, reminders omit the repository flow. Roborev never
+substitutes the working tree's copy for a default branch config that exists.
+
+To check a flow:
+
+- `roborev config validate` reports a malformed or non-string
+    `agent_hook.review_flow` in the checkout.
+- `roborev doctor` reports whether reminders read the flow from the default
+    branch or the working tree. It warns when the trusted flow cannot be loaded,
+    when the working tree flow differs from it, and when a profile's custom
+    instruction omits it.
 
 ### Coordinating hook-triggered fixes
 
