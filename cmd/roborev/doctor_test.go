@@ -694,8 +694,10 @@ func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
 		"doctor names only the sources it can see, not installed hook flags")
 	guidelines := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorOK, guidelines.Status, "a hook-only note must not downgrade the check")
-	assert.Equal(t, "review guidelines are configured", guidelines.Summary)
-	assert.Contains(t, strings.Join(guidelines.Details, " "), "Agent Hook reminders stay off here")
+	assert.Contains(t, guidelines.Summary, "review guidelines are configured")
+	var out bytes.Buffer
+	renderDoctorReport(&out, doctorReport{Checks: []doctorCheck{guidelines}})
+	assert.Contains(t, out.String(), "Agent Hook reminders stay off", "the OK row must show why reminders are off")
 }
 
 func TestDoctorAgentHookFlowStates(t *testing.T) {
@@ -786,8 +788,8 @@ func TestDoctorAgentHookFlowWithoutAnyGuidelines(t *testing.T) {
 	flow := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
 
 	assert.Equal(t, doctorWarn, guidelines.Status)
-	assert.Contains(t, strings.Join(guidelines.Details, " "), "Agent Hook reminders stay off here")
-	assert.NotContains(t, strings.Join(guidelines.Details, " "), "global guidelines")
+	assert.Contains(t, guidelines.Summary, "Agent Hook reminders stay off here")
+	assert.NotContains(t, guidelines.Summary, "global guidelines")
 	assert.Contains(t, flow.Summary, "from main")
 	assert.Contains(t, flow.Summary, "when they are on", "the flow must not be claimed as delivered while reminders are muted")
 }

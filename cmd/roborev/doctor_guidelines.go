@@ -61,11 +61,11 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
-	// Reminders need repository guidelines, whatever reviews read. This is a
-	// note, not a warning: most repositories never use the hook.
+	// Reminders need repository guidelines, whatever reviews read. The summary
+	// says so without changing the status: most repositories never use the hook.
 	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
-		c.Details = append(c.Details, fmt.Sprintf("Agent Hook reminders stay off here: they need repository review guidelines "+
-			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote))
+		c.Summary += fmt.Sprintf("; Agent Hook reminders stay off here: they need repository review guidelines "+
+			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote)
 	}
 	return []doctorCheck{c}
 }
