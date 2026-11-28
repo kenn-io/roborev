@@ -697,8 +697,9 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 // filterReachableJobs returns only those jobs relevant to the current worktree
 // by matching the job's stored Branch field against the current (or overridden)
 // branch. In the default current-branch path, branchless jobs are also included
-// when they are repo-scoped/dirty or their reviewed ref belongs to the current
-// branch lineage, matching the agent hook's actionable-review check.
+// when they are repo-scoped (dirty, or a branchless compact result) or their
+// reviewed ref belongs to the current branch lineage, matching the agent hook's
+// actionable-review check. A detached HEAD also includes branchless compacts.
 // branchOverride is the explicit --branch value for non-mutating flows (e.g.
 // --list). Mutating flows (fix, --batch) pass "" so that the current branch is
 // auto-detected. Callers that want all branches (--all-branches) skip this

@@ -42,30 +42,36 @@ func compactCmd() *cobra.Command {
 		Short: "Verify and consolidate open review findings",
 		Long: `Verify and consolidate open review findings.
 
-Discovers all completed review jobs still open and asks an agent to check
-each of their findings against the current codebase. Every original finding
-gets one outcome: valid, fixed, false positive, duplicate of another finding,
-or unresolved. Each compact review keeps every valid and unresolved finding
-unchanged, so 'roborev fix' can still act on them, and its summary lists each
-outcome with its reason.
+Discovers all completed review jobs still open, including earlier compact
+reviews, and asks an agent to check each of their findings against the current
+codebase. Every original finding gets one outcome: valid, fixed, false
+positive, duplicate of another finding, or unresolved. Each compact review
+keeps every valid and unresolved finding unchanged, so 'roborev fix' can still
+act on them, and its summary lists each outcome with its reason. Only the
+review's check record keeps the full text of dismissed findings; the summary
+that 'roborev fix' reads carries their locations, reasons, and the agent's
+commentary.
 
-Compact creates one compact job per branch among the reviews it selects, and
-one for reviews with no branch. A branchless compact belongs to the whole
-repository, so 'roborev fix' finds it from any branch or detached HEAD. From a
-detached HEAD, a default run creates a single branchless compact. --limit
-counts reviews with usable findings across all of these jobs.
+A default run creates one compact job on the current branch, or on the branch
+named by --branch. --all-branches creates one per source branch plus one for
+reviews with no branch, and a detached HEAD creates a single branchless job. A
+branchless compact belongs to the whole repository, so 'roborev fix' finds it
+from any branch or detached HEAD. --limit counts reviews with usable findings
+across all of these jobs.
 
-A fixed or false-positive outcome needs a quote from the current code. When
-that quote does not match, or the agent gives no clear decision, the finding
-stays unresolved and actionable.
+A fixed or false-positive outcome needs a quote from the code in this checkout,
+including uncommitted changes. A matching quote does not prove the conclusion.
+When the quote does not match, or the agent gives no clear decision, the
+finding stays unresolved and actionable.
 
 By default, compact runs in the background. Use --wait to wait for each job in
 turn. Check progress with 'roborev status' or 'roborev tui'.
 
 Each compact review replaces its sources: they close in the same step that saves
-it. Reviews without usable findings are skipped and stay open. If a source
-changes or closes before then, the compact fails without replacing anything:
-it closes no source and saves no result.
+it. Reviews without usable findings are skipped and stay open. If a source's
+content changes or it closes before then, the compact fails without replacing
+anything: it closes no source and saves no result. Run compact again to recheck
+earlier compact reviews.
 
 Examples:
   roborev compact                              # Enqueue consolidation (background)
@@ -102,7 +108,7 @@ Examples:
 	cmd.Flags().StringVar(&model, "model", "", "model to use")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level (fast/standard/medium/thorough/maximum)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress progress output")
-	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include all branches, with one compact job per branch")
+	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include all branches, with one compact job per source branch")
 	cmd.Flags().StringVar(&branch, "branch", "", "filter by branch (default: current branch)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count open reviews without fetching or compacting them")
 	cmd.Flags().IntVar(&limit, "limit", 20, "maximum number of reviews with usable findings to compact, across all compact jobs")

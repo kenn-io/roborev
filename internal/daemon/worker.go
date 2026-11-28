@@ -1607,7 +1607,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	// A strict tool policy must never run unrestricted.
+	// A strict tool policy must never run unrestricted. An agent that cannot
+	// enforce it fails before starting; failover may pick a capable backup.
 	tools := settings.Tools
 	if err := agent.ValidateReviewToolSelection(tools, a, job.Agentic); err != nil {
 		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, a.Name(), err.Error())
