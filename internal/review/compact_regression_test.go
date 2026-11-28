@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-func TestR3CompactRequestIDsMatchDecisions(t *testing.T) {
+func TestCompactRequestIDsMatchDecisions(t *testing.T) {
 	m := compactTestManifest()
 	m.Sources[0].Findings[0].Problem = "issuealpha"
 	m.Sources[0].Findings[1].Problem = "issuebeta"
@@ -56,7 +56,7 @@ func TestR3CompactRequestIDsMatchDecisions(t *testing.T) {
 	}
 }
 
-func TestR3CompactCheckDistinguishesDispositions(t *testing.T) {
+func TestCompactCheckDistinguishesDispositions(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.go"), []byte("guard\n"), 0600))
 	m := compactTestManifest()
@@ -79,13 +79,33 @@ func TestR3CompactCheckDistinguishesDispositions(t *testing.T) {
 	}
 }
 
-func TestR3CompactRejectedDecisionKeepsAgentReason(t *testing.T) {
-	m := compactTestManifest()
-	decision := CompactDecision{ID: "F1", Status: "fixed", Reason: "agentwords", Evidence: []CompactEvidence{{File: "missing.go", StartLine: 1, EndLine: 1, Quote: "x"}}}
-	result, err := reconcileCompact(t.Context(), t.TempDir(), m, compactResponse{Version: 1, Decisions: []CompactDecision{decision}})
+// resolvedCompactLabels makes the assertion independent of source numbering.
+func resolvedCompactLabels(labels []string, sources []int) []string {
+	var names []string
+	for _, n := range sources {
+		if n >= 1 && n <= len(labels) {
+			names = append(names, labels[n-1])
+		}
+	}
+	return names
+}
+
+func TestCompactSynthesisPreservesAttribution(t *testing.T) {
+	m := CompactManifest{Version: 1, Sources: []CompactSource{
+		{JobID: 1, SourceLabels: []string{"reviewer alpha", "reviewer beta", "reviewer gamma"}, Findings: []structuredreview.Finding{{Severity: "low", Problem: "original", Fix: "fix", Sources: []int{2, 3}}}},
+		{JobID: 2, SourceLabels: []string{"reviewer delta", "reviewer epsilon"}, Findings: []structuredreview.Finding{{Severity: "low", Problem: "other", Fix: "fix", Sources: []int{1}}}},
+	}}
+	prompt, err := BuildCompactPrompt(m, "")
 	require.NoError(t, err)
-	reason := result.Structured.Check.Findings[0].Verdicts[0].Reason
-	assert.Contains(t, reason, "agentwords")
-	assert.Contains(t, reason, "unresolved")
-	assert.Equal(t, structuredreview.CheckKept, result.Structured.Check.Findings[0].Outcome)
+	a := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"version":1,"summary":"","decisions":[{"id":"F1","status":"valid","reason":"present","evidence":[],"target":""},{"id":"F2","status":"unresolved","reason":"present","evidence":[],"target":""}]}`, nil
+	}}
+	result, err := RunCompactReview(t.Context(), a, t.TempDir(), "HEAD", prompt, nil, m, nil)
+	require.NoError(t, err)
+	doc := result.Structured
+	require.NotNil(t, doc.Check)
+	require.Len(t, doc.Check.Findings, 2)
+	assert.Equal(t, []string{"job 1", "reviewer beta", "reviewer gamma"}, resolvedCompactLabels(doc.SourceLabels, doc.Check.Findings[0].Finding.Sources))
+	assert.Equal(t, []string{"job 2", "reviewer delta"}, resolvedCompactLabels(doc.SourceLabels, doc.Check.Findings[1].Finding.Sources))
+	assert.Subset(t, doc.SourceLabels, []string{"reviewer alpha", "reviewer beta", "reviewer gamma", "reviewer delta", "reviewer epsilon"})
 }

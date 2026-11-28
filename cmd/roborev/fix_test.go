@@ -3754,6 +3754,17 @@ func TestFilterReachableJobs(t *testing.T) {
 		wantIDs        []int64
 	}{
 		{
+			name:    "branchless compact included on current branch",
+			jobs:    []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}, {ID: 31, JobType: storage.JobTypeCompact, GitRef: "compact-other", Branch: "elsewhere"}},
+			wantIDs: []int64{30},
+		},
+		{
+			name:           "branch override excludes branchless compact",
+			branchOverride: "other-branch",
+			jobs:           []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}},
+			wantIDs:        nil,
+		},
+		{
 			name: "reachable commit with matching branch included",
 			jobs: []storage.ReviewJob{
 				{ID: 1, GitRef: mainSHA, Branch: defaultBranch},
@@ -3997,6 +4008,11 @@ func TestFilterReachableJobsDetachedHead(t *testing.T) {
 		jobs    []storage.ReviewJob
 		wantIDs []int64
 	}{
+		{
+			name:    "detached head includes branchless compact",
+			jobs:    []storage.ReviewJob{{ID: 30, JobType: storage.JobTypeCompact, GitRef: "compact-fixture"}},
+			wantIDs: []int64{30},
+		},
 		{
 			name: "detached head includes commits back to first branch commit",
 			jobs: []storage.ReviewJob{

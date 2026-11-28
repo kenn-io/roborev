@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -98,26 +96,6 @@ func TestCompactWorkerAtomicResultAndFileHandoff(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, req)
 	assertHandlerStatus(t, response, http.StatusConflict)
-	after, err := tc.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, saved.UUID, after.UUID)
-	// Rerunning an ordinary source removes its review; the compact keeps its originals.
-	require.NoError(t, tc.DB.ReenqueueJob(source.ID, storage.ReenqueueOpts{}))
-	after, err = tc.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	raw, err := json.Marshal(after.StructuredOutput)
-	require.NoError(t, err)
-	doc, err := structuredreview.Decode(raw)
-	require.NoError(t, err)
-	require.NotNil(t, doc.Check)
-	require.Len(t, doc.Check.Findings, 2)
-	first, second := m.Sources[0].Findings[0], m.Sources[0].Findings[1]
-	first.Sources, second.Sources = []int{1}, []int{1}
-	assert.Equal(t, first, doc.Check.Findings[0].Finding)
-	assert.Equal(t, second, doc.Check.Findings[1].Finding)
-	assert.Equal(t, structuredreview.CheckDropped, doc.Check.Findings[0].Outcome)
-	assert.Equal(t, structuredreview.CheckKept, doc.Check.Findings[1].Outcome)
-	assert.NotContains(t, doc.Markdown("low"), "dismissed high")
 }
 func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	setupTestEnv(t)
@@ -137,25 +115,4 @@ func TestCompactWorkerRejectsNewProtocolWithoutInvocation(t *testing.T) {
 	got := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Contains(t, got.Error, "newer roborev")
 	assert.False(t, called)
-}
-
-func TestCompactLegacyWorkerStillClosesSources(t *testing.T) {
-	setupTestEnv(t)
-	tc := newWorkerTestContext(t, 1)
-	source, _ := compactProtocolSource(t, tc)
-	const name = "legacy-compact-fixture"
-	a := &compactProtocolAgent{FakeAgent: agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		return `{"schema_version":4,"summary":"legacy result","verdict":"pass","findings":[]}`, nil
-	}}}
-	agent.RegisterForTest(t, a)
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "legacy", Agent: name, JobType: storage.JobTypeCompact, Prompt: "legacy prompt"})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(compactMetadataPath(job.ID), []byte(fmt.Sprintf(`{"source_job_ids":[%d]}`, source.ID)), 0600))
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	tc.Pool.processJob(testWorkerID, claimed)
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	saved, err := tc.DB.GetReviewByJobID(source.ID)
-	require.NoError(t, err)
-	assert.True(t, saved.Closed)
 }

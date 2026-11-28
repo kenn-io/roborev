@@ -4151,6 +4151,7 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 		},
 	})
 
+	source, _ := compactProtocolSource(t, tc)
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID:  tc.Repo.ID,
 		GitRef:  "main",
@@ -4160,7 +4161,7 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(
-		compactMetadataPath(job.ID), []byte(`{"source_job_ids":[]}`), 0o600,
+		compactMetadataPath(job.ID), []byte(fmt.Sprintf(`{"source_job_ids":[%d]}`, source.ID)), 0o600,
 	))
 
 	claimed, err := tc.DB.ClaimJob(testWorkerID)
@@ -4175,6 +4176,9 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	).Scan(&verdict))
 	require.True(t, verdict.Valid)
 	assert.Equal(t, int64(0), verdict.Int64)
+	saved, err := tc.DB.GetReviewByJobID(source.ID)
+	require.NoError(t, err)
+	assert.True(t, saved.Closed)
 }
 
 func TestProcessJob_MinSeverityCascade(t *testing.T) {

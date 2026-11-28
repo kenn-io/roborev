@@ -9,10 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-func TestBlindCompactRejectsMigratedSource(t *testing.T) {
+func TestCompactRejectsMigratedSource(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, t.TempDir())
@@ -21,9 +20,6 @@ func TestBlindCompactRejectsMigratedSource(t *testing.T) {
 	claimJob(t, db, "worker")
 	old := jsontext.Value(`{"schema_version":3,"summary":"old","verdict":"fail","findings":[{"severity":"high","problem":"old issue","fix":"old fix"}]}`)
 	require.NoError(t, db.CompleteJobResult(source.ID, "test", ReviewCompletion{StructuredOutput: old}))
-	markdown := "## Review Findings\n\n- **Severity**: High\n- **Problem**: old issue\n- **Fix**: old fix\n\n## Summary\n\nold"
-	_, err = structuredreview.ParseMarkdown(markdown, structuredreview.ParseMarkdownOptions{})
-	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, `{"schema_version":0,"legacy":{"markdown":"## Review Findings\n\n- **Severity**: High\n- **Problem**: old issue\n- **Fix**: old fix\n\n## Summary\n\nold","recorded_verdict":false}}`, source.ID)
 	require.NoError(t, err)
 	snapshot, err := db.GetReviewByJobID(source.ID)
