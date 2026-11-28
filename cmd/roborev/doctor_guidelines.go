@@ -33,7 +33,8 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		}
 	}
 
-	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
+	repoGuidelinesMissing := strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == ""
+	if repoGuidelinesMissing {
 		hints = append(hints, "Agent Hook reminders require repository review guidelines; global guidelines alone do not enable them")
 	}
 	c := doctorCheck{ID: "repo.guidelines", Category: "repo"}
@@ -52,11 +53,6 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Details = hints
 		c.Fix = fmt.Sprintf("add a REVIEW.md at the repository root on %s with project conventions and known non-issues "+
 			"(or set review_guidelines in .roborev.toml)", branchNote)
-	case len(hints) > 0 && guidelines != "" && len(security) == 0:
-		c.Status = doctorWarn
-		c.Summary = "Agent Hook reminders lack repository review guidelines"
-		c.Details = hints
-		c.Fix = "add repository review guidelines or REVIEW.md on the default branch"
 	case len(security) > 0 && !mentionsAny(guidelines, securityGuidanceTerms):
 		c.Status = doctorWarn
 		c.Summary = "security reviews are enabled, but the review guidelines do not describe security or a threat model"
@@ -69,7 +65,8 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
-	if len(security) > 0 && guidelines != "" && strings.TrimSpace(prompt.LoadGuidelines(env.ctx, env.repoPath)) == "" {
+	// Global guidelines alone satisfy reviews but not Agent Hook reminders.
+	if guidelines != "" && repoGuidelinesMissing {
 		c.Details = append(c.Details, hints...)
 		if c.Status == doctorOK {
 			c.Status = doctorWarn
@@ -148,8 +145,9 @@ func isSecurityReviewType(env *doctorEnv, reviewType string) bool {
 	return err == nil && len(canonical) == 1 && canonical[0] == config.ReviewTypeSecurity
 }
 
-// checkDoctorAgentHookFlow reports flow-specific errors; config checks own
-// general repository config errors.
+// checkDoctorAgentHookFlow explains which repository flow reminders use and
+// why a working tree flow is not used; config checks own general repository
+// config errors.
 func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 	if env.repoPath == "" || env.repoErr != nil {
 		return nil
@@ -157,33 +155,47 @@ func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
 	if _, ok := checkDoctorDefaultBranchConfig(env); ok {
 		return nil
 	}
+	c := doctorCheck{ID: "repo.agent_hook_flow", Category: "repo", Status: doctorOK}
 	flow, err := config.LoadAgentHookReviewFlow(env.ctx, env.repoPath)
-	c := doctorCheck{ID: "repo.agent_hook_flow", Category: "repo"}
 	if err != nil {
 		c.Status = doctorWarn
-		c.Summary = "Agent Hook review flow could not be loaded"
+		c.Summary = "Agent Hook review flow could not be loaded; reminders omit it"
 		c.Details = []string{err.Error()}
-		c.Fix = "fix agent_hook.review_flow in the trusted repository config"
+		c.Fix = "fix agent_hook.review_flow in .roborev.toml"
+		if flow.Ref != "" {
+			c.Fix += " and merge the fix into " + flow.Ref
+		}
 		return []doctorCheck{c}
 	}
-	working := ""
+	var working string
+	var workingErr error
 	if env.repoCfg != nil {
-		working, _ = config.AgentHookFlowValue(env.repoCfg.AgentHook.ReviewFlow)
+		working, workingErr = config.AgentHookFlowValue(env.repoCfg.AgentHook.ReviewFlow)
 	}
-	if flow.Text == "" && working == "" {
-		return nil
+	switch {
+	case flow.Text != "" && flow.Ref != "":
+		c.Summary = "Agent Hook reminders use the review flow from " + flow.Ref
+	case flow.Text != "":
+		c.Summary = "Agent Hook reminders use the review flow from the working tree"
+	case working != "" || workingErr != nil:
+		c.Summary = "Agent Hook reminders use no repository review flow"
+	default:
+		c.Summary = "Agent Hook review flow is not set (optional)"
 	}
-	source := "working tree"
-	if flow.Ref != "" {
-		source = flow.Ref
-	}
-	c.Status = doctorOK
-	c.Summary = "Agent Hook review flow comes from " + source
-	if flow.Ref != "" && flow.Text != working {
+	switch {
+	case workingErr != nil:
 		c.Status = doctorWarn
-		c.Details = append(c.Details, "the working tree flow differs from the trusted flow")
+		c.Details = append(c.Details, "the working tree agent_hook.review_flow is invalid and unused: "+workingErr.Error())
+		c.Fix = "fix agent_hook.review_flow in .roborev.toml"
+	case flow.Ref != "" && working != flow.Text && working != "":
+		c.Status = doctorWarn
+		if flow.Text == "" {
+			c.Details = append(c.Details, "the working tree flow is not on "+flow.Ref+"; reminders use it after it is merged into "+flow.Ref)
+		} else {
+			c.Details = append(c.Details, "the working tree flow differs from the flow on "+flow.Ref+"; reminders use the flow on "+flow.Ref+" until the change is merged")
+		}
 	}
-	if env.global != nil {
+	if (flow.Text != "" || working != "") && env.global != nil {
 		for _, profile := range []struct{ setting, key, envKey string }{
 			{env.global.AgentHook.Instruction, "agent_hook.instruction", agenthook.InstructionEnv},
 			{env.global.DroidHook.Instruction, "droid_hook.instruction", agenthook.DroidInstructionEnv},

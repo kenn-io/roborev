@@ -43,6 +43,46 @@ func TestAgentHookFlowSyntaxAndOptionalConfig(t *testing.T) {
 	}
 }
 
+func TestAgentHookFlowDOTGrammar(t *testing.T) {
+	for _, flow := range []string{
+		`digraph { a [label="one" + "two"] }`,
+		`digraph { a [label="one" + "two" + "three"] }`,
+		"digraph { a [label=\"one\"\n  +\n  \"two\"] }",
+		`digraph { a [label="one" /* joined */ + // here
+"two"] }`,
+		`digraph { a [label="x + y"] }`,
+		`digraph { a [label="\"" + "two"] }`,
+		`digraph { a /* + */ -> b }`,
+		`digraph { a [label=<<b>"one" + two</b>>] }`,
+		`graph { a -- b }`,
+		`digraph { subgraph s { a -> b; subgraph t { c -> d } } -> e }`,
+	} {
+		t.Run(flow, func(t *testing.T) {
+			got, err := AgentHookFlowValue(flow)
+			require.NoError(t, err)
+			assert.Equal(t, flow, got, "the original flow text is kept")
+		})
+	}
+	for _, flow := range []string{
+		`digraph { a -- b }`,
+		`graph { a -> b }`,
+		`digraph { a -> b -- c }`,
+		`digraph { subgraph s { a -- b } }`,
+		`graph { subgraph s { a -- b } -> c }`,
+		`digraph { a [label="one" + two] }`,
+		`digraph { a [label="one" +] }`,
+		`digraph { a + b }`,
+		`digraph {} digraph {}`,
+		`digraph {} garbage`,
+		`bad`,
+	} {
+		t.Run(flow, func(t *testing.T) {
+			_, err := AgentHookFlowValue(flow)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestAgentHookFlowSourceAndWorktreeFallback(t *testing.T) {
 	dir := t.TempDir()
 	execGit(t, dir, "init", "-b", "main")
@@ -100,4 +140,27 @@ func TestAgentHookFlowConfigKey(t *testing.T) {
 	value, err = GetConfigValue(cfg, "agent_hook.review_flow")
 	require.NoError(t, err)
 	assert.Equal(t, "digraph { a -> b }", value)
+}
+
+func TestAgentHookFlowReadsQualifiedRemoteDefaultBranch(t *testing.T) {
+	remote := t.TempDir()
+	execGit(t, remote, "init", "-b", "main")
+	execGit(t, remote, "config", "user.email", "test@example.invalid")
+	execGit(t, remote, "config", "user.name", "Test")
+	writeTestFile(t, remote, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { trusted }'\n")
+	execGit(t, remote, "add", ".roborev.toml")
+	execGit(t, remote, "commit", "-m", "trusted flow")
+	clone := filepath.Join(t.TempDir(), "clone")
+	execGit(t, t.TempDir(), "clone", remote, clone)
+	execGit(t, clone, "config", "user.email", "test@example.invalid")
+	execGit(t, clone, "config", "user.name", "Test")
+	execGit(t, clone, "checkout", "-b", "origin/main")
+	writeTestFile(t, clone, ".roborev.toml", "[agent_hook]\nreview_flow = 'digraph { shadow }'\n")
+	execGit(t, clone, "commit", "-am", "shadow flow")
+
+	flow, err := LoadAgentHookReviewFlow(t.Context(), clone)
+
+	require.NoError(t, err)
+	assert.Equal(t, "origin/main", flow.Ref)
+	assert.Equal(t, "digraph { trusted }", flow.Text)
 }

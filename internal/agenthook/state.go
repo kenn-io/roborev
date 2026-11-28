@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -268,7 +269,10 @@ func cloneSessionState(state SessionState) SessionState {
 func (s *StateStore) RecordContext(ctx context.Context, req Request) (resp Response, err error) {
 	defer func() {
 		if err == nil && resp.Triggered && resp.reviewFlowRepo != "" && IsBuiltinInstruction(resp.reviewFlowInstruction) {
-			flow, _ := config.LoadAgentHookReviewFlow(ctx, resp.reviewFlowRepo)
+			flow, flowErr := config.LoadAgentHookReviewFlow(ctx, resp.reviewFlowRepo)
+			if flowErr != nil && ctx.Err() == nil {
+				log.Printf("agent hook: omitting repository review flow for %s: %v", resp.reviewFlowRepo, flowErr)
+			}
 			if flow.Text != "" {
 				source := "the working tree"
 				if flow.Ref != "" {

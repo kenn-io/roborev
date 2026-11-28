@@ -694,3 +694,43 @@ func TestDoctorAgentHookFlowAndRepositoryGuidelines(t *testing.T) {
 	assert.Equal(t, doctorWarn, guidelines.Status)
 	assert.Contains(t, strings.Join(guidelines.Details, " "), "reminders require repository")
 }
+
+func TestDoctorAgentHookFlowStates(t *testing.T) {
+	const flowA, flowB = "digraph { inspect -> fix }", "digraph { inspect -> defer }"
+	for _, tc := range []struct {
+		name, committed, working       string
+		status                         doctorStatus
+		summary, details, notInSummary string
+	}{
+		{name: "neither", committed: "review_guidelines = 'g'\n", status: doctorOK, summary: "not set"},
+		{name: "effective from default branch", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorOK, summary: "from main"},
+		{name: "working tree differs", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", working: "[agent_hook]\nreview_flow = '" + flowB + "'\n", status: doctorWarn, summary: "from main", details: "differs"},
+		{name: "pending default branch push", committed: "review_guidelines = 'g'\n", working: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorWarn, summary: "no repository review flow", details: "merged into main", notInSummary: "from main"},
+		{name: "invalid working flow without trusted flow", committed: "review_guidelines = 'g'\n", working: "[agent_hook]\nreview_flow = 'bad'\n", status: doctorWarn, summary: "no repository review flow", details: "working tree agent_hook.review_flow is invalid"},
+		{name: "invalid working flow beside trusted flow", committed: "[agent_hook]\nreview_flow = '" + flowA + "'\n", working: "[agent_hook]\nreview_flow = 17\n", status: doctorWarn, summary: "from main", details: "working tree agent_hook.review_flow is invalid"},
+		{name: "working tree fallback", working: "[agent_hook]\nreview_flow = '" + flowA + "'\n", status: doctorOK, summary: "from the working tree"},
+		{name: "invalid trusted flow", committed: "[agent_hook]\nreview_flow = 17\n", status: doctorWarn, summary: "could not be loaded", details: "must be a string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
+			if tc.committed != "" {
+				repo.CommitFile(".roborev.toml", tc.committed, "config")
+			}
+			if tc.working != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte(tc.working), 0o600))
+			}
+			cfg, raw, err := config.LoadRepoConfigWithRaw(repo.Root)
+			require.NoError(t, err)
+			env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: config.DefaultConfig()}
+
+			got := findDoctorCheck(t, checkDoctorAgentHookFlow(env), "repo.agent_hook_flow")
+
+			assert.Equal(t, tc.status, got.Status, got.Summary)
+			assert.Contains(t, got.Summary, tc.summary)
+			if tc.notInSummary != "" {
+				assert.NotContains(t, got.Summary, tc.notInSummary)
+			}
+			assert.Contains(t, strings.Join(got.Details, " "), tc.details)
+		})
+	}
+}

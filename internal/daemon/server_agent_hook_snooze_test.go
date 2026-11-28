@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -107,4 +109,38 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 			assert.Equal(t, tc.missing, resolved.ReviewGuidelinesMissing)
 		})
 	}
+}
+
+// Immediate reminders pass the hook's worktree root and deferred reminders
+// pass PendingReminder.WorktreeRoot, so both reach this gate with the
+// originating worktree.
+func TestAgentHookSourceReadsGuidelinesFromOriginatingWorktree(t *testing.T) {
+	_, db, _ := newTestServer(t)
+	repo := testutil.NewTestRepo(t)
+	repo.CommitFile("base.txt", "base", "initial")
+	guided := filepath.Join(t.TempDir(), "guided")
+	unguided := filepath.Join(t.TempDir(), "unguided")
+	repo.RunGit("worktree", "add", "-b", "guided", guided)
+	repo.RunGit("worktree", "add", "-b", "unguided", unguided)
+	require.NoError(t, os.WriteFile(filepath.Join(guided, ".roborev.toml"),
+		[]byte("review_guidelines = 'worktree guidance'\n"), 0o600))
+	mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
+	_, err = db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+	src := daemonAgentHookSource{db: db}
+
+	resolved, ok := src.ResolveTrackedRepo(t.Context(), guided, "guided")
+	require.True(t, ok)
+	require.True(t, resolved.Tracked)
+	assert.False(t, resolved.ReviewGuidelinesMissing, "worktree guidance enables its reminders")
+
+	// Tracked guidance on the main checkout's feature branch belongs to that
+	// checkout, not to the default branch or other worktrees.
+	repo.RunGit("checkout", "-b", "main-checkout-feature")
+	repo.CommitFile(".roborev.toml", "review_guidelines = 'main checkout guidance'\n", "main checkout guidance")
+	resolved, ok = src.ResolveTrackedRepo(t.Context(), unguided, "unguided")
+	require.True(t, ok)
+	require.True(t, resolved.Tracked)
+	assert.True(t, resolved.ReviewGuidelinesMissing, "main checkout guidance must not enable another worktree")
 }

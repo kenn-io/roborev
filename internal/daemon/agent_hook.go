@@ -37,9 +37,10 @@ func (s daemonAgentHookSource) ResolveTrackedRepo(
 		// Read the same repo guidance reviews use: review_guidelines from
 		// .roborev.toml on the default branch, falling back to REVIEW.md.
 		// Global guidelines alone do not count; they are not tuned to
-		// this repo.
+		// this repo. Without default-branch config, the disk fallback is
+		// the originating worktree, the same checkout its reminder reads.
 		resolved.ReviewGuidelinesMissing =
-			strings.TrimSpace(prompt.LoadGuidelines(ctx, resolved.RootPath)) == ""
+			strings.TrimSpace(prompt.LoadGuidelines(ctx, strings.TrimSpace(path))) == ""
 	}
 	return resolved, true
 }

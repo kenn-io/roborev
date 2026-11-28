@@ -1,10 +1,12 @@
 package agenthook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -3467,4 +3469,26 @@ func TestDeferredRepositoryFlowUsesOriginatingWorktree(t *testing.T) {
 	require.True(t, resp.Triggered)
 	assert.Contains(t, resp.Reason, "digraph { worktree }")
 	assert.NotContains(t, resp.Reason, "digraph { main }")
+}
+
+func TestRecordContextLogsUnloadableRepositoryFlow(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("main.go", "package main\n", "initial")
+	head := repo.CommitFile(".roborev.toml", "review_guidelines = 'guidance'\n[agent_hook]\nreview_flow = 17\n", "invalid flow")
+	failed := failedReviewJob(10, head)
+	failed.Branch = "main"
+	store := &StateStore{reviews: trackedReviewSource(repo.Path(), failed), path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{}, fixSessions: map[string]FixSession{}}
+	seedOwnedCommitFixtures(t, store, []string{"session"}, repo.Path())
+	var diagnostics bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&diagnostics)
+	t.Cleanup(func() { log.SetOutput(old) })
+
+	resp, err := store.RecordContext(t.Context(), Request{Agent: "zcode", Event: Input{SessionID: "session", CWD: repo.Path(), HookEventName: "UserPromptSubmit"}, FailedReviewThreshold: 1})
+
+	require.NoError(t, err)
+	require.True(t, resp.Triggered)
+	assert.NotContains(t, resp.Reason, "Repository review flow")
+	assert.Contains(t, diagnostics.String(), "omitting repository review flow")
+	assert.Contains(t, diagnostics.String(), "must be a string")
 }
