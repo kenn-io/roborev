@@ -18,7 +18,7 @@ digraph roborev_triage {
   fix [label="Fix: smallest change, tested"];
   decline [label="Decline: record why"];
   invalid [label="Invalid: record evidence"];
-  ask [label="Ask: keep open, recommend"];
+  ask [label="Ask user: recommend"];
   record [label="Comment per finding;\nclose reviews with no Ask"];
   done [label="Run the completion command\nor tool, if given"];
   resume [shape=oval label="Return to the interrupted work"];
