@@ -139,7 +139,7 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 	if report.Success != nil {
 		bar := report.Success
 		// Name the look's statistical standing in the heading, from the report method.
-		heading := "Success bar"
+		heading := "Success bar across enrolled repositories"
 		var qualifiers []string
 		if report.Method.Exploratory {
 			qualifiers = append(qualifiers, "exploratory")
