@@ -26,23 +26,23 @@ func experimentReportFixture() storage.ExperimentReport {
 		Default: storage.ExperimentArmReport{
 			Subjects: 4, ReviewUnits: 5, TerminalUnits: 4, PendingUnits: 1,
 			AttributionCompleteUnits: 5, OutputUnits: 5, CanonicalStatuses: storage.ExperimentCanonicalStatuses{Done: 5},
-			Cost: storage.ExperimentCostCoverage{EligibleComponents: 6, PricedComponents: 0, Reason: "Run backfill-tokens to fill missing cost."},
+			Cost: storage.ExperimentCostCoverage{EligibleComponents: 6, PricedComponents: 0, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
 		},
 		Experiment: storage.ExperimentArmReport{
 			Subjects: 4, ReviewUnits: 4, TerminalUnits: 4, AttributionCompleteUnits: 4, OutputUnits: 4,
 			CanonicalStatuses: storage.ExperimentCanonicalStatuses{Done: 4},
-			Cost:              storage.ExperimentCostCoverage{EligibleComponents: 4, Reason: "Run backfill-tokens to fill missing cost."},
+			Cost:              storage.ExperimentCostCoverage{EligibleComponents: 4, Reason: "Complete terminal components and full cost coverage are required; run backfill-tokens for missing recorded dollars."},
 		},
 		Integrity: storage.ExperimentIntegrity{Complete: true},
 		Allocation: storage.ExperimentAllocation{
 			DefaultSubjects: 4, ExperimentalSubjects: 4, ExpectedDefault: new(4.0), ExpectedExperimental: new(4.0),
 			ChiSquare: new(0.0), PValue: new(1.0), Approximate: true,
 		},
-		Labels: storage.ExperimentLabelCoverage{Reason: "Labels lack durable finding identity."},
+		Labels: storage.ExperimentLabelCoverage{Reason: "Rebuttals lack stable finding identity. New rebuttals return a review-version token, but finding labels and refuted-review lists remain unavailable."},
 		Method: storage.ExperimentReportMethod{Resamples: 4096, Confidence: .95, Exploratory: true, OutcomeBasis: "latest retained attempts"},
 		Metrics: []storage.ExperimentMetricComparison{
 			{
-				Metric: "cost_per_review", State: "not enough data", Reason: "Incomplete cost coverage",
+				Metric: "cost_per_review", State: "not enough data", Reason: "Required metric coverage is incomplete.",
 				Default:    storage.ExperimentMetricValue{ExpectedUnits: 5, Coverage: new(0.0)},
 				Experiment: storage.ExperimentMetricValue{ExpectedUnits: 4, Coverage: new(0.0)},
 			},
@@ -50,8 +50,9 @@ func experimentReportFixture() storage.ExperimentReport {
 				Metric: "duration_p50_seconds", Default: storage.ExperimentMetricValue{Value: new(10.0), Subjects: 4, Units: 5, ExpectedUnits: 5, Coverage: new(1.0), Complete: true},
 				Experiment: storage.ExperimentMetricValue{Value: new(5.0), Subjects: 4, Units: 4, ExpectedUnits: 4, Coverage: new(1.0), Complete: true},
 				Delta:      new(-5.0), Interval: &storage.ExperimentInterval{Low: -6, High: -4}, PValue: new(2.0 / 70), RandomizationThreshold: new(3.0), Permutations: 70, State: "better",
+				Reason: "Exploratory, unadjusted comparison.",
 			},
-			{Metric: "refuted_per_100", State: "not enough data", Reason: "Labels lack durable finding identity."},
+			{Metric: "refuted_per_100", State: "not enough data", Reason: "Rebuttals lack stable finding identity. New rebuttals return a review-version token, but finding labels and refuted-review lists remain unavailable."},
 		},
 	}
 }
@@ -189,8 +190,8 @@ func TestFormatExperimentReport(t *testing.T) {
 	assert.Contains(out, "pending=1")
 	assert.Contains(out, "cost unknown")
 	assert.Contains(out, "0/6 components priced")
-	assert.Contains(out, "backfill-tokens")
-	assert.Contains(out, "rebuttals do not identify individual findings")
+	assert.Contains(out, "run backfill-tokens for missing recorded dollars")
+	assert.Contains(out, "Labels: Rebuttals lack stable finding identity.")
 	assert.Contains(out, "cost_per_review")
 	assert.Contains(out, "not enough data")
 	assert.Contains(out, "duration_p50_seconds")
@@ -204,23 +205,22 @@ func TestFormatExperimentReport(t *testing.T) {
 	assert.Contains(out, "latest retained attempts")
 	assert.Contains(out, "exploratory, unadjusted")
 
-	// The shared cost notice replaces only the cost metric's generic reason.
-	report.Metrics[0].Reason = "Required metric coverage is incomplete."
-	out = formatExperimentReport(report)
-	assert.Contains(out, "Cost comparison requires full coverage in both arms.")
-	assert.NotContains(out, "Required metric coverage is incomplete.")
-
-	// Shared explanations appear once while each metric retains its status.
+	// Each distinct reason appears once while each metric retains its status.
 	report.Metrics = append(report.Metrics,
-		storage.ExperimentMetricComparison{Metric: "confirmed_per_review", State: "not enough data", Reason: report.Labels.Reason},
 		storage.ExperimentMetricComparison{Metric: "findings_high_per_review", State: "not enough data", Reason: "Required metric coverage is incomplete."},
-		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "not enough data", Reason: "Required metric coverage is incomplete."},
+		storage.ExperimentMetricComparison{Metric: "findings_low_per_review", State: "no detectable difference", Reason: "Exploratory, unadjusted comparison."},
 	)
 	out = formatExperimentReport(report)
-	assert.Equal(1, strings.Count(out, "rebuttals do not identify individual findings"))
-	assert.Equal(1, strings.Count(out, "Required metric coverage is incomplete."))
-	assert.Equal(1, strings.Count(out, "Run backfill-tokens to fill missing cost."))
-	assert.Contains(out, "findings_low_per_review: not enough data")
+	for _, reason := range []string{
+		report.Default.Cost.Reason,
+		report.Labels.Reason,
+		"Required metric coverage is incomplete.",
+		"Exploratory, unadjusted comparison.",
+	} {
+		assert.Equal(1, strings.Count(out, reason), reason)
+	}
+	assert.Contains(out, "findings_high_per_review: not enough data")
+	assert.Contains(out, "findings_low_per_review: no detectable difference")
 
 	// An incomplete metric still displays coverage, with inference unavailable.
 	metric := &report.Metrics[1]
