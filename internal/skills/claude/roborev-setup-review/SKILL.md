@@ -583,17 +583,25 @@ is established, reply with what you checked and what was missing.
 - quotes-codex: checks findings from the quotes reviewer.
 
 Every Kata command passes `--teammate=<name>`. Never use `--force`: Kata
-refuses a second reply of the same kind from one teammate.
+refuses a second reply of the same kind from one teammate. A teammate name is
+self-declared attribution, not verified identity or access control; the checks
+are independent because the user starts each teammate in a separate session.
 
 ## Steps
 
 1. The user names the review job. Lead runs
-   `roborev job show --job <id> --json` for the reviewed commit and the full
-   result. If the ref is dirty or no commit matches the reviewed changes, stop:
-   the user commits and requests a new review. Lead finds the issue with
+   `roborev job show --job <id> --json` for the full result and the job's
+   `repo_name`, `git_ref` and `source`. If the ref is dirty or no commit matches
+   the reviewed changes, stop: the user commits and requests a new review. Lead
+   searches with
    `kata --teammate=lead search '<first 7 characters of the SHA>' --agent`,
-   opens it with `kata --teammate=lead show '<issue>' --agent`, and checks that
-   its body says ``Inspect: `roborev show <id>` `` for this job.
+   opens each candidate with `kata --teammate=lead show '<issue>' --agent`, and
+   keeps the one whose body lists `- repo:` as this repository and `- commit:`
+   as the full reviewed SHA (the end of a range). Its
+   ``Inspect: `roborev show <id>` `` line must name this job, unless `source` is
+   `ci_branch`: a rerun of a landed commit reuses the commit's issue, which
+   names an earlier job. If no issue or several match, or the job lacks this
+   metadata or, for a panel, its members, stop and report; never guess.
 2. `<result>` is the top-level `uuid` in that JSON; if absent, use
    `<review-id>-<job-id>-<full-reviewed-SHA>`. The issue body may be truncated,
    so lead posts one root per finding from the full result. The root starts
@@ -602,17 +610,22 @@ refuses a second reply of the same kind from one teammate.
    location and any `Reported by` line:
 
    ```bash
-   kata --teammate=lead comment '<issue>' --body-file finding-1.md \
-     --idempotency-key 'swarm:<result>:f1' --agent
+   kata --teammate=lead comment '<issue>' --body-file finding-<n>.md \
+     --idempotency-key 'swarm:<result>:f<n>' --agent
    ```
 
-   Roots are never edited. A changed finding needs a new review, whose new
-   result gets new roots; outcomes are never carried forward.
-3. Lead assigns each finding to the teammates for its reviewer. A standalone
+   `<n>` is the finding's 1-based position in the full result, so each finding
+   has its own key and a retry reuses it. If a key returns a root for a
+   different finding, stop and reconcile before posting more. Roots are never
+   edited. A changed finding needs a new review, whose new result gets new
+   roots; outcomes are never carried forward.
+3. Lead assigns each finding to the teammates for its reviewers. A standalone
    review has one reviewer, its review type. A panel finding names its
-   reviewers in `Reported by` as `agent (review type)`, or only the agent for
-   the default review type; match each to the panel member with that agent and
-   type. If no member or several members match, leave the finding unchecked.
+   sources in `Reported by` as `agent (review type)`, or only the agent for the
+   default review type; match each source to the one panel member with that
+   agent and type, and assign the teammates of every matched member. If any
+   source matches no member or several, or the finding has no assigned
+   teammate, leave it unchecked.
    Assign five findings per fresh session by default. The user can change that
    number;
    [#1376](https://github.com/kenn-io/roborev/issues/1376) measured it on one

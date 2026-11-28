@@ -102,63 +102,25 @@ in the review hooks guide for hook fields and event patterns.
 
 ## Confirm or refute findings with a swarm
 
-The optional swarm in `/roborev-setup-review` has independent agents, called
-teammates, check each finding in a review's Kata issue against the rubric and
-its sources. Each teammate answers in Kata with a typed reply, so the issue
-shows who confirmed or refuted which finding and why.
+`/roborev-setup-review` can set up an optional swarm: teammates the user starts
+in separate sessions check each finding in a review's Kata issue and confirm or
+refute it with a typed reply, so the issue shows who answered and why. A lead
+records one outcome per finding: `confirmed`, `refuted`, `contested` or
+`unchecked`.
 
-Prerequisites:
-
-- A Kata binding (`.kata.toml` or `.kata.local.toml`) and a `kata` whose
-    `kata comment --help` lists `--confirm`.
-- A `type = "kata"` hook that covers `review.completed` and the reviewed
-    branches, and, if it sets `sources`, the source of these reviews. If the
-    hook sets `project`, every swarm command passes the same `--project`.
-
-The skill writes a committed brief beside the rubrics. It holds the question,
-what each answer means, the teammate names, and every command, so a teammate in
-a fresh session needs nothing else. The user starts the teammates in their own
-harness; roborev starts none.
-
-How a run works:
-
-1. A coordinator named `lead` finds the issue for the review job and posts each
-    finding from the full job result as its own Kata comment. The issue body
-    may be truncated; the full result is not. Each comment names the review
-    result, job, reviewed commit and brief, so findings from a rerun on the
-    same issue stay distinct.
-1. Teammates named `<reviewer>-<agent>` confirm or refute findings from their
-    own reviewer, with at least 40 characters of evidence, or reply when
-    unsure. A panel finding's `Reported by` line names its reviewers; a finding
-    the lead cannot match to exactly one panel member stays unchecked.
-1. The lead reads every reply and records one outcome per finding. The lead
-    never confirms or refutes.
-
-| Outcome | Meaning |
-|---|---|
-| `confirmed` | Every assigned teammate confirmed. |
-| `refuted` | Every assigned teammate refuted. |
-| `contested` | At least one confirmed and one refuted. |
-| `unchecked` | Anything else, including a missing or unsure reply or a thread the lead could not read completely. |
-
-Contested and unchecked findings stay actionable. A reply never closes the Kata
-issue or the roborev review; the user decides what to do.
-
-The swarm relies on the [hook's filing rules](#filing-findings-as-kata-issues).
-It files one issue per failing panel run, from the combined review, and none for
-a passing review, so there is nothing to check after a pass. Comments are keyed
-by the review result, not the issue: a rerun of a landed commit can reuse the
-commit's issue, and its new result gets new comments.
+It needs a Kata binding, a `kata` whose `kata comment --help` lists `--confirm`,
+and a `type = "kata"` hook that files the review's issue, as described in
+[Filing Findings as Kata Issues](#filing-findings-as-kata-issues). The skill
+proposes a committed brief, such as `review-rubrics/swarm.md`, that holds the
+roles, rules and every command; the brief is the reference for a run.
 
 Limits:
 
-- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes.
-    Give them to the user or the fixing agent before any edit.
-- The lead's comments are not roborev's own finding comments.
-
-Before starting, agree where findings go: each teammate's provider and account,
-and the Kata server and any hub it federates to, which store findings and every
-reply.
+- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes,
+    and a reply never closes the Kata issue or the review.
+- Teammate names are self-declared attribution, not verified identity.
+- Findings and replies go to each teammate's provider, the Kata server and any
+    hub it federates to.
 
 ## Closing the Loop
 
