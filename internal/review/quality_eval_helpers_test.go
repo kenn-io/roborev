@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/tokens"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // qualityObservation is one planned invocation, including invocations that did
@@ -54,18 +56,18 @@ type qualityStability struct {
 	States  map[int]string
 }
 
-const qualityScoringVersion = 3
+const qualityScoringVersion = 4
 const qualityManifestVersion = 3
 
 var qualityMechanisms = []string{"invoice", "cursor"}
 
 type qualitySummary struct {
-	ScoringVersion                                                                 int
-	Planned, Completed, Failed, Pending, UnjudgedCases, UnjudgedFindings           int
-	ReviewMissed, SynthesisLost, Duplicates, LegitimateExtras, OtherFalsePositives int
-	Recall, FixedFP, SafeFP, SynthesisLoss                                         qualityRate
-	Cases                                                                          map[string]qualityCounts
-	Stability                                                                      map[string]qualityStability
+	ScoringVersion                                                                                      int
+	Planned, Completed, Failed, Pending, UnjudgedCases, UnjudgedFindings                                int
+	ReviewMissed, SynthesisLost, Duplicates, SynthesisDuplicates, LegitimateExtras, OtherFalsePositives int
+	Recall, FixedFP, SafeFP, SynthesisLoss                                                              qualityRate
+	Cases                                                                                               map[string]qualityCounts
+	Stability                                                                                           map[string]qualityStability
 }
 
 // qualityScore never infers semantics from file/line numbers, confidence, or
@@ -214,15 +216,16 @@ func qualitySummarize(rows []qualityObservation, judgments map[string][]qualityJ
 			got.UnjudgedCases++
 		}
 		got.UnjudgedFindings += score.UnjudgedFindings
-		got.Duplicates += score.Duplicates
 		got.LegitimateExtras += score.LegitimateExtras
 		got.OtherFalsePositives += score.OtherFalsePositives
 		if row.Kind == "synthesis" {
+			got.SynthesisDuplicates += score.Duplicates
 			got.SynthesisLost += len(score.Missed)
 			lossN += len(score.Missed)
 			lossD += len(row.Expected)
 			lossU += score.UnknownExpected
 		} else {
+			got.Duplicates += score.Duplicates
 			got.ReviewMissed += len(score.Missed)
 			recallN += score.Detected
 			recallD += len(row.Expected)
@@ -356,6 +359,10 @@ func qualityValidateRubric(data []byte) error {
 	if err := decoder.Decode(&rubric); err != nil {
 		return err
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("invalid trailing rubric data")
+	}
 	if rubric.Version != 1 || len(rubric.Mechanisms) != len(qualityMechanisms) {
 		return fmt.Errorf("invalid rubric version or mechanisms")
 	}
@@ -402,8 +409,23 @@ func qualityLoadRun(path string) (qualityRun, error) {
 	}
 	for i := range run.Rows {
 		row := &run.Rows[i]
-		if row.State != "completed" {
+		switch row.State {
+		case "planned":
+			if row.Error != "" {
+				return run, fmt.Errorf("%s: planned row has an error", row.ID)
+			}
 			continue
+		case "failed":
+			if row.Error == "" {
+				return run, fmt.Errorf("%s: failed row has no error", row.ID)
+			}
+			continue
+		case "completed":
+			if row.Error != "" {
+				return run, fmt.Errorf("%s: completed row has an error", row.ID)
+			}
+		default:
+			return run, fmt.Errorf("%s: unknown row state %q", row.ID, row.State)
 		}
 		if row.ID == "" || filepath.Base(row.ID) != row.ID {
 			return run, fmt.Errorf("invalid invocation ID")
@@ -415,9 +437,9 @@ func qualityLoadRun(path string) (qualityRun, error) {
 		if qualityHash(data) != row.OutputHash {
 			return run, fmt.Errorf("document hash mismatch for %s", row.ID)
 		}
-		var doc StructuredReview
-		if err := jsonv2.Unmarshal(data, &doc, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return run, err
+		doc, err := structuredreview.Decode(data)
+		if err != nil {
+			return run, fmt.Errorf("%s: %w", row.ID, err)
 		}
 		row.Findings = doc.Findings
 	}
@@ -439,6 +461,12 @@ func qualitySaveAdjudication(dir string, judgments, result []byte) (string, erro
 		return "", err
 	}
 	if err := os.Link(temp.Name(), destination); err != nil {
+		if os.IsExist(err) {
+			existing, readErr := os.ReadFile(destination)
+			if readErr == nil && bytes.Equal(existing, result) {
+				return destination, nil
+			}
+		}
 		return "", fmt.Errorf("adjudication already exists or cannot be saved: %w", err)
 	}
 	return destination, nil

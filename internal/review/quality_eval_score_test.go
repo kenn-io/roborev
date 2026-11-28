@@ -393,7 +393,7 @@ func TestQualitySummarySeparatesReviewMissesAndSynthesisLoss(t *testing.T) {
 
 func TestQualityLoadRunVerifiesDocumentAndVersions(t *testing.T) {
 	dir := t.TempDir()
-	doc := StructuredReview{Findings: []StructuredFinding{{Problem: "first"}, {Problem: "second"}}}
+	doc := StructuredReview{Summary: "review", Verdict: "fail", Findings: []StructuredFinding{{Severity: "high", Problem: "first", Fix: "fix first"}, {Severity: "high", Problem: "second", Fix: "fix second"}}}
 	bytes, err := json.Marshal(doc)
 	require.NoError(t, err)
 	docpath := filepath.Join(dir, "sample.document.json")
@@ -457,6 +457,9 @@ func TestQualityAdjudicationPreservesExistingResults(t *testing.T) {
 	dir := t.TempDir()
 	first, err := qualitySaveAdjudication(dir, []byte("first"), []byte("result one"))
 	require.NoError(t, err)
+	again, err := qualitySaveAdjudication(dir, []byte("first"), []byte("result one"))
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
 	_, err = qualitySaveAdjudication(dir, []byte("first"), []byte("replacement"))
 	require.Error(t, err)
 	second, err := qualitySaveAdjudication(dir, []byte("second"), []byte("result two"))
@@ -468,4 +471,65 @@ func TestQualityAdjudicationPreservesExistingResults(t *testing.T) {
 	data, err = os.ReadFile(second)
 	require.NoError(t, err)
 	assert.Equal(t, "result two", string(data))
+}
+
+func TestQualityRejectsInvalidSavedStatesAndDocumentSchema(t *testing.T) {
+	dir := t.TempDir()
+	doc := []byte(`{"schema_version":999,"summary":"review","verdict":"pass","findings":[]}`)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "row.document.json"), doc, 0600))
+	run := qualityRun{Manifest: qualityManifest{Version: qualityManifestVersion}, Summary: qualitySummary{ScoringVersion: qualityScoringVersion}, Rows: []qualityObservation{{ID: "row", State: "completed", OutputHash: qualityHash(doc)}}}
+	path := filepath.Join(dir, "run.json")
+	for _, tc := range []struct{ state, failure string }{{"completed", ""}, {"typo", ""}, {"", ""}, {"failed", ""}, {"planned", "failure"}, {"completed", "failure"}} {
+		t.Run(tc.state+tc.failure, func(t *testing.T) {
+			run.Rows[0].State, run.Rows[0].Error = tc.state, tc.failure
+			data, err := json.Marshal(run)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			_, err = qualityLoadRun(path)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestQualityRubricRejectsTrailingData(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "quality", "rubric.json"))
+	require.NoError(t, err)
+	assert.NoError(t, qualityValidateRubric(append(slices.Clone(data), []byte("  \n\t")...)))
+	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" {}")...)))
+	assert.Error(t, qualityValidateRubric(append(slices.Clone(data), []byte(" junk")...)))
+}
+
+func TestQualitySummarySeparatesDuplicateKinds(t *testing.T) {
+	rows := []qualityObservation{{ID: "review", Kind: "review", Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 2)}, {ID: "synthesis", Kind: "synthesis", Targets: []string{"invoice"}, Findings: make([]StructuredFinding, 3)}}
+	j := func(n int) []qualityJudgment {
+		var out []qualityJudgment
+		for i := 1; i <= n; i++ {
+			out = append(out, qualityJudgment{Finding: i, Mechanisms: []string{"invoice"}, Reason: "same"})
+		}
+		return out
+	}
+	summary, err := qualitySummarize(rows, map[string][]qualityJudgment{"review": j(2), "synthesis": j(3)})
+	require.NoError(t, err)
+	data, err := json.Marshal(summary)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.Equal(t, float64(1), fields["Duplicates"])
+	assert.Equal(t, float64(2), fields["SynthesisDuplicates"])
+}
+
+func TestQualityLoadRunAcceptsPlannedAndFailed(t *testing.T) {
+	run := qualityRun{Manifest: qualityManifest{Version: qualityManifestVersion}, Summary: qualitySummary{ScoringVersion: qualityScoringVersion}, Rows: []qualityObservation{{ID: "pending", State: "planned", Expected: []string{"invoice"}}, {ID: "failed", State: "failed", Error: "provider error", Expected: []string{"invoice"}}}}
+	data, err := json.Marshal(run)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "run.json")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	loaded, err := qualityLoadRun(path)
+	require.NoError(t, err)
+	summary, err := qualitySummarize(loaded.Rows, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.Recall.Denominator)
+	assert.Equal(t, 2, summary.Recall.Unknown)
+	assert.Equal(t, 1, summary.Pending)
+	assert.Equal(t, 1, summary.Failed)
 }

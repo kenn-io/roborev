@@ -282,11 +282,11 @@ including unchanged and harmless-comment controls. Compact controls are measured
 separately; a missing finding is not proof of a compact disposition.
 
 Ordinary tests make no model calls. Run the offline fixture, scoring, and
-transport checks with:
+transport checks with `make test-review-quality-offline`. It runs the tagged
+`^TestQuality` tests and clears live and adjudication inputs:
 
 ```bash
-GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=qualityeval ./internal/review \
-  -run Quality -count=1
+GOMAXPROCS=2 GOFLAGS=-p=2 make test-review-quality-offline
 ```
 
 Model-visible checkout paths use opaque identifiers and the review prompts do
@@ -356,8 +356,10 @@ referring to 1-based settled finding positions:
 Alternatively use `Category` with `legitimate_extra`, `other_false_positive`, or
 `unjudged` and a source-grounded `Reason`. `Mechanisms` and `Category` are
 mutually exclusive. More than one proposed mechanism remains ambiguous and earns
-no credit. Optional `Clarity` notes can record trigger, actual, expected,
-preservation, and unsupported execution claims without affecting correctness.
+no credit. An invalid judgment rejects the entire file with a row-specific
+error; correct it before scoring. Optional `Clarity` notes can record trigger,
+actual, expected, preservation, and unsupported execution claims without
+affecting correctness.
 
 ```bash
 ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
@@ -366,10 +368,12 @@ ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
   -run '^TestReviewQualityAdjudication$' -count=1 -v
 ```
 
-`adjudicated-v3-<judgment-hash>.json` binds judgments to the saved document
-bytes and reports review misses, fixed and safe mechanism false
-positives separately, duplicates, distinct synthesis loss, legitimate extras,
-other false positives, and unjudged counts. Failed and pending runs stay in
+`adjudicated-v4-<judgment-hash>.json` binds judgments to the saved document
+bytes. Repeating an identical adjudication reuses the result; a different result
+for the same judgment file is rejected. The summary reports review misses,
+fixed and safe mechanism false positives separately, review duplicates,
+synthesis duplicates, synthesis loss, legitimate extras, other false positives,
+and unjudged counts. Failed and pending runs stay in
 planned denominators. Unknowns widen point bounds and 95% Wilson intervals.
 These intervals describe variability conditional on two synthetic mechanisms;
 repeats may be correlated. This small suite does not establish universal review

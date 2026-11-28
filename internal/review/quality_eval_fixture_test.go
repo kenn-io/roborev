@@ -3,7 +3,6 @@
 package review
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -173,36 +172,6 @@ func qualityCorpusPaths() []string {
 	return paths
 }
 
-// Read and retain committed bytes. Reject dirty inputs explicitly, then avoid
-// all subsequent worktree reads so later mutations cannot change a case/rubric.
-func qualityLoadFrozenCorpus(ctx context.Context, root, head string) (qualityFrozenCorpus, error) {
-	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}
-	if head == "" {
-		return corpus, fmt.Errorf("frozen corpus requires a committed harness revision")
-	}
-	for _, name := range qualityCorpusPaths() {
-		relative := "internal/review/testdata/quality/" + name
-		cmd := exec.CommandContext(ctx, "git", "show", head+":"+relative)
-		cmd.Dir = root
-		committed, err := cmd.Output()
-		if err != nil {
-			return corpus, fmt.Errorf("read committed corpus %s: %w", name, err)
-		}
-		current, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil {
-			return corpus, fmt.Errorf("read corpus checkout %s: %w", name, err)
-		}
-		if !bytes.Equal(committed, current) {
-			return corpus, fmt.Errorf("runtime corpus %s differs from frozen harness revision", name)
-		}
-		corpus.Files[name] = committed
-	}
-	if err := qualityValidateRubric(corpus.Files["rubric.json"]); err != nil {
-		return corpus, err
-	}
-	return corpus, nil
-}
-
 func (corpus qualityFrozenCorpus) Fixture(mechanism, variant string) ([]byte, error) {
 	return qualityFixtureFrom(func(mechanism, variant string) ([]byte, error) {
 		data, ok := corpus.Files[mechanism+"/"+variant+"/fixture.go"]
@@ -213,98 +182,13 @@ func (corpus qualityFrozenCorpus) Fixture(mechanism, variant string) ([]byte, er
 	}, mechanism, variant)
 }
 
-func qualityFrozenCorpusFixture(t *testing.T) (string, string) {
-	t.Helper()
-	root := t.TempDir()
-	for _, name := range qualityCorpusPaths() {
-		data, err := os.ReadFile(filepath.Join(qualityDataRoot(), name))
-		require.NoError(t, err)
-		p := filepath.Join(root, "internal", "review", "testdata", "quality", name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
-		require.NoError(t, os.WriteFile(p, data, 0o600))
-	}
-	for _, args := range [][]string{{"git", "init", "-q"}, {"git", "config", "user.name", "Fixture Reviewer"}, {"git", "config", "user.email", "reviewer@example.test"}, {"git", "add", "internal/review/testdata/quality"}, {"git", "commit", "-q", "-m", "test: freeze synthetic corpus"}} {
-		_, err := qualityCommand(t.Context(), root, args...)
-		require.NoError(t, err)
-	}
-	head, err := qualityCommand(t.Context(), root, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	return root, head
-}
-
-func TestQualityFrozenCorpusRejectsTamperedFixtureAndRubric(t *testing.T) {
-	for _, name := range []string{"cursor/fixed/fixture.go", "rubric.json"} {
-		t.Run(strings.ReplaceAll(name, "/", "-"), func(t *testing.T) {
-			root, head := qualityFrozenCorpusFixture(t)
-			_, err := qualityLoadFrozenCorpus(t.Context(), root, head)
-			require.NoError(t, err)
-			target := filepath.Join(root, "internal", "review", "testdata", "quality", name)
-			changed := []byte(`{"adjudication":"changed rubric"}`)
-			if name != "rubric.json" {
-				changed, err = os.ReadFile(target)
-				require.NoError(t, err)
-				changed = []byte(strings.ReplaceAll(string(changed), "> cursor", ">= cursor"))
-			}
-			require.NoError(t, os.WriteFile(target, changed, 0o600))
-			_, err = qualityLoadFrozenCorpus(t.Context(), root, head)
-			require.Error(t, err, "mutable runtime inputs must not inherit the committed harness identity")
-		})
-	}
-}
-
-func TestQualityFrozenCorpusKeepsCommittedSnapshot(t *testing.T) {
-	root, head := qualityFrozenCorpusFixture(t)
-	snapshot, err := qualityLoadFrozenCorpus(t.Context(), root, head)
-	require.NoError(t, err)
-	expected, err := snapshot.Fixture("cursor", "fixed")
-	require.NoError(t, err)
-	expected = bytes.Clone(expected)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "internal", "review", "testdata", "quality", "cursor", "fixed", "fixture.go"), []byte("changed after snapshot"), 0o600))
-	observed, err := snapshot.Fixture("cursor", "fixed")
-	require.NoError(t, err)
-	assert.Equal(t, expected, observed)
-	observed[0] = 'X'
-	again, err := snapshot.Fixture("cursor", "fixed")
-	require.NoError(t, err)
-	assert.Equal(t, expected, again, "consumers must not mutate another fixture read")
-}
-
-// Exercise Git's real checkout conversion. The unpinned control proves that
-// autocrlf is active while the strict corpus byte check still authenticates.
-func TestQualityFrozenCorpusAcceptsAutocrlfCheckout(t *testing.T) {
-	root, _ := qualityFrozenCorpusFixture(t)
-	attrs, err := os.ReadFile(filepath.Join("..", "..", ".gitattributes"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".gitattributes"), attrs, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "checkout-control.txt"), []byte("checkout control\n"), 0o600))
-	for _, args := range [][]string{
-		{"git", "add", ".gitattributes", "checkout-control.txt"},
-		{"git", "commit", "-q", "-m", "test: preserve checkout byte identity"},
-		{"git", "config", "core.autocrlf", "true"},
-	} {
-		_, err := qualityCommand(t.Context(), root, args...)
-		require.NoError(t, err)
-	}
-	for _, name := range qualityCorpusPaths() {
-		require.NoError(t, os.Remove(filepath.Join(root, "internal", "review", "testdata", "quality", filepath.FromSlash(name))))
-	}
-	require.NoError(t, os.Remove(filepath.Join(root, "checkout-control.txt")))
-	_, err = qualityCommand(t.Context(), root, "git", "checkout-index", "--all", "--force")
-	require.NoError(t, err)
-	control, err := os.ReadFile(filepath.Join(root, "checkout-control.txt"))
-	require.NoError(t, err)
-	assert.Contains(t, string(control), "\r\n", "the checkout must actually apply autocrlf to unpinned text")
-	head, err := qualityCommand(t.Context(), root, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	corpus, err := qualityLoadFrozenCorpus(t.Context(), root, head)
-	require.NoError(t, err, "clean checkout bytes must authenticate against the committed corpus")
-	assert.Len(t, corpus.Files, len(qualityCorpusPaths()))
-}
-
 func TestQualityFixtureDerivationMatchesFrozenCorpus(t *testing.T) {
-	root, head := qualityFrozenCorpusFixture(t)
-	corpus, err := qualityLoadFrozenCorpus(t.Context(), root, head)
-	require.NoError(t, err)
+	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}
+	for _, name := range qualityCorpusPaths() {
+		data, err := os.ReadFile(filepath.Join(qualityDataRoot(), filepath.FromSlash(name)))
+		require.NoError(t, err)
+		corpus.Files[name] = data
+	}
 	for _, mechanism := range qualityMechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
 			disk, err := qualityFixture(mechanism, variant)
@@ -312,6 +196,10 @@ func TestQualityFixtureDerivationMatchesFrozenCorpus(t *testing.T) {
 			frozen, err := corpus.Fixture(mechanism, variant)
 			require.NoError(t, err)
 			assert.Equal(t, disk, frozen)
+			frozen[0] ^= 1
+			again, err := corpus.Fixture(mechanism, variant)
+			require.NoError(t, err)
+			assert.Equal(t, disk, again)
 		}
 	}
 }

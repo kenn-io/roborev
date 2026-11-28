@@ -106,7 +106,11 @@ func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(root, "internal/review/quality_eval_old_test.go")))
 	write("internal/review/quality_eval_new_test.go", "selected harness")
-	write("internal/review/testdata/quality/rubric.json", "rubric")
+	for _, name := range qualityCorpusPaths() {
+		data, err := os.ReadFile(filepath.Join(qualityDataRoot(), filepath.FromSlash(name)))
+		require.NoError(t, err)
+		write("internal/review/testdata/quality/"+name, string(data))
+	}
 	_, err = qualityCommand(t.Context(), root, "git", "add", "internal/review")
 	require.NoError(t, err)
 	_, err = qualityCommand(t.Context(), root, "git", "commit", "-qm", "harness")
@@ -124,6 +128,13 @@ func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	data, err = os.ReadFile(filepath.Join(destination, "internal/review/quality_eval_new_test.go"))
 	require.NoError(t, err)
 	assert.Equal(t, "selected harness", string(data))
+	for _, name := range qualityCorpusPaths() {
+		want, err := os.ReadFile(filepath.Join(qualityDataRoot(), filepath.FromSlash(name)))
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(destination, "internal/review/testdata/quality", filepath.FromSlash(name)))
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
 	assert.NoFileExists(t, filepath.Join(destination, "untracked.txt"))
 	assert.NoFileExists(t, filepath.Join(destination, "internal/review/quality_eval_old_test.go"))
 	assert.Error(t, qualityExportCommitted(t.Context(), root, "not-a-commit", root, harnessHead, filepath.Join(t.TempDir(), "invalid")))

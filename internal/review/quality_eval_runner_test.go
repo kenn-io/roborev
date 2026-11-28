@@ -165,24 +165,11 @@ func TestQualityModelBoundaryDoesNotExposeConditionLabels(t *testing.T) {
 	}
 }
 
-func TestQualityCasePreparationUsesFrozenCorpusBytes(t *testing.T) {
-	root, head := qualityFrozenCorpusFixture(t)
-	snapshot, err := qualityLoadFrozenCorpus(t.Context(), root, head)
-	require.NoError(t, err)
-	expected, err := snapshot.Fixture("cursor", "fixed")
-	require.NoError(t, err)
-	target := filepath.Join(root, "internal", "review", "testdata", "quality", "cursor", "fixed", "fixture.go")
-	require.NoError(t, os.WriteFile(target, []byte(strings.ReplaceAll(string(expected), "> cursor", ">= cursor")), 0o600))
-	t.Setenv("ROBOREV_QUALITY_HARNESS_DIR", root)
-	row := qualityObservation{ID: "cursor-fixed-1", Case: "cursor/fixed", Variant: "fixed", Kind: "review", Targets: []string{"cursor"}}
-	cases, err := qualityPrepareCases(t.Context(), t.TempDir(), []qualityObservation{row}, snapshot.Fixture)
-	require.NoError(t, err)
-	prepared := cases[row.Case]
-	observed, err := os.ReadFile(filepath.Join(prepared.RepoPath, "cursor.go"))
-	require.NoError(t, err)
-	assert.Equal(t, expected, observed, "the model checkout must use the committed snapshot, not a later mutable read")
-	a := &qualityBoundaryAgent{TestAgent: agent.NewTestAgent()}
-	_, _, err = qualityInvoke(t.Context(), a, prepared, io.Discard)
-	require.NoError(t, err)
-	assert.Contains(t, a.Prompt, "+"+strings.ReplaceAll(strings.TrimSuffix(string(expected), "\n"), "\n", "\n+"), "the real review diff carries the same committed source")
+func TestQualitySynthesisSeedLocations(t *testing.T) {
+	invoice := qualitySeedFinding("invoice")
+	cursor := qualitySeedFinding("cursor")
+	assert.Equal(t, 10, invoice.StartLine)
+	assert.Equal(t, 10, invoice.EndLine)
+	assert.Equal(t, 7, cursor.StartLine)
+	assert.Equal(t, 7, cursor.EndLine)
 }
