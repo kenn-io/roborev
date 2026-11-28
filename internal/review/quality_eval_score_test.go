@@ -452,3 +452,20 @@ func TestQualityRubricValidatesMechanisms(t *testing.T) {
 		})
 	}
 }
+
+func TestQualityAdjudicationPreservesExistingResults(t *testing.T) {
+	dir := t.TempDir()
+	first, err := qualitySaveAdjudication(dir, []byte("first"), []byte("result one"))
+	require.NoError(t, err)
+	_, err = qualitySaveAdjudication(dir, []byte("first"), []byte("replacement"))
+	require.Error(t, err)
+	second, err := qualitySaveAdjudication(dir, []byte("second"), []byte("result two"))
+	require.NoError(t, err)
+	assert.NotEqual(t, first, second)
+	data, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, "result one", string(data))
+	data, err = os.ReadFile(second)
+	require.NoError(t, err)
+	assert.Equal(t, "result two", string(data))
+}
