@@ -65,7 +65,6 @@ func (w compactWireManifest) manifest() *CompactManifest {
 	m := &CompactManifest{Version: w.Version}
 	for _, ws := range w.Sources {
 		s := ws.CompactSource
-		s.Findings = nil
 		for _, f := range ws.Findings {
 			s.Findings = append(s.Findings, f.Finding)
 		}
@@ -169,11 +168,7 @@ func RunCompactReview(ctx context.Context, a agent.Agent, repoPath, gitRef, prom
 		return ReviewResult{RawOutput: raw}, err
 	}
 	result.RawOutput = raw
-	result = result.ApplyMinSeverity("low")
-	if out != nil {
-		_, _ = fmt.Fprintln(out, result.Output)
-	}
-	return result, nil
+	return result.ApplyMinSeverity("low"), nil
 }
 
 func validateCompactEvidence(ctx context.Context, repoPath string, evidence []CompactEvidence) error {
@@ -367,9 +362,6 @@ func compactCheck(originals []compactOriginal) *structuredreview.Check {
 func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, response compactResponse) (ReviewResult, error) {
 	if response.Version != 1 {
 		return ReviewResult{}, fmt.Errorf("unsupported compact response version")
-	}
-	if err := ctx.Err(); err != nil {
-		return ReviewResult{}, err
 	}
 	originals, labels := compactOriginals(m)
 	indexes := map[string]int{}
