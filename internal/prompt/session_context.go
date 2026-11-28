@@ -16,10 +16,7 @@ func (b *Builder) resolveSessionContext(inputs []sessionInput) *MarkdownSection 
 	if !b.sessionContext || b.globalCfg == nil {
 		return nil
 	}
-	repo, err := b.repoCfg, error(nil)
-	if !b.repoCfgSet {
-		repo, err = config.LoadRepoConfig(b.resolvedConfigRepoPath())
-	}
+	repo, err := b.resolveRepoConfig()
 	if err != nil || !config.SessionContextEnabled(repo, b.globalCfg) {
 		return nil
 	}

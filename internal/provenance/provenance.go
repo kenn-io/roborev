@@ -16,7 +16,6 @@ type (
 	turn  struct {
 		Heuristic bool   `json:"heuristic"`
 		Text      string `json:"text"`
-		Ordinal   int    `json:"ordinal"`
 	}
 )
 
