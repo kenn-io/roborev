@@ -1211,10 +1211,6 @@ duration runs from start to finish; panel duration runs from the earliest voting
 member start to synthesis completion. Values use USD, seconds, finding counts
 per review, or fractional rates as named below.
 
-Review completion timestamps stored with whole-second precision are rounded
-down. A finish within the start's second contributes zero seconds; a finish in
-an earlier second leaves duration coverage incomplete.
-
 The report separates enrolled subjects, review units, pending units, and
 failed/canceled/skipped units. It describes the **latest retained attempts**:
 automatic retries and standalone reruns can replace earlier failures, timing,
