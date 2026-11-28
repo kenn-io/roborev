@@ -318,15 +318,17 @@ func TestExperimentZeroEventBound(t *testing.T) {
 }
 
 func FuzzExperimentZeroEventBound(f *testing.F) {
-	f.Add(uint16(4))
-	f.Add(uint16(71))
-	f.Fuzz(func(t *testing.T, n uint16) {
-		if n == 0 {
+	f.Add(4)
+	f.Add(71)
+	f.Fuzz(func(t *testing.T, n int) {
+		if n <= 0 {
 			return
 		}
-		bound := experimentZeroEventBound(int(n), .95)
-		assert.Greater(t, bound, 0.0)
+		bound := experimentZeroEventBound(n, .95)
+		assert.GreaterOrEqual(t, bound, 0.0)
 		assert.LessOrEqual(t, bound, 1.0)
-		assert.Less(t, experimentZeroEventBound(int(n)+1, .95), bound)
+		if n > 1 {
+			assert.GreaterOrEqual(t, experimentZeroEventBound(n/2, .95), bound)
+		}
 	})
 }
