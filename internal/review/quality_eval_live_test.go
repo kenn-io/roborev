@@ -277,14 +277,8 @@ func TestReviewQualityAdjudication(t *testing.T) {
 		Summary      qualitySummary
 	}{judgments, summary}, jsontext.WithIndent("  "))
 	require.NoError(t, err)
-	destination := filepath.Join(filepath.Dir(resultPath), fmt.Sprintf("adjudicated-v%d-%s.json", qualityScoringVersion, qualityHash(data)[:12]))
-	temp, err := os.CreateTemp(filepath.Dir(destination), ".adjudicated-*")
+	_, err = qualitySaveAdjudication(filepath.Dir(resultPath), data, append(result, '\n'))
 	require.NoError(t, err)
-	defer os.Remove(temp.Name())
-	_, err = temp.Write(append(result, '\n'))
-	require.NoError(t, err)
-	require.NoError(t, temp.Close())
-	require.NoError(t, os.Link(temp.Name(), destination), "adjudication already exists or cannot be saved")
 
 	t.Logf("%s", fmt.Sprint(summary))
 }

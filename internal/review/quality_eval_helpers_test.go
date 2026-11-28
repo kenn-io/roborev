@@ -423,3 +423,23 @@ func qualityLoadRun(path string) (qualityRun, error) {
 	}
 	return run, nil
 }
+
+func qualitySaveAdjudication(dir string, judgments, result []byte) (string, error) {
+	destination := filepath.Join(dir, fmt.Sprintf("adjudicated-v%d-%s.json", qualityScoringVersion, qualityHash(judgments)[:12]))
+	temp, err := os.CreateTemp(dir, ".adjudicated-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(temp.Name())
+	if _, err := temp.Write(result); err != nil {
+		_ = temp.Close()
+		return "", err
+	}
+	if err := temp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Link(temp.Name(), destination); err != nil {
+		return "", fmt.Errorf("adjudication already exists or cannot be saved: %w", err)
+	}
+	return destination, nil
+}
