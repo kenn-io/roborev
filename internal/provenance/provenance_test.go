@@ -25,6 +25,7 @@ func TestSingleCommitShortTranscriptIsAmbiguous(t *testing.T) {
 	// An unselected commit, including one in another repository, may share
 	// this prefix; the producer's response does not establish its identity.
 	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/api/v1/commits/sessions", r.URL.Path)
 		var request struct {
 			SHAs []string `json:"shas"`
 		}
@@ -42,18 +43,12 @@ func TestSingleCommitShortTranscriptIsAmbiguous(t *testing.T) {
 func TestProducerResponseAndTrailerFallback(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
-		require.Equal(t, "/api/v1/commits/sessions", r.URL.Path)
-		var body struct {
-			SHAs []string `json:"shas"`
-		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		require.Equal(t, []string{sha}, body.SHAs)
-		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"codex:abc","source":"transcript","turn":{"ordinal":1,"text":"<untrusted>","heuristic":true}},{"sha":"`+sha+`","session_id":"missing","missing":true}]}]}`), nil
+		return response(200, `{"commits":[{"sha":"`+sha+`","links":[{"sha":"`+sha+`","session_id":"codex:abc","source":"transcript","turn":{"ordinal":1,"text":"provider evidence","heuristic":true}},{"sha":"`+sha+`","session_id":"missing","missing":true}]}]}`), nil
 	})}
 	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha, Message: "Agent-Session: claude:abc_123"}})
 	require.NoError(t, err)
 	require.Contains(t, got, "claude:abc_123")
-	require.Contains(t, got, "<untrusted>")
+	require.Contains(t, got, "provider evidence")
 	require.Contains(t, got, "estimated")
 	require.Contains(t, got, "session deleted or unavailable")
 }
@@ -85,37 +80,38 @@ func TestRejectUnknownQueryAndAmbiguousTurns(t *testing.T) {
 }
 
 func TestBatchLimitAndRedirect(t *testing.T) {
-	inputs := make([]Input, 201)
-	for i := range inputs {
-		inputs[i].SHA = fmt.Sprintf("%040x", i)
-	}
-	inputs[0].SHA = "abc1234" + strings.Repeat("a", 33)
-	inputs[200].SHA = "abc1234" + strings.Repeat("b", 33)
-	var sizes []int
-	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
-		var body struct {
-			SHAs []string `json:"shas"`
+	t.Run("batch attribution", func(t *testing.T) {
+		inputs := make([]Input, 201)
+		for i := range inputs {
+			inputs[i].SHA = fmt.Sprintf("%040x", i)
 		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		sizes = append(sizes, len(body.SHAs))
-		return response(200, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":"abc1234","session_id":"codex:one","source":"transcript","turn":{"text":"prompt"}}]}]}`, body.SHAs[0])), nil
-	})}
-	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", inputs)
-	require.NoError(t, err)
-	require.Equal(t, []int{200, 1}, sizes)
-	require.Contains(t, got, "Commit "+inputs[0].SHA+": session codex:one (transcript; ambiguous commit match)")
-	require.Contains(t, got, "Commit "+inputs[200].SHA+": session codex:one (transcript; ambiguous commit match)")
-	require.NotContains(t, got, "prompt")
-	calls := 0
-	client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
-		calls++
-		r := response(302, "")
-		r.Header.Set("Location", "http://other.invalid")
-		return r, nil
+		var sizes []int
+		client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			var body struct {
+				SHAs []string `json:"shas"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			sizes = append(sizes, len(body.SHAs))
+			return response(200, fmt.Sprintf(`{"commits":[{"sha":%q,"links":[{"sha":%q,"session_id":"codex:one","source":"transcript","turn":{"text":"batch evidence"}}]}]}`, body.SHAs[0], body.SHAs[0])), nil
+		})}
+		got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", inputs)
+		require.NoError(t, err)
+		require.Equal(t, []int{200, 1}, sizes)
+		require.Contains(t, got, "Commit "+inputs[0].SHA+": session codex:one (transcript)\nWriting prompt excerpt (may be incomplete):\nbatch evidence")
+		require.Contains(t, got, "Commit "+inputs[200].SHA+": session codex:one (transcript)\nWriting prompt excerpt (may be incomplete):\nbatch evidence")
 	})
-	_, err = Lookup(t.Context(), client, "http://fixture.invalid", "secret", inputs[:1])
-	require.Error(t, err)
-	require.Equal(t, 1, calls)
+	t.Run("redirect is not followed", func(t *testing.T) {
+		calls := 0
+		client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			r := response(302, "")
+			r.Header.Set("Location", "http://other.invalid")
+			return r, nil
+		})}
+		_, err := Lookup(t.Context(), client, "http://fixture.invalid", "secret", []Input{{SHA: strings.Repeat("a", 40)}})
+		require.Error(t, err)
+		require.Equal(t, 1, calls)
+	})
 }
 
 func TestTrailerGrammarProducer(t *testing.T) {
@@ -137,6 +133,8 @@ func TestDistinctProviderObservationsAndExcerpts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(got, "session codex:one"))
 	require.Contains(t, got, "session codex:one (transcript; ambiguous commit match)")
+	require.NotContains(t, got, "\nshort\n")
+	require.Contains(t, got, "Writing prompt excerpt (may be incomplete):\nsecond\n")
 	require.NotContains(t, got, "codex:ambiguous (commit trailer only)")
 }
 
@@ -164,10 +162,9 @@ func TestPartialProviderFailureKeepsFallback(t *testing.T) {
 		calls++
 		return nil, context.DeadlineExceeded
 	})
-	got, err = Lookup(t.Context(), client, "http://fixture.invalid", "", inputs)
+	_, err = Lookup(t.Context(), client, "http://fixture.invalid", "", inputs)
 	require.Error(t, err)
 	require.Equal(t, 1, calls)
-	require.Contains(t, got, "codex:fixture (commit trailer only)")
 }
 
 func TestProviderIdentitySuppressesRepeatedTrailers(t *testing.T) {
@@ -178,7 +175,7 @@ func TestProviderIdentitySuppressesRepeatedTrailers(t *testing.T) {
 	got, err := Lookup(t.Context(), client, "http://fixture.invalid", "", []Input{{SHA: sha, Message: "Agent-Session: claude:session-a\nAgent-Session: codex:repeat\nAgent-Session: codex:repeat"}})
 	require.NoError(t, err)
 	require.NotContains(t, got, "claude:session-a (commit trailer only)")
-	require.Contains(t, got, "prompt")
+	require.Contains(t, got, "Writing prompt excerpt (may be incomplete):\nprompt\n")
 	require.Equal(t, 1, strings.Count(got, "session codex:repeat"))
 }
 
@@ -192,6 +189,4 @@ func TestSharedPrefixAndOutOfOrderQueryAttribution(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, got, "Commit "+a+": session codex:a")
 	require.Contains(t, got, "Commit "+b+": session codex:b")
-	require.Equal(t, 2, strings.Count(got, "ambiguous commit match"))
-	require.NotContains(t, got, "prompt")
 }

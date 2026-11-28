@@ -12,6 +12,7 @@ import (
 
 func TestSessionContextJobGating(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
+	base := repo.CommitFile("base.txt", "base\n", "base")
 	sha := repo.CommitFile("feature.txt", "new\n", "feature\n\nAgent-Session: codex:fixture")
 	cfg := config.DefaultConfig()
 	cfg.SessionContext.Mode = "on"
@@ -31,8 +32,12 @@ func TestSessionContextJobGating(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			job := &storage.ReviewJob{JobType: tc.kind, Source: tc.source, GitRef: sha}
-			out, err := pool.basePromptBuilderForJob(t.Context(), checkout, job, cfg).Build(sha, 0, "test", "", "")
+			ref := sha
+			if tc.kind == storage.JobTypeRange {
+				ref = base + ".." + sha
+			}
+			job := &storage.ReviewJob{JobType: tc.kind, Source: tc.source, GitRef: ref}
+			out, err := pool.basePromptBuilderForJob(t.Context(), checkout, job, cfg).Build(ref, 0, "test", "", "")
 			require.NoError(t, err)
 			if tc.want {
 				require.Contains(t, out, "Agent Session Context")
