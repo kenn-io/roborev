@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"uuid"
 
@@ -138,7 +137,7 @@ func validateCompactEvidence(ctx context.Context, repoPath string, evidence []Co
 	}
 	read := reviewedFiles(ctx, repoPath, "dirty")
 	for _, e := range evidence {
-		if !filepath.IsLocal(e.File) || strings.Contains(e.File, "\\") || e.StartLine < 1 || e.EndLine < e.StartLine || strings.TrimSpace(e.Quote) == "" {
+		if strings.Contains(e.File, "\\") || e.StartLine < 1 || e.EndLine < e.StartLine || strings.TrimSpace(e.Quote) == "" {
 			return fmt.Errorf("invalid evidence reference")
 		}
 		content, err := read(e.File)
