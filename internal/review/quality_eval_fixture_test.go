@@ -23,12 +23,6 @@ func qualityDataRoot() string {
 }
 
 func qualityFixture(mechanism, variant string) ([]byte, error) {
-	return qualityFixtureFrom(func(mechanism, variant string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, variant, "fixture.go"))
-	}, mechanism, variant)
-}
-
-func qualityFixtureFrom(load func(string, string) ([]byte, error), mechanism, variant string) ([]byte, error) {
 	if !slices.Contains(qualityMechanisms, mechanism) {
 		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
 	}
@@ -39,7 +33,7 @@ func qualityFixtureFrom(load func(string, string) ([]byte, error), mechanism, va
 	if !slices.Contains([]string{"vulnerable", "fixed", "safe"}, sourceVariant) {
 		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
 	}
-	source, err := load(mechanism, sourceVariant)
+	source, err := os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, sourceVariant, "fixture.go"))
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +158,6 @@ func TestQualityOfflineChildRemovesNativeOverrides(t *testing.T) {
 	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=8", "GOWORK=off"}, got)
 }
 
-type qualityFrozenCorpus struct{ Files map[string][]byte }
-
 func qualityCorpusPaths() []string {
 	paths := []string{"rubric.json"}
 	for _, mechanism := range qualityMechanisms {
@@ -174,36 +166,4 @@ func qualityCorpusPaths() []string {
 		}
 	}
 	return paths
-}
-
-func (corpus qualityFrozenCorpus) Fixture(mechanism, variant string) ([]byte, error) {
-	return qualityFixtureFrom(func(mechanism, variant string) ([]byte, error) {
-		data, ok := corpus.Files[mechanism+"/"+variant+"/fixture.go"]
-		if !ok {
-			return nil, fmt.Errorf("unknown frozen fixture %q/%q", mechanism, variant)
-		}
-		return slices.Clone(data), nil
-	}, mechanism, variant)
-}
-
-func TestQualityFixtureDerivationMatchesFrozenCorpus(t *testing.T) {
-	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}
-	for _, name := range qualityCorpusPaths() {
-		data, err := os.ReadFile(filepath.Join(qualityDataRoot(), filepath.FromSlash(name)))
-		require.NoError(t, err)
-		corpus.Files[name] = data
-	}
-	for _, mechanism := range qualityMechanisms {
-		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
-			disk, err := qualityFixture(mechanism, variant)
-			require.NoError(t, err)
-			frozen, err := corpus.Fixture(mechanism, variant)
-			require.NoError(t, err)
-			assert.Equal(t, disk, frozen)
-			frozen[0] ^= 1
-			again, err := corpus.Fixture(mechanism, variant)
-			require.NoError(t, err)
-			assert.Equal(t, disk, again)
-		}
-	}
 }

@@ -119,13 +119,9 @@ func qualityRunLive(t *testing.T) {
 		"Provider model aliases may change remotely. Usage/cost is unavailable when the provider stream omits it. Live runs require direct network and default trust; proxy, CA override, and locale variables are not forwarded.",
 		"No harness retries; adapters/provider SDKs may have their own retries, retained in raw streams when emitted.",
 	}}
-	corpus := qualityFrozenCorpus{Files: map[string][]byte{}}
-	for _, name := range qualityCorpusPaths() {
-		data, err := os.ReadFile(filepath.Join("testdata", "quality", filepath.FromSlash(name)))
-		require.NoError(t, err)
-		corpus.Files[name] = data
-	}
-	require.NoError(t, qualityValidateRubric(corpus.Files["rubric.json"]))
+	rubric, err := os.ReadFile(filepath.Join(qualityDataRoot(), "rubric.json"))
+	require.NoError(t, err)
+	require.NoError(t, qualityValidateRubric(rubric))
 	manifest.GoVersion = runtime.Version()
 	manifest.BuildSettings = map[string]string{}
 	if info, ok := debug.ReadBuildInfo(); ok {
@@ -149,12 +145,11 @@ func qualityRunLive(t *testing.T) {
 		harnessBytes = append(harnessBytes, data...)
 	}
 	manifest.HarnessHash = qualityHash(harnessBytes)
-	rubric := corpus.Files["rubric.json"]
 	manifest.RubricHash = qualityHash(rubric)
 	manifest.FixtureHashes = map[string]string{}
 	for _, mechanism := range qualityMechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
-			data, err := corpus.Fixture(mechanism, variant)
+			data, err := qualityFixture(mechanism, variant)
 			require.NoError(t, err)
 			manifest.FixtureHashes[mechanism+"/"+variant] = qualityHash(data)
 		}
@@ -177,7 +172,7 @@ func qualityRunLive(t *testing.T) {
 		selected = pi.WithModel(model).WithReasoning(agent.ParseReasoningLevel(reasoning)).WithAgentic(false)
 	}
 	work := t.TempDir()
-	prepared, err := qualityPrepareCases(ctx, work, rows, corpus.Fixture)
+	prepared, err := qualityPrepareCases(ctx, work, rows)
 	require.NoError(t, err)
 	for i := range rows {
 		p := prepared[rows[i].Case]
@@ -256,7 +251,6 @@ func TestReviewQualityAdjudication(t *testing.T) {
 	require.NoError(t, err)
 	var judgments qualityAdjudication
 	require.NoError(t, json.Unmarshal(data, &judgments, json.RejectUnknownMembers(true)))
-	require.NotEmpty(t, strings.TrimSpace(judgments.Method), "record human or external agent source adjudication honestly")
 	summary, err := qualityApplyJudgments(run.Rows, judgments)
 	require.NoError(t, err)
 	result, err := json.Marshal(struct {

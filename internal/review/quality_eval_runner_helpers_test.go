@@ -38,7 +38,7 @@ func qualitySeedFinding(mechanism string) StructuredFinding {
 }
 
 // qualityPrepareCases is shared by the real live path and boundary tests.
-func qualityPrepareCases(ctx context.Context, work string, rows []qualityObservation, fixture func(string, string) ([]byte, error)) (map[string]qualityPrepared, error) {
+func qualityPrepareCases(ctx context.Context, work string, rows []qualityObservation) (map[string]qualityPrepared, error) {
 	prepared := map[string]qualityPrepared{}
 	for _, row := range rows {
 		if _, exists := prepared[row.Case]; exists {
@@ -48,7 +48,7 @@ func qualityPrepareCases(ctx context.Context, work string, rows []qualityObserva
 		if err != nil {
 			return nil, err
 		}
-		p, err := qualityPrepareFrom(ctx, checkout, row, fixture)
+		p, err := qualityPrepare(ctx, checkout, row)
 		if err != nil {
 			return nil, err
 		}
@@ -58,10 +58,6 @@ func qualityPrepareCases(ctx context.Context, work string, rows []qualityObserva
 }
 
 func qualityPrepare(ctx context.Context, root string, row qualityObservation) (qualityPrepared, error) {
-	return qualityPrepareFrom(ctx, root, row, qualityFixture)
-}
-
-func qualityPrepareFrom(ctx context.Context, root string, row qualityObservation, fixture func(string, string) ([]byte, error)) (qualityPrepared, error) {
 	p := qualityPrepared{Row: row, RepoPath: root}
 	write := func(name string, data []byte) error { return os.WriteFile(filepath.Join(root, name), data, 0o600) }
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -96,7 +92,7 @@ func qualityPrepareFrom(ctx context.Context, root string, row qualityObservation
 		if row.Kind == "synthesis" {
 			variant = "vulnerable"
 		}
-		source, err := fixture(mechanism, variant)
+		source, err := qualityFixture(mechanism, variant)
 		if err != nil {
 			return p, err
 		}

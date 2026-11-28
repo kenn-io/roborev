@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func qualityExportCommitted(ctx context.Context, product, productHead, harness, harnessHead, destination string) error {
@@ -26,18 +28,12 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 	if err := os.MkdirAll(destination, 0700); err != nil {
 		return err
 	}
-	index, err := os.CreateTemp(filepath.Dir(destination), "quality-index-")
+	indexDir, err := os.MkdirTemp(filepath.Dir(destination), "quality-index-")
 	if err != nil {
 		return err
 	}
-	indexName := index.Name()
-	if err := index.Close(); err != nil {
-		return err
-	}
-	if err := os.Remove(indexName); err != nil {
-		return err
-	}
-	defer os.Remove(indexName)
+	defer os.RemoveAll(indexDir)
+	indexName := filepath.Join(indexDir, "index")
 	for _, args := range [][]string{{"read-tree", productHead}, {"checkout-index", "-a", "--prefix=" + destination + string(os.PathSeparator)}} {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = product
@@ -86,42 +82,21 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 }
 
 func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
-	root := t.TempDir()
-	write := func(name, value string) {
-		path := filepath.Join(root, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-		require.NoError(t, os.WriteFile(path, []byte(value), 0600))
-	}
-	for _, args := range [][]string{{"git", "init", "-q"}, {"git", "config", "user.name", "Fixture"}, {"git", "config", "user.email", "fixture@example.test"}, {"git", "config", "core.hooksPath", filepath.Join(root, "no-hooks")}} {
-		_, err := qualityCommand(t.Context(), root, args...)
-		require.NoError(t, err)
-	}
-	write("product.txt", "committed")
-	write("internal/review/quality_eval_old_test.go", "obsolete")
-	_, err := qualityCommand(t.Context(), root, "git", "add", "product.txt", "internal/review/quality_eval_old_test.go")
-	require.NoError(t, err)
-	_, err = qualityCommand(t.Context(), root, "git", "commit", "-qm", "product")
-	require.NoError(t, err)
-	productHead, err := qualityCommand(t.Context(), root, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(root, "internal/review/quality_eval_old_test.go")))
-	write("internal/review/quality_eval_new_test.go", "selected harness")
+	product := testutil.NewTestRepo(t)
+	productHead := product.CommitFiles(map[string]string{"product.txt": "committed", "internal/review/quality_eval_old_test.go": "obsolete"}, "product")
+	harness := testutil.NewTestRepo(t)
+	files := map[string]string{"internal/review/quality_eval_new_test.go": "selected harness"}
 	for _, name := range qualityCorpusPaths() {
 		data, err := os.ReadFile(filepath.Join(qualityDataRoot(), filepath.FromSlash(name)))
 		require.NoError(t, err)
-		write("internal/review/testdata/quality/"+name, string(data))
+		files["internal/review/testdata/quality/"+name] = string(data)
 	}
-	_, err = qualityCommand(t.Context(), root, "git", "add", "internal/review")
-	require.NoError(t, err)
-	_, err = qualityCommand(t.Context(), root, "git", "commit", "-qm", "harness")
-	require.NoError(t, err)
-	harnessHead, err := qualityCommand(t.Context(), root, "git", "rev-parse", "HEAD")
-	require.NoError(t, err)
-	write("product.txt", "dirty")
-	write("untracked.txt", "untracked")
+	harnessHead := harness.CommitFiles(files, "harness")
+	product.WriteFile("product.txt", "dirty")
+	product.WriteFile("untracked.txt", "untracked")
 	destination := filepath.Join(t.TempDir(), "src")
-	require.NoError(t, qualityExportCommitted(t.Context(), root, productHead, root, harnessHead, destination))
-	write("product.txt", "mutated after export")
+	require.NoError(t, qualityExportCommitted(t.Context(), product.Root, productHead, harness.Root, harnessHead, destination))
+	product.WriteFile("product.txt", "mutated after export")
 	data, err := os.ReadFile(filepath.Join(destination, "product.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, "committed", string(data))
@@ -137,7 +112,7 @@ func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	}
 	assert.NoFileExists(t, filepath.Join(destination, "untracked.txt"))
 	assert.NoFileExists(t, filepath.Join(destination, "internal/review/quality_eval_old_test.go"))
-	assert.Error(t, qualityExportCommitted(t.Context(), root, "not-a-commit", root, harnessHead, filepath.Join(t.TempDir(), "invalid")))
+	assert.Error(t, qualityExportCommitted(t.Context(), product.Root, "not-a-commit", harness.Root, harnessHead, filepath.Join(t.TempDir(), "invalid")))
 }
 
 func TestQualityBuildUsesExportAndFrozenHeads(t *testing.T) {

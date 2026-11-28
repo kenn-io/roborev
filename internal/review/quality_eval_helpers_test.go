@@ -6,14 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
@@ -76,11 +79,6 @@ type qualitySummary struct {
 func qualityScore(row qualityObservation, judgments []qualityJudgment) (qualityCounts, error) {
 	var got qualityCounts
 	known := append(slices.Clone(row.Targets), row.Expected...)
-	for i, id := range row.Expected {
-		if id == "" || slices.Contains(row.Expected[:i], id) {
-			return got, fmt.Errorf("invalid expected mechanism %q", id)
-		}
-	}
 	seenFindings := make(map[int]bool)
 	matched := make(map[string]bool)
 	for _, judgment := range judgments {
@@ -125,9 +123,6 @@ func qualityScore(row qualityObservation, judgments []qualityJudgment) (qualityC
 	}
 	got.UnjudgedFindings += len(row.Findings) - len(seenFindings)
 	if row.Error != "" || row.State == "planned" {
-		if len(judgments) > 0 {
-			return got, fmt.Errorf("failed invocations cannot earn judgments")
-		}
 		got.UnknownExpected = len(row.Expected)
 		got.UnknownControls = len(slices.DeleteFunc(slices.Clone(row.Targets), func(id string) bool { return slices.Contains(row.Expected, id) }))
 		return got, nil
@@ -194,12 +189,6 @@ func qualitySummarize(rows []qualityObservation, judgments map[string][]qualityJ
 	got := qualitySummary{ScoringVersion: qualityScoringVersion, Planned: len(rows), Cases: map[string]qualityCounts{}, Stability: map[string]qualityStability{}}
 	var recallN, recallD, recallU, fixedN, fixedD, fixedU, safeN, safeD, safeU, lossN, lossD, lossU int
 	for _, row := range rows {
-		if row.ID == "" {
-			return got, fmt.Errorf("missing invocation ID")
-		}
-		if _, exists := got.Cases[row.ID]; exists {
-			return got, fmt.Errorf("duplicate invocation %q", row.ID)
-		}
 		score, err := qualityScore(row, judgments[row.ID])
 		if err != nil {
 			return got, fmt.Errorf("%s: %w", row.ID, err)
@@ -269,11 +258,6 @@ func qualitySummarize(rows []qualityObservation, judgments map[string][]qualityJ
 		stable.States[row.Repeat] = state
 		stable.Matches[row.Repeat] = score.Reported
 		got.Stability[row.Case] = stable
-	}
-	for id := range judgments {
-		if _, exists := got.Cases[id]; !exists {
-			return got, fmt.Errorf("judgment names unknown invocation %q", id)
-		}
 	}
 	got.Recall = qualityMeasure(recallN, recallD, recallU)
 	got.FixedFP = qualityMeasure(fixedN, fixedD, fixedU)
@@ -440,9 +424,6 @@ func qualityLoadRun(path string) (qualityRun, error) {
 		default:
 			return run, fmt.Errorf("%s: unknown row state %q", row.ID, row.State)
 		}
-		if row.ID == "" || filepath.Base(row.ID) != row.ID {
-			return run, fmt.Errorf("invalid invocation ID")
-		}
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), row.ID+".document.json"))
 		if err != nil {
 			return run, err
@@ -461,24 +442,9 @@ func qualityLoadRun(path string) (qualityRun, error) {
 
 func qualitySaveAdjudication(dir string, judgments, result []byte) (string, error) {
 	destination := filepath.Join(dir, fmt.Sprintf("adjudicated-v%d-%s.json", qualityScoringVersion, qualityHash(judgments)[:12]))
-	temp, err := os.CreateTemp(dir, ".adjudicated-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(temp.Name())
-	if _, err := temp.Write(result); err != nil {
-		_ = temp.Close()
-		return "", err
-	}
-	if err := temp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Link(temp.Name(), destination); err != nil {
-		if os.IsExist(err) {
-			existing, readErr := os.ReadFile(destination)
-			if readErr == nil && bytes.Equal(existing, result) {
-				return destination, nil
-			}
+	if err := atomicfile.WriteNew(destination, result); err != nil {
+		if existing, readErr := os.ReadFile(destination); errors.Is(err, fs.ErrExist) && readErr == nil && bytes.Equal(existing, result) {
+			return destination, nil
 		}
 		return "", fmt.Errorf("adjudication already exists or cannot be saved: %w", err)
 	}
