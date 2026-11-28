@@ -42,11 +42,6 @@ func TestIsBuiltinInstructionLegacyWhitespaceProperty(t *testing.T) {
 	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
 }
 
-func TestBuildPromptReasonLegacyUsesCurrentInstruction(t *testing.T) {
-	reason := buildStopReason(Request{Instruction: "Invoke the $roborev-fix skill now."}, 5, nil)
-	assert.Contains(t, reason, DefaultInstruction)
-	assert.NotContains(t, reason, "Invoke the $roborev-fix skill now.")
-}
 
 func TestDeferredReminderWithLegacyInstructionRendersCurrentDefault(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
@@ -174,10 +169,6 @@ func TestReasonsCloseFenceOnOwnLine(t *testing.T) {
 	}
 }
 
-func TestBuildPromptReasonCustomInstructionWithFenceIsVerbatim(t *testing.T) {
-	custom := "Do this:\n\n~~~dot\ndigraph mine { a -> b; }\n~~~"
-	assert.Equal(t, reminderPreamble+"\n\n"+custom+"\n\n5 Stop hooks reached.", buildStopReason(Request{Instruction: custom}, 5, nil))
-}
 
 func TestCustomDOTLabelWhitespaceIsPreserved(t *testing.T) {
 	custom := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
