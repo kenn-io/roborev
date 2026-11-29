@@ -2375,7 +2375,6 @@ type FindingStats struct {
 	Since             time.Time                       `json:"since" validate:"required"`
 	StructuredReviews int64                           `json:"structured_reviews"`
 	TierCoverage      map[string]FindingOutcomeCounts `json:"tier_coverage"`
-	TierLabeled       map[string]int64                `json:"tier_labeled"`
 	TimeBasis         string                          `json:"time_basis" validate:"required"`
 	Total             FindingOutcomeCounts            `json:"total"`
 	UnableDocuments   int64                           `json:"unable_documents"`

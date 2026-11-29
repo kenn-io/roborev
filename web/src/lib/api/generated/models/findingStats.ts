@@ -5,7 +5,6 @@ import type { CostAggregate } from "./costAggregate";
 import type { FindingOutcomeCounts } from "./findingOutcomeCounts";
 import type { FindingStatsRow } from "./findingStatsRow";
 import type { FindingStatsTierCoverage } from "./findingStatsTierCoverage";
-import type { FindingStatsTierLabeled } from "./findingStatsTierLabeled";
 import type { RebuttalCoverage } from "./rebuttalCoverage";
 
 export interface FindingStats {
@@ -24,7 +23,6 @@ export interface FindingStats {
   since: string;
   structured_reviews: number;
   tier_coverage: FindingStatsTierCoverage;
-  tier_labeled: FindingStatsTierLabeled;
   time_basis: string;
   total: FindingOutcomeCounts;
   unable_documents: number;

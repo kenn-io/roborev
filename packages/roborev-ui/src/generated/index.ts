@@ -94,7 +94,6 @@ export * from "./findingOutcomeCounts";
 export * from "./findingStats";
 export * from "./findingStatsRow";
 export * from "./findingStatsTierCoverage";
-export * from "./findingStatsTierLabeled";
 export * from "./fixJobRequest";
 export * from "./getCostBranchEmpty";
 export * from "./getCostParams";

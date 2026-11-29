@@ -2413,11 +2413,6 @@ components:
           additionalProperties:
             $ref: "#/components/schemas/FindingOutcomeCounts"
           type: object
-        tier_labeled:
-          additionalProperties:
-            format: int64
-            type: integer
-          type: object
         time_basis:
           type: string
         total:
@@ -2443,7 +2438,6 @@ components:
         - unable_documents
         - rebuttals
         - tier_coverage
-        - tier_labeled
         - unavailable_tiers
         - total
         - cost
