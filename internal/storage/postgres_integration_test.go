@@ -575,7 +575,7 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	worker.pgPool = env.Pool
 	env.stallRepoWrites()
 	attempts := 0
-	connected := initialSync(t.Context(), func() error {
+	connected := initialSync(t.Context(), &worker.resume, func() error {
 		attempts++
 		return worker.doSyncWithTimeout(300 * time.Millisecond)
 	}, func() error {
@@ -616,7 +616,7 @@ func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //noli
 	worker.pgPool = env.Pool
 	env.stallRepoWrites()
 	attempts := 0
-	connected := initialSync(t.Context(), func() error {
+	connected := initialSync(t.Context(), &worker.resume, func() error {
 		attempts++
 		return worker.doSyncWithTimeout(300 * time.Millisecond)
 	}, func() error {
@@ -698,7 +698,7 @@ func TestIntegration_InitialRetryPassesSlowRejectedRepository(t *testing.T) { //
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	attempts := 0
-	initialSync(ctx, func() error {
+	initialSync(ctx, &worker.resume, func() error {
 		attempts++
 		if attempts > 4 {
 			cancel()
@@ -731,7 +731,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	attempts, probes := 0, 0
-	connected := initialSync(ctx, func() error {
+	connected := initialSync(ctx, &worker.resume, func() error {
 		attempts++
 		if attempts > 1 {
 			cancel()

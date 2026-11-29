@@ -760,7 +760,7 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
 		w.resume = pushCursor{}
-		if !initialSync(ctx, func() error {
+		if !initialSync(ctx, &w.resume, func() error {
 			return w.doSyncWithTimeout(syncPassTimeout)
 		}, func() error {
 			return w.probeCurrentPool(ctx)
@@ -804,12 +804,14 @@ func (w *SyncWorker) probeCurrentPool(ctx context.Context) error {
 var errSyncPassDeadline = errors.New("sync pass deadline exceeded")
 
 // initialSync resumes timed-out passes using the rows acknowledged by earlier passes.
-// Three passes in a row that hit the deadline return to the periodic schedule.
-func initialSync(ctx context.Context, syncPass func() error, probe func() error) bool {
+// Three deadline passes without cursor progress return to the periodic schedule.
+func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, probe func() error) bool {
+	stalled := 0
 	connected, err := backoff.Retry(ctx, func() (bool, error) {
 		if ctx.Err() != nil {
 			return false, nil
 		}
+		prevJob, prevReview := cur.job, cur.reviewJob
 		err := syncPass()
 		if err == nil {
 			return true, nil
@@ -821,9 +823,17 @@ func initialSync(ctx context.Context, syncPass func() error, probe func() error)
 		if ctx.Err() != nil || probe() != nil {
 			return false, nil
 		}
+		if cur.job != prevJob || cur.reviewJob != prevReview {
+			stalled = 0
+		} else {
+			stalled++
+			if stalled == 3 {
+				return true, nil
+			}
+		}
 		return true, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Second)), backoff.WithMaxElapsedTime(0), backoff.WithMaxTries(3))
-	return connected || errors.Is(err, backoff.ErrExhausted)
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Second)), backoff.WithMaxElapsedTime(0))
+	return err == nil && connected
 }
 
 // doSync performs a single sync cycle (push then pull)

@@ -25,7 +25,7 @@ func TestInitialSyncRetriesPassDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probes := 0
-		keepConnected := initialSync(t.Context(), func() error {
+		keepConnected := initialSync(t.Context(), &pushCursor{}, func() error {
 			attempts++
 			if attempts < 3 {
 				time.Sleep(syncPassTimeout)
@@ -46,7 +46,7 @@ func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probe := func() error { t.Fatal("unexpected probe"); return nil }
-		initialSync(t.Context(), func() error {
+		initialSync(t.Context(), &pushCursor{}, func() error {
 			attempts++
 			return context.DeadlineExceeded // A remote timeout is not the pass deadline.
 		}, probe)
@@ -54,22 +54,31 @@ func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		attempts = 0
-		initialSync(ctx, func() error {
+		initialSync(ctx, &pushCursor{}, func() error {
 			attempts++
 			cancel()
 			return errSyncPassDeadline
 		}, probe)
 		assert.Equal(t, 1, attempts)
-		initialSync(ctx, func() error {
+		initialSync(ctx, &pushCursor{}, func() error {
 			t.Fatal("started a pass after cancellation")
 			return nil
 		}, probe)
+
+		ctx, cancel = context.WithCancel(t.Context())
+		connected := initialSync(ctx, &pushCursor{}, func() error {
+			return errSyncPassDeadline
+		}, func() error {
+			cancel()
+			return nil
+		})
+		assert.False(t, connected)
 	})
 }
 
 func TestInitialSyncStopsOnConnectionLoss(t *testing.T) {
 	attempts, probes := 0, 0
-	connected := initialSync(t.Context(), func() error {
+	connected := initialSync(t.Context(), &pushCursor{}, func() error {
 		attempts++
 		return errSyncPassDeadline
 	}, func() error {
@@ -86,13 +95,46 @@ func TestInitialSyncReturnsToScheduleAfterRepeatedDeadlines(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*syncPassTimeout)
 		defer cancel()
 		attempts := 0
-		connected := initialSync(ctx, func() error {
+		connected := initialSync(ctx, &pushCursor{}, func() error {
 			attempts++
 			time.Sleep(syncPassTimeout)
 			return errSyncPassDeadline
 		}, func() error { return nil })
 		assert.True(t, connected, "repeated deadlines should return to the periodic schedule")
-		assert.Greater(t, attempts, 1, "a transient first deadline should be retried")
+		assert.Equal(t, 3, attempts)
+	})
+}
+
+func TestInitialSyncRetriesProgressingDeadlinePasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cur := &pushCursor{}
+		attempts := 0
+		connected := initialSync(t.Context(), cur, func() error {
+			attempts++
+			if attempts <= 5 {
+				cur.job++
+				return errSyncPassDeadline
+			}
+			return nil
+		}, func() error { return nil })
+		assert.True(t, connected)
+		assert.Equal(t, 6, attempts)
+	})
+}
+
+func TestInitialSyncResetsStalledCountAfterProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cur := &pushCursor{}
+		attempts := 0
+		connected := initialSync(t.Context(), cur, func() error {
+			attempts++
+			if attempts == 3 {
+				cur.reviewJob++
+			}
+			return errSyncPassDeadline
+		}, func() error { return nil })
+		assert.True(t, connected)
+		assert.Equal(t, 6, attempts)
 	})
 }
 
