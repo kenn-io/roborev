@@ -746,7 +746,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	assert.Zero(t, probes)
 }
 
-func TestIntegration_SyncStopsOnMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+func TestIntegration_SyncContinuesOnJobMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("marker-failure.db")
 	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
@@ -756,7 +756,7 @@ func TestIntegration_SyncStopsOnMarkerFailure(t *testing.T) { //nolint:parallelt
 	worker.pgPool = env.Pool
 	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_sync_marker BEFORE UPDATE OF synced_at ON review_jobs BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
 	require.NoError(t, err)
-	require.ErrorContains(t, worker.doSync(), "marker failure")
+	assert.NoError(t, worker.doSync())
 	var pending int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
 	assert.Equal(t, 1, pending)
@@ -781,11 +781,32 @@ func TestIntegration_ReviewPushNotifiesWhenMarkerFails(t *testing.T) { //nolint:
 	worker.SetAfterReviewPush(func(uuids []string) { notified = append(notified, uuids...) })
 	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_review_sync_marker BEFORE UPDATE OF synced_at ON reviews BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
 	require.NoError(t, err)
-	require.ErrorContains(t, worker.doSync(), "marker failure")
+	assert.NoError(t, worker.doSync())
 	var remote int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.reviews WHERE uuid = $1`, reviewUUID).Scan(&remote))
 	assert.Equal(t, 1, remote)
 	assert.Equal(t, []string{reviewUUID}, notified)
+}
+
+func TestIntegration_PushContinuesOnCommentMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("comment-marker-failure.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
+	require.NoError(t, err)
+	job, _ := createCompletedReview(t, db, repo.ID, "comment", "Test", "Review", "prompt", "review")
+	_, err = db.AddCommentToJob(job.ID, "reviewer", "follow-up")
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_comment_sync_marker BEFORE UPDATE OF synced_at ON responses BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
+	require.NoError(t, err)
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	assert.NoError(t, err)
+	var remote, pending int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses`).Scan(&remote))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE synced_at IS NULL`).Scan(&pending))
+	assert.Equal(t, 1, remote)
+	assert.Equal(t, 1, pending)
 }
 
 func TestIntegration_SyncFullCycle(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
