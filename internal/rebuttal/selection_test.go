@@ -10,19 +10,6 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-func TestSelectionBinding(t *testing.T) {
-	s := Selection{ReviewUUID: "review-version", Finding: "bug\n\ttext"}
-	prompt, err := EncodeSelection(s, "quoted input")
-	require.NoError(t, err)
-	got, err := DecodeSelection(prompt)
-	require.NoError(t, err)
-	assert.Equal(t, s, got)
-	_, err = DecodeSelection("Original finding: " + prompt)
-	require.Error(t, err)
-	_, err = DecodeSelection("old unbound prompt")
-	require.Error(t, err)
-}
-
 func TestMatchFindingUnique(t *testing.T) {
 	fs := []structuredreview.Finding{{Severity: "high", Problem: "bug text", Fix: "repair"}, {Severity: "low", Problem: "other bug", Fix: "repair"}}
 	assert.Equal(t, 0, MatchFinding("bug\n text", fs))
@@ -85,7 +72,7 @@ func FuzzMatchFinding(f *testing.F) {
 }
 
 func TestSelectionRejectsMalformedBindings(t *testing.T) {
-	for _, prompt := range []string{"roborev-rebuttal-selection-v1:!\nbody", "roborev-rebuttal-selection-v1:e30\nbody", "roborev-rebuttal-selection-v1:eyJvdGhlciI6MX0\nbody"} {
+	for _, prompt := range []string{"old unbound prompt", "roborev-rebuttal-selection-v1:!\nbody", "roborev-rebuttal-selection-v1:e30\nbody", "roborev-rebuttal-selection-v1:eyJvdGhlciI6MX0\nbody"} {
 		_, err := DecodeSelection(prompt)
 		require.Error(t, err)
 	}

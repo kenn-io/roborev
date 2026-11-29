@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,6 +142,16 @@ func TestRepoLabels_Windows(t *testing.T) {
 }
 
 func TestSummaryFindingValidationBeforeDaemon(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Empty(t, r.URL.Path, "unexpected daemon request")
+	}))
+	defer server.Close()
+	patchServerAddr(t, server.URL)
+	old := parsedServerEndpoint
+	parsedServerEndpoint = nil
+	t.Cleanup(func() { parsedServerEndpoint = old })
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -156,7 +167,7 @@ func TestSummaryFindingValidationBeforeDaemon(t *testing.T) {
 		err := cmd.Execute()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), tc.want)
-		assert.NotContains(t, err.Error(), "daemon")
+		assert.Zero(t, requests.Load())
 	}
 }
 
@@ -169,8 +180,11 @@ func TestPrintFindingSummary(t *testing.T) {
 		MinSamples:        5,
 		LogicalReviews:    3,
 		StructuredReviews: 2,
+		Total:             storage.FindingOutcomeCounts{Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
+		TierCoverage:      map[string]storage.FindingOutcomeCounts{"R": {Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1}},
+		Cost:              storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 		Rows: []storage.FindingStatsRow{{
-			Key: "high", Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2,
+			Key: "high", Reviews: 2, StructuredReviews: 2, Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2,
 			RateState: "below_minimum", FailingReviews: 1, ClosedReviews: 1,
 			Cost:            storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 			CostPerPositive: new(3.0),
@@ -179,6 +193,8 @@ func TestPrintFindingSummary(t *testing.T) {
 	printSummary(cmd, storage.Summary{CI: &storage.CISummary{TotalPanels: 1}, Findings: &f})
 	assert.Contains(t, out.String(), "CI Run Health")
 	assert.NotContains(t, out.String(), "No review data")
+	assert.Contains(t, out.String(), "Labeled findings: 2/4 (R: 2)")
+	assert.Contains(t, out.String(), "R cohort labeled findings: 2/4")
 	assert.Contains(t, out.String(), "2/3")
 	assert.Contains(t, out.String(), "n<5")
 	assert.Contains(t, out.String(), "1/1")
@@ -187,10 +203,12 @@ func TestPrintFindingSummary(t *testing.T) {
 	assert.Contains(t, out.String(), "Acted-on is the confirmed share of labeled challenges, not proof of applied fixes.")
 	out.Reset()
 	f.Rows[0].Cost.JobsWithCost = 0
+	f.Cost.JobsWithCost = 0
 	printFindingSummary(cmd, &f)
-	assert.Equal(t, 2, strings.Count(out.String(), "≥$3.00 (0/2 priced)"), "spend and cost per positive are lower bounds")
+	assert.Equal(t, 3, strings.Count(out.String(), "≥$3.00 (0/2 priced)"), "total, cell spend and cost per positive are lower bounds")
 	out.Reset()
 	f.Rows[0].Cost.TotalUSD = 0
+	f.Cost.TotalUSD = 0
 	f.Rows[0].CostPerPositive = nil
 	printFindingSummary(cmd, &f)
 	assert.NotContains(t, out.String(), "Retained spend")
@@ -226,7 +244,7 @@ func TestPrintFindingSummaryOverlapNote(t *testing.T) {
 		cmd := summaryCmd()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
-		printFindingSummary(cmd, &storage.FindingStats{GroupBy: group, Rows: []storage.FindingStatsRow{{Key: "a"}}})
+		printFindingSummary(cmd, &storage.FindingStats{GroupBy: group, LogicalReviews: 1, Rows: []storage.FindingStatsRow{{Key: "a", Reviews: 1}}})
 		assert.Contains(t, out.String(), "each review's resolution counts once per cell", group)
 	}
 }

@@ -29,5 +29,6 @@ func TestHumaFindingSummaryOptions(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &s))
 	require.NotNil(t, s.Findings)
 	assert.Equal(t, "agent", s.Findings.GroupBy)
+	assert.Equal(t, 1, s.Findings.MinSamples)
 	assert.Equal(t, 1, s.Findings.LogicalReviews)
 }

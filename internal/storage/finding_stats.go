@@ -90,7 +90,6 @@ type FindingStats struct {
 	UnableDocuments   int                             `json:"unable_documents"`
 	Rebuttals         RebuttalCoverage                `json:"rebuttals"`
 	TierCoverage      map[string]FindingOutcomeCounts `json:"tier_coverage"`
-	TierLabeled       map[string]int                  `json:"tier_labeled"`
 	UnavailableTiers  []string                        `json:"unavailable_tiers"`
 	Total             FindingOutcomeCounts            `json:"total"`
 	Cost              CostAggregate                   `json:"cost"`
@@ -169,7 +168,7 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 	f := &FindingStats{
 		Since: opts.Since, AsOf: opts.AsOf, RepoPath: opts.RepoPath, Branch: opts.Branch,
 		TimeBasis: "finished_at", GroupBy: groupBy, MinSamples: minimum,
-		Rows: []FindingStatsRow{}, TierLabeled: map[string]int{"R": 0},
+		Rows:             []FindingStatsRow{},
 		UnavailableTiers: []string{"K", "D", "panel R"},
 		TierCoverage:     map[string]FindingOutcomeCounts{"R": {}},
 	}
@@ -293,9 +292,6 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		}
 		for _, e := range r.evidence {
 			addFindingOutcome(&f.Total, e.Outcome)
-			if e.Tier == "R" && (e.Outcome == "confirmed" || e.Outcome == "refuted") {
-				f.TierLabeled["R"]++
-			}
 		}
 		f.Evidence = append(f.Evidence, r.evidence...)
 		for _, key := range r.keys {

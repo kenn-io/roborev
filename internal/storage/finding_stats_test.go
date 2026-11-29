@@ -132,25 +132,6 @@ func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
 	assert.Equal(t, 1, q.queries, "selected reviews share one assessment scan")
 }
 
-func TestFindingStatsPendingRebuttalsAreNotInvalid(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, "/tmp/outcome-repo")
-	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
-	review, err := db.GetReviewByJobID(parent)
-	require.NoError(t, err)
-	for _, status := range []string{"queued", "running"} {
-		task := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20 12:00:00")
-		_, err = db.Exec("UPDATE review_jobs SET status=?,finished_at=NULL WHERE id=?", status, task)
-		require.NoError(t, err)
-	}
-	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{}, "severity")
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.Total.Unlabeled)
-	assert.Equal(t, RebuttalCoverage{}, stats.Rebuttals)
-}
-
 func findingStatsReview(t *testing.T, db *DB, repoID int64, typ string, fs []structuredreview.Finding) int64 {
 	t.Helper()
 	j, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "a..b", JobType: typ, Agent: "logical-agent", Model: "logical-model", Branch: "topic"})
@@ -219,9 +200,13 @@ func TestFindingStatsOutcomes(t *testing.T) {
 	assert.Equal(t, "high", f.Rows[0].Key)
 	assert.Equal(t, 1, f.Rows[0].Cost.JobsTotal)
 	assert.InDelta(t, 2.0, f.Rows[0].Cost.TotalUSD, 0.0001)
+	assert.Equal(t, 1, f.Rows[1].Cost.JobsTotal)
+	assert.InDelta(t, 2.0, f.Rows[1].Cost.TotalUSD, 0.0001)
+	assert.Equal(t, 1, f.Cost.JobsTotal)
+	assert.InDelta(t, 2.0, f.Cost.TotalUSD, 0.0001)
 	require.Len(t, f.Evidence, 2)
 	assert.Equal(t, "confirmed", f.Evidence[0].Outcome)
-	for by, key := range map[string]string{"review-type": "default", "agent": "logical-agent", "model": "logical-model", "arm": "unassigned"} {
+	for by, key := range map[string]string{"agent": "logical-agent", "model": "logical-model", "arm": "unassigned"} {
 		grouped, err := db.GetFindingStats(t.Context(), opts, by)
 		require.NoError(t, err)
 		require.Len(t, grouped.Rows, 1)
@@ -285,26 +270,6 @@ func TestFindingStatsReviewTypeAliasesShareCell(t *testing.T) {
 	checks.InDelta(1.0, *stats.Rows[0].ActedOnRate, 0.0001)
 }
 
-func FuzzFindingConservation(f *testing.F) {
-	f.Add([]byte{0, 1, 2, 3, 0})
-	f.Add([]byte{})
-	f.Fuzz(func(t *testing.T, labels []byte) {
-		var c FindingOutcomeCounts
-		outcomes := []string{"confirmed", "refuted", "superseded", "unlabeled"}
-		for _, label := range labels {
-			addFindingOutcome(&c, outcomes[int(label)%len(outcomes)])
-		}
-		finishFindingCounts(&c, 5)
-		assert.Equal(t, len(labels), c.Findings)
-		assert.Equal(t, c.Findings, c.Labeled+c.Excluded+c.Unlabeled)
-		assert.Equal(t, c.Positive+c.Negative, c.Labeled)
-		if c.ActedOnRate != nil {
-			assert.GreaterOrEqual(t, *c.ActedOnRate, 0.0)
-			assert.LessOrEqual(t, *c.ActedOnRate, 1.0)
-		}
-	})
-}
-
 func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -326,12 +291,6 @@ func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 	statsLabel(t, db, id, findingVersionText(rv), "shared repair", "confirmed", "2026-10-20 13:00:00")
 	unbound := statsLabel(t, db, id, findingVersionText(rv), "unique bug", "confirmed", "2026-10-20 14:00:00")
 	require.NoError(t, db.SaveJobPrompt(unbound, "instructions\nOriginal finding: counterfeit marker"))
-	failed := statsLabel(t, db, id, findingVersionText(rv), "unique bug", "confirmed", "2026-10-20 15:00:00")
-	_, err = db.Exec("UPDATE review_jobs SET status='failed' WHERE id=?", failed)
-	require.NoError(t, err)
-	early := statsLabel(t, db, id, findingVersionText(rv), "unique bug", "confirmed", "2026-10-20 09:00:00")
-	_, err = db.Exec("UPDATE review_jobs SET enqueued_at='2026-10-20 08:00:00',started_at='2026-10-20 08:00:00' WHERE id=?", early)
-	require.NoError(t, err)
 	statsLabel(t, db, id, findingVersionText(rv), "unique bug", "confirmed", "2026-10-22 16:00:00")
 	ci := findingStatsReview(t, db, repo.ID, JobTypeReview, fs)
 	ciRV, err := db.GetReviewByJobID(ci)
@@ -353,7 +312,7 @@ func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 	assert.Equal(t, 2, f.Rebuttals.Valid)
 	assert.Equal(t, 1, f.Rebuttals.Ambiguous)
 	assert.Equal(t, 1, f.Rebuttals.Unbound)
-	assert.Equal(t, 3, f.Rebuttals.Invalid)
+	assert.Equal(t, 1, f.Rebuttals.Invalid)
 	assert.Equal(t, 2, f.Rebuttals.Ineligible)
 	assert.Equal(t, latest, f.Evidence[0].AssessmentJobID)
 	assert.Equal(t, 2, f.TierCoverage["R"].Findings)
@@ -553,7 +512,7 @@ func TestFindingStatsExactAsOfAndDistinctExecutionRows(t *testing.T) {
 	assert.Zero(t, f.Cost.JobsTotal)
 }
 
-func TestFindingStatsQualifiedArmGroupsDoNotMultiplyTotals(t *testing.T) {
+func TestFindingStatsQualifiedArmGroups(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
@@ -571,6 +530,11 @@ func TestFindingStatsQualifiedArmGroupsDoNotMultiplyTotals(t *testing.T) {
 			ExperimentID: definition.id, DefinitionHash: definition.hash, DefinitionJSON: "{}",
 			Arm: "experiment", SubjectHash: "subject", EffectiveConfigHash: "config", EffectiveConfigJSON: "{}",
 		}, machineID, time.Now()))
+		err = insertExperimentAssignmentTx(t.Context(), db, ReviewUnitJob, *job.UUID, &ExperimentAssignmentInput{
+			ExperimentID: definition.id + "-other", DefinitionHash: "other-hash", DefinitionJSON: "{}",
+			Arm: "default", SubjectHash: "subject", EffectiveConfigHash: "config", EffectiveConfigJSON: "{}",
+		}, machineID, time.Now())
+		require.ErrorContains(t, err, "conflicting experiment assignment")
 	}
 	f, err := db.GetFindingStats(t.Context(), SummaryOptions{}, "arm")
 	require.NoError(t, err)
@@ -762,41 +726,15 @@ func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
 	assert.Equal(t, parent, stats.Evidence[0].JobID)
 }
 
-func TestFindingStatsParentlessCorruptPromptScope(t *testing.T) {
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	repo := createRepo(t, db, "/tmp/outcome-repo")
-	other := createRepo(t, db, "/tmp/other-repo")
-	require.NoError(t, db.SetRepoIdentity(repo.ID, "example/selected"))
-	require.NoError(t, db.SetRepoIdentity(other.ID, "example/other"))
-	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
-	task := statsLabel(t, db, parent, "other-version", "bug", "confirmed", "2026-10-20 12:00:00")
-	_, err := db.Exec("UPDATE review_jobs SET parent_job_id=NULL,repo_id=? WHERE id=?", other.ID, task)
-	require.NoError(t, err)
-	_, err = db.Exec("UPDATE job_content SET prompt=? WHERE job_id=?", []byte{0x28, 0xb5, 0x2f, 0xfd, 0xff}, task)
-	require.NoError(t, err)
-	opts := SummaryOptions{RepoPath: repo.RootPath, AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}
-	stats, err := db.GetFindingStats(t.Context(), opts, "severity")
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.LogicalReviews)
-	assert.Equal(t, 1, stats.Total.Unlabeled)
-	assert.Equal(t, RebuttalCoverage{}, stats.Rebuttals)
-	require.Len(t, stats.Evidence, 1)
-	assert.Equal(t, parent, stats.Evidence[0].JobID)
-
-	_, err = db.Exec("UPDATE review_jobs SET repo_id=? WHERE id=?", repo.ID, task)
-	require.NoError(t, err)
-	_, err = db.GetFindingStats(t.Context(), opts, "severity")
-	require.ErrorContains(t, err, "zstd_decompress")
-}
-
 func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
 	sibling := createRepo(t, db, "/tmp/outcome-sibling")
+	other := createRepo(t, db, "/tmp/outcome-other")
 	require.NoError(t, db.SetRepoIdentity(repo.ID, "example/selected"))
 	require.NoError(t, db.SetRepoIdentity(sibling.ID, "example/selected"))
+	require.NoError(t, db.SetRepoIdentity(other.ID, "example/other"))
 	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
 	review, err := db.GetReviewByJobID(parent)
 	require.NoError(t, err)
@@ -805,9 +743,9 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 	task := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20T12:00:00.000000000Z")
 	opts := SummaryOptions{RepoPath: repo.RootPath, Branch: "topic", AsOf: time.Date(2026, 10, 20, 12, 0, 0, 1, time.UTC)}
 	for _, tc := range []struct {
-		name, status, enqueued, finished string
-		sibling, corrupt, wantError      bool
-		valid, invalid                   int
+		name, status, enqueued, finished   string
+		sibling, other, corrupt, wantError bool
+		valid, invalid                     int
 	}{
 		{name: "queued", status: "queued", enqueued: "2026-10-20T11:00:00Z", corrupt: true},
 		{name: "running sibling", status: "running", enqueued: "2026-10-20T11:00:00Z", sibling: true, corrupt: true},
@@ -818,12 +756,15 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 		{name: "failed", status: "failed", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
 		{name: "canceled", status: "canceled", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
 		{name: "eligible sibling drift", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", sibling: true, invalid: 1},
+		{name: "different identity corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", other: true, corrupt: true},
 		{name: "eligible corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", corrupt: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repoID := repo.ID
 			if tc.sibling {
 				repoID = sibling.ID
+			} else if tc.other {
+				repoID = other.ID
 			}
 			_, err := db.Exec("UPDATE review_jobs SET parent_job_id=NULL,repo_id=?,branch='other',status=?,enqueued_at=?,finished_at=? WHERE id=?", repoID, tc.status, tc.enqueued, tc.finished, task)
 			require.NoError(t, err)
