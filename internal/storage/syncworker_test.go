@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +20,107 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		probe := func() error { t.Fatal("unexpected probe"); return nil }
+		initialSync(t.Context(), &pushCursor{}, func() error {
+			attempts++
+			return context.DeadlineExceeded
+		}, probe)
+		assert.Equal(t, 1, attempts)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts = 0
+		initialSync(ctx, &pushCursor{}, func() error {
+			attempts++
+			cancel()
+			return errSyncPassDeadline
+		}, probe)
+		assert.Equal(t, 1, attempts)
+		initialSync(ctx, &pushCursor{}, func() error {
+			t.Fatal("started a pass after cancellation")
+			return nil
+		}, probe)
+
+		ctx, cancel = context.WithCancel(t.Context())
+		connected := initialSync(ctx, &pushCursor{}, func() error {
+			return errSyncPassDeadline
+		}, func() error {
+			cancel()
+			return nil
+		})
+		assert.False(t, connected)
+
+		attempts, probes := 0, 0
+		connected = initialSync(t.Context(), &pushCursor{}, func() error {
+			attempts++
+			return errSyncPassDeadline
+		}, func() error {
+			probes++
+			return errors.New("disconnected")
+		})
+		assert.False(t, connected)
+		assert.Equal(t, 1, attempts)
+		assert.Equal(t, 1, probes)
+	})
+}
+
+func TestInitialSyncProgressAndStalledPasses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		finishAt int
+		advance  func(*pushCursor, int)
+	}{
+		{"job progress", 6, func(cur *pushCursor, attempt int) {
+			if attempt <= 5 {
+				cur.job++
+			}
+		}},
+		{"review progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.reviewJob++
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cur := &pushCursor{}
+				attempts := 0
+				connected := initialSync(t.Context(), cur, func() error {
+					attempts++
+					tc.advance(cur, attempts)
+					if attempts == tc.finishAt {
+						return nil
+					}
+					return errSyncPassDeadline
+				}, func() error { return nil })
+				assert.True(t, connected)
+				assert.Equal(t, 6, attempts)
+			})
+		})
+	}
+}
+
+func TestSyncPassDeadlineClassification(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
+		defer cancel()
+		remoteTimeout := fmt.Errorf("push: %w", context.DeadlineExceeded)
+		require.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		time.Sleep(syncPassTimeout)
+		synctest.Wait()
+		require.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		localErr := errors.New("local database failure")
+		require.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)
+		assert.NoError(t, classifySyncDeadline(ctx, nil))
+	})
+}
 
 // newSyncHealthPool stalls connections and queries while reachable is false.
 func newSyncHealthPool(t *testing.T, reachable *atomic.Bool) (*PgPool, *atomic.Int64, func()) {
