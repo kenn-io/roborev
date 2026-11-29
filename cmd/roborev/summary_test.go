@@ -193,7 +193,7 @@ func TestPrintFindingSummary(t *testing.T) {
 	printSummary(cmd, storage.Summary{CI: &storage.CISummary{TotalPanels: 1}, Findings: &f})
 	assert.Contains(t, out.String(), "CI Run Health")
 	assert.NotContains(t, out.String(), "No review data")
-	assert.Contains(t, out.String(), "Labeled findings: 2/4 (R: 2)")
+	assert.Contains(t, out.String(), "Labeled findings: 2/4\n")
 	assert.Contains(t, out.String(), "R cohort labeled findings: 2/4")
 	assert.Contains(t, out.String(), "2/3")
 	assert.Contains(t, out.String(), "n<5")

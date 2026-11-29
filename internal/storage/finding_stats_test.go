@@ -746,9 +746,9 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 	task := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20T12:00:00.000000000Z")
 	opts := SummaryOptions{RepoPath: repo.RootPath, Branch: "topic", AsOf: time.Date(2026, 10, 20, 12, 0, 0, 1, time.UTC)}
 	for _, tc := range []struct {
-		name, status, enqueued, finished   string
-		sibling, other, corrupt, wantError bool
-		valid, invalid                     int
+		name, status, enqueued, finished                        string
+		sibling, other, otherBranch, linked, corrupt, wantError bool
+		valid, invalid                                          int
 	}{
 		{name: "queued", status: "queued", enqueued: "2026-10-20T11:00:00Z", corrupt: true},
 		{name: "running sibling", status: "running", enqueued: "2026-10-20T11:00:00Z", sibling: true, corrupt: true},
@@ -758,8 +758,10 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 		{name: "malformed finish", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "invalid", invalid: 1},
 		{name: "failed", status: "failed", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
 		{name: "canceled", status: "canceled", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
-		{name: "eligible sibling drift", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", sibling: true, invalid: 1},
+		{name: "eligible sibling drift", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", sibling: true, otherBranch: true, invalid: 1},
 		{name: "different identity corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", other: true, corrupt: true},
+		{name: "different branch corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", otherBranch: true, corrupt: true},
+		{name: "linked corrupt despite different branch", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", otherBranch: true, linked: true, corrupt: true, wantError: true},
 		{name: "eligible corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", corrupt: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -769,7 +771,15 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 			} else if tc.other {
 				repoID = other.ID
 			}
-			_, err := db.Exec("UPDATE review_jobs SET parent_job_id=NULL,repo_id=?,branch='other',status=?,enqueued_at=?,finished_at=? WHERE id=?", repoID, tc.status, tc.enqueued, tc.finished, task)
+			branch := "topic"
+			if tc.otherBranch {
+				branch = "other"
+			}
+			var parentID *int64
+			if tc.linked {
+				parentID = &parent
+			}
+			_, err := db.Exec("UPDATE review_jobs SET parent_job_id=?,repo_id=?,branch=?,status=?,enqueued_at=?,finished_at=? WHERE id=?", parentID, repoID, branch, tc.status, tc.enqueued, tc.finished, task)
 			require.NoError(t, err)
 			_, err = db.Exec("UPDATE job_content SET prompt=zstd_compress(?) WHERE job_id=?", prompt, task)
 			require.NoError(t, err)

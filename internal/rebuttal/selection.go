@@ -31,6 +31,14 @@ func EncodeSelection(s Selection, body string) (string, error) {
 	return selectionPrefix + base64.RawStdEncoding.EncodeToString(raw) + "\n" + body, nil
 }
 
+// AssessmentPrompt returns the agent prompt without its stored selection header.
+func AssessmentPrompt(stored string) string {
+	if line, body, ok := strings.Cut(stored, "\n"); ok && strings.HasPrefix(line, selectionPrefix) {
+		return body
+	}
+	return stored
+}
+
 // DecodeSelection accepts only the first line. A marker in quoted input cannot
 // create a version binding for an old prompt.
 func DecodeSelection(prompt string) (Selection, error) {

@@ -240,7 +240,7 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 			}
 		}
 	}
-	if err = applyFindingLabels(q, reviews, opts.AsOf, &f.Rebuttals); err != nil {
+	if err = applyFindingLabels(q, reviews, opts.AsOf, opts.Branch, &f.Rebuttals); err != nil {
 		return nil, err
 	}
 	cells := map[string]*FindingStatsRow{}
@@ -470,7 +470,10 @@ func findingChronologyBefore(a, b string) bool {
 	return first.Before(second)
 }
 
-func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, coverage *RebuttalCoverage) error {
+// applyFindingLabels matches synced assessments by the version in their prompt.
+// It includes identity siblings because sync can map a job to a placeholder
+// when the number of local clones changes.
+func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, branch string, coverage *RebuttalCoverage) error {
 	if len(reviews) == 0 {
 		return nil
 	}
@@ -486,9 +489,6 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 			byVersion[r.reviewUUID] = r
 		}
 	}
-	// Synced assessments have no local parent ID, so their version can only be
-	// identified after decoding the prompt. Include identity siblings because
-	// sync can map jobs to a placeholder when the number of local clones changes.
 	parents, err := json.Marshal(parentIDs)
 	if err != nil {
 		return err
@@ -497,7 +497,7 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),jc.prompt,COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IN (SELECT value FROM json_each(?)) OR (j.parent_job_id IS NULL AND j.repo_id IN (SELECT r2.id FROM repos r2 WHERE r2.id IN (SELECT value FROM json_each(?)) OR (COALESCE(r2.identity,'')<>'' AND r2.identity IN (SELECT identity FROM repos WHERE id IN (SELECT value FROM json_each(?))))))) ORDER BY j.id`, string(parents), string(repos), string(repos))
+	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,COALESCE(j.branch,''),j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),jc.prompt,COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IN (SELECT value FROM json_each(?)) OR (j.parent_job_id IS NULL AND j.repo_id IN (SELECT r2.id FROM repos r2 WHERE r2.id IN (SELECT value FROM json_each(?)) OR (COALESCE(r2.identity,'')<>'' AND r2.identity IN (SELECT identity FROM repos WHERE id IN (SELECT value FROM json_each(?))))))) ORDER BY j.id`, string(parents), string(repos), string(repos))
 	if err != nil {
 		return err
 	}
@@ -506,19 +506,22 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	for rows.Next() {
 		var id, repoID int64
 		var parent sql.NullInt64
-		var uuid, status, enqueued, started, finished, output string
+		var uuid, jobBranch, status, enqueued, started, finished, output string
 		var prompt []byte
-		if err = rows.Scan(&id, &uuid, &parent, &repoID, &status, &enqueued, &started, &finished, &prompt, &output); err != nil {
+		if err = rows.Scan(&id, &uuid, &parent, &repoID, &jobBranch, &status, &enqueued, &started, &finished, &prompt, &output); err != nil {
 			return err
 		}
 		end := parseSQLiteTime(finished)
 		if end.After(asOf) || parseSQLiteTime(enqueued).After(asOf) || status == "queued" || status == "running" {
 			continue
 		}
-		// Decode only eligible candidates, so irrelevant damaged payloads cannot
-		// fail the summary while eligible corruption stays a visible error.
+		// Decode eligible rows for version matching and sync-drift diagnostics.
+		// Corruption outside the selected branch cannot block its summary.
 		text, err := sqlZstdDecompress(nil, []driver.Value{prompt})
 		if err != nil {
+			if !parent.Valid && branch != "" && jobBranch != "" && jobBranch != branch {
+				continue
+			}
 			return err
 		}
 		promptText, _ := text.(string)

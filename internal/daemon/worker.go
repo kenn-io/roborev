@@ -1390,7 +1390,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if storedPromptValue == "" {
 			err = fmt.Errorf("rebuttal job has no stored prompt")
 		} else {
-			reviewPrompt = storedPromptValue
+			reviewPrompt, promptToPersist = rebuttal.AssessmentPrompt(storedPromptValue), storedPromptValue
 		}
 	} else if job.PromptPrebuilt && storedPromptValue != "" {
 		// CI-enqueued review with prebuilt prompt (includes PR

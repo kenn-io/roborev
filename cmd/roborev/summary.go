@@ -431,7 +431,7 @@ func formatSince(since time.Time) string {
 func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 	cmd.Printf("Finding outcomes by %s (finished_at; as of %s)\n", f.GroupBy, f.AsOf.UTC().Format(time.RFC3339))
 	cohort := f.TierCoverage["R"]
-	cmd.Printf("  Structured reviews: %d/%d | Labeled findings: %d/%d (R: %d)\n", f.StructuredReviews, f.LogicalReviews, f.Total.Labeled, f.Total.Findings, cohort.Labeled)
+	cmd.Printf("  Structured reviews: %d/%d | Labeled findings: %d/%d\n", f.StructuredReviews, f.LogicalReviews, f.Total.Labeled, f.Total.Findings)
 	cmd.Printf("  R cohort labeled findings: %d/%d (local standalone reviews)\n", cohort.Labeled, cohort.Findings)
 	cmd.Printf("  Documents unavailable: %d missing, %d invalid, %d legacy, %d unable to review\n", f.MissingDocuments, f.InvalidDocuments, f.LegacyDocuments, f.UnableDocuments)
 	cmd.Printf("  Rebuttals: %d valid, %d unbound, %d stale, %d unmatched/ambiguous, %d invalid (failed, canceled or malformed), %d ineligible\n", f.Rebuttals.Valid, f.Rebuttals.Unbound, f.Rebuttals.Stale, f.Rebuttals.Ambiguous, f.Rebuttals.Invalid, f.Rebuttals.Ineligible)
