@@ -24,35 +24,82 @@ import (
 func TestInitialSyncRetriesPassDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
-		initialSync(t.Context(), func() error {
+		probes := 0
+		keepConnected := initialSync(t.Context(), func() (bool, error) {
 			attempts++
 			if attempts < 3 {
 				time.Sleep(syncPassTimeout)
-				return fmt.Errorf("push: %w", errSyncPassDeadline)
+				return true, fmt.Errorf("pull: %w", errSyncPassDeadline)
 			}
+			return true, nil
+		}, func() error {
+			probes++
 			return nil
 		})
+		assert.True(t, keepConnected)
 		assert.Equal(t, 3, attempts)
+		assert.Equal(t, 2, probes)
 	})
 }
 
 func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
-		initialSync(t.Context(), func() error {
+		probe := func() error { t.Fatal("unexpected probe"); return nil }
+		initialSync(t.Context(), func() (bool, error) {
 			attempts++
-			return context.DeadlineExceeded // A remote timeout is not the pass deadline.
-		})
+			return true, context.DeadlineExceeded // A remote timeout is not the pass deadline.
+		}, probe)
 		assert.Equal(t, 1, attempts)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		attempts = 0
-		initialSync(ctx, func() error {
+		initialSync(ctx, func() (bool, error) {
 			attempts++
 			cancel()
-			return errSyncPassDeadline
-		})
+			return true, errSyncPassDeadline
+		}, probe)
 		assert.Equal(t, 1, attempts)
+	})
+}
+
+func TestInitialSyncStopsWithoutProgressOrConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		progress  bool
+		probeErr  error
+		connected bool
+	}{
+		{"no progress", false, nil, true},
+		{"connection lost", true, errors.New("disconnected"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts, probes := 0, 0
+			connected := initialSync(t.Context(), func() (bool, error) {
+				attempts++
+				return tc.progress, errSyncPassDeadline
+			}, func() error {
+				probes++
+				return tc.probeErr
+			})
+			assert.Equal(t, tc.connected, connected)
+			assert.Equal(t, 1, attempts)
+			assert.Equal(t, 1, probes)
+		})
+	}
+}
+
+func TestSyncPassDeadlineClassification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
+		defer cancel()
+		remoteTimeout := fmt.Errorf("pull: %w", context.DeadlineExceeded)
+		assert.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		time.Sleep(syncPassTimeout)
+		assert.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		localErr := errors.New("local database failure")
+		assert.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)
+		assert.NoError(t, classifySyncDeadline(ctx, nil))
 	})
 }
 

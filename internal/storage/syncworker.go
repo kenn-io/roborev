@@ -529,9 +529,10 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 // pushPullStats tracks counts for push/pull operations
 type pushPullStats struct {
-	Jobs      int
-	Reviews   int
-	Responses int
+	Jobs         int
+	Reviews      int
+	Responses    int
+	acknowledged bool
 }
 
 // run is the main sync loop
@@ -738,7 +739,15 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// Do initial sync immediately only if we made the connection
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
-		initialSync(ctx, w.doSync)
+		if !initialSync(ctx, w.doSyncPass, func() error {
+			pool, err := w.currentPool()
+			if err != nil {
+				return err
+			}
+			return w.pingPool(ctx, pool)
+		}) {
+			return
+		}
 		ticker.Reset(interval)
 	}
 
@@ -789,37 +798,47 @@ const syncPassTimeout = 5 * time.Minute
 var errSyncPassDeadline = errors.New("sync pass deadline exceeded")
 
 // initialSync resumes timed-out passes using the rows acknowledged by earlier passes.
-func initialSync(ctx context.Context, syncPass func() error) {
+func initialSync(ctx context.Context, syncPass func() (bool, error), probe func() error) bool {
 	for ctx.Err() == nil {
-		err := syncPass()
+		progress, err := syncPass()
 		if err == nil {
-			return
+			return true
 		}
 		log.Printf("Sync: error: %v", err)
 		if !errors.Is(err, errSyncPassDeadline) {
-			return
+			return true
+		}
+		if ctx.Err() != nil || probe() != nil {
+			return false
+		}
+		if !progress {
+			return true
 		}
 	}
+	return false
 }
 
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
-func (w *SyncWorker) doSync() (result error) {
+func (w *SyncWorker) doSync() error {
+	_, err := w.doSyncPass()
+	return err
+}
+
+func (w *SyncWorker) doSyncPass() (progress bool, result error) {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
 
 	if pool == nil {
-		return fmt.Errorf("not connected")
+		return false, fmt.Errorf("not connected")
 	}
 
 	w.lockSync()
 	ctx, cancel := context.WithTimeout(context.Background(), syncPassTimeout)
 	defer cancel()
 	defer func() {
-		if result != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			result = errors.Join(errSyncPassDeadline, result)
-		}
+		result = classifySyncDeadline(ctx, result)
 	}()
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
@@ -829,11 +848,12 @@ func (w *SyncWorker) doSync() (result error) {
 	for {
 		w.passError = nil
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
+		progress = progress || stats.acknowledged
 		w.observeFailure(err)
 		failed = failed || reportableSyncError(w.passError)
 		w.syncMu.Release(1)
 		if err != nil {
-			return fmt.Errorf("push: %w", err)
+			return progress, fmt.Errorf("push: %w", err)
 		}
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
 			break
@@ -853,13 +873,20 @@ func (w *SyncWorker) doSync() (result error) {
 	defer w.finishSync()
 	if err := w.pullChanges(ctx, pool); err != nil {
 		w.observeFailure(err)
-		return fmt.Errorf("pull: %w", err)
+		return progress, fmt.Errorf("pull: %w", err)
 	}
 
 	if !failed {
 		w.observePass()
 	}
-	return nil
+	return progress, nil
+}
+
+func classifySyncDeadline(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.Join(errSyncPassDeadline, err)
+	}
+	return err
 }
 
 // syncBatchSize controls how many items are pushed per batch.
@@ -1009,6 +1036,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
 					log.Printf("Sync: failed to mark jobs synced: %v", err)
+				} else {
+					stats.acknowledged = true
 				}
 			}
 		}
@@ -1060,6 +1089,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
 				log.Printf("Sync: failed to mark reviews synced: %v", err)
+			} else {
+				stats.acknowledged = true
 			}
 		}
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
@@ -1091,6 +1122,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
 				log.Printf("Sync: failed to mark comments synced: %v", err)
+			} else {
+				stats.acknowledged = true
 			}
 		}
 	}
