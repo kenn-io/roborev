@@ -634,6 +634,90 @@ func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //noli
 	assert.Equal(t, 30, remote)
 }
 
+func TestIntegration_SyncStopsScanningAfterRemoteWriteFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("remote-write-failure.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
+	require.NoError(t, err)
+	for range 3 * syncBatchSize {
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, db.CancelJob(job.ID))
+	}
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE SEQUENCE roborev.rejected_job_writes;
+		CREATE FUNCTION roborev.reject_counted_job_write() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM nextval('roborev.rejected_job_writes');
+			RAISE EXCEPTION 'write rejected' USING ERRCODE = '42501';
+		END $$;
+		CREATE TRIGGER reject_counted_job_write BEFORE INSERT ON roborev.review_jobs
+		FOR EACH ROW EXECUTE FUNCTION roborev.reject_counted_job_write()`)
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	_ = worker.doSync()
+	var attempts int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT last_value FROM roborev.rejected_job_writes`).Scan(&attempts))
+	// One batch attempt falls back to one attempt for each job in the batch.
+	assert.LessOrEqual(t, attempts, 1+syncBatchSize)
+}
+
+func TestIntegration_InitialRetryPassesSlowRejectedRepository(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("slow-rejected-repo.db")
+	bad, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "bad"), "https://example.com/bad.git")
+	require.NoError(t, err)
+	good, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "good"), "https://example.com/good.git")
+	require.NoError(t, err)
+	for _, repo := range []*Repo{bad, good} {
+		count := 2
+		if repo.ID == bad.ID {
+			count = syncBatchSize
+		}
+		for range count {
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+			require.NoError(t, err)
+			require.NoError(t, db.CancelJob(job.ID))
+		}
+	}
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.reject_slow_repo() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.identity = 'https://example.com/bad.git' THEN
+				PERFORM pg_sleep(0.08);
+				RAISE EXCEPTION 'repository rejected' USING ERRCODE = '23514';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER reject_slow_repo BEFORE INSERT ON roborev.repos
+		FOR EACH ROW EXECUTE FUNCTION roborev.reject_slow_repo()`)
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	initialSync(ctx, func() error {
+		attempts++
+		if attempts > 4 {
+			cancel()
+			return context.Canceled
+		}
+		return worker.doSyncWithTimeout(300 * time.Millisecond)
+	}, func() error { return worker.pingPool(ctx, env.Pool) })
+	var remote, pending int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
+	assert.Equal(t, 2, remote, "later repository should sync during the initial retry")
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ? AND synced_at IS NULL`, bad.ID).Scan(&pending))
+	assert.Equal(t, syncBatchSize, pending, "rejected jobs remain eligible for a later pass")
+	_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_slow_repo ON roborev.repos`)
+	require.NoError(t, err)
+	require.NoError(t, worker.doSync())
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
+	assert.Zero(t, pending)
+}
+
 func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("stalled-pull.db")
