@@ -25,13 +25,13 @@ func TestInitialSyncRetriesPassDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probes := 0
-		keepConnected := initialSync(t.Context(), func() (bool, error) {
+		keepConnected := initialSync(t.Context(), func() error {
 			attempts++
 			if attempts < 3 {
 				time.Sleep(syncPassTimeout)
-				return true, fmt.Errorf("pull: %w", errSyncPassDeadline)
+				return fmt.Errorf("pull: %w", errSyncPassDeadline)
 			}
-			return true, nil
+			return nil
 		}, func() error {
 			probes++
 			return nil
@@ -46,47 +46,39 @@ func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probe := func() error { t.Fatal("unexpected probe"); return nil }
-		initialSync(t.Context(), func() (bool, error) {
+		initialSync(t.Context(), func() error {
 			attempts++
-			return true, context.DeadlineExceeded // A remote timeout is not the pass deadline.
+			return context.DeadlineExceeded // A remote timeout is not the pass deadline.
 		}, probe)
 		assert.Equal(t, 1, attempts)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		attempts = 0
-		initialSync(ctx, func() (bool, error) {
+		initialSync(ctx, func() error {
 			attempts++
 			cancel()
-			return true, errSyncPassDeadline
+			return errSyncPassDeadline
 		}, probe)
 		assert.Equal(t, 1, attempts)
+		initialSync(ctx, func() error {
+			t.Fatal("started a pass after cancellation")
+			return nil
+		}, probe)
 	})
 }
 
-func TestInitialSyncStopsWithoutProgressOrConnection(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		progress  bool
-		probeErr  error
-		connected bool
-	}{
-		{"no progress", false, nil, true},
-		{"connection lost", true, errors.New("disconnected"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			attempts, probes := 0, 0
-			connected := initialSync(t.Context(), func() (bool, error) {
-				attempts++
-				return tc.progress, errSyncPassDeadline
-			}, func() error {
-				probes++
-				return tc.probeErr
-			})
-			assert.Equal(t, tc.connected, connected)
-			assert.Equal(t, 1, attempts)
-			assert.Equal(t, 1, probes)
-		})
-	}
+func TestInitialSyncStopsOnConnectionLoss(t *testing.T) {
+	attempts, probes := 0, 0
+	connected := initialSync(t.Context(), func() error {
+		attempts++
+		return errSyncPassDeadline
+	}, func() error {
+		probes++
+		return errors.New("disconnected")
+	})
+	assert.False(t, connected)
+	assert.Equal(t, 1, attempts)
+	assert.Equal(t, 1, probes)
 }
 
 func TestSyncPassDeadlineClassification(t *testing.T) {

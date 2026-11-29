@@ -738,7 +738,7 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// Do initial sync immediately only if we made the connection
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
-		if !initialSync(ctx, w.doSyncPass, func() error {
+		if !initialSync(ctx, w.doSync, func() error {
 			pool, err := w.currentPool()
 			if err != nil {
 				return err
@@ -796,44 +796,44 @@ const syncPassTimeout = 5 * time.Minute
 var errSyncPassDeadline = errors.New("sync pass deadline exceeded")
 
 // initialSync resumes timed-out passes using the rows acknowledged by earlier passes.
-func initialSync(ctx context.Context, syncPass func() (bool, error), probe func() error) bool {
-	for ctx.Err() == nil {
-		progress, err := syncPass()
+func initialSync(ctx context.Context, syncPass func() error, probe func() error) bool {
+	connected, err := backoff.Retry(ctx, func() (bool, error) {
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		err := syncPass()
 		if err == nil {
-			return true
+			return true, nil
 		}
 		log.Printf("Sync: error: %v", err)
 		if !errors.Is(err, errSyncPassDeadline) {
-			return true
+			return true, nil
 		}
 		if ctx.Err() != nil || probe() != nil {
-			return false
+			return false, nil
 		}
-		if !progress {
-			return true
-		}
-	}
-	return false
+		return true, err
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Second)), backoff.WithMaxElapsedTime(0))
+	return err == nil && connected
 }
 
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
 func (w *SyncWorker) doSync() error {
-	_, err := w.doSyncPass()
-	return err
+	return w.doSyncWithTimeout(syncPassTimeout)
 }
 
-func (w *SyncWorker) doSyncPass() (progress bool, result error) {
+func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) (result error) {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
 
 	if pool == nil {
-		return false, fmt.Errorf("not connected")
+		return fmt.Errorf("not connected")
 	}
 
 	w.lockSync()
-	ctx, cancel := context.WithTimeout(context.Background(), syncPassTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	defer func() {
 		result = classifySyncDeadline(ctx, result)
@@ -846,12 +846,11 @@ func (w *SyncWorker) doSyncPass() (progress bool, result error) {
 	for {
 		w.passError = nil
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
-		progress = progress || stats.Jobs > 0 || stats.Reviews > 0 || stats.Responses > 0
 		w.observeFailure(err)
 		failed = failed || reportableSyncError(w.passError)
 		w.syncMu.Release(1)
 		if err != nil {
-			return progress, fmt.Errorf("push: %w", err)
+			return fmt.Errorf("push: %w", err)
 		}
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
 			break
@@ -871,13 +870,13 @@ func (w *SyncWorker) doSyncPass() (progress bool, result error) {
 	defer w.finishSync()
 	if err := w.pullChanges(ctx, pool); err != nil {
 		w.observeFailure(err)
-		return progress, fmt.Errorf("pull: %w", err)
+		return fmt.Errorf("pull: %w", err)
 	}
 
 	if !failed {
 		w.observePass()
 	}
-	return progress, nil
+	return nil
 }
 
 func classifySyncDeadline(ctx context.Context, err error) error {
@@ -1033,7 +1032,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			}
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
-					log.Printf("Sync: failed to mark jobs synced: %v", err)
+					return stats, fmt.Errorf("mark jobs synced: %w", err)
 				}
 			}
 		}
@@ -1084,7 +1083,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
-				log.Printf("Sync: failed to mark reviews synced: %v", err)
+				return stats, fmt.Errorf("mark reviews synced: %w", err)
 			}
 		}
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
@@ -1115,7 +1114,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
-				log.Printf("Sync: failed to mark comments synced: %v", err)
+				return stats, fmt.Errorf("mark comments synced: %w", err)
 			}
 		}
 	}

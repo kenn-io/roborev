@@ -555,6 +555,61 @@ func TestIntegration_SyncOutageIgnoresUnsyncableReview(t *testing.T) { //nolint:
 	assert.Empty(t, reasons)
 }
 
+func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("initial-retry.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
+	require.NoError(t, err)
+	createBatchReviews(t, db, repo.ID, 30, "initial", "Test", "Review")
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
+		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
+	require.NoError(t, err)
+	attempts := 0
+	connected := initialSync(t.Context(), func() error {
+		attempts++
+		return worker.doSyncWithTimeout(300 * time.Millisecond)
+	}, func() error {
+		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
+			return err
+		}
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
+		return err
+	})
+	require.True(t, connected)
+	require.Equal(t, 2, attempts)
+	var remote, pending int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
+	assert.Equal(t, 30, remote)
+	assert.Zero(t, pending)
+}
+
+func TestIntegration_SyncStopsOnMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("marker-failure.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
+	require.NoError(t, err)
+	createBatchReviews(t, db, repo.ID, 1, "marker", "Test", "Review")
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_sync_marker BEFORE UPDATE OF synced_at ON review_jobs BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
+	require.NoError(t, err)
+	require.ErrorContains(t, worker.doSync(), "marker failure")
+	var pending int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
+	assert.Equal(t, 1, pending)
+	_, err = db.ExecContext(t.Context(), `DROP TRIGGER reject_sync_marker`)
+	require.NoError(t, err)
+	require.NoError(t, worker.doSync())
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
+	assert.Zero(t, pending)
+}
+
 func TestIntegration_SyncFullCycle(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 	db := env.openDB("test.db")
