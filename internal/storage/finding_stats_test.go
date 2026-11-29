@@ -691,6 +691,7 @@ func TestFindingStatsChronologyStoredPrecision(t *testing.T) {
 }
 
 func TestFindingStatsRerunClassifiesStaleAssessment(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
@@ -710,6 +711,7 @@ func TestFindingStatsRerunClassifiesStaleAssessment(t *testing.T) {
 }
 
 func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
@@ -727,6 +729,7 @@ func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
 }
 
 func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
@@ -788,6 +791,7 @@ func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
 }
 
 func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/outcome-repo")
