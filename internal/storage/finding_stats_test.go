@@ -68,7 +68,14 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	checks.Equal(findingVersionText(review), stats.Evidence[0].ReviewUUID)
 	checks.Equal("confirmed", stats.Evidence[0].Outcome)
 
+	const identity = "example/selected"
+	require.NoError(t, target.SetRepoIdentity(peerRepo.ID, identity))
+	clone := createRepo(t, target, "/tmp/another-clone")
+	require.NoError(t, target.SetRepoIdentity(clone.ID, identity))
+	placeholderID, err := target.GetOrCreateRepoByIdentity(identity)
+	require.NoError(t, err)
 	otherRepo := createRepo(t, target, "/tmp/other-repo")
+	require.NoError(t, target.SetRepoIdentity(otherRepo.ID, "example/other"))
 	for _, tc := range []struct {
 		name    string
 		parent  *int64
@@ -76,7 +83,8 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 		invalid int
 	}{
 		{"explicit unrelated parent", &unrelated, peerRepo.ID, 0},
-		{"different repository", nil, otherRepo.ID, 1},
+		{"same identity placeholder", nil, placeholderID, 1},
+		{"different identity", nil, otherRepo.ID, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -752,6 +760,34 @@ func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.LogicalReviews)
 	assert.Equal(t, parent, stats.Evidence[0].JobID)
+}
+
+func TestFindingStatsParentlessCorruptPromptScope(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	other := createRepo(t, db, "/tmp/other-repo")
+	require.NoError(t, db.SetRepoIdentity(repo.ID, "example/selected"))
+	require.NoError(t, db.SetRepoIdentity(other.ID, "example/other"))
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
+	task := statsLabel(t, db, parent, "other-version", "bug", "confirmed", "2026-10-20 12:00:00")
+	_, err := db.Exec("UPDATE review_jobs SET parent_job_id=NULL,repo_id=? WHERE id=?", other.ID, task)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE job_content SET prompt=? WHERE job_id=?", []byte{0x28, 0xb5, 0x2f, 0xfd, 0xff}, task)
+	require.NoError(t, err)
+	opts := SummaryOptions{RepoPath: repo.RootPath, AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}
+	stats, err := db.GetFindingStats(t.Context(), opts, "severity")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.LogicalReviews)
+	assert.Equal(t, 1, stats.Total.Unlabeled)
+	assert.Equal(t, RebuttalCoverage{}, stats.Rebuttals)
+	require.Len(t, stats.Evidence, 1)
+	assert.Equal(t, parent, stats.Evidence[0].JobID)
+
+	_, err = db.Exec("UPDATE review_jobs SET repo_id=? WHERE id=?", repo.ID, task)
+	require.NoError(t, err)
+	_, err = db.GetFindingStats(t.Context(), opts, "severity")
+	require.ErrorContains(t, err, "zstd_decompress")
 }
 
 func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {

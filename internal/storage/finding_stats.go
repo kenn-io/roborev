@@ -483,20 +483,27 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	byParent := map[int64]*findingReview{}
 	byVersion := map[string]*findingReview{}
 	var parentIDs []int64
+	var repoIDs []int64
 	for _, r := range reviews {
 		parentIDs = append(parentIDs, r.id)
+		repoIDs = append(repoIDs, r.repoID)
 		byParent[r.id] = r
 		if r.reviewUUID != "" {
 			byVersion[r.reviewUUID] = r
 		}
 	}
 	// Synced assessments have no local parent ID, so their version can only be
-	// identified after decoding the prompt. Exclude unrelated local parents first.
+	// identified after decoding the prompt. Include identity siblings because
+	// sync can map jobs to a placeholder when the number of local clones changes.
 	parents, err := json.Marshal(parentIDs)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),COALESCE(zstd_decompress(jc.prompt),''),COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IS NULL OR j.parent_job_id IN (SELECT value FROM json_each(?))) ORDER BY j.id`, string(parents))
+	repos, err := json.Marshal(repoIDs)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),COALESCE(zstd_decompress(jc.prompt),''),COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IN (SELECT value FROM json_each(?)) OR (j.parent_job_id IS NULL AND j.repo_id IN (SELECT r2.id FROM repos r2 WHERE r2.id IN (SELECT value FROM json_each(?)) OR (COALESCE(r2.identity,'')<>'' AND r2.identity IN (SELECT identity FROM repos WHERE id IN (SELECT value FROM json_each(?))))))) ORDER BY j.id`, string(parents), string(repos), string(repos))
 	if err != nil {
 		return err
 	}
