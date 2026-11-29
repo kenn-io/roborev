@@ -785,19 +785,70 @@ func (p *PgPool) GetOrCreateRepo(ctx context.Context, identity string) (int64, e
 	return id, nil
 }
 
+const getOrCreateCommitSQL = `INSERT INTO commits (repo_id, sha, author, subject, timestamp)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
+	RETURNING id`
+
 // GetOrCreateCommit finds or creates a commit, returns the PostgreSQL ID
 func (p *PgPool) GetOrCreateCommit(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
 	var id int64
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO commits (repo_id, sha, author, subject, timestamp)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
-		RETURNING id
-	`, repoID, sha, author, subject, timestamp).Scan(&id)
+	err := p.pool.QueryRow(ctx, getOrCreateCommitSQL, repoID, sha, author, subject, timestamp).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("get or create commit: %w", err)
 	}
 	return id, nil
+}
+
+type commitLookup struct {
+	repoID               int64
+	sha, author, subject string
+	timestamp            time.Time
+}
+
+// GetOrCreateCommits resolves commits in one round trip, retrying individually
+// when a batch fails so one bad commit does not block the others.
+func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup) ([]int64, []bool, error) {
+	if len(commits) == 0 {
+		return nil, nil, nil
+	}
+	batch := &pgx.Batch{}
+	for _, c := range commits {
+		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, c.author, c.subject, c.timestamp)
+	}
+	ids := make([]int64, len(commits))
+	success := make([]bool, len(commits))
+	br := p.pool.SendBatch(ctx, batch)
+	var firstErr error
+	for i := range commits {
+		if err := br.QueryRow().Scan(&ids[i]); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if err := br.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if firstErr == nil {
+		for i := range success {
+			success[i] = true
+		}
+		return ids, success, nil
+	}
+	if len(commits) == 1 {
+		return ids, success, firstErr
+	}
+	firstErr = nil
+	for i, c := range commits {
+		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
+		if err != nil {
+			if firstErr == nil || !syncDataError(err) {
+				firstErr = err
+			}
+			continue
+		}
+		ids[i], success[i] = id, true
+	}
+	return ids, success, firstErr
 }
 
 // Tx runs a function within a transaction
