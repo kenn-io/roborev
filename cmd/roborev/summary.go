@@ -492,12 +492,12 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		fmt.Fprintln(w)
 	}
 	_ = w.Flush()
-	if (f.GroupBy == "severity" || f.GroupBy == "arm") && len(f.Rows) > 0 {
+	if f.GroupBy == "severity" && len(f.Rows) > 0 {
 		counted := "resolution counts"
 		if showSpend {
 			counted = "resolution and spend count"
 		}
-		cmd.Printf("  A review can appear in several %s cells; each review's %s once per cell, so cells do not add up to the total.\n", f.GroupBy, counted)
+		cmd.Printf("  A review can appear in several severity cells; each review's %s once per cell, so cells do not add up to the total.\n", counted)
 	}
 	cmd.Println()
 }

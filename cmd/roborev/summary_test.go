@@ -245,7 +245,11 @@ func TestPrintFindingSummaryOverlapNote(t *testing.T) {
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		printFindingSummary(cmd, &storage.FindingStats{GroupBy: group, LogicalReviews: 1, Rows: []storage.FindingStatsRow{{Key: "a", Reviews: 1}}})
-		assert.Contains(t, out.String(), "each review's resolution counts once per cell", group)
+		if group == "severity" {
+			assert.Contains(t, out.String(), "several severity cells; each review's resolution counts once per cell", group)
+		} else {
+			assert.NotContains(t, out.String(), "once per cell", group)
+		}
 	}
 }
 

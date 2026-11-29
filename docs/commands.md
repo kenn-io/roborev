@@ -1185,11 +1185,11 @@ below a passing review's configured threshold.
     It does not limit reads or agent execution.
 - **Review resolution**: Distinct closed failing reviews / distinct failing
     reviews contributing to the cell. Each review counts once per cell. Severity
-    and arm cells can overlap: a review with several severities, or assigned to
-    several experiments, counts in each of its cells, so cell counts do not add
-    up to the total. Resolution is not governed by `--min-samples`; its
-    percentage is always shown with its closed/failing counts. Closure never
-    turns a finding into a positive or negative label.
+    cells can overlap: a review with several severities counts in each of its
+    cells, so cell counts do not add up to the total. Resolution is not
+    governed by `--min-samples`; its percentage is always shown with its
+    closed/failing counts. Closure never turns a finding into a positive or
+    negative label.
 - **Coverage**: Structured / logical reviews and labeled / total findings, with
     effective tier counts and rejected rebuttal coverage. Invalid rebuttals
     include failed or canceled assessments and malformed assessment evidence;
