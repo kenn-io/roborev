@@ -290,8 +290,8 @@ GOMAXPROCS=2 GOFLAGS=-p=2 make test-review-quality-offline
 ```
 
 Model-visible checkout paths use opaque identifiers and the review prompts do
-not include case labels. Pi's read-only tools are not filesystem-sandboxed:
-the harness and the output directory remain readable, and the latter contains
+not include case labels. Pi's read-only tools are not filesystem-sandboxed: the
+harness and the output directory remain readable, and the latter contains
 case-labelled prompts and streams. Run only in an environment appropriate for
 the selected agent and provider.
 
@@ -314,14 +314,15 @@ Live runs require direct network access and default trust: proxy, CA override,
 and locale environment variables are not forwarded.
 
 Run from the committed harness checkout. Set `ROBOREV_QUALITY_HARNESS_DIR` and
-`ROBOREV_QUALITY_PRODUCT_DIR` to absolute checkout paths, and set their respective
-`ROBOREV_QUALITY_HARNESS_HEAD` and `ROBOREV_QUALITY_PRODUCT_HEAD` to full commit
-IDs. Select an absolute, new `ROBOREV_QUALITY_OUT` directory and explicit
-`ROBOREV_QUALITY_PI_AUTH` and `ROBOREV_QUALITY_PI_EXTENSION` paths. Then run
-`make test-review-quality-eval`. For a baseline/candidate comparison, repeat with
-a different product directory and head, keeping the harness head, model,
-reasoning and repeat count fixed. Compare fixture and prompt hashes and declare
-the candidate change. The harness records failures rather than omitting them.
+`ROBOREV_QUALITY_PRODUCT_DIR` to absolute checkout paths, and set their
+respective `ROBOREV_QUALITY_HARNESS_HEAD` and `ROBOREV_QUALITY_PRODUCT_HEAD` to
+full commit IDs. Select an absolute, new `ROBOREV_QUALITY_OUT` directory and
+explicit `ROBOREV_QUALITY_PI_AUTH` and `ROBOREV_QUALITY_PI_EXTENSION` paths.
+Then run `make test-review-quality-eval`. For a baseline/candidate comparison,
+repeat with a different product directory and head, keeping the harness head,
+model, reasoning and repeat count fixed. Compare fixture and prompt hashes and
+declare the candidate change. The harness records failures rather than omitting
+them.
 
 Every run requires a new output directory. Interrupted runs retain planned and
 failed rows, cannot resume, and a new run spends its calls again. There are no
@@ -331,9 +332,8 @@ The frozen rubric defines scoring. Location alone never earns credit. Each
 externally adjudicated finding can match at most one mechanism; repeated reports
 of a known fixture mechanism count as duplicates. Unrelated legitimate extras
 and false positives are counted per finding, without grouping. Unmatched or
-ambiguous findings remain unjudged.
-Record the adjudicator and method honestly. The harness never starts a semantic
-judge.
+ambiguous findings remain unjudged. Record the adjudicator and method honestly.
+The harness never starts a semantic judge.
 
 Adjudication is offline. Supply JSON with `Actor`, `Method`, and `Entries` keyed
 by invocation ID. Each entry needs the exact saved `OutputHash` and `Judgments`
@@ -378,11 +378,10 @@ ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
 `adjudicated-v4-<judgment-hash>.json` records the hash of that run and binds
 judgments to the saved document bytes. Repeating an identical adjudication
 reuses the result; a different result for the same judgment file is rejected.
-The summary reports review misses,
-fixed and safe mechanism false positives separately, review duplicates,
-synthesis duplicates, synthesis loss, legitimate extras, other false positives,
-and unjudged counts. Failed and pending runs stay in
-planned denominators. Unknowns widen point bounds and 95% Wilson intervals.
+The summary reports review misses, fixed and safe mechanism false positives
+separately, review duplicates, synthesis duplicates, synthesis loss, legitimate
+extras, other false positives, and unjudged counts. Failed and pending runs stay
+in planned denominators. Unknowns widen point bounds and 95% Wilson intervals.
 These intervals describe variability conditional on two synthetic mechanisms;
 repeats may be correlated. This small suite does not establish universal review
 precision or prove an unexecuted reproduction.

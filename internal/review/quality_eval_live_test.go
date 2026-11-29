@@ -257,10 +257,26 @@ func TestReviewQualityAdjudication(t *testing.T) {
 		RunHash      string
 		Adjudication qualityAdjudication
 		Summary      qualitySummary
-	}{run.Hash, judgments, summary}, jsontext.WithIndent("  "))
+	}{run.Hash, judgments, summary}, jsontext.WithIndent("  "), json.Deterministic(true))
 	require.NoError(t, err)
 	_, err = qualitySaveAdjudication(filepath.Dir(resultPath), data, append(result, '\n'))
 	require.NoError(t, err)
 
 	t.Logf("%s", result)
+}
+
+func TestQualityAdjudicationRerunReusesSavedResult(t *testing.T) {
+	dir := t.TempDir()
+	runPath := filepath.Join(dir, "run.json")
+	judgmentPath := filepath.Join(dir, "judgments.json")
+	require.NoError(t, qualityWriteJSON(runPath, qualityPlannedTestRun(t)))
+	require.NoError(t, os.WriteFile(judgmentPath, []byte(`{"Actor":"synthetic-test","Method":"synthetic saved fixture; no provider calls","Entries":{}}`), 0o600))
+	t.Setenv("ROBOREV_QUALITY_RESULTS", runPath)
+	t.Setenv("ROBOREV_QUALITY_JUDGMENTS", judgmentPath)
+	for range 20 {
+		TestReviewQualityAdjudication(t)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "adjudicated-v*.json"))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
 }
