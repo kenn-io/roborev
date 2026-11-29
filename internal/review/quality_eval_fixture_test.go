@@ -46,7 +46,6 @@ func qualityFixture(mechanism, variant string) ([]byte, error) {
 // This executes the exact bytes reviewed by the model. Changing the repair to
 // reject every tenant or skip the first greater cursor value fails a control.
 func TestQualityFixtureBehavior(t *testing.T) {
-	t.Setenv("ROBOREV_QUALITY_HARNESS_DIR", t.TempDir())
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture.test\n\ngo 1.27.3\n"), 0o600))
 	var imports, calls strings.Builder

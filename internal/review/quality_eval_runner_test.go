@@ -97,6 +97,9 @@ func TestQualityLiveChildSeesOnlySelectedAuthThroughIsolatedMain(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a synthetic Unix executable")
 	}
+	if _, err := exec.LookPath("/usr/bin/python3"); err != nil {
+		t.Skip("requires /usr/bin/python3")
+	}
 	root := t.TempDir()
 	home, decoy := filepath.Join(root, "home"), filepath.Join(root, "decoy")
 	require.NoError(t, os.MkdirAll(filepath.Join(decoy, ".pi", "agent"), 0o700))

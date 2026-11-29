@@ -3,6 +3,7 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -20,7 +21,7 @@ import (
 
 func qualityExportCommitted(ctx context.Context, product, productHead, harness, harnessHead, destination string) error {
 	for _, item := range []struct{ root, head string }{{product, productHead}, {harness, harnessHead}} {
-		resolved, err := qualityCommand(ctx, item.root, "git", "rev-parse", "--verify", item.head+"^{commit}")
+		resolved, err := qualityCommand(ctx, item.root, "git", "--no-replace-objects", "rev-parse", "--verify", item.head+"^{commit}")
 		if err != nil || resolved != item.head {
 			return fmt.Errorf("invalid committed revision %q", item.head)
 		}
@@ -28,19 +29,8 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 	if err := os.MkdirAll(destination, 0o700); err != nil {
 		return err
 	}
-	indexDir, err := os.MkdirTemp(filepath.Dir(destination), "quality-index-")
-	if err != nil {
+	if err := qualityExportProduct(ctx, product, productHead, destination); err != nil {
 		return err
-	}
-	defer os.RemoveAll(indexDir)
-	indexName := filepath.Join(indexDir, "index")
-	for _, args := range [][]string{{"read-tree", productHead}, {"checkout-index", "-a", "--prefix=" + destination + string(os.PathSeparator)}} {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = product
-		cmd.Env = append(qualityOfflineEnv(os.Environ()), "GIT_INDEX_FILE="+indexName)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("export product: %w: %s", err, out)
-		}
 	}
 	review := filepath.Join(destination, "internal", "review")
 	old, err := filepath.Glob(filepath.Join(review, "quality_eval*_test.go"))
@@ -55,7 +45,7 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 	if err := os.RemoveAll(filepath.Join(review, "testdata", "quality")); err != nil {
 		return err
 	}
-	listed, err := qualityCommand(ctx, harness, "git", "ls-tree", "-r", "--name-only", harnessHead, "--", "internal/review")
+	listed, err := qualityCommand(ctx, harness, "git", "--no-replace-objects", "ls-tree", "-r", "--name-only", harnessHead, "--", "internal/review")
 	if err != nil {
 		return err
 	}
@@ -63,7 +53,7 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 		if (!strings.HasPrefix(name, "internal/review/quality_eval") || !strings.HasSuffix(name, "_test.go") || strings.Contains(strings.TrimPrefix(name, "internal/review/"), "/")) && !strings.HasPrefix(name, "internal/review/testdata/quality/") {
 			continue
 		}
-		cmd := exec.CommandContext(ctx, "git", "show", harnessHead+":"+name)
+		cmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "show", harnessHead+":"+name)
 		cmd.Dir = harness
 		cmd.Env = qualityOfflineEnv(os.Environ())
 		data, err := cmd.Output()
@@ -77,6 +67,30 @@ func qualityExportCommitted(ctx context.Context, product, productHead, harness, 
 		if err := os.WriteFile(target, data, 0o600); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func qualityExportProduct(ctx context.Context, product, head, destination string) error {
+	empty, err := qualityCommand(ctx, product, "git", "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return err
+	}
+	// Apply a patch outside the repository so checkout filters never rewrite committed bytes.
+	diff := exec.CommandContext(ctx, "git", "--no-replace-objects", "diff-tree", "-r", "-p", "--binary",
+		"--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", empty, head)
+	diff.Dir = product
+	diff.Env = qualityOfflineEnv(os.Environ())
+	patch, err := diff.Output()
+	if err != nil {
+		return fmt.Errorf("diff committed product: %w", err)
+	}
+	apply := exec.CommandContext(ctx, "git", "apply", "--allow-empty", "--whitespace=nowarn")
+	apply.Dir = destination
+	apply.Env = append(diff.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(destination))
+	apply.Stdin = bytes.NewReader(patch)
+	if out, err := apply.CombinedOutput(); err != nil {
+		return fmt.Errorf("export committed product: %w: %s", err, out)
 	}
 	return nil
 }
@@ -114,6 +128,33 @@ func TestQualityExportUsesCommittedProductAndSelectedHarness(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(destination, "internal/review/quality_eval_old_test.go"))
 	assert.NoFileExists(t, filepath.Join(destination, "internal/review/testdata/quality/stale.json"))
 	assert.Error(t, qualityExportCommitted(t.Context(), product.Root, "HEAD", harness.Root, harnessHead, filepath.Join(t.TempDir(), "invalid")))
+}
+
+func TestQualityExportIgnoresCheckoutConversions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix smudge filter and executable mode")
+	}
+	product := testutil.NewTestRepo(t)
+	product.CommitFiles(map[string]string{
+		".gitattributes": "crlf.txt text eol=crlf\nupper.txt filter=upper\n",
+		"crlf.txt":       "a\nb\n",
+		"upper.txt":      "committed\n",
+		"run.sh":         "#!/bin/sh\n",
+	}, "product")
+	product.RunGit("update-index", "--chmod=+x", "run.sh")
+	product.RunGit("commit", "-m", "mark script executable")
+	head := product.HeadSHA()
+	product.Config("filter.upper.smudge", "tr a-z A-Z")
+	destination := filepath.Join(product.Root, "src")
+	require.NoError(t, qualityExportCommitted(t.Context(), product.Root, head, product.Root, head, destination))
+	for name, want := range map[string]string{"crlf.txt": "a\nb\n", "upper.txt": "committed\n"} {
+		got, err := os.ReadFile(filepath.Join(destination, name))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got), name)
+	}
+	info, err := os.Stat(filepath.Join(destination, "run.sh"))
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode().Perm()&0o111)
 }
 
 func TestQualityBuildUsesExportAndFrozenHeads(t *testing.T) {
