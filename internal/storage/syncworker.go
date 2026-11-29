@@ -865,13 +865,14 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 			err = ctx.Err()
 		}
 		w.observeFailure(err)
-		failed = failed || reportableSyncError(w.passError)
+		batchFailed := reportableSyncError(w.passError)
+		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
 			cur.job, cur.reviewJob = prevJob, prevReview // replay the interrupted batch
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && (cur.job == prevJob || reportableSyncError(w.passError)) {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && (cur.job == prevJob || batchFailed) {
 			break
 		}
 		totalJobs += stats.Jobs
