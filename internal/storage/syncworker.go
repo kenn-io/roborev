@@ -38,9 +38,10 @@ type SyncWorker struct {
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
 	connectMu       sync.Mutex          // serializes connect operations
 	running         bool
-	skipInitialSync bool  // when true, skip the immediate doSync on connect
-	working         bool  // protected by syncMu; requires a completed push and pull
-	passError       error // protected by syncMu; remote errors swallowed during push
+	skipInitialSync bool       // when true, skip the immediate doSync on connect
+	working         bool       // protected by syncMu; requires a completed push and pull
+	passError       error      // protected by syncMu; remote errors swallowed during push
+	resume          pushCursor // owned by the sync loop; carries initial passes past their deadline
 	onSyncFailed    func(string)
 	afterPullWrite  func()
 	afterPull       func()
@@ -758,12 +759,11 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// Do initial sync immediately only if we made the connection
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
-		if !initialSync(ctx, w.doSync, func() error {
-			pool, err := w.currentPool()
-			if err != nil {
-				return err
-			}
-			return w.pingPool(ctx, pool)
+		w.resume = pushCursor{}
+		if !initialSync(ctx, func() error {
+			return w.doSyncWithTimeout(syncPassTimeout)
+		}, func() error {
+			return w.probeCurrentPool(ctx)
 		}) {
 			return
 		}
@@ -793,9 +793,18 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 
 const syncPassTimeout = 5 * time.Minute
 
+func (w *SyncWorker) probeCurrentPool(ctx context.Context) error {
+	pool, err := w.currentPool()
+	if err != nil {
+		return err
+	}
+	return w.pingPool(ctx, pool)
+}
+
 var errSyncPassDeadline = errors.New("sync pass deadline exceeded")
 
 // initialSync resumes timed-out passes using the rows acknowledged by earlier passes.
+// Three passes in a row that hit the deadline return to the periodic schedule.
 func initialSync(ctx context.Context, syncPass func() error, probe func() error) bool {
 	connected, err := backoff.Retry(ctx, func() (bool, error) {
 		if ctx.Err() != nil {
@@ -813,17 +822,22 @@ func initialSync(ctx context.Context, syncPass func() error, probe func() error)
 			return false, nil
 		}
 		return true, err
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Second)), backoff.WithMaxElapsedTime(0))
-	return err == nil && connected
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Second)), backoff.WithMaxElapsedTime(0), backoff.WithMaxTries(3))
+	return connected || errors.Is(err, backoff.ErrExhausted)
 }
 
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
 func (w *SyncWorker) doSync() error {
-	return w.doSyncWithTimeout(syncPassTimeout)
+	return w.syncPass(syncPassTimeout, &pushCursor{})
 }
 
+// doSyncWithTimeout continues from the rows earlier initial passes resolved.
 func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
+	return w.syncPass(timeout, &w.resume)
+}
+
+func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -838,12 +852,11 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
-	cur := pushCursor{}
 	failed := false
 	for {
 		w.passError = nil
-		previousJob := cur.job
-		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
+		prevJob, prevReview := cur.job, cur.reviewJob
+		stats, err := w.pushChangesWithStats(ctx, pool, cur)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -851,9 +864,10 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
 		failed = failed || reportableSyncError(w.passError)
 		w.syncMu.Release(1)
 		if err != nil {
+			cur.job, cur.reviewJob = prevJob, prevReview // replay the interrupted batch
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && cur.job == previousJob {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && (cur.job == prevJob || reportableSyncError(w.passError)) {
 			break
 		}
 		totalJobs += stats.Jobs
@@ -904,10 +918,11 @@ type pgCommitKey struct {
 	sha    string
 }
 
-// pushCursor lasts one push pass. Earlier rows that change or fail retry next pass.
+// pushCursor lasts one push pass, or the initial passes that resume one another.
+// Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
 	job, reviewJob int64
-	repoIDs        map[string]int64
+	repoIDs        map[string]int64 // 0 marks a repository PostgreSQL rejected
 	commitIDs      map[pgCommitKey]int64
 }
 
@@ -949,66 +964,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		if cur.repoIDs == nil {
-			cur.repoIDs = make(map[string]int64)
-			cur.commitIDs = make(map[pgCommitKey]int64)
-		}
-		var commits []commitLookup
-		pending := make(map[pgCommitKey]bool)
-		for _, j := range jobs {
-			if j.RepoIdentity == "" {
-				log.Printf("Sync: job %s has no repo identity, skipping", j.UUID)
-				continue
-			}
-			repoID, ok := cur.repoIDs[j.RepoIdentity]
-			if !ok {
-				repoID, err = pool.GetOrCreateRepo(ctx, j.RepoIdentity)
-				if err != nil {
-					if !syncDataError(err) || w.passError == nil {
-						w.passError = &syncSourceError{err}
-					}
-					log.Printf("Sync: failed to get/create repo for job %s: %v", j.UUID, err)
-					continue
-				}
-				cur.repoIDs[j.RepoIdentity] = repoID
-			}
-			key := pgCommitKey{repoID, j.CommitSHA}
-			if j.CommitSHA != "" && !pending[key] {
-				if _, ok := cur.commitIDs[key]; !ok {
-					commits = append(commits, commitLookup{repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp})
-					pending[key] = true
-				}
-			}
-		}
-		ids, success, err := pool.GetOrCreateCommits(ctx, commits)
-		if err != nil {
-			if !syncDataError(err) || w.passError == nil {
-				w.passError = &syncSourceError{err}
-			}
-			log.Printf("Sync: commit lookups failed: %v", err)
-		}
-		for i, c := range commits {
-			if success[i] {
-				cur.commitIDs[pgCommitKey{c.repoID, c.sha}] = ids[i]
-			}
-		}
-		var preparedJobs []JobWithPgIDs
-		for _, j := range jobs {
-			repoID, ok := cur.repoIDs[j.RepoIdentity]
-			if !ok {
-				continue
-			}
-			var commitID *int64
-			if j.CommitSHA != "" {
-				id, ok := cur.commitIDs[pgCommitKey{repoID, j.CommitSHA}]
-				if !ok {
-					log.Printf("Sync: failed to get/create commit for job %s", j.UUID)
-					continue
-				}
-				commitID = &id
-			}
-			preparedJobs = append(preparedJobs, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
-		}
+		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
@@ -1033,7 +989,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			}
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
-					return stats, fmt.Errorf("mark jobs synced: %w", err)
+					log.Printf("Sync: failed to mark jobs synced: %v", err)
 				}
 			}
 		}
@@ -1082,12 +1038,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				stats.Reviews++
 			}
 		}
-		w.notifyAfterReviewPush(syncedReviewUUIDs)
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
-				return stats, fmt.Errorf("mark reviews synced: %w", err)
+				log.Printf("Sync: failed to mark reviews synced: %v", err)
 			}
 		}
+		w.notifyAfterReviewPush(syncedReviewUUIDs)
 	}
 
 	// Push comments - batch operation
@@ -1115,12 +1071,82 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
-				return stats, fmt.Errorf("mark comments synced: %w", err)
+				log.Printf("Sync: failed to mark comments synced: %v", err)
 			}
 		}
 	}
 
 	return stats, nil
+}
+
+// prepareJobs resolves PostgreSQL repo and commit IDs. The cursor remembers each
+// result, so a replayed batch skips lookups that already answered.
+func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) []JobWithPgIDs {
+	if cur.repoIDs == nil {
+		cur.repoIDs = make(map[string]int64)
+		cur.commitIDs = make(map[pgCommitKey]int64)
+	}
+	var commits []commitLookup
+	pending := make(map[pgCommitKey]bool)
+	for _, j := range jobs {
+		if j.RepoIdentity == "" {
+			log.Printf("Sync: job %s has no repo identity, skipping", j.UUID)
+			continue
+		}
+		repoID, ok := cur.repoIDs[j.RepoIdentity]
+		if !ok {
+			var err error
+			repoID, err = pool.GetOrCreateRepo(ctx, j.RepoIdentity)
+			if err != nil {
+				if !syncDataError(err) || w.passError == nil {
+					w.passError = &syncSourceError{err}
+				}
+				if syncDataError(err) {
+					cur.repoIDs[j.RepoIdentity] = 0
+				}
+				log.Printf("Sync: failed to get/create repo for job %s: %v", j.UUID, err)
+				continue
+			}
+			cur.repoIDs[j.RepoIdentity] = repoID
+		}
+		key := pgCommitKey{repoID, j.CommitSHA}
+		if repoID != 0 && j.CommitSHA != "" && !pending[key] {
+			if _, ok := cur.commitIDs[key]; !ok {
+				commits = append(commits, commitLookup{repoID, j.CommitSHA, j.CommitAuthor, j.CommitSubject, j.CommitTimestamp})
+				pending[key] = true
+			}
+		}
+	}
+	ids, success, err := pool.GetOrCreateCommits(ctx, commits)
+	if err != nil {
+		if !syncDataError(err) || w.passError == nil {
+			w.passError = &syncSourceError{err}
+		}
+		log.Printf("Sync: commit lookups failed: %v", err)
+	}
+	for i, c := range commits {
+		if success[i] {
+			cur.commitIDs[pgCommitKey{c.repoID, c.sha}] = ids[i]
+		}
+	}
+	var prepared []JobWithPgIDs
+	for _, j := range jobs {
+		repoID := cur.repoIDs[j.RepoIdentity]
+		if repoID == 0 {
+			continue
+		}
+		var commitID *int64
+		if j.CommitSHA != "" {
+			id, ok := cur.commitIDs[pgCommitKey{repoID, j.CommitSHA}]
+			if !ok {
+				log.Printf("Sync: failed to get/create commit for job %s", j.UUID)
+				continue
+			}
+			commitID = &id
+		}
+		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
+	}
+	return prepared
 }
 
 // pullChanges pulls remote changes from PostgreSQL
