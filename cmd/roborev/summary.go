@@ -434,8 +434,9 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 	cohort := f.TierCoverage["R"]
 	cmd.Printf("  R cohort labeled findings: %d/%d (local standalone reviews)\n", cohort.Labeled, cohort.Findings)
 	cmd.Printf("  Documents unavailable: %d missing, %d invalid, %d legacy, %d unable to review\n", f.MissingDocuments, f.InvalidDocuments, f.LegacyDocuments, f.UnableDocuments)
-	cmd.Printf("  Rebuttals: %d valid, %d unbound, %d stale, %d unmatched/ambiguous, %d invalid, %d ineligible\n", f.Rebuttals.Valid, f.Rebuttals.Unbound, f.Rebuttals.Stale, f.Rebuttals.Ambiguous, f.Rebuttals.Invalid, f.Rebuttals.Ineligible)
-	cmd.Println("  R confirms/refutes agent assertions; closure is resolution only. K, D and panel R labels unavailable.")
+	cmd.Printf("  Rebuttals: %d valid, %d unbound, %d stale, %d unmatched/ambiguous, %d invalid (failed, canceled or malformed), %d ineligible\n", f.Rebuttals.Valid, f.Rebuttals.Unbound, f.Rebuttals.Stale, f.Rebuttals.Ambiguous, f.Rebuttals.Invalid, f.Rebuttals.Ineligible)
+	cmd.Println("  R confirms/refutes agent assertions; Acted-on is the confirmed share of labeled challenges, not proof of applied fixes.")
+	cmd.Println("  Closure is resolution only. K, D and panel R labels unavailable.")
 	if f.Cost.JobsTotal > 0 {
 		// The total covers every logical review, including clean ones that
 		// produce no severity row, so it stays visible when the table is empty.
@@ -447,7 +448,7 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 			// Partial lower bounds already carry their coverage.
 			spend += fmt.Sprintf(" (%d/%d priced)", f.Cost.JobsWithCost, f.Cost.JobsTotal)
 		}
-		cmd.Printf("  Total retained spend: %s\n", spend)
+		cmd.Printf("  Total retained spend: %s (completed reviews only)\n", spend)
 	}
 	showSpend := false
 	for _, r := range f.Rows {

@@ -183,6 +183,8 @@ func TestPrintFindingSummary(t *testing.T) {
 	assert.Contains(t, out.String(), "n<5")
 	assert.Contains(t, out.String(), "1/1")
 	assert.Contains(t, out.String(), "≥$3.00 (1/2 priced)")
+	assert.Contains(t, out.String(), "invalid (failed, canceled or malformed)")
+	assert.Contains(t, out.String(), "Acted-on is the confirmed share of labeled challenges, not proof of applied fixes.")
 	out.Reset()
 	f.Rows[0].Cost.JobsWithCost = 0
 	printFindingSummary(cmd, &f)
@@ -208,15 +210,15 @@ func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {
 		Cost:              storage.CostAggregate{TotalUSD: 2, JobsTotal: 1},
 	}
 	printFindingSummary(cmd, &f)
-	assert.Contains(out.String(), "Total retained spend: ≥$2.00 (0/1 priced)")
+	assert.Contains(out.String(), "Total retained spend: ≥$2.00 (0/1 priced) (completed reviews only)")
 	out.Reset()
 	f.Cost = storage.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}
 	printFindingSummary(cmd, &f)
-	assert.Contains(out.String(), "Total retained spend: ~$2.00 (1/1 priced)")
+	assert.Contains(out.String(), "Total retained spend: ~$2.00 (1/1 priced) (completed reviews only)")
 	out.Reset()
 	f.Cost = storage.CostAggregate{JobsTotal: 1}
 	printFindingSummary(cmd, &f)
-	assert.Contains(out.String(), "Total retained spend: unavailable (0/1 priced)")
+	assert.Contains(out.String(), "Total retained spend: unavailable (0/1 priced) (completed reviews only)")
 }
 
 func TestPrintFindingSummaryOverlapNote(t *testing.T) {
