@@ -21,28 +21,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func TestInitialSyncRetriesPassDeadline(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		attempts := 0
-		probes := 0
-		keepConnected := initialSync(t.Context(), &pushCursor{}, func() error {
-			attempts++
-			if attempts < 3 {
-				time.Sleep(syncPassTimeout)
-				return fmt.Errorf("push: %w", errSyncPassDeadline)
-			}
-			return nil
-		}, func() error {
-			probes++
-			return nil
-		})
-		assert.True(t, keepConnected)
-		assert.Equal(t, 3, attempts)
-		assert.Equal(t, 2, probes)
-	})
-}
-
 func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

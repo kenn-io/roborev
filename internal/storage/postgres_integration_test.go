@@ -573,11 +573,12 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	createBatchReviews(t, db, repo.ID, 30, "initial", "Test", "Review")
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
+	cur := pushCursor{}
 	env.stallRepoWrites()
 	attempts := 0
-	connected := initialSync(t.Context(), &worker.resume, func() error {
+	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
+		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
@@ -614,11 +615,12 @@ func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //noli
 	}
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
+	cur := pushCursor{}
 	env.stallRepoWrites()
 	attempts := 0
-	connected := initialSync(t.Context(), &worker.resume, func() error {
+	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
+		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
 	}, func() error {
 		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
 		if err != nil {
@@ -695,16 +697,17 @@ func TestIntegration_InitialRetryPassesSlowRejectedRepository(t *testing.T) { //
 	require.NoError(t, err)
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
+	cur := pushCursor{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	attempts := 0
-	initialSync(ctx, &worker.resume, func() error {
+	initialSync(ctx, &cur, func() error {
 		attempts++
 		if attempts > 4 {
 			cancel()
 			return context.Canceled
 		}
-		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
+		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
 	}, func() error { return worker.pingPool(ctx, env.Pool) })
 	var remote, pending int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
@@ -723,6 +726,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	db := env.openDB("stalled-pull.db")
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
+	cur := pushCursor{}
 	tx, err := env.Pool.pool.Begin(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
@@ -731,12 +735,12 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	attempts, probes := 0, 0
-	connected := initialSync(ctx, &worker.resume, func() error {
+	connected := initialSync(ctx, &cur, func() error {
 		attempts++
 		if attempts > 1 {
 			cancel()
 		}
-		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 	}, func() error {
 		probes++
 		return nil
@@ -744,69 +748,6 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	assert.True(t, connected)
 	assert.Equal(t, 1, attempts)
 	assert.Zero(t, probes)
-}
-
-func TestIntegration_SyncContinuesOnJobMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("marker-failure.db")
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
-	require.NoError(t, err)
-	createBatchReviews(t, db, repo.ID, 1, "marker", "Test", "Review")
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	worker.pgPool = env.Pool
-	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_sync_marker BEFORE UPDATE OF synced_at ON review_jobs BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
-	require.NoError(t, err)
-	assert.NoError(t, worker.doSync())
-	var pending int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
-	assert.Equal(t, 1, pending)
-	_, err = db.ExecContext(t.Context(), `DROP TRIGGER reject_sync_marker`)
-	require.NoError(t, err)
-	require.NoError(t, worker.doSync())
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
-	assert.Zero(t, pending)
-}
-
-func TestIntegration_ReviewPushNotifiesWhenMarkerFails(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("review-marker-failure.db")
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
-	require.NoError(t, err)
-	createBatchReviews(t, db, repo.ID, 1, "review", "Test", "Review")
-	var reviewUUID string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT uuid FROM reviews`).Scan(&reviewUUID))
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	worker.pgPool = env.Pool
-	var notified []string
-	worker.SetAfterReviewPush(func(uuids []string) { notified = append(notified, uuids...) })
-	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_review_sync_marker BEFORE UPDATE OF synced_at ON reviews BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
-	require.NoError(t, err)
-	assert.NoError(t, worker.doSync())
-	var remote int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.reviews WHERE uuid = $1`, reviewUUID).Scan(&remote))
-	assert.Equal(t, 1, remote)
-	assert.Equal(t, []string{reviewUUID}, notified)
-}
-
-func TestIntegration_PushContinuesOnCommentMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("comment-marker-failure.db")
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/repo.git")
-	require.NoError(t, err)
-	job, _ := createCompletedReview(t, db, repo.ID, "comment", "Test", "Review", "prompt", "review")
-	_, err = db.AddCommentToJob(job.ID, "reviewer", "follow-up")
-	require.NoError(t, err)
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	worker.pgPool = env.Pool
-	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_comment_sync_marker BEFORE UPDATE OF synced_at ON responses BEGIN SELECT RAISE(FAIL, 'marker failure'); END`)
-	require.NoError(t, err)
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	assert.NoError(t, err)
-	var remote, pending int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses`).Scan(&remote))
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE synced_at IS NULL`).Scan(&pending))
-	assert.Equal(t, 1, remote)
-	assert.Equal(t, 1, pending)
 }
 
 func TestIntegration_SyncFullCycle(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

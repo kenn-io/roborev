@@ -38,10 +38,9 @@ type SyncWorker struct {
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
 	connectMu       sync.Mutex          // serializes connect operations
 	running         bool
-	skipInitialSync bool       // when true, skip the immediate doSync on connect
-	working         bool       // protected by syncMu; requires a completed push and pull
-	passError       error      // protected by syncMu; remote errors swallowed during push
-	resume          pushCursor // owned by the sync loop; carries initial passes past their deadline
+	skipInitialSync bool  // when true, skip the immediate doSync on connect
+	working         bool  // protected by syncMu; requires a completed push and pull
+	passError       error // protected by syncMu; remote errors swallowed during push
 	onSyncFailed    func(string)
 	afterPullWrite  func()
 	afterPull       func()
@@ -759,9 +758,9 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// Do initial sync immediately only if we made the connection
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
-		w.resume = pushCursor{}
-		if !initialSync(ctx, &w.resume, func() error {
-			return w.doSyncWithTimeout(syncPassTimeout)
+		cur := pushCursor{}
+		if !initialSync(ctx, &cur, func() error {
+			return w.syncPass(syncPassTimeout, &cur)
 		}, func() error {
 			return w.probeCurrentPool(ctx)
 		}) {
@@ -840,11 +839,6 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 // Loops until all pending items are pushed.
 func (w *SyncWorker) doSync() error {
 	return w.syncPass(syncPassTimeout, &pushCursor{})
-}
-
-// doSyncWithTimeout continues from the rows earlier initial passes resolved.
-func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
-	return w.syncPass(timeout, &w.resume)
 }
 
 func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
