@@ -126,9 +126,6 @@ type SummaryOptions struct {
 // GetSummary computes aggregate review statistics.
 // All sub-queries run inside a single read transaction for snapshot consistency.
 func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
-	if err := ValidateFindingOptions(opts.Findings, opts.GroupBy, opts.MinSamples); err != nil {
-		return nil, err
-	}
 	if opts.AsOf.IsZero() {
 		opts.AsOf = time.Now()
 	}

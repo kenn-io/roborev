@@ -103,9 +103,6 @@ func ValidateFindingOptions(enabled bool, group string, minimum int) error {
 	if !enabled && (group != "" || minimum != 0) {
 		return fmt.Errorf("grouping and minimum samples require findings")
 	}
-	if minimum < 0 {
-		return fmt.Errorf("minimum samples must be nonnegative")
-	}
 	switch group {
 	case "", "severity", "review-type", "agent", "model", "arm":
 		return nil
