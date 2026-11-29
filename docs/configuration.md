@@ -978,8 +978,8 @@ guard at `+min_effect`:
 
 - Each widening is the exact bound `1 - 0.025^(1/n)` for that arm's `n`
     subjects: the one-sided 97.5% distance the true rate can lie above zero or
-    below 100%. An arm counts as all 100% when its mean is within `1e-9` of 1,
-    so rounding cannot hide it.
+    below 100%. The explanation describes a mean within `1e-9` of 1 as all 100%
+    to account for rounding.
 - When both arms widen, which needs opposite extremes, each bound uses half the
     tail: `1 - 0.0125^(1/n)`, one-sided 98.75%.
 - An arm near an extreme, such as one failure in 71 subjects or nine zeros and

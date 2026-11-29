@@ -1282,11 +1282,11 @@ When the enrolled definition includes a
 [success bar](/docs/configuration/#review-configuration-experiments), the report
 also prints `bar met`, `bar not met`, or `not enough data`, with a reason and
 per-guard results. The text heading reads
-`Success bar (exploratory, unadjusted look):`, from the report's `method`
-fields. The optional JSON `success` object is omitted when no bar was
-configured. Evaluation always uses the stored definition; current config edits
-cannot move the bar. Success applies to the selected assignment cohort and can
-change as outcomes accrue.
+`Success bar across enrolled repositories`. The report's `method` fields add
+`(exploratory, unadjusted look)` when both qualifiers apply. The optional JSON
+`success` object is omitted when no bar was configured. Evaluation always uses
+the stored definition; current config edits cannot move the bar. Success applies
+to the selected assignment cohort and can change as outcomes accrue.
 
 The primary needs a detected improvement in its declared direction, including
 when its minimum is zero. Its conservative 95% improvement bound must meet the
