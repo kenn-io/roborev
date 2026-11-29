@@ -21,6 +21,7 @@ type fakeSchemaAgent struct {
 	result      jsontext.Value
 	err         error
 	logOutput   string
+	lastPrompt  string
 	classifyFn  func(context.Context) (jsontext.Value, error)
 }
 
@@ -46,10 +47,11 @@ func (f *fakeSchemaAgent) CommandLine() string {
 
 func (f *fakeSchemaAgent) ClassifyWithSchema(
 	ctx context.Context,
-	_, _, _ string,
+	_, _, promptText string,
 	_ jsontext.Value,
 	out io.Writer,
 ) (jsontext.Value, error) {
+	f.lastPrompt = promptText
 	if f.classifyFn != nil {
 		return f.classifyFn(ctx)
 	}
@@ -207,12 +209,15 @@ func TestClassifierAdapter_RespectsMaxBytes(t *testing.T) {
 	// after the prompt-injection hardening); 4KB is well above that
 	// while still smaller than the 6KB Diff below, so truncation is
 	// exercised.
-	ad := newClassifierAdapter(&fakeSchemaAgent{
+	fake := &fakeSchemaAgent{
 		result: []byte(`{"design_review": false, "reason": "ok"}`),
-	}, 4096, nil)
+	}
+	ad := newClassifierAdapter(fake, 4096, nil)
 	_, _, err := ad.Decide(t.Context(), autotype.Input{
 		Diff:    strings.Repeat("+line\n", 1000),
 		Message: "feat: something",
 	})
 	require.NoError(t, err)
+	assert.LessOrEqual(t, len(fake.lastPrompt), 4096)
+	assert.Contains(t, fake.lastPrompt, "truncated")
 }

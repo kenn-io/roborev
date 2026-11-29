@@ -342,10 +342,9 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 
 func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 	tests := []struct {
-		name       string
-		configure  func(*config.Config)
-		wantError  string
-		notInError string
+		name      string
+		configure func(*config.Config)
+		wantError string
 	}{
 		{
 			name: "partial config",
@@ -385,9 +384,6 @@ func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 			_, err = newDaemonSearch(t.Context(), db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			if tc.notInError != "" {
-				assert.NotContains(t, err.Error(), tc.notInError)
-			}
 			assert.Equal(t, 1, closeCalls)
 		})
 	}

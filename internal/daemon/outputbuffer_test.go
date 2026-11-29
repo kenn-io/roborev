@@ -270,12 +270,13 @@ func TestOutputBuffer_SubscribeCancel(t *testing.T) {
 	cancel()
 
 	// Channel should be closed
+	closed := false
 	select {
 	case _, ok := <-ch:
-		assert.False(ok, "expected channel to be closed")
+		closed = !ok
 	default:
-		// Channel closed, as expected
 	}
+	assert.True(closed, "expected channel to be closed after cancel")
 }
 
 func TestOutputBuffer_CloseJobClosesSubscribers(t *testing.T) {

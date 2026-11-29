@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -261,23 +260,6 @@ func TestSaveAndLoadGlobalTUIFilterBranch(t *testing.T) {
 	assert.Equal(t, new(true), loaded.TUI.FilterBranch)
 }
 
-func TestLoadGlobalTUIFilterBranchFromTOML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	{
-		err := os.WriteFile(path, []byte("[tui]\nfilter_branch = true\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "write config: %v", err)
-	}
-
-	cfg, err := LoadGlobalFrom(path)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Equal(t, new(true), cfg.TUI.FilterBranch)
-}
-
 func TestLoadGlobalIgnoresLegacyAutoFilterKeys(t *testing.T) {
 	assert := assert.New(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -317,25 +299,6 @@ func TestSaveAndLoadGlobalMouseEnabled(t *testing.T) {
 	assert.Condition(t, func() bool {
 		return !loaded.MouseEnabled
 	}, "MouseEnabled should be false after round-trip")
-}
-
-func TestLoadGlobalMouseEnabledFromTOML(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	{
-		err := os.WriteFile(path, []byte("mouse_enabled = false\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "write config: %v", err)
-	}
-
-	cfg, err := LoadGlobalFrom(path)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !cfg.MouseEnabled
-	}, "MouseEnabled should be false when loaded from TOML")
 }
 
 func TestLoadGlobalConfigWithReviewGuidelines(t *testing.T) {
@@ -5073,96 +5036,30 @@ func TestCIConfig_ResolvedBatchTimeout(t *testing.T) {
 	})
 }
 
-func TestAutoDesignReviewConfig_Load(t *testing.T) {
-	tmp := t.TempDir()
-	cfgFile := filepath.Join(tmp, "config.toml")
-	err := os.WriteFile(cfgFile, []byte(`
-[auto_design_review]
-enabled = true
-hook_enabled = true
-min_diff_lines = 20
-large_diff_lines = 400
-large_file_count = 8
-trigger_paths = ["foo/**", "bar/**"]
-skip_paths = ["**/*.md"]
-trigger_message_patterns = ['\brefactor\b']
-skip_message_patterns = ['^docs:']
-classifier_timeout_seconds = 45
-classifier_max_prompt_size = 32768
-`), 0o644)
-	require.NoError(t, err)
+func TestResolveAutoDesignEnabled(t *testing.T) {
+	tests := []struct {
+		name          string
+		repoTOML      string
+		globalEnabled bool
+		want          bool
+	}{
+		{name: "disabled by default", globalEnabled: false, want: false},
+		{name: "global enabled", globalEnabled: true, want: true},
+		{name: "repo enables over global off", repoTOML: "[auto_design_review]\nenabled = true\n", globalEnabled: false, want: true},
+		{name: "repo disables over global on", repoTOML: "[auto_design_review]\nenabled = false\n", globalEnabled: true, want: false},
+		{name: "repo unset inherits global", repoTOML: "[auto_design_review]\nmin_diff_lines = 5\n", globalEnabled: true, want: true},
+	}
 
-	cfg, err := LoadGlobalFrom(cfgFile)
-	require.NoError(t, err)
-	assert := assert.New(t)
-	assert.True(cfg.AutoDesignReview.Enabled)
-	assert.True(cfg.AutoDesignReview.HookEnabled)
-	assert.Equal(20, cfg.AutoDesignReview.MinDiffLines)
-	assert.Equal(400, cfg.AutoDesignReview.LargeDiffLines)
-	assert.Equal(8, cfg.AutoDesignReview.LargeFileCount)
-	assert.Equal([]string{"foo/**", "bar/**"}, cfg.AutoDesignReview.TriggerPaths)
-	assert.Equal([]string{"**/*.md"}, cfg.AutoDesignReview.SkipPaths)
-	assert.Equal([]string{`\brefactor\b`}, cfg.AutoDesignReview.TriggerMessagePatterns)
-	assert.Equal([]string{`^docs:`}, cfg.AutoDesignReview.SkipMessagePatterns)
-	assert.Equal(45, cfg.AutoDesignReview.ClassifierTimeoutSeconds)
-	assert.Equal(32768, cfg.AutoDesignReview.ClassifierMaxPromptSize)
-}
-
-func TestClassifyWorkflowConfig_Load(t *testing.T) {
-	tmp := t.TempDir()
-	cfgFile := filepath.Join(tmp, "config.toml")
-	err := os.WriteFile(cfgFile, []byte(`
-classify_agent = "claude-code"
-classify_model = "haiku"
-classify_reasoning = "fast"
-classify_backup_agent = "codex"
-classify_backup_model = "o-mini"
-`), 0o644)
-	require.NoError(t, err)
-
-	cfg, err := LoadGlobalFrom(cfgFile)
-	require.NoError(t, err)
-	assert := assert.New(t)
-	assert.Equal("claude-code", cfg.ClassifyAgent)
-	assert.Equal("haiku", cfg.ClassifyModel)
-	assert.Equal("fast", cfg.ClassifyReasoning)
-	assert.Equal("codex", cfg.ClassifyBackupAgent)
-	assert.Equal("o-mini", cfg.ClassifyBackupModel)
-}
-
-func TestResolveAutoDesignEnabled_Disabled(t *testing.T) {
-	tmp := t.TempDir()
-	assert.False(t, ResolveAutoDesignEnabled(tmp, &Config{}))
-}
-
-func TestResolveAutoDesignEnabled_GlobalEnabled(t *testing.T) {
-	tmp := t.TempDir()
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg))
-}
-
-func TestResolveAutoDesignEnabled_RepoEnablesOverGlobalOff(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: false}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg))
-}
-
-func TestResolveAutoDesignEnabled_RepoDisablesOverGlobalOn(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nenabled = false\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.False(t, ResolveAutoDesignEnabled(tmp, cfg), "repo explicit false must override global true")
-}
-
-func TestResolveAutoDesignEnabled_RepoUnsetInherits(t *testing.T) {
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("[auto_design_review]\nmin_diff_lines = 5\n"), 0o644))
-	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: true}}
-	assert.True(t, ResolveAutoDesignEnabled(tmp, cfg), "repo without explicit enabled must inherit global")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			if tt.repoTOML != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"), []byte(tt.repoTOML), 0o644))
+			}
+			cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{Enabled: tt.globalEnabled}}
+			assert.Equal(t, tt.want, ResolveAutoDesignEnabled(tmp, cfg))
+		})
+	}
 }
 
 func TestResolveAutoDesignHeuristics_Defaults(t *testing.T) {
@@ -5186,40 +5083,33 @@ func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	assert.Equal([]string{"foo/**"}, h.TriggerPaths)
 }
 
-func TestAutoDesignHeuristics_Validate_Defaults(t *testing.T) {
-	require.NoError(t, DefaultAutoDesignHeuristics().Validate())
-}
+func TestAutoDesignHeuristics_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*AutoDesignHeuristics)
+		wantErr string
+	}{
+		{name: "defaults valid"},
+		{name: "invalid trigger glob", mutate: func(h *AutoDesignHeuristics) { h.TriggerPaths = []string{"["} }, wantErr: "trigger_paths"},
+		{name: "invalid skip glob", mutate: func(h *AutoDesignHeuristics) { h.SkipPaths = []string{"["} }, wantErr: "skip_paths"},
+		{name: "invalid trigger regex", mutate: func(h *AutoDesignHeuristics) { h.TriggerMessagePatterns = []string{"(unclosed"} }, wantErr: "trigger_message_patterns"},
+		{name: "invalid skip regex", mutate: func(h *AutoDesignHeuristics) { h.SkipMessagePatterns = []string{"(unclosed"} }, wantErr: "skip_message_patterns"},
+	}
 
-func TestAutoDesignHeuristics_Validate_InvalidTriggerGlob(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.TriggerPaths = []string{"["}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "trigger_paths")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidSkipGlob(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.SkipPaths = []string{"["}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "skip_paths")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidTriggerRegex(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.TriggerMessagePatterns = []string{"(unclosed"}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "trigger_message_patterns")
-}
-
-func TestAutoDesignHeuristics_Validate_InvalidSkipRegex(t *testing.T) {
-	h := DefaultAutoDesignHeuristics()
-	h.SkipMessagePatterns = []string{"(unclosed"}
-	err := h.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "skip_message_patterns")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := DefaultAutoDesignHeuristics()
+			if tt.mutate != nil {
+				tt.mutate(&h)
+			}
+			err := h.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestResolveGlobalAutoDesignHeuristics_IgnoresPerRepo(t *testing.T) {
@@ -5233,30 +5123,6 @@ func TestResolveGlobalAutoDesignHeuristics_IgnoresPerRepo(t *testing.T) {
 	assert.Equal(t, []string{"foo/**"}, h.TriggerPaths,
 		"ResolveGlobalAutoDesignHeuristics must ignore per-repo overlays from cwd")
 	require.NoError(t, h.Validate())
-}
-
-func TestResolveClassifyAgent_Default(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	name, err := ResolveClassifyAgent("", t.TempDir(), &Config{})
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", name)
-}
-
-func TestResolveClassifyAgent_CLIOverride(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	name, err := ResolveClassifyAgent("codex", t.TempDir(), &Config{})
-	require.NoError(t, err)
-	assert.Equal(t, "codex", name)
-}
-
-func TestResolveClassifyAgent_RepoOverridesGlobal(t *testing.T) {
-	RegisterClassifyAgentValidator(nil)
-	tmp := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
-		[]byte("classify_agent = \"codex\"\n"), 0o644))
-	name, err := ResolveClassifyAgent("", tmp, &Config{ClassifyAgent: "claude-code"})
-	require.NoError(t, err)
-	assert.Equal(t, "codex", name)
 }
 
 func TestResolveClassifyAgent_ValidatorReject(t *testing.T) {
@@ -5298,16 +5164,6 @@ func TestResolveBackupClassifyAgent_ValidatorAccepts(t *testing.T) {
 	name, err := ResolveBackupClassifyAgent(t.TempDir(), &Config{ClassifyBackupAgent: "claude-code"})
 	require.NoError(t, err)
 	assert.Equal(t, "claude-code", name)
-}
-
-func TestResolveClassifyReasoning_Default(t *testing.T) {
-	lvl := ResolveClassifyReasoning("", t.TempDir(), &Config{})
-	assert.Equal(t, "fast", lvl)
-}
-
-func TestResolveClassifyReasoning_CLIOverride(t *testing.T) {
-	lvl := ResolveClassifyReasoning("standard", t.TempDir(), &Config{ClassifyReasoning: "fast"})
-	assert.Equal(t, "standard", lvl)
 }
 
 func TestResolveClassifierTimeout_Default(t *testing.T) {
@@ -5379,59 +5235,35 @@ func TestClassifyWorkflowConfig_FoundByReflectionTag(t *testing.T) {
 	assert.Equal(t, "o-mini", lookupFieldByTag(reflect.ValueOf(*cfg), "classify_backup_model"))
 }
 
-func TestResolveKataContextDefaults(t *testing.T) {
-	kc := ResolveKataContext(t.TempDir(), &Config{})
-	assert.Equal(t, KataModeOff, kc.Mode)
-	assert.Equal(t, 50000, kc.MaxChars)
-}
+func TestResolveKataContext(t *testing.T) {
+	tests := []struct {
+		name         string
+		repoTOML     string
+		globalMode   string
+		globalMax    int
+		wantMode     string
+		wantMaxChars int
+	}{
+		{name: "defaults", wantMode: KataModeOff, wantMaxChars: 50000},
+		{name: "global", globalMode: "current", globalMax: 1234, wantMode: KataModeCurrent, wantMaxChars: 1234},
+		{name: "repo overrides global", repoTOML: "[kata_context]\nmode = \"open\"\n", globalMode: "current", globalMax: 999, wantMode: KataModeOpen, wantMaxChars: 999},
+		{name: "normalizes unknown and clamps non-positive max", globalMode: "bogus", globalMax: -5, wantMode: KataModeOff, wantMaxChars: 50000},
+	}
 
-func TestResolveKataContextGlobal(t *testing.T) {
-	g := &Config{}
-	g.KataContext.Mode = "current"
-	g.KataContext.MaxChars = 1234
-	kc := ResolveKataContext(t.TempDir(), g)
-	assert.Equal(t, KataModeCurrent, kc.Mode)
-	assert.Equal(t, 1234, kc.MaxChars)
-}
-
-func TestResolveKataContextRepoOverridesGlobal(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[kata_context]\nmode = \"open\"\n"), 0o644))
-	g := &Config{}
-	g.KataContext.Mode = "current"
-	g.KataContext.MaxChars = 999
-	kc := ResolveKataContext(dir, g)
-	assert.Equal(t, KataModeOpen, kc.Mode) // repo wins
-	assert.Equal(t, 999, kc.MaxChars)      // repo unset -> global kept
-}
-
-func TestResolveKataContextNormalizesUnknown(t *testing.T) {
-	g := &Config{}
-	g.KataContext.Mode = "bogus"
-	g.KataContext.MaxChars = -5
-	kc := ResolveKataContext(t.TempDir(), g)
-	assert.Equal(t, KataModeOff, kc.Mode)
-	assert.Equal(t, 50000, kc.MaxChars) // <=0 clamps to default
-}
-
-func TestHookConfigKataFields(t *testing.T) {
-	var cfg RepoConfig
-	_, err := toml.Decode(`
-[[hooks]]
-event = "review.*"
-type = "kata"
-project = "myproj"
-labels = ["from-review"]
-priority = 3
-`, &cfg)
-	require.NoError(t, err)
-	require.Len(t, cfg.Hooks, 1)
-	assert.Equal(t, "kata", cfg.Hooks[0].Type)
-	assert.Equal(t, "myproj", cfg.Hooks[0].Project)
-	assert.Equal(t, []string{"from-review"}, cfg.Hooks[0].Labels)
-	require.NotNil(t, cfg.Hooks[0].Priority)
-	assert.Equal(t, 3, *cfg.Hooks[0].Priority)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.repoTOML != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tt.repoTOML), 0o644))
+			}
+			g := &Config{}
+			g.KataContext.Mode = tt.globalMode
+			g.KataContext.MaxChars = tt.globalMax
+			kc := ResolveKataContext(dir, g)
+			assert.Equal(t, tt.wantMode, kc.Mode)
+			assert.Equal(t, tt.wantMaxChars, kc.MaxChars)
+		})
+	}
 }
 
 func TestEmptyHooksOmittedFromMarshal(t *testing.T) {

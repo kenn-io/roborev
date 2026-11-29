@@ -33,16 +33,6 @@ func setupRenderModel(
 	return initTestModel(append(base, opts...)...)
 }
 
-func assertOutputContains(t *testing.T, got, want string) {
-	t.Helper()
-	assert.Contains(t, got, want)
-}
-
-func assertAbsent(t *testing.T, got, want string) {
-	t.Helper()
-	assert.NotContains(t, got, want)
-}
-
 func TestTUIRenderViews(t *testing.T) {
 	t.Parallel()
 	verdictPass := "P"
@@ -251,10 +241,10 @@ func TestTUIRenderViews(t *testing.T) {
 			output := m.View().Content
 
 			for _, want := range tt.wantContains {
-				assertOutputContains(t, output, want)
+				assert.Contains(t, output, want)
 			}
 			for _, absent := range tt.wantAbsent {
-				assertAbsent(t, output, absent)
+				assert.NotContains(t, output, absent)
 			}
 
 			// Specific check for layout tests (Lines 0, 1, 2)

@@ -116,6 +116,22 @@ func TestBuildFilterResponse(t *testing.T) {
 
 	resp := m.buildFilterResponse()
 	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+
+	raw, err := json.Marshal(resp.Data)
+	require.NoError(t, err)
+	var got struct {
+		RepoFilter   []string `json:"repo_filter"`
+		BranchFilter string   `json:"branch_filter"`
+		LockedRepo   bool     `json:"locked_repo"`
+		LockedBranch bool     `json:"locked_branch"`
+		FilterStack  []string `json:"filter_stack"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, []string{"/repo"}, got.RepoFilter)
+	assert.Equal(t, "main", got.BranchFilter)
+	assert.True(t, got.LockedRepo)
+	assert.False(t, got.LockedBranch)
+	assert.Equal(t, []string{"repo", "branch"}, got.FilterStack)
 }
 
 func TestBuildJobsResponse(t *testing.T) {
@@ -504,7 +520,7 @@ func TestHandleCtrlSelectJob_HiddenByClosed(t *testing.T) {
 func TestHandleCtrlSetView(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
+	m.currentView = viewTasks
 
 	params, _ := json.Marshal(map[string]string{"view": "queue"})
 	updated, resp, _ := m.handleCtrlSetView(params)
@@ -1015,8 +1031,8 @@ func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
 	noQuitM.tasksEnabled = true
 	noQuitM.fixJobs = nil
 
-	normalOut := stripTestANSI(normal.renderTasksView())
-	noQuitOut := stripTestANSI(noQuitM.renderTasksView())
+	normalOut := stripANSI(normal.renderTasksView())
+	noQuitOut := stripANSI(noQuitM.renderTasksView())
 
 	assert.Contains(t, normalOut, "quit",
 		"normal tasks empty view should show quit")

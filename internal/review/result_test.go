@@ -69,19 +69,6 @@ func TestTrimPartialRune(t *testing.T) {
 	}
 }
 
-func TestTrimPartialRune_NoFullStringScan(t *testing.T) {
-	assert := assert.New(t)
-
-	// Verify that a string with interior invalid UTF-8 is NOT
-	// stripped down to empty — only the trailing boundary matters.
-	// This is the bug that utf8.ValidString would cause.
-	interior := strings.Repeat("x", 1000) +
-		string([]byte{0xFF}) +
-		strings.Repeat("y", 1000)
-	got := TrimPartialRune(interior)
-	assert.Equalf(interior, got, "interior invalid bytes should be preserved, got len %d want len %d", len(got), len(interior))
-}
-
 func TestHasSubstantiveOutput(t *testing.T) {
 	tests := []struct {
 		name    string

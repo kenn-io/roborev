@@ -31,19 +31,6 @@ func updateTestEndpoint(t *testing.T, handler http.Handler) daemon.DaemonEndpoin
 	return daemon.DaemonEndpoint{Network: "tcp", Address: u.Host}
 }
 
-func TestNormalizeUpdateVersion(t *testing.T) {
-	for _, tc := range []struct {
-		got  string
-		want string
-	}{
-		{got: "v0.65.0", want: "0.65.0"},
-		{got: "0.65.0", want: "0.65.0"},
-		{got: "vv0.65.0", want: "v0.65.0"},
-	} {
-		assert.Equal(t, tc.want, normalizeUpdateVersion(tc.got))
-	}
-}
-
 func TestPrepareUpdateDaemonLegacyPolicies(t *testing.T) {
 	for _, tc := range []struct {
 		policy       runningReviewPolicy

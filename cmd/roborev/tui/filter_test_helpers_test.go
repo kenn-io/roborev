@@ -3,6 +3,8 @@ package tui
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -57,9 +59,7 @@ func initTestModel(opts ...testModelOption) model {
 
 func assertSearch(t *testing.T, m model, expected string) {
 	t.Helper()
-	if m.filterSearch != expected {
-		t.Errorf("Expected search=%q, got %q", expected, m.filterSearch)
-	}
+	assert.Equal(t, expected, m.filterSearch)
 }
 
 func countLoading(m *model) int {

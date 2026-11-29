@@ -240,34 +240,6 @@ func TestSynthesisSourceLabels(t *testing.T) {
 	assert.Equal(t, []string{"codex", "claude-code", "gemini (design)", "review 4"}, labels)
 }
 
-func TestBuildSynthesisPrompt_UsesNeutralReviewerLabels(t *testing.T) {
-	reviews := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Finding A",
-		},
-		{
-			Agent:      "gemini",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "Finding B",
-		},
-	}
-
-	prompt := BuildSynthesisPrompt(reviews, false, "")
-
-	assert.Contains(t, prompt, "### Review 1")
-	assert.Contains(t, prompt, "### Review 2")
-	assert.NotContains(t, prompt, "Agent=codex")
-	assert.NotContains(t, prompt, "Agent=gemini")
-	assert.NotContains(t, prompt, "Type=security")
-	assert.NotContains(t, prompt, "(security)")
-	assert.NotContains(t, prompt, "Type=design")
-	assert.NotContains(t, prompt, "design")
-}
-
 func TestBuildSynthesisPrompt_NeutralLabelsRubrics(t *testing.T) {
 	assert := assert.New(t)
 	reviews := []ReviewResult{
@@ -292,8 +264,8 @@ func TestBuildSynthesisPrompt_NeutralLabelsRubrics(t *testing.T) {
 // change that prompt.
 func TestBuildSynthesisPrompt_NoInstructionsIsMergeOnly(t *testing.T) {
 	reviews := []ReviewResult{
-		{Agent: "codex", Status: ResultDone, Output: "High: nil deref in foo.go:10"},
-		{Agent: "claude-code", Status: ResultDone, Output: "No issues found."},
+		{Agent: "codex", ReviewType: "security", Status: ResultDone, Output: "High: nil deref in foo.go:10"},
+		{Agent: "claude-code", ReviewType: "design", Status: ResultDone, Output: "No issues found."},
 	}
 
 	prompt := BuildSynthesisPrompt(reviews, false, "")

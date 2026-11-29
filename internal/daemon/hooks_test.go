@@ -25,11 +25,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// quote wraps a string in platform-appropriate shell quoting (matches ShellEscape output).
-func quote(s string) string {
-	return ShellEscape(s)
-}
-
 // setupRunner initializes a HookRunner and Broadcaster for testing.
 func setupRunner(t *testing.T, cfg *config.Config) (*HookRunner, Broadcaster) {
 	t.Helper()
@@ -136,19 +131,23 @@ func TestInterpolate(t *testing.T) {
 	}{
 		{
 			"echo {job_id} {sha}",
-			"echo 42 " + quote("abc123def456"),
+			"echo 42 'abc123def456'",
 		},
 		{
 			"notify --repo {repo_name} --verdict {verdict}",
-			"notify --repo " + quote("myrepo") + " --verdict " + quote("F"),
+			"notify --repo 'myrepo' --verdict 'F'",
 		},
 		{
 			"log {error}",
-			"log " + quote("agent timeout"),
+			"log 'agent timeout'",
+		},
+		{
+			`echo "{error}"`,
+			`echo "'agent timeout'"`,
 		},
 		{
 			"process {findings}",
-			"process " + quote("High — missing input validation in handler"),
+			"process 'High — missing input validation in handler'",
 		},
 		{
 			"",
@@ -158,12 +157,11 @@ func TestInterpolate(t *testing.T) {
 
 	for _, tt := range tests {
 		got := interpolate(tt.cmd, event)
-		if got != tt.want {
-			assert.Condition(t, func() bool {
-				return false
-			}, "interpolate(%q) = %q, want %q", tt.cmd, got, tt.want)
-		}
+		assert.Equal(t, tt.want, got, "interpolate(%q)", tt.cmd)
 	}
+
+	event.Verdict = ""
+	assert.Equal(t, "echo ''", interpolate("echo {verdict}", event))
 }
 
 func TestInterpolateShellInjection(t *testing.T) {
@@ -205,44 +203,6 @@ func TestInterpolateShellInjection(t *testing.T) {
 				}, "payload %q: escaped value doesn't contain expected substring %q: %q", payload, substr, val)
 			}
 		}
-	}
-}
-
-func TestInterpolateQuotedPlaceholders(t *testing.T) {
-	// Placeholders are auto-escaped with single quotes, so users should NOT
-	// wrap them in additional quotes. This test documents the behavior:
-	// double-quoting a placeholder produces nested quotes which is valid shell
-	// but includes the literal single quotes inside the double-quoted string.
-	event := Event{
-		JobID:    1,
-		Repo:     "/repo",
-		RepoName: "myrepo",
-		Error:    "simple error",
-	}
-
-	// Unquoted placeholder (recommended) -- clean output
-	got := interpolate("echo {error}", event)
-	if want := "echo " + quote("simple error"); got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "unquoted placeholder: got %q, want %q", got, want)
-	}
-
-	// Double-quoted placeholder -- works but includes literal quotes around the value
-	got = interpolate(`echo "{error}"`, event)
-	if want := `echo "` + quote("simple error") + `"`; got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "double-quoted placeholder: got %q, want %q", got, want)
-	}
-
-	// Empty value produces empty quoted string
-	event.Verdict = ""
-	got = interpolate("echo {verdict}", event)
-	if want := "echo " + quote(""); got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "empty value: got %q, want %q", got, want)
 	}
 }
 

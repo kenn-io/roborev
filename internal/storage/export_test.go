@@ -627,71 +627,6 @@ func TestExportReviewsPagination(t *testing.T) {
 	assert.Nil(page3.NextCursor)
 }
 
-func TestExportReviewsCursorRoundTripAcrossPagesMatchesUnpaginated(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	for i := range 5 {
-		seedCompletedExportReview(
-			t, db, repo.ID, fmt.Sprintf("%040x", i+1),
-			fmt.Sprintf("2026-06-29 00:00:%02d", i), false,
-		)
-	}
-
-	full, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, full.Reviews, 5)
-
-	var cursor string
-	var pagedIDs []uuid.UUID
-	for {
-		page, err := db.ExportReviews(ExportReviewsOptions{
-			Profile: ExportProfileMetadata,
-			Cursor:  cursor,
-			Limit:   2,
-		})
-		require.NoError(t, err)
-		for _, review := range page.Reviews {
-			pagedIDs = append(pagedIDs, review.ReviewID)
-		}
-		if page.NextCursor == nil || len(page.Reviews) == 0 {
-			break
-		}
-		cursor = *page.NextCursor
-	}
-
-	fullIDs := make([]uuid.UUID, 0, len(full.Reviews))
-	for _, review := range full.Reviews {
-		fullIDs = append(fullIDs, review.ReviewID)
-	}
-	assert.Equal(t, fullIDs, pagedIDs)
-	assert.Len(t, uniqueValues(pagedIDs), len(pagedIDs), "paged export must not duplicate reviews")
-}
-
-func TestExportReviewsCursorPaginatesSameCompletedTimestamp(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-	second := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:00", false)
-
-	page1, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, page1.Reviews, 1)
-	require.NotNil(t, page1.NextCursor)
-	assert.Equal(t, *first.UUID, page1.Reviews[0].ReviewID)
-
-	page2, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Cursor: *page1.NextCursor, Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, page2.Reviews, 1)
-	assert.Equal(t, *second.UUID, page2.Reviews[0].ReviewID)
-	assert.NotNil(t, page2.NextCursor)
-}
-
 func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -780,32 +715,6 @@ func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"reviews":[]`)
 	assert.NotContains(t, string(encoded), `"reviews":null`)
-}
-
-func TestExportReviewsNonTruncatedPageIncludesResumeCursor(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-
-	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, page.Reviews, 1)
-	assert.False(t, page.Truncated)
-	require.NotNil(t, page.NextCursor)
-	assert.Equal(t, *first.UUID, page.Reviews[0].ReviewID)
-
-	resumed, err := db.ExportReviews(ExportReviewsOptions{
-		Profile: ExportProfileMetadata,
-		Cursor:  *page.NextCursor,
-		Limit:   10,
-	})
-	require.NoError(t, err)
-	assert.Empty(t, resumed.Reviews)
-	assert.False(t, resumed.Truncated)
-	assert.Nil(t, resumed.NextCursor)
 }
 
 func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {

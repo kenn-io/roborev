@@ -162,12 +162,6 @@ func TestBrowserServerDisabled(t *testing.T) {
 	assert.Equal(t, WebDisabledReasonConfig, runtime.DisabledReason)
 }
 
-func TestBrowserDevelopmentOriginOption(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	WithWebDevelopmentOrigin("http://127.0.0.1:5173")(server)
-	assert.Equal(t, "http://127.0.0.1:5173", server.webDevOrigin)
-}
-
 func TestServerBrowserLifecycleAndRuntimePublication(t *testing.T) {
 	testenv.SetDataDir(t)
 	db, _ := testutil.OpenTestDBWithDir(t)

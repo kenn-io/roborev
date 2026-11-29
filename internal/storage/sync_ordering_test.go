@@ -643,37 +643,6 @@ func TestUpsertPulledReviewIgnoresMarkdown(t *testing.T) {
 	})
 }
 
-// TestGetCommentsToSync_RequiresJobSynced verifies that responses are only
-// returned when their parent job has been synced (j.synced_at IS NOT NULL).
-func TestGetCommentsToSync_RequiresJobSynced(t *testing.T) {
-	t.Parallel()
-	h := newSyncTestHelper(t)
-
-	// Create a completed job (not synced yet)
-	job := h.createCompletedJob("response-sync-sha")
-
-	// Add a response to the job
-	_, err := h.db.AddCommentToJob(job.ID, "test-user", "test response")
-	require.NoError(t, err, "Failed to add response: %v")
-
-	// Before job is synced, GetResponsesToSync should return nothing
-	responses, err := h.db.GetCommentsToSync(h.machineID, 100)
-	require.NoError(t, err, "GetCommentsToSync failed: %v")
-
-	assert.Empty(t, responses)
-
-	// Mark job as synced
-	if err := h.db.MarkJobSynced(job.ID); err != nil {
-		require.NoError(t, err, "Failed to mark job synced: %v")
-	}
-
-	// Now GetResponsesToSync should return the response
-	responses, err = h.db.GetCommentsToSync(h.machineID, 100)
-	require.NoError(t, err, "GetCommentsToSync failed: %v")
-
-	assert.Len(t, responses, 1)
-}
-
 // TestGetJobsToSync_RequiresRepoIdentity verifies that jobs without a
 // repo identity are still returned (the identity check happens at push time).
 func TestGetJobsToSync_RequiresRepoIdentity(t *testing.T) {

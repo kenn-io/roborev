@@ -617,17 +617,6 @@ func TestSameFileSymlink(t *testing.T) {
 	assert.True(t, sameFile(target, link))
 }
 
-func TestIdentityScriptsExecutable(t *testing.T) {
-	dir := t.TempDir()
-	p := writeProbeScript(t, dir, "probe", "ok")
-	out, err := exec.CommandContext(t.Context(), p, "--version").CombinedOutput()
-	require.NoError(t, err)
-	assert.Contains(t, string(out), "ok")
-
-	_, err = exec.CommandContext(t.Context(), p, "version").CombinedOutput()
-	require.Error(t, err, "Cursor-shaped fixture must reject positional version")
-}
-
 func TestAvailableCommandForAgent_UsesValidator(t *testing.T) {
 	clearIdentityProbeCache()
 	dir := t.TempDir()

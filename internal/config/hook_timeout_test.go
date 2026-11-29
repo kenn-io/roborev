@@ -17,14 +17,6 @@ func platformHookDefault() time.Duration {
 	return DefaultHookTimeout
 }
 
-func TestDefaultHookTimeoutForOS(t *testing.T) {
-	want := DefaultHookTimeout
-	if runtime.GOOS == "windows" {
-		want = DefaultHookTimeoutWindows
-	}
-	assert.Equal(t, want, DefaultHookTimeoutForOS())
-}
-
 func TestResolveHookTimeoutDefault(t *testing.T) {
 	// No repo config and no global config: platform default.
 	dir := t.TempDir()

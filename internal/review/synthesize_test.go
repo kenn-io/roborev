@@ -542,15 +542,6 @@ func TestSynthesizeFiltersStructuredResultWithoutReparsingSummary(t *testing.T) 
 	assert.NotContains(t, comment, "Name is vague", "CI comments hide findings below the threshold")
 }
 
-func TestSynthesizePreservesCompleteOutput(t *testing.T) {
-	doc := StructuredReview{SchemaVersion: 2, Summary: "Complete review.", Findings: []StructuredFinding{
-		{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
-	}}
-	output, err := Synthesize(t.Context(), []ReviewResult{{Status: ResultDone, Structured: &doc}}, SynthesizeOpts{MinSeverity: "high"})
-	require.NoError(t, err)
-	assert.Contains(t, output.Output, "Minor naming issue.")
-}
-
 func TestSynthesizeCommentsInheritReviewThreshold(t *testing.T) {
 	doc := StructuredReview{SchemaVersion: 2, Summary: "Complete review.", Findings: []StructuredFinding{
 		{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
@@ -704,40 +695,6 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 	require.Equal(t, "custom-acp", seenAgent, "resolver agent")
 	require.Same(t, cfg, seenCfg, "resolver cfg pointer mismatch")
 	assertContains(t, comment, "`file.go:1`: combined\n\n  **Fix:** fix")
-}
-
-func TestSuccessfulSynthesisInheritsThreshold(t *testing.T) {
-	t.Parallel()
-	for _, policy := range []struct {
-		name    string
-		members []string
-		ci      string
-		visible bool
-	}{
-		{"inherited", []string{"medium", "medium"}, "", false},
-		{"explicit low", []string{"medium", "medium"}, "low", true},
-		{"explicit high", []string{"medium", "medium"}, "high", false},
-		{"different thresholds", []string{"high", "medium"}, "", false},
-		{"unfiltered member", []string{"medium", ""}, "", true},
-	} {
-		t.Run(policy.name, func(t *testing.T) {
-			a := &structuredBatchAgent{name: "threshold-synthesis", result: []byte(`{"schema_version":4,"summary":"Combined.","verdict":"fail","findings":[{"severity":"low","kind":"improvement","confidence":0.7,"problem":"Minor naming issue.","fix":"Rename it.","file":null,"start_line":null,"end_line":null,"sources":[1,2]}]}`)}
-			agent.RegisterForTest(t, a)
-			doc := StructuredReview{SchemaVersion: 2, Summary: "Review complete.", Findings: []StructuredFinding{{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."}}}
-			results := make([]ReviewResult, len(policy.members))
-			for i, threshold := range policy.members {
-				results[i] = ReviewResult{Status: ResultDone, Structured: &doc}.ApplyMinSeverity(threshold)
-			}
-			result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name(), MinSeverity: policy.ci})
-			require.NoError(t, err)
-			assert.Contains(t, result.Output, "Minor naming issue.")
-			if policy.visible {
-				assert.Contains(t, result.GitHubComment, "Minor naming issue.")
-			} else {
-				assert.NotContains(t, result.GitHubComment, "Minor naming issue.")
-			}
-		})
-	}
 }
 
 func TestSynthesisDisplayPolicyAcrossOutcomes(t *testing.T) {

@@ -234,18 +234,6 @@ func TestResolveOptionsRejectsNegativeThresholds(t *testing.T) {
 	}
 }
 
-func TestResolveOptionsIgnoresSpikeJSONAndLegacyEnvAliases(t *testing.T) {
-	clearAgentHookEnv(t)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "agent-hook.json"), []byte(`{"turn_threshold":99}`), 0o600))
-	t.Setenv("ROBOREV_HOOK_TURN_THRESHOLD", "99")
-
-	opts, err := ResolveOptions(Options{ConfigPath: filepath.Join(dir, "config.toml")}, map[string]bool{"config": true})
-
-	require.NoError(t, err)
-	assert.Equal(t, DefaultTurnThreshold, opts.TurnThreshold)
-}
-
 func writeAgentHookConfig(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")

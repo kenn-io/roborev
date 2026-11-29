@@ -121,6 +121,7 @@ func TestTUIReviewMsgEmptyBranchForRange(t *testing.T) {
 	m.selectedIdx = 0
 	m.selectedJobID = 1
 	m.currentView = viewQueue
+	m.currentBranch = "feature"
 
 	// Receive review message with empty branch (range commits don't have branches)
 	msg := reviewMsg{

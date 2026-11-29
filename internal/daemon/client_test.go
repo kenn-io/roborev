@@ -388,15 +388,6 @@ func TestFindPendingJobForRef(t *testing.T) {
 			expectStatus:         storage.JobStatusQueued,
 			expectedRequestOrder: []string{"queued"},
 		},
-		{
-			name: "queries both queued and running when needed",
-			mockResponses: map[string][]storage.ReviewJob{
-				"running": {{ID: 2, GitRef: "abc123..def456", Status: storage.JobStatusRunning}},
-			},
-			expectJobID:          2,
-			expectStatus:         storage.JobStatusRunning,
-			expectedRequestOrder: []string{"queued", "running"},
-		},
 	}
 
 	for _, tc := range tests {

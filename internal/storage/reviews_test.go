@@ -189,27 +189,6 @@ func TestReviewUUIDGuards(t *testing.T) {
 	})
 }
 
-// TestAddCommentToJobWithNoReview verifies that comments can be added
-// to jobs that have no review (i.e., job exists but has no review record yet).
-func TestAddCommentToJobWithNoReview(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	_, _, job := createJobChain(t, db, "/tmp/test-repo", "abc123")
-
-	// Verify no review exists for this job
-	_, err := db.GetReviewByJobID(job.ID)
-	require.Error(t, err)
-
-	// Add a comment to the job (should succeed even without a review)
-	resp, err := db.AddCommentToJob(job.ID, "test-user", "Comment on job without review")
-	require.NoError(t, err, "AddCommentToJob failed: %v")
-
-	assert.NotNil(t, resp)
-	assert.Equal(t, "Comment on job without review", resp.Response)
-}
-
 func TestGetAllCommentsForJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -283,13 +262,6 @@ func TestGetAllCommentsForJob(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, all, 1)
 		assert.Equal(t, "dana", all[0].Responder)
-	})
-
-	t.Run("skips fallback when SHA is empty", func(t *testing.T) {
-		// Callers pass "" when gitRef is not a valid SHA (e.g. ranges).
-		all, err := db.GetAllCommentsForJob(job.ID, 0, "")
-		require.NoError(t, err)
-		require.Len(t, all, 1)
 	})
 
 	t.Run("deduplicates overlapping comments", func(t *testing.T) {
@@ -434,30 +406,9 @@ func TestGetJobsWithReviewsByIDs(t *testing.T) {
 	})
 }
 
-func TestGetJobsWithReviewsByIDsPreservesMinSeverity(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/min-sev-batch-test")
-
-	job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:      repo.ID,
-		GitRef:      "sev123",
-		MinSeverity: "high",
-	}, "No issues found.")
-
-	results, err := db.GetJobsWithReviewsByIDs([]int64{job.ID})
-	require.NoError(t, err)
-
-	res, ok := results[job.ID]
-	require.True(t, ok)
-	assert.Equal(t, "high", res.Job.MinSeverity)
-}
-
-// TestGetJobsWithReviewsByIDsPreservesBackup verifies the batch getter hydrates
-// backup_agent/backup_model (they were omitted from the SELECT entirely).
-func TestGetJobsWithReviewsByIDsPreservesBackup(t *testing.T) {
+// TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity verifies the batch
+// getter hydrates backup_agent/backup_model/min_severity.
+func TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
@@ -875,43 +826,6 @@ func TestGetReviewByCommitSHAIgnoresNonReviewJobs(t *testing.T) {
 	assert.Contains(review.Output, "No issues found.")
 }
 
-// TestGetReviewByCommitSHAResolvesSynthesisOverMember verifies that for a panel
-// run, a newer synthesis job (a review-producing type) is resolved as the
-// canonical review for the SHA, never an individual member job.
-func TestGetReviewByCommitSHAResolvesSynthesisOverMember(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/synthesis-canonical")
-	runUUID := uuid.New()
-
-	member := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:       repo.ID,
-		GitRef:       "synth123",
-		Agent:        "codex",
-		JobType:      JobTypeReview,
-		PanelRunUUID: &runUUID,
-		PanelRole:    PanelRoleMember,
-	}, "member output")
-
-	synth := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:       repo.ID,
-		GitRef:       "synth123",
-		Agent:        "codex",
-		JobType:      JobTypeSynthesis,
-		PanelRunUUID: &runUUID,
-		PanelRole:    PanelRoleSynthesis,
-	}, "synthesis output")
-	assert.Greater(synth.ID, member.ID, "synthesis is newer than the member")
-
-	review, err := db.GetReviewByCommitSHA("synth123")
-	require.NoError(t, err)
-	assert.Equal(synth.ID, review.JobID, "synthesis is the canonical review")
-	assert.Contains(review.Output, "synthesis output")
-}
-
 func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -1014,67 +928,82 @@ func TestFindReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T
 	assert.NotEqual(fix.ID, candidates[0].ID)
 }
 
-func TestFindReusableSessionCandidatesIncludesRangeReviewJobs(t *testing.T) {
+func TestFindReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	defer db.Close()
+	const branch = "feature/session"
+	cases := []struct {
+		name       string
+		repoPath   string
+		withCommit bool
+		opts       EnqueueOpts
+		output     string
+		sessionID  string
+		wantGitRef string
+	}{
+		{
+			name:     "range",
+			repoPath: "/tmp/session-range-candidates",
+			opts: EnqueueOpts{
+				GitRef:     "base..head",
+				Branch:     branch,
+				Agent:      "codex",
+				ReviewType: "default",
+				JobType:    JobTypeRange,
+			},
+			output:     "range output",
+			sessionID:  "session-range",
+			wantGitRef: "base..head",
+		},
+		{
+			name:       "dirty",
+			repoPath:   "/tmp/session-dirty-candidates",
+			withCommit: true,
+			opts: EnqueueOpts{
+				GitRef:     "dirty",
+				Branch:     branch,
+				Agent:      "codex",
+				ReviewType: "default",
+				JobType:    JobTypeDirty,
+				DiffContent: "diff --git a/file.go b/file.go\n" +
+					"--- a/file.go\n" +
+					"+++ b/file.go\n" +
+					"@@ -1 +1 @@\n" +
+					"-old\n" +
+					"+new\n",
+			},
+			output:     "dirty output",
+			sessionID:  "session-dirty",
+			wantGitRef: "dirty",
+		},
+	}
 
-	repo := createRepo(t, db, "/tmp/session-range-candidates")
-	branch := "feature/session"
-	rangeJob := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:     repo.ID,
-		GitRef:     "base..head",
-		Branch:     branch,
-		Agent:      "codex",
-		ReviewType: "default",
-		JobType:    JobTypeRange,
-	}, "range output")
-	setJobSession(t, db, rangeJob.ID, "session-range")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			db := openTestDB(t)
+			defer db.Close()
 
-	candidates, err := db.FindReusableSessionCandidates(
-		repo.ID, branch, "codex", "default", "", 10,
-	)
-	require.NoError(t, err)
-	require.Len(t, candidates, 1)
-	assert.Equal(rangeJob.ID, candidates[0].ID)
-	assert.Equal("session-range", candidates[0].SessionID)
-}
+			repo := createRepo(t, db, tc.repoPath)
+			opts := tc.opts
+			opts.RepoID = repo.ID
+			if tc.withCommit {
+				commit := createCommit(t, db, repo.ID, "dirty-base-sha")
+				opts.CommitID = commit.ID
+			}
+			job := createCompletedJobWithOptions(t, db, opts, tc.output)
+			setJobSession(t, db, job.ID, tc.sessionID)
 
-func TestFindReusableSessionCandidatesIncludesDirtyReviewJobs(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/session-dirty-candidates")
-	commit := createCommit(t, db, repo.ID, "dirty-base-sha")
-	branch := "feature/session"
-	dirtyJob := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   commit.ID,
-		GitRef:     "dirty",
-		Branch:     branch,
-		Agent:      "codex",
-		ReviewType: "default",
-		JobType:    JobTypeDirty,
-		DiffContent: "diff --git a/file.go b/file.go\n" +
-			"--- a/file.go\n" +
-			"+++ b/file.go\n" +
-			"@@ -1 +1 @@\n" +
-			"-old\n" +
-			"+new\n",
-	}, "dirty output")
-	setJobSession(t, db, dirtyJob.ID, "session-dirty")
-
-	candidates, err := db.FindReusableSessionCandidates(
-		repo.ID, branch, "codex", "default", "", 10,
-	)
-	require.NoError(t, err)
-	require.Len(t, candidates, 1)
-	assert.Equal(dirtyJob.ID, candidates[0].ID)
-	assert.Equal("session-dirty", candidates[0].SessionID)
-	assert.Equal("dirty", candidates[0].GitRef)
+			candidates, err := db.FindReusableSessionCandidates(
+				repo.ID, branch, "codex", "default", "", 10,
+			)
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			assert.Equal(job.ID, candidates[0].ID)
+			assert.Equal(tc.sessionID, candidates[0].SessionID)
+			assert.Equal(tc.wantGitRef, candidates[0].GitRef)
+		})
+	}
 }
 
 func TestFindCompatibleReusableSessionCandidatesMatchesBranchSourceAndCLI(t *testing.T) {

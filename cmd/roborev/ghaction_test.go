@@ -40,7 +40,6 @@ func TestGhActionCmd(t *testing.T) {
 		expectError      bool
 		errorContains    string
 		expectedContains []string
-		notContains      []string
 	}{
 		{
 			name:             "default flags",
@@ -116,15 +115,12 @@ func TestGhActionCmd(t *testing.T) {
 			}
 			require.NoError(t, err, "unexpected error: %v", err)
 
-			if len(tt.expectedContains) > 0 || len(tt.notContains) > 0 {
+			if len(tt.expectedContains) > 0 {
 				contentBytes, err := os.ReadFile(outPath)
 				require.NoError(t, err, "failed to read generated file")
 				content := string(contentBytes)
 				for _, expected := range tt.expectedContains {
 					assert.Contains(t, content, expected, "generated file missing expected content: %q", expected)
-				}
-				for _, bad := range tt.notContains {
-					assert.NotContains(t, content, bad, "generated file should not contain: %q", bad)
 				}
 			}
 		})

@@ -106,15 +106,15 @@ func TestTUIQueueTitleShowsExactSnooze(t *testing.T) {
 		SnoozedUntil: until,
 	}}
 
-	out := stripTestANSI(m.renderQueueView())
+	out := stripANSI(m.renderQueueView())
 	assert.Contains(t, out,
 		"[SNOOZED until "+until.Local().Format("Jan 02 15:04")+"]")
 
 	m.height = 10
-	compact := stripTestANSI(m.renderQueueView())
+	compact := stripANSI(m.renderQueueView())
 	assert.Contains(t, compact, "[SNOOZED")
 
 	m.activeBranchFilter = "main"
-	differentBranch := stripTestANSI(m.renderQueueView())
+	differentBranch := stripANSI(m.renderQueueView())
 	assert.NotContains(t, differentBranch, "[SNOOZED")
 }

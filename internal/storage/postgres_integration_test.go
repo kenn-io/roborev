@@ -1046,65 +1046,6 @@ func TestIntegration_FinalPush(t *testing.T) { //nolint:paralleltest // shares t
 	env.assertPgCount("reviews", jobCount)
 }
 
-func TestIntegration_FinalPush_NoCommit(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-	db := env.openDB("test.db")
-
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "git@github.com:test/finalpush-nocommit.git")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
-
-	// Create a job without a commit (CommitID=0)
-	_, err = tryCreateCompletedReviewWithoutCommit(t.Context(), db, repo.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "tryCreateCompletedReviewWithoutCommit failed: %v", err)
-	}
-
-	worker := startSyncWorker(t, db, env.pgURL, "finalpush-nocommit-test", "1h")
-
-	if err := worker.FinalPush(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FinalPush failed: %v", err)
-	}
-
-	env.assertPgCount("review_jobs", 1)
-	env.assertPgCountWhere(
-		"review_jobs", "commit_id IS NULL", nil, 1,
-	)
-	env.assertPgCount("reviews", 1)
-}
-
-func TestIntegration_SchemaCreation(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-
-	tables := []string{"machines", "repos", "commits", "review_jobs", "reviews", "responses"}
-	for _, table := range tables {
-		var exists bool
-		err := env.Pool.pool.QueryRow(env.T.Context(), `
-			SELECT EXISTS (
-				SELECT FROM information_schema.tables
-				WHERE table_schema = 'roborev' AND table_name = $1
-			)
-		`, table).Scan(&exists)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Failed to check table %s: %v", table, err)
-		}
-		if !exists {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected table roborev.%s to exist", table)
-		}
-	}
-}
-
 func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 

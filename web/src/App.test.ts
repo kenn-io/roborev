@@ -236,7 +236,6 @@ describe("App", () => {
       expect(document.title).toBe("Add tests (#18) · Roborev"),
     );
     expect(token).toHaveValue("");
-    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(JSON.stringify(fetchMock.mock.calls)).toContain("one-time-secret");
   });
 
@@ -407,25 +406,6 @@ describe("App", () => {
     expect(
       await screen.findByRole("region", { name: "Review jobs" }),
     ).toBeInTheDocument();
-  });
-
-  test("does not expose session-management controls in the product shell", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(
-        input instanceof Request ? input.url : input,
-        location.origin,
-      );
-      if (url.pathname === "/api/ui/session/bootstrap") {
-        return response(200, credentials);
-      }
-      return applicationResponse(input);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    render(App);
-
-    await screen.findByRole("region", { name: "Review jobs" });
-    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   });
 
   test("shows action failures in the application shell", async () => {

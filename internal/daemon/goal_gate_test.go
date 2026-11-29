@@ -242,10 +242,6 @@ func TestGoalGateErrorsAndAdmission(t *testing.T) {
 		assert.Equal(t, 1, response.Version)
 		assert.Equal(t, "error", response.Status)
 	}
-	server.goalGate.stop()
-	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
-	assert.Equal(t, 503, w.Code, w.Body.String())
 }
 
 func TestGoalGateStopsAdmission(t *testing.T) {

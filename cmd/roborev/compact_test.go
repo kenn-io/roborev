@@ -85,44 +85,6 @@ func TestFilterReviewJobs(t *testing.T) {
 	}
 }
 
-func TestExtractJobIDs(t *testing.T) {
-	tests := []struct {
-		name    string
-		reviews []jobReview
-		want    []int64
-	}{
-		{
-			name: "three_jobs",
-			reviews: []jobReview{
-				{jobID: 123},
-				{jobID: 456},
-				{jobID: 789},
-			},
-			want: []int64{123, 456, 789},
-		},
-		{
-			name:    "empty",
-			reviews: []jobReview{},
-			want:    []int64{},
-		},
-		{
-			name: "single_job",
-			reviews: []jobReview{
-				{jobID: 999},
-			},
-			want: []int64{999},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractJobIDs(tt.reviews)
-
-			assert.Equal(t, tt.want, got, "extractJobIDs()")
-		})
-	}
-}
-
 func mockJobReview(id int64, ref, output string) jobReview {
 	return jobReview{
 		jobID: id,

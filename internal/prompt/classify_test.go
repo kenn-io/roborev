@@ -140,17 +140,5 @@ func TestBuildClassifyPrompt_TruncatedDiffStaysInsideWrapper(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, p, "truncated")
 	assert.Contains(t, p, "</diff>", "closing diff tag must survive truncation")
-}
-
-func TestBuildClassifyPrompt_Truncates(t *testing.T) {
-	bigDiff := strings.Repeat("+line\n", 5000)
-	p, err := BuildClassifyPrompt(ClassifyInput{
-		Subject:  "refactor: large",
-		DiffStat: " 10 files changed, 10000 insertions(+)",
-		Diff:     bigDiff,
-		MaxBytes: 1024,
-	})
-	require.NoError(t, err)
-	assert.Contains(t, p, "truncated")
 	assert.LessOrEqual(t, len(p), 4096)
 }

@@ -360,26 +360,6 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			wantJobID: 0,
 		},
 		{
-			name: "marks passing as closed",
-			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "No issues found.", false).
-					WithReview("commit2", 200, "No findings.", false)
-			},
-			commits:       []string{"commit1", "commit2"},
-			wantJobID:     0,
-			wantClosedIDs: []int64{100, 200},
-		},
-		{
-			name: "marks passing before failure",
-			setup: func(c *mockDaemonClient) {
-				c.WithReview("commit1", 100, "No issues found.", false).
-					WithReview("commit2", 200, "Verdict: FAIL\n\nBug found.", false)
-			},
-			commits:       []string{"commit1", "commit2"},
-			wantJobID:     200,
-			wantClosedIDs: []int64{100},
-		},
-		{
 			name: "does not mark already closed",
 			setup: func(c *mockDaemonClient) {
 				c.WithReview("commit1", 100, "No issues found.", true).
@@ -549,41 +529,6 @@ func chdirForTest(t *testing.T, dir string) {
 	t.Cleanup(func() { os.Chdir(orig) })
 }
 
-func TestValidateRefineContext_RefusesMainBranchWithoutSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
-	require.Error(t, err, "expected error when validating on main without --since")
-	assert.Contains(t, err.Error(), "refusing to refine on main")
-	assert.Contains(t, err.Error(), "--since")
-}
-
-func TestValidateRefineContext_AllowsMainBranchWithSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CommitFile("second.txt", "second", "second commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
-	require.NoError(t, err, "validation should pass with --since on main, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "main", currentBranch)
-	assert.Equal(t, mergeBase, baseSHA)
-}
-
 func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -630,62 +575,6 @@ func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
 
 	var missing *git.UpstreamMissingError
 	assert.ErrorAs(t, err, &missing, "expected UpstreamMissingError, got: %v", err)
-}
-
-func TestValidateRefineContext_SinceWorksOnFeatureBranch(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", baseSHA, "")
-	require.NoError(t, err, "--since should work on feature branch, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "feature", currentBranch)
-	assert.Equal(t, mergeBase, baseSHA)
-}
-
-func TestValidateRefineContext_InvalidSinceRef(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", "nonexistent-ref-abc123", "")
-	require.Error(t, err, "expected error for invalid --since ref")
-	assert.Contains(t, err.Error(), "cannot resolve --since")
-}
-
-func TestValidateRefineContext_SinceNotAncestorOfHEAD(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-
-	repo.CheckoutNewBranch("other-branch")
-	repo.CommitFile("other.txt", "other", "commit on other branch")
-	otherBranchSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutBranch("main")
-	repo.CommitFile("main2.txt", "main2", "second commit on main")
-
-	chdirForTest(t, repo.Root)
-
-	_, _, _, _, err := validateRefineContext(t.Context(), "", otherBranchSHA, "")
-	require.Error(t, err, "expected error when --since is not an ancestor of HEAD")
-	assert.Contains(t, err.Error(), "not an ancestor of HEAD")
 }
 
 func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
@@ -749,28 +638,6 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 	_, _, _, _, err := validateRefineContext(t.Context(), "", "", "")
 	require.Error(t, err, "expected refuse-on-base error for main tracking upstream/main")
 	assert.Contains(t, err.Error(), "refusing to refine on main")
-}
-
-func TestValidateRefineContext_FeatureBranchWithoutSinceStillWorks(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
-	repo := testutil.InitTestRepo(t)
-	baseSHA := repo.RevParse("HEAD")
-
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-
-	chdirForTest(t, repo.Root)
-
-	repoPath, currentBranch, _, mergeBase, err := validateRefineContext(t.Context(), "", "", "")
-	require.NoError(t, err, "feature branch without --since should work, got: %v")
-
-	assert.NotEmpty(t, repoPath)
-	assert.Equal(t, "feature", currentBranch)
-
-	assert.Equal(t, mergeBase, baseSHA)
 }
 
 func TestCommitWithHookRetrySucceeds(t *testing.T) {

@@ -38,35 +38,13 @@ func TestTUIFilterSearch(t *testing.T) {
 			if tc.query == "all" && len(m.filterFlatList) > 0 {
 				assert.Equal(t, -1, m.filterFlatList[0].repoIdx)
 			}
+			if tc.query == "alpha" && len(m.filterFlatList) > 0 {
+				entry := m.filterFlatList[0]
+				assert.NotEqual(t, -1, entry.repoIdx)
+				assert.Equal(t, "repo-alpha", m.filterTree[entry.repoIdx].name)
+			}
 		})
 	}
-}
-
-func TestTUIFilterSearchSequential(t *testing.T) {
-	t.Parallel()
-	m := initFilterModel([]treeFilterNode{
-		makeNode("repo-alpha", 5),
-		makeNode("repo-beta", 3),
-		makeNode("other", 2),
-	})
-
-	assert.Len(t, m.filterFlatList, 4)
-
-	m.filterSearch = "repo"
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 2)
-
-	m.filterSearch = "alpha"
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 1)
-	assert.Len(t, m.filterFlatList, 1, "expected one match")
-	entry := m.filterFlatList[0]
-	assert.NotEqual(t, -1, entry.repoIdx, "expected valid repo index")
-	assert.Equal(t, "repo-alpha", m.filterTree[entry.repoIdx].name)
-
-	m.filterSearch = ""
-	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 4)
 }
 
 func TestTUIFilterTypingSearch(t *testing.T) {

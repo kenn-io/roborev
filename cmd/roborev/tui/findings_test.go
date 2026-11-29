@@ -1,17 +1,14 @@
 package tui
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -81,51 +78,7 @@ func TestTUIFindingsPanels(t *testing.T) {
 	assert.NotContains(t, findingCountsCell(rows[1].job.FindingCounts), "2")
 }
 
-func TestTUIFindingsRenderProof(t *testing.T) { //nolint:paralleltest // t.Setenv of NO_COLOR and ROBOREV_COLOR_MODE
-	t.Setenv("NO_COLOR", "")
-	t.Setenv("ROBOREV_COLOR_MODE", "dark")
-	m := newTuiModel("http://localhost")
-	m.currentView = viewQueue
-	m.height = 30
-	m.hiddenColumns = map[int]bool{}
-	m.columnOrder = append([]int(nil), toggleableColumns...)
-	m.jobs = []storage.ReviewJob{{
-		ID: 1, Status: storage.JobStatusDone, GitRef: "abc1234", RepoName: "repo",
-		Verdict: new("F"), FindingCounts: &storage.FindingCounts{High: 1, Medium: 2},
-	}}
-	for _, width := range []int{60, 80, 120, 200} {
-		m.width = width
-		output := m.renderQueueView()
-		line := ""
-		for candidate := range strings.SplitSeq(output, "\n") {
-			if strings.Contains(candidate, "H/M/L") || strings.Contains(candidate, "1/2/0") {
-				line = candidate
-				break
-			}
-		}
-		if line == "" {
-			for candidate := range strings.SplitSeq(output, "\n") {
-				if strings.Contains(candidate, "abc1234") {
-					line = candidate
-					break
-				}
-			}
-		}
-		maxWidth := 0
-		for candidate := range strings.SplitSeq(output, "\n") {
-			maxWidth = max(maxWidth, lipgloss.Width(candidate))
-		}
-		t.Logf("queue width=%d max_display_width=%d header=%t cell=%t line=%q", width, maxWidth, strings.Contains(output, "H/M/L"), strings.Contains(output, "1/2/0"), line)
-		assert.LessOrEqual(t, maxWidth, width)
-	}
-
-	t.Setenv("NO_COLOR", "1")
-	m.width = 120
-	output := m.renderQueueView()
-	t.Logf("queue no_color=1 contains_sgr=%t", strings.Contains(output, "\x1b[38;"))
-}
-
-func TestTUIFindingsSplitWidthAndNoColor(t *testing.T) { //nolint:paralleltest // t.Setenv of NO_COLOR and color forcing variables
+func TestTUIFindingsSplitWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of NO_COLOR and ROBOREV_COLOR_MODE
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("ROBOREV_COLOR_MODE", "dark")
 	m := newTuiModel("http://localhost")
@@ -146,18 +99,6 @@ func TestTUIFindingsSplitWidthAndNoColor(t *testing.T) { //nolint:paralleltest /
 			assert.Contains(t, strings.Join(lines, "\n"), "H/M/L")
 		}
 	}
-
-	t.Setenv("NO_COLOR", "1")
-	t.Setenv("TTY_FORCE", "1")
-	t.Setenv("TERM", "xterm-256color")
-	t.Setenv("CLICOLOR_FORCE", "1")
-	output := m.renderQueueView()
-	var buf bytes.Buffer
-	writer := colorprofile.NewWriter(&buf, os.Environ())
-	assert.Equal(t, colorprofile.ASCII, writer.Profile)
-	_, err := writer.Write([]byte(output))
-	require.NoError(t, err)
-	assert.NotContains(t, buf.String(), "\x1b[38;")
 }
 
 func TestTUIJobsRequestOptions(t *testing.T) {

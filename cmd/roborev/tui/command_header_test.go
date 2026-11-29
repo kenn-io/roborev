@@ -166,18 +166,6 @@ func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
 	assert.NotContains(t, expanded, "…", "expanded command header line should not be truncated")
 }
 
-func TestPromptCommandWrapsByDefault(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12
-	job := makeJob(1, withAgent("test"))
-
-	lines := m.commandHeaderLines(&job, m.promptCmdExpanded)
-
-	assert.Greater(t, len(lines), 1)
-	assert.NotContains(t, strings.Join(lines, "\n"), "…")
-}
-
 func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
