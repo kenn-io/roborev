@@ -823,7 +823,7 @@ func (w *SyncWorker) doSync() error {
 	return w.doSyncWithTimeout(syncPassTimeout)
 }
 
-func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) (result error) {
+func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -835,9 +835,6 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) (result error) {
 	w.lockSync()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	defer func() {
-		result = classifySyncDeadline(ctx, result)
-	}()
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
@@ -846,11 +843,14 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) (result error) {
 	for {
 		w.passError = nil
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if err == nil {
+			err = ctx.Err()
+		}
 		w.observeFailure(err)
 		failed = failed || reportableSyncError(w.passError)
 		w.syncMu.Release(1)
 		if err != nil {
-			return fmt.Errorf("push: %w", err)
+			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
 			break

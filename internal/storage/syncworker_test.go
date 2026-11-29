@@ -29,7 +29,7 @@ func TestInitialSyncRetriesPassDeadline(t *testing.T) {
 			attempts++
 			if attempts < 3 {
 				time.Sleep(syncPassTimeout)
-				return fmt.Errorf("pull: %w", errSyncPassDeadline)
+				return fmt.Errorf("push: %w", errSyncPassDeadline)
 			}
 			return nil
 		}, func() error {
@@ -85,7 +85,7 @@ func TestSyncPassDeadlineClassification(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
 		defer cancel()
-		remoteTimeout := fmt.Errorf("pull: %w", context.DeadlineExceeded)
+		remoteTimeout := fmt.Errorf("push: %w", context.DeadlineExceeded)
 		assert.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
 		time.Sleep(syncPassTimeout)
 		synctest.Wait()

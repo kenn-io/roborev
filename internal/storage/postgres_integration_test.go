@@ -589,6 +589,34 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	assert.Zero(t, pending)
 }
 
+func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("stalled-pull.db")
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	tx, err := env.Pool.pool.Begin(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	_, err = tx.Exec(t.Context(), `LOCK TABLE roborev.experiment_definitions IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts, probes := 0, 0
+	connected := initialSync(ctx, func() error {
+		attempts++
+		if attempts > 1 {
+			cancel()
+		}
+		return worker.doSyncWithTimeout(300 * time.Millisecond)
+	}, func() error {
+		probes++
+		return nil
+	})
+	assert.True(t, connected)
+	assert.Equal(t, 1, attempts)
+	assert.Zero(t, probes)
+}
+
 func TestIntegration_SyncStopsOnMarkerFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("marker-failure.db")
