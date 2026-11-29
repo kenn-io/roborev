@@ -96,6 +96,7 @@ func TestSyncPassDeadlineClassification(t *testing.T) {
 		remoteTimeout := fmt.Errorf("pull: %w", context.DeadlineExceeded)
 		assert.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
 		time.Sleep(syncPassTimeout)
+		synctest.Wait()
 		assert.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
 		localErr := errors.New("local database failure")
 		assert.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)

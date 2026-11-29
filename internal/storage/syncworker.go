@@ -529,10 +529,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 // pushPullStats tracks counts for push/pull operations
 type pushPullStats struct {
-	Jobs         int
-	Reviews      int
-	Responses    int
-	acknowledged bool
+	Jobs      int
+	Reviews   int
+	Responses int
 }
 
 // run is the main sync loop
@@ -748,7 +747,6 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 		}) {
 			return
 		}
-		ticker.Reset(interval)
 	}
 
 	if pool, err := w.currentPool(); err == nil {
@@ -848,7 +846,7 @@ func (w *SyncWorker) doSyncPass() (progress bool, result error) {
 	for {
 		w.passError = nil
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
-		progress = progress || stats.acknowledged
+		progress = progress || stats.Jobs > 0 || stats.Reviews > 0 || stats.Responses > 0
 		w.observeFailure(err)
 		failed = failed || reportableSyncError(w.passError)
 		w.syncMu.Release(1)
@@ -1036,8 +1034,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
 					log.Printf("Sync: failed to mark jobs synced: %v", err)
-				} else {
-					stats.acknowledged = true
 				}
 			}
 		}
@@ -1089,8 +1085,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
 				log.Printf("Sync: failed to mark reviews synced: %v", err)
-			} else {
-				stats.acknowledged = true
 			}
 		}
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
@@ -1122,8 +1116,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
 				log.Printf("Sync: failed to mark comments synced: %v", err)
-			} else {
-				stats.acknowledged = true
 			}
 		}
 	}
