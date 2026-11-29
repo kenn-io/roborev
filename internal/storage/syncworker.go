@@ -738,9 +738,8 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	// Do initial sync immediately only if we made the connection
 	// (if SyncNow connected, it will handle its own sync)
 	if doInitialSync {
-		if err := w.doSync(); err != nil {
-			log.Printf("Sync: error: %v", err)
-		}
+		initialSync(ctx, w.doSync)
+		ticker.Reset(interval)
 	}
 
 	if pool, err := w.currentPool(); err == nil {
@@ -787,9 +786,25 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 
 const syncPassTimeout = 5 * time.Minute
 
+var errSyncPassDeadline = errors.New("sync pass deadline exceeded")
+
+// initialSync resumes timed-out passes using the rows acknowledged by earlier passes.
+func initialSync(ctx context.Context, syncPass func() error) {
+	for ctx.Err() == nil {
+		err := syncPass()
+		if err == nil {
+			return
+		}
+		log.Printf("Sync: error: %v", err)
+		if !errors.Is(err, errSyncPassDeadline) {
+			return
+		}
+	}
+}
+
 // doSync performs a single sync cycle (push then pull)
 // Loops until all pending items are pushed.
-func (w *SyncWorker) doSync() error {
+func (w *SyncWorker) doSync() (result error) {
 	w.mu.Lock()
 	pool := w.pgPool
 	w.mu.Unlock()
@@ -801,6 +816,11 @@ func (w *SyncWorker) doSync() error {
 	w.lockSync()
 	ctx, cancel := context.WithTimeout(context.Background(), syncPassTimeout)
 	defer cancel()
+	defer func() {
+		if result != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			result = errors.Join(errSyncPassDeadline, result)
+		}
+	}()
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int

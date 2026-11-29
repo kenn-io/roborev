@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +20,41 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+func TestInitialSyncRetriesPassDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		initialSync(t.Context(), func() error {
+			attempts++
+			if attempts < 3 {
+				time.Sleep(syncPassTimeout)
+				return fmt.Errorf("push: %w", errSyncPassDeadline)
+			}
+			return nil
+		})
+		assert.Equal(t, 3, attempts)
+	})
+}
+
+func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		initialSync(t.Context(), func() error {
+			attempts++
+			return context.DeadlineExceeded // A remote timeout is not the pass deadline.
+		})
+		assert.Equal(t, 1, attempts)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts = 0
+		initialSync(ctx, func() error {
+			attempts++
+			cancel()
+			return errSyncPassDeadline
+		})
+		assert.Equal(t, 1, attempts)
+	})
+}
 
 // newSyncHealthPool stalls connections and queries while reachable is false.
 func newSyncHealthPool(t *testing.T, reachable *atomic.Bool) (*PgPool, *atomic.Int64, func()) {
