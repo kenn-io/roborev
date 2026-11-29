@@ -1081,12 +1081,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				stats.Reviews++
 			}
 		}
+		w.notifyAfterReviewPush(syncedReviewUUIDs)
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
 				return stats, fmt.Errorf("mark reviews synced: %w", err)
 			}
 		}
-		w.notifyAfterReviewPush(syncedReviewUUIDs)
 	}
 
 	// Push comments - batch operation
