@@ -589,6 +589,51 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	assert.Zero(t, pending)
 }
 
+func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("skipped-jobs.db")
+	var repos []*Repo
+	for i := range 3 {
+		repo, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, fmt.Sprint(i)), fmt.Sprintf("https://example.com/repo%d.git", i))
+		require.NoError(t, err)
+		repos = append(repos, repo)
+		count := 15
+		if i == 0 {
+			count = syncBatchSize
+		}
+		for range count {
+			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+			require.NoError(t, err)
+			require.NoError(t, db.CancelJob(job.ID))
+		}
+	}
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+	_, err := env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
+		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
+	require.NoError(t, err)
+	attempts := 0
+	connected := initialSync(t.Context(), func() error {
+		attempts++
+		return worker.doSyncWithTimeout(300 * time.Millisecond)
+	}, func() error {
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = '' WHERE id = ?`, repos[0].ID)
+		return err
+	})
+	require.True(t, connected)
+	require.Equal(t, 2, attempts)
+	var remote int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
+	assert.Equal(t, 30, remote)
+}
+
 func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("stalled-pull.db")

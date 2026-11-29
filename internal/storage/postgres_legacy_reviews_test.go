@@ -664,6 +664,48 @@ func TestIntegrationSyncLoopRestoresLegacyReviews(t *testing.T) { //nolint:paral
 	})
 }
 
+func TestIntegrationSyncLoopMaintainsLegacyReviewsDuringInitialPush(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	env := newIntegrationEnv(t)
+	pool, ctx := env.Pool, t.Context()
+	repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
+	commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
+	id := insertLegacyScanReview(t, pool, repoID, commitID, uuid.New(), "0 seconds", false)
+	_, err := pool.Pool().Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
+	require.NoError(t, err)
+	_, err = pool.Pool().Exec(ctx, `DELETE FROM reviews WHERE uuid = $1`, id)
+	require.NoError(t, err)
+	db := env.openDB("initial-maintenance.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/initial-maintenance.git")
+	require.NoError(t, err)
+	createCompletedReview(t, db, repo.ID, "abc123", "author", "subject", "prompt", "review")
+	tx, err := pool.Pool().Begin(ctx)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `LOCK TABLE repos IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = pool
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.syncLoop(ctx, stop, time.Hour, true)
+	}()
+	t.Cleanup(func() {
+		_ = tx.Rollback(context.Background())
+		close(stop)
+		<-done
+	})
+	waitCondition(t, 10*time.Second, "initial push waiting for repository lock", func() (bool, error) {
+		var waiting bool
+		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO repos (identity)%')`).Scan(&waiting)
+		return waiting, err
+	})
+	waitCondition(t, 10*time.Second, "maintenance restores archived review during initial push", func() (bool, error) {
+		var restored bool
+		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reviews WHERE uuid = $1)`, id).Scan(&restored)
+		return restored, err
+	})
+}
+
 func TestIntegrationMirrorArchivesOriginalBeforeSyncWrite(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
 	documents := []struct {
 		name, document string

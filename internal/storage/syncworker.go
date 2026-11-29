@@ -735,20 +735,6 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// Do initial sync immediately only if we made the connection
-	// (if SyncNow connected, it will handle its own sync)
-	if doInitialSync {
-		if !initialSync(ctx, w.doSync, func() error {
-			pool, err := w.currentPool()
-			if err != nil {
-				return err
-			}
-			return w.pingPool(ctx, pool)
-		}) {
-			return
-		}
-	}
-
 	if pool, err := w.currentPool(); err == nil {
 		maintCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -767,6 +753,20 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 			cancel()
 			<-done
 		}()
+	}
+
+	// Do initial sync immediately only if we made the connection
+	// (if SyncNow connected, it will handle its own sync)
+	if doInitialSync {
+		if !initialSync(ctx, w.doSync, func() error {
+			pool, err := w.currentPool()
+			if err != nil {
+				return err
+			}
+			return w.pingPool(ctx, pool)
+		}) {
+			return
+		}
 	}
 
 	for {
@@ -842,6 +842,7 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
 	failed := false
 	for {
 		w.passError = nil
+		previousJob := cur.job
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err == nil {
 			err = ctx.Err()
@@ -852,7 +853,7 @@ func (w *SyncWorker) doSyncWithTimeout(timeout time.Duration) error {
 		if err != nil {
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && cur.job == previousJob {
 			break
 		}
 		totalJobs += stats.Jobs
