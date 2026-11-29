@@ -135,15 +135,13 @@ func TestQualityExportIgnoresCheckoutConversions(t *testing.T) {
 		t.Skip("uses a Unix smudge filter and executable mode")
 	}
 	product := testutil.NewTestRepo(t)
-	product.CommitFiles(map[string]string{
+	require.NoError(t, os.WriteFile(filepath.Join(product.Root, "run.sh"), nil, 0o700))
+	head := product.CommitFiles(map[string]string{
 		".gitattributes": "crlf.txt text eol=crlf\nupper.txt filter=upper\n",
 		"crlf.txt":       "a\nb\n",
 		"upper.txt":      "committed\n",
 		"run.sh":         "#!/bin/sh\n",
 	}, "product")
-	product.RunGit("update-index", "--chmod=+x", "run.sh")
-	product.RunGit("commit", "-m", "mark script executable")
-	head := product.HeadSHA()
 	product.Config("filter.upper.smudge", "tr a-z A-Z")
 	destination := filepath.Join(product.Root, "src")
 	require.NoError(t, qualityExportCommitted(t.Context(), product.Root, head, product.Root, head, destination))
