@@ -577,7 +577,7 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	attempts := 0
 	connected := initialSync(t.Context(), &worker.resume, func() error {
 		attempts++
-		return worker.doSyncWithTimeout(300 * time.Millisecond)
+		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
@@ -618,7 +618,7 @@ func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //noli
 	attempts := 0
 	connected := initialSync(t.Context(), &worker.resume, func() error {
 		attempts++
-		return worker.doSyncWithTimeout(300 * time.Millisecond)
+		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
 	}, func() error {
 		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
 		if err != nil {
@@ -704,7 +704,7 @@ func TestIntegration_InitialRetryPassesSlowRejectedRepository(t *testing.T) { //
 			cancel()
 			return context.Canceled
 		}
-		return worker.doSyncWithTimeout(300 * time.Millisecond)
+		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
 	}, func() error { return worker.pingPool(ctx, env.Pool) })
 	var remote, pending int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
@@ -725,7 +725,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 	worker.pgPool = env.Pool
 	tx, err := env.Pool.pool.Begin(t.Context())
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
 	_, err = tx.Exec(t.Context(), `LOCK TABLE roborev.experiment_definitions IN ACCESS EXCLUSIVE MODE`)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -736,7 +736,7 @@ func TestIntegration_InitialSyncDoesNotRetryStalledPull(t *testing.T) { //nolint
 		if attempts > 1 {
 			cancel()
 		}
-		return worker.doSyncWithTimeout(300 * time.Millisecond)
+		return worker.doSyncWithTimeout(300 * time.Millisecond) //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
 	}, func() error {
 		probes++
 		return nil

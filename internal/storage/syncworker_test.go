@@ -22,6 +22,7 @@ import (
 )
 
 func TestInitialSyncRetriesPassDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probes := 0
@@ -43,6 +44,7 @@ func TestInitialSyncRetriesPassDeadline(t *testing.T) {
 }
 
 func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 		probe := func() error { t.Fatal("unexpected probe"); return nil }
@@ -77,6 +79,7 @@ func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 }
 
 func TestInitialSyncStopsOnConnectionLoss(t *testing.T) {
+	t.Parallel()
 	attempts, probes := 0, 0
 	connected := initialSync(t.Context(), &pushCursor{}, func() error {
 		attempts++
@@ -91,6 +94,7 @@ func TestInitialSyncStopsOnConnectionLoss(t *testing.T) {
 }
 
 func TestInitialSyncReturnsToScheduleAfterRepeatedDeadlines(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*syncPassTimeout)
 		defer cancel()
@@ -106,6 +110,7 @@ func TestInitialSyncReturnsToScheduleAfterRepeatedDeadlines(t *testing.T) {
 }
 
 func TestInitialSyncRetriesProgressingDeadlinePasses(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cur := &pushCursor{}
 		attempts := 0
@@ -123,6 +128,7 @@ func TestInitialSyncRetriesProgressingDeadlinePasses(t *testing.T) {
 }
 
 func TestInitialSyncResetsStalledCountAfterProgress(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cur := &pushCursor{}
 		attempts := 0
@@ -139,16 +145,17 @@ func TestInitialSyncResetsStalledCountAfterProgress(t *testing.T) {
 }
 
 func TestSyncPassDeadlineClassification(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
 		defer cancel()
 		remoteTimeout := fmt.Errorf("push: %w", context.DeadlineExceeded)
-		assert.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		require.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
 		time.Sleep(syncPassTimeout)
 		synctest.Wait()
-		assert.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		require.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
 		localErr := errors.New("local database failure")
-		assert.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)
+		require.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)
 		assert.NoError(t, classifySyncDeadline(ctx, nil))
 	})
 }
