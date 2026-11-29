@@ -717,3 +717,55 @@ func TestFindingStatsChronologyStoredPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestFindingStatsRerunClassifiesStaleAssessment(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
+	review, err := db.GetReviewByJobID(parent)
+	require.NoError(t, err)
+	statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20 12:00:00")
+	_, err = db.Exec("UPDATE reviews SET uuid=? WHERE job_id=?", "00000000-0000-4000-8000-000000000099", parent)
+	require.NoError(t, err)
+	_, err = db.Exec("UPDATE review_jobs SET finished_at='2026-10-20 13:00:00' WHERE id=?", parent)
+	require.NoError(t, err)
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Rebuttals.Stale)
+	assert.Zero(t, stats.Rebuttals.Invalid)
+	assert.Equal(t, 1, stats.Total.Unlabeled)
+}
+
+func TestFindingStatsSkipsUnrelatedParentPrompt(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
+	other := findingStatsReview(t, db, repo.ID, JobTypeReview, nil)
+	_, err := db.Exec("UPDATE review_jobs SET branch='other' WHERE id=?", other)
+	require.NoError(t, err)
+	task := statsLabel(t, db, other, "other-version", "bug", "confirmed", "2026-10-20 12:00:00")
+	_, err = db.Exec("UPDATE job_content SET prompt=? WHERE job_id=?", []byte{0x28, 0xb5, 0x2f, 0xfd, 0xff}, task)
+	require.NoError(t, err)
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{Branch: "topic", AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.LogicalReviews)
+	assert.Equal(t, parent, stats.Evidence[0].JobID)
+}
+
+func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, nil)
+	_, err := db.Exec("UPDATE review_jobs SET token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":2,"expected_provider_sessions":2,"provider_session_ids":["synthetic"]}`, parent)
+	require.NoError(t, err)
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	assert.Empty(t, stats.Rows)
+	assert.InDelta(t, 2, stats.Cost.TotalUSD, 0.0001)
+	assert.Equal(t, 1, stats.Cost.JobsTotal)
+	assert.Zero(t, stats.Cost.JobsWithCost)
+	assert.False(t, stats.Cost.Complete)
+}

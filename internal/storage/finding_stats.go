@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"sort"
 	"strings"
@@ -481,15 +482,21 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	}
 	byParent := map[int64]*findingReview{}
 	byVersion := map[string]*findingReview{}
+	var parentIDs []int64
 	for _, r := range reviews {
+		parentIDs = append(parentIDs, r.id)
 		byParent[r.id] = r
 		if r.reviewUUID != "" {
 			byVersion[r.reviewUUID] = r
 		}
 	}
-	// Scan assessments once. Sync retains the anchored review version in the
-	// prompt but does not carry machine-local parent_job_id relationships.
-	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),COALESCE(zstd_decompress(jc.prompt),''),COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' ORDER BY j.id`)
+	// Synced assessments have no local parent ID, so their version can only be
+	// identified after decoding the prompt. Exclude unrelated local parents first.
+	parents, err := json.Marshal(parentIDs)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),COALESCE(zstd_decompress(jc.prompt),''),COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IS NULL OR j.parent_job_id IN (SELECT value FROM json_each(?))) ORDER BY j.id`, string(parents))
 	if err != nil {
 		return err
 	}
@@ -520,17 +527,21 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 		}
 		start := parseSQLiteTime(started)
 		if findingChronologyBefore(r.finishRaw, r.enqueued) || status != "done" || end.IsZero() || start.IsZero() ||
-			findingChronologyBefore(enqueued, r.finishRaw) || findingChronologyBefore(started, enqueued) ||
+			findingChronologyBefore(started, enqueued) ||
 			findingChronologyBefore(finished, started) || repoID != r.repoID {
+			coverage.Invalid++
+			continue
+		}
+		if selectionErr == nil && (selection.ReviewUUID != r.reviewUUID || r.reviewUUID == "") {
+			coverage.Stale++
+			continue
+		}
+		if findingChronologyBefore(enqueued, r.finishRaw) {
 			coverage.Invalid++
 			continue
 		}
 		if selectionErr != nil {
 			coverage.Unbound++
-			continue
-		}
-		if selection.ReviewUUID != r.reviewUUID || r.reviewUUID == "" {
-			coverage.Stale++
 			continue
 		}
 		assessment, e := rebuttal.Parse(output)

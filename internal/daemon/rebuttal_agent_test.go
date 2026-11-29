@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"io"
 	"os"
 	"path/filepath"
@@ -178,4 +179,26 @@ done`
 			assert.True(t, agent.AllowUnsafeAgents())
 		})
 	}
+}
+
+type disabledStructuredAssessmentAgent struct {
+	*agent.FakeAgent
+	structuredCalled bool
+}
+
+func (*disabledStructuredAssessmentAgent) SupportsReadOnlyReview() bool    { return true }
+func (*disabledStructuredAssessmentAgent) StructuredReviewSupported() bool { return false }
+func (a *disabledStructuredAssessmentAgent) ReviewWithSchema(context.Context, string, string, string, jsontext.Value, io.Writer) (jsontext.Value, error) {
+	a.structuredCalled = true
+	return nil, nil
+}
+
+func TestAssessmentFallsBackWhenStructuredModeDisabled(t *testing.T) {
+	a := &disabledStructuredAssessmentAgent{FakeAgent: &agent.FakeAgent{NameStr: "synthetic", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return "fallback", nil
+	}}}
+	got, err := runRebuttalAssessment(t.Context(), a, t.TempDir(), "HEAD", "assess", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "fallback", got)
+	assert.False(t, a.structuredCalled)
 }
