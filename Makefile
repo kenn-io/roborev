@@ -407,17 +407,18 @@ install-hooks:
 
 # CI target: run postgres tests without managing docker (assumes postgres is running)
 TEST_POSTGRES_REPORT_DIR ?= gotestsum
+TEST_POSTGRES_RUN ?=
 test-postgres-ci:
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 		--jsonfile $(TEST_POSTGRES_REPORT_DIR)/postgres-storage.json \
 		--rerun-fails=2 --rerun-fails-report $(TEST_POSTGRES_REPORT_DIR)/postgres-storage-reruns.txt \
 		--packages "./internal/storage/..." \
-		-- -tags=postgres -v -run Integration
+		-- -tags=postgres -v -run '$(if $(TEST_POSTGRES_RUN),$(TEST_POSTGRES_RUN),Integration)'
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 		--jsonfile $(TEST_POSTGRES_REPORT_DIR)/postgres-daemon.json \
 		--rerun-fails=2 --rerun-fails-report $(TEST_POSTGRES_REPORT_DIR)/postgres-daemon-reruns.txt \
 		--packages "./internal/daemon/..." \
-		-- -tags=postgres -v -run '^TestIntegration'
+		-- -tags=postgres -v -run '$(if $(TEST_POSTGRES_RUN),$(TEST_POSTGRES_RUN),^TestIntegration)'
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
