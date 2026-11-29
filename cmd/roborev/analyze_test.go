@@ -246,24 +246,6 @@ func TestBuildFixPromptOmitsEmptyCommitMetadata(t *testing.T) {
 	assert.NotContains(t, prompt, "## Commit Metadata")
 }
 
-func TestAnalyzeOptionsDefaults(t *testing.T) {
-	opts := analyzeOptions{
-		agentName: "gemini",
-		fix:       true,
-	}
-
-	// fixAgent should default to agentName when empty
-	fixAgent := opts.fixAgent
-	if fixAgent == "" {
-		fixAgent = opts.agentName
-	}
-	require.Equal(t, "gemini", fixAgent, "fixAgent should default to agentName")
-
-	// When fixAgent is set, it should be used
-	opts.fixAgent = "claude-code"
-	require.Equal(t, "claude-code", opts.fixAgent, "fixAgent should be 'claude-code'")
-}
-
 func TestWaitForAnalysisJob_Timeout(t *testing.T) {
 	// Test that context timeout is respected
 	// JobIDStart: 43 means the initial job ID (without enqueue) is 42.

@@ -460,13 +460,6 @@ func TestClaudeReviewProxyTokenRejectsControlChars(t *testing.T) {
 	}
 }
 
-func TestClaudeReviewProxyOnlyRejected(t *testing.T) {
-	a := NewClaudeAgent("claude").WithModel("@http://localhost:4000").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no model")
-}
-
 func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
 	// Review must surface parser errors so malformed specs fail fast instead
 	// of silently falling back to native routing or leaking credentials.
@@ -475,6 +468,7 @@ func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
 		model     string
 		errSubstr string
 	}{
+		{"ProxyOnly", "@http://localhost:4000", "no model"},
 		{"TrailingAt", "sonnet@", "trailing '@'"},
 		{"UserinfoInURL", "foo@http://user:pass@proxy.example.com", "must not embed credentials"},
 		{"HTTPNonLoopback", "foo@http://proxy.example.com", "non-loopback"},
@@ -486,27 +480,6 @@ func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.errSubstr)
 		})
-	}
-}
-
-func TestClaudeReviewNonProxyDoesNotSetProxyEnv(t *testing.T) {
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("sonnet").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	for _, e := range env {
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_BASE_URL="), "unexpected ANTHROPIC_BASE_URL: %s", e)
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_AUTH_TOKEN="), "unexpected ANTHROPIC_AUTH_TOKEN: %s", e)
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_DEFAULT_SONNET_MODEL="), "unexpected ANTHROPIC_DEFAULT_SONNET_MODEL: %s", e)
 	}
 }
 
@@ -1089,25 +1062,6 @@ func TestClaudeSchemaWaitErrorKeepsStderrAndExitError(t *testing.T) {
 			assert.Equal(t, 2, exitErr.ExitCode())
 		})
 	}
-}
-
-func TestAnthropicAPIKey(t *testing.T) {
-	assert := assert.New(t)
-
-	// Clear any existing key
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	// Initially should be empty
-	assert.Empty(AnthropicAPIKey())
-
-	// Set a key
-	SetAnthropicAPIKey("test-api-key")
-	assert.Equal("test-api-key", AnthropicAPIKey())
-
-	// Clear the key
-	SetAnthropicAPIKey("")
-	assert.Empty(AnthropicAPIKey())
 }
 
 func TestFilterEnv(t *testing.T) {

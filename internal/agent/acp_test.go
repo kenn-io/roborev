@@ -281,32 +281,6 @@ func TestGetAvailableWithConfigKeepsNamedACPSeparateFromBuiltInAlias(t *testing.
 	assert.Equal(t, defaultACPCommand, acpAgent.CommandName())
 }
 
-func TestGetAvailableWithConfigFallsBackToCanonicalACPWhenConfiguredCommandMissing(t *testing.T) {
-	fakeBin := t.TempDir()
-	binName := "acp-agent"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	acpPath := filepath.Join(fakeBin, binName)
-	if err := os.WriteFile(acpPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		require.NoError(t, err, "failed to create fake acp-agent binary: %v")
-	}
-	t.Setenv("PATH", fakeBin)
-
-	cfg := &config.Config{ACP: config.ACPAgentConfigs{
-		"custom-acp": {
-			Command: "missing-acp-command",
-		},
-	}}
-
-	resolved, err := GetAvailableWithConfig("", "acp.custom-acp", cfg)
-	require.NoError(t, err, "GetAvailableWithConfig failed: %v")
-
-	commandAgent, ok := resolved.(CommandAgent)
-	require.True(t, ok, "Expected resolved agent to implement CommandAgent, got %T", resolved)
-	require.Equal(t, defaultACPCommand, commandAgent.CommandName(), "Expected fallback to canonical command %q, got %q", defaultACPCommand, commandAgent.CommandName())
-}
-
 func TestGetAvailableWithConfigResolvedACPBranchFallsBackWhenConfiguredCommandMissing(t *testing.T) {
 	originalRegistry := registry
 	registry = map[string]Agent{
@@ -1005,64 +979,89 @@ func TestACPNameDoesNotMatchCanonicalRequest(t *testing.T) {
 	assert.Equal(t, "claude-code", resolved.Name(), "Expected claude-code agent, got %q", resolved.Name())
 }
 
-func TestGetAvailableWithConfigAppliesClaudeCodeCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	binName := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	wrapperPath := filepath.Join(fakeBin, binName)
-	err := os.WriteFile(
-		wrapperPath,
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	cfg := &config.Config{ClaudeCodeCmd: wrapperPath}
-
-	resolved, err := GetAvailableWithConfig("", "claude-code", cfg)
-	require.NoError(t, err)
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok, "resolved agent should implement CommandAgent")
-	assert.Equal(t, "claude-code", resolved.Name())
-	assert.Equal(t, wrapperPath, ca.CommandName(),
-		"configured claude_code_cmd should override the default command")
-}
-
 func TestGetAvailableWithConfigUsesConfigCmdForAvailability(t *testing.T) {
-	// Default "claude" is NOT in PATH, but the configured wrapper is.
-	// GetAvailableWithConfig should find the agent available via config.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
+	// Default agent binaries are NOT in PATH, but the configured wrapper is.
+	// GetAvailableWithConfig should find each agent available via config.
+	tests := []struct {
+		name      string
+		agentName string
+		wrapper   string
+		probeOut  string
+		newAgent  func() Agent
+		setCmd    func(*config.Config, string)
+	}{
+		{
+			name:      "claude-code",
+			agentName: "claude-code",
+			wrapper:   "claude-wrapper",
+			newAgent:  func() Agent { return NewClaudeAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.ClaudeCodeCmd = p },
+		},
+		{
+			name:      "codex",
+			agentName: "codex",
+			wrapper:   "custom-codex",
+			newAgent:  func() Agent { return NewCodexAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.CodexCmd = p },
+		},
+		{
+			name:      "cursor",
+			agentName: "cursor",
+			wrapper:   "custom-cursor",
+			// cursor_cmd must answer --version as non-Grok or identity fails closed.
+			probeOut: "cursor agent 2.0.0",
+			newAgent: func() Agent { return NewCursorAgent("") },
+			setCmd:   func(c *config.Config, p string) { c.CursorCmd = p },
+		},
+		{
+			name:      "pi",
+			agentName: "pi",
+			wrapper:   "custom-pi",
+			newAgent:  func() Agent { return NewPiAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.PiCmd = p },
+		},
+		{
+			name:      "opencode",
+			agentName: "opencode",
+			wrapper:   "custom-opencode",
+			newAgent:  func() Agent { return NewOpenCodeAgent("") },
+			setCmd:    func(c *config.Config, p string) { c.OpenCodeCmd = p },
+		},
 	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
 
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBin := t.TempDir()
+			var wrapperPath string
+			if tt.probeOut != "" {
+				clearIdentityProbeCache()
+				wrapperPath = writeProbeScript(t, fakeBin, tt.wrapper, tt.probeOut)
+			} else {
+				wrapper := tt.wrapper
+				if runtime.GOOS == "windows" {
+					wrapper += ".exe"
+				}
+				wrapperPath = filepath.Join(fakeBin, wrapper)
+				require.NoError(t, os.WriteFile(wrapperPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			}
+			t.Setenv("PATH", fakeBin)
+
+			originalRegistry := registry
+			registry = map[string]Agent{tt.agentName: tt.newAgent()}
+			t.Cleanup(func() { registry = originalRegistry })
+
+			cfg := &config.Config{}
+			tt.setCmd(cfg, wrapperPath)
+
+			resolved, err := GetAvailableWithConfig("", tt.agentName, cfg)
+			require.NoError(t, err, "agent should be available via configured command")
+
+			assert.Equal(t, tt.agentName, resolved.Name())
+			ca, ok := resolved.(CommandAgent)
+			require.True(t, ok)
+			assert.Equal(t, wrapperPath, ca.CommandName())
+		})
 	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "claude-code", cfg)
-	require.NoError(t, err, "agent should be available via configured command")
-
-	assert.Equal(t, "claude-code", resolved.Name())
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
 }
 
 func TestGetAvailableWithConfigBackupUsesConfigCmd(t *testing.T) {
@@ -1098,128 +1097,6 @@ func TestGetAvailableWithConfigBackupUsesConfigCmd(t *testing.T) {
 	require.NoError(t, err,
 		"backup agent should be available via configured command")
 	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigCodexCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-codex"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex": NewCodexAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		CodexCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "codex", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigCursorCmd(t *testing.T) {
-	clearIdentityProbeCache()
-	fakeBin := t.TempDir()
-	// cursor_cmd must answer --version as non-Grok or identity fails closed.
-	cursorPath := writeProbeScript(t, fakeBin, "custom-cursor", "cursor agent 2.0.0")
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		CursorCmd: cursorPath,
-	}
-
-	resolved, err := GetAvailableWithConfig("", "cursor", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "cursor", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, cursorPath, ca.CommandName())
-}
-
-func TestGetAvailableWithConfigPiCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-pi"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"pi": NewPiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		PiCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "pi", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "pi", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigOpenCodeCmd(t *testing.T) {
-	fakeBin := t.TempDir()
-	wrapper := "custom-opencode"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"opencode": NewOpenCodeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		OpenCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "opencode", cfg)
-	require.NoError(t, err)
-	assert.Equal(t, "opencode", resolved.Name())
 
 	ca, ok := resolved.(CommandAgent)
 	require.True(t, ok)

@@ -12,10 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	testBrowserAuthToken  = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
-	testBrowserAuthToken2 = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU"
-)
+const testBrowserAuthToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
 
 func newTestBrowserSessions(t *testing.T, allowLocal bool) (*BrowserSessionManager, *time.Time) {
 	t.Helper()

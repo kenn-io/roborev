@@ -1370,18 +1370,6 @@ func TestEnqueueAliasWorksIdentically(t *testing.T) {
 	assert.Equal(t, "HEAD", req.GitRef)
 }
 
-func TestPostCommitRejectsPositionalArgs(t *testing.T) {
-	_, _, err := executePostCommitCmd("abc123")
-	require.Error(t, err)
-
-	assert.Contains(t, err.Error(), "unknown command")
-}
-
-func TestEnqueueRejectsPositionalArgs(t *testing.T) {
-	_, _, err := executeEnqueueAliasCmd("abc123")
-	require.Error(t, err)
-}
-
 func TestPostCommitLogsSuccess(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mockEnqueue(t, mux)

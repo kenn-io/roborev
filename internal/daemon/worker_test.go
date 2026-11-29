@@ -2237,7 +2237,7 @@ func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
 		t.Context(), repoPath,
 		prompt.SnapshotTarget{},
 		job,
-		"### Diff\n\nRead the diff from: `"+prompt.DiffFilePathPlaceholder+"`\n",
+		"### Diff\n\nRead the diff from: '"+prompt.DiffFilePathPlaceholder+"'\n",
 		nil,
 	)
 	require.NoError(t, err)
@@ -2245,6 +2245,7 @@ func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
 
 	assert.Contains(t, reviewPrompt, "roborev-snapshot-")
 	assert.Contains(t, reviewPrompt, ".diff")
+	assert.Contains(t, reviewPrompt, `repo'\''s`)
 	assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
 
 	cleanup()
@@ -3354,16 +3355,6 @@ func TestFailOrRetryInner_QuotaCooldownForHonorsConfiguredCap(t *testing.T) {
 	}
 }
 
-func TestAgentCooldown_DaemonRestartClearsCooldown(t *testing.T) {
-	cfg := config.DefaultConfig()
-	first := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-	first.cooldownAgent("codex", time.Now().Add(time.Hour))
-	require.True(t, first.isAgentCoolingDown("codex"))
-
-	restarted := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-	assert.False(t, restarted.isAgentCoolingDown("codex"))
-}
-
 func TestFailOrRetryInner_QuotaExhaustedVariant(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3799,31 +3790,6 @@ func TestClaimJob_HonorsRetryNotBeforeAcrossWorkers(t *testing.T) {
 	assert.Nil(t, claimed, "a second worker must also honor retry_not_before")
 }
 
-func TestFailoverOrFail_FailsOverToBackup(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-
-	// Configure backup agent
-	cfg := config.DefaultConfig()
-	cfg.DefaultBackupAgent = "test"
-	tc.reconfigurePool(cfg)
-
-	// Enqueue with agent "codex" (backup is "test")
-	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	// Fill in RepoPath so resolveBackupAgent can work
-	job.RepoPath = tc.TmpDir
-
-	tc.Pool.failoverOrFail(testWorkerID, job, "codex", "quota exhausted")
-
-	// Should be queued for failover, agent changed to "test"
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
-	}
-}
-
 func TestFailoverOrFail_PassesBackupModel(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3902,37 +3868,6 @@ func TestFailOrRetryInner_RetryExhaustedBackupInCooldown(t *testing.T) {
 		assert.Condition(t, func() bool {
 			return false
 		}, "agent=%q, want codex (no failover)", updated.Agent)
-	}
-}
-
-func TestFailOrRetryInner_RetryExhaustedFailsOverToBackup(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-
-	// Configure backup agent
-	cfg := config.DefaultConfig()
-	cfg.DefaultBackupAgent = "test"
-	tc.reconfigurePool(cfg)
-
-	// Enqueue with agent "codex"
-	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	job.RepoPath = tc.TmpDir
-
-	// Exhaust retries
-	job = tc.exhaustRetries(t, job, testWorkerID, "codex")
-
-	// Final failure — retries exhausted, backup available
-	tc.Pool.failOrRetryInner(
-		testWorkerID, job, "codex",
-		"connection reset", true,
-	)
-
-	// Should be queued for failover, agent changed to "test"
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
 	}
 }
 

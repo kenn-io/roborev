@@ -134,23 +134,10 @@ func TestAuthClientConfigFailureIsTerminal(t *testing.T) {
 	assert.NotContains(t, err.Error(), "secret-never-print")
 }
 
-func TestAuthClientLoadsKeyDespiteUnrelatedSemanticConfigError(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	configText := `auth_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-[web]
-enabled = true
-listen = "0.0.0.0:7373"
-`
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(configText), 0o600))
-
-	clientAuth, err := loadClientAuth()
-	require.NoError(t, err)
-	assert.Equal(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", clientAuth.Key)
-}
-
 func TestAuthClientIgnoresUnrelatedConfigErrors(t *testing.T) {
 	for _, setting := range []string{
 		"[web]\nenabled = true\nlisten = \"not-an-address\"",
+		"[web]\nenabled = true\nlisten = \"0.0.0.0:7373\"",
 		"max_workers = \"not-a-number\"",
 	} {
 		t.Run(setting, func(t *testing.T) {
@@ -161,7 +148,7 @@ func TestAuthClientIgnoresUnrelatedConfigErrors(t *testing.T) {
 			s := newAuthTestServer(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 			server := httptest.NewServer(s.httpServer.Handler)
 			defer server.Close()
-			getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/ping", nil)
+			getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/status", nil)
 			require.NoError(t, err)
 			resp, err := authEndpoint(t, server.URL).HTTPClient(time.Second).Do(getRequest)
 			require.NoError(t, err)

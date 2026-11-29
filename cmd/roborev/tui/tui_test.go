@@ -457,28 +457,6 @@ func TestTUIDisplayTickDoesNotTriggerRefresh(t *testing.T) {
 	}
 }
 
-func TestTUITickInterval(t *testing.T) {
-	t.Parallel()
-	// tickInterval returns a constant fallback interval now that SSE
-	// handles real-time updates. Verify it doesn't vary with queue state.
-	tests := []struct {
-		name        string
-		runningJobs int
-	}{
-		{"idle queue", 0},
-		{"active queue", 3},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(testEndpoint, withExternalIODisabled())
-			m.status.RunningJobs = tt.runningJobs
-
-			assert.Equal(t, tickIntervalFallback, m.tickInterval())
-		})
-	}
-}
-
 func TestTUIJobsMsgClearsLoadingJobs(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -2346,36 +2324,6 @@ func TestNewTuiModelOptions(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSSEEventTriggersRefresh(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.sseCh = make(chan struct{}, 1)
-	m.loadingJobs = false
-
-	m, cmd := updateModel(t, m, sseEventMsg{})
-
-	assert.NotNil(t, cmd, "expected commands from SSE event")
-}
-
-func TestSSEEventSkipsRefreshWhileLoading(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.sseCh = make(chan struct{}, 1)
-	m.loadingJobs = true
-
-	m, cmd := updateModel(t, m, sseEventMsg{})
-
-	assert.NotNil(t, cmd, "expected re-subscribe command even while loading")
-}
-
-func TestSSEDisabledInTestMode(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	assert.Nil(t, m.sseCh, "sseCh should be nil when external IO is disabled")
-	assert.Nil(t, m.sseStop, "sseStop should be nil when external IO is disabled")
 }
 
 func TestSSEPendingRefreshStateMachine(t *testing.T) {

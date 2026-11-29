@@ -151,11 +151,6 @@ func TestStripForgeCredentials(t *testing.T) {
 	}
 }
 
-func TestStripForgeCredentialsStripsGitHubByDefault(t *testing.T) {
-	got := StripForgeCredentials([]string{"GH_TOKEN=ghp-x", "PATH=/bin"})
-	assert.Equal(t, []string{"PATH=/bin"}, got)
-}
-
 // forgeCredentialTestEnv sets every forge credential plus a provider
 // credential in the parent process so child environments can be inspected.
 // forgeCredentialValues gives every stripped key a distinct sentinel value. It

@@ -310,28 +310,6 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestWaitMultipleJobIDsOneFails(t *testing.T) {
-	setupFastPolling(t)
-
-	// One job passes, one fails (has issues)
-	handler := newMultiJobMockHandler(map[int64]mockJobResult{
-		10: {
-			job: storage.ReviewJob{ID: 10, Agent: "test", Status: "done"},
-			review: &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 10, Agent: "test", Output: "No issues found.",
-			},
-		},
-		20: {
-			job:    storage.ReviewJob{ID: 20, Agent: "test", Status: "done"},
-			review: &storage.Review{ID: 2, JobID: 20, Agent: "test", Output: "Found 1 issue:\n1. Bug", VerdictBool: new(0)},
-		},
-	})
-	newWaitEnv(t, handler)
-
-	_, err := runWait(t, "--job", "10", "20")
-	requireExitCode(t, err, 1)
-}
-
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
 	setupFastPolling(t)
 

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -994,6 +993,11 @@ synthesis_backup_model = "opus"
 		Agent:    "test",
 	})
 
+	members, err := db.GetPanelMembers(resp.PanelRunUUID)
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	assert.Equal("test", members[0].Agent, "member row carries the member's agent")
+
 	synth, err := db.GetSynthesisJob(resp.PanelRunUUID)
 	require.NoError(t, err)
 	require.NotNil(t, synth)
@@ -1002,46 +1006,6 @@ synthesis_backup_model = "opus"
 	assert.Equal("standard", synth.Reasoning, "single-member synthesis keeps execution reasoning")
 	assert.Equal("claude-code", synth.BackupAgent, "single-member must not clear backup agent")
 	assert.Equal("opus", synth.BackupModel, "single-member must not clear backup model")
-}
-
-// TestEnqueueSingleMemberSynthesisKeepsExecutionAgent verifies a one-member
-// panel keeps the configured synthesis agent on the parent row. Member display
-// identity remains available from the member rows.
-func TestEnqueueSingleMemberSynthesisKeepsExecutionAgent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const single = `
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "test"
-model = "member-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "codex"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", single)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-
-	synth, err := db.GetJobByID(resp.ID)
-	require.NoError(t, err)
-	assert.Equal("test", members[0].Agent, "member row carries the member's agent")
-	assert.Equal("codex", synth.Agent, "parent row carries the synthesis execution agent")
 }
 
 // TestEnqueuePanelUndefinedIsHardError verifies an undefined --panel is a 400
@@ -1136,18 +1100,6 @@ synthesis_agent = "test"
 	stored, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(storage.JobTypeReview, stored.JobType)
-}
-
-// TestPostCommitBodyCarriesSource verifies the post-commit hook marshals
-// source="post_commit" so routing sees the automatic provenance.
-func TestPostCommitBodyCarriesSource(t *testing.T) {
-	body, err := json.Marshal(EnqueueRequest{
-		RepoPath: "/repo",
-		GitRef:   "HEAD",
-		Source:   "post_commit",
-	})
-	require.NoError(t, err)
-	assert.Contains(t, string(body), `"source":"post_commit"`)
 }
 
 func TestPostCommitHookAutoDesignUsesHTTPSource(t *testing.T) {

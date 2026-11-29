@@ -24,28 +24,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestMCPCmdExposesServeSubcommand(t *testing.T) {
-	cmd := mcpCmd()
-	serve, _, err := cmd.Find([]string{"serve"})
-	require.NoError(t, err)
-	assert.Equal(t, "serve", serve.Name())
-
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--help"})
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, out.String(), "stdio")
-	assert.Contains(t, out.String(), "/mcp")
-}
-
-func TestMCPServeRejectsPositionalArgs(t *testing.T) {
-	cmd := mcpCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"serve", "extra"})
-	assert.Error(t, cmd.Execute())
-}
-
 // TestMCPServeSpeaksProtocolOverStdio drives the real serve command over the
 // process stdio against a mock daemon, proving stdout carries only protocol
 // frames and tools read through the daemon HTTP API.

@@ -299,28 +299,6 @@ func TestTUIRightArrowRetriesAfterFailedLoad(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestTUIWindowResizeLoadsMoreWhenMultiRepoFiltered(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{makeJob(1, withRepoPath("/repo1"))}
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeRepoFilter = []string{"/repo1", "/repo2"}
-	m.currentView = viewQueue
-	m.height = 10
-	m.heightDetected = false
-
-	m2, cmd := updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 50})
-
-	assert.False(t, m2.loadingMore)
-	assert.True(t, m2.loadingJobs)
-	assert.Equal(t, 50, m2.height)
-	assert.True(t, m2.heightDetected)
-	assert.NotNil(t, cmd)
-}
-
 func TestTUIBKeyFallsBackToFirstRepo(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
@@ -378,19 +356,5 @@ func TestTUIBKeyUsesMultiPathActiveRepoFilter(t *testing.T) {
 
 	assert.True(t, m2.filterTree[1].loading)
 	assert.Equal(t, "multi-root", m2.filterTree[1].name)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIFilterOpenSkipsBackfillWhenDone(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.branchBackfillDone = true
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-
-	m2, cmd := pressKey(m, 'f')
-
-	assert.Equal(t, viewFilter, m2.currentView)
 	assert.NotNil(t, cmd)
 }

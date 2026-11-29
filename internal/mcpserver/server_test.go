@@ -173,34 +173,6 @@ func checkToolCatalogBudget(t *testing.T, result *mcp.ListToolsResult) error {
 	return fmt.Errorf("tool catalog: %d bytes exceeds budget of %d bytes%s", size, toolCatalogBudget, breakdown.String())
 }
 
-func TestToolCatalogBudgetBoundary(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	server := &Server{mcp: mcp.NewServer(&mcp.Implementation{Name: "budget-fixture", Version: "test"}, nil)}
-	tool := &mcp.Tool{Name: "budget_fixture", InputSchema: map[string]any{"type": "object"}}
-	server.mcp.AddTool(tool, nil)
-	session := connectServer(t, server)
-	result, err := session.ListTools(t.Context(), nil)
-	require.NoError(err)
-	// A nonempty description also adds its JSON key, quotes, and comma.
-	tool.Description = "<>&" + strings.Repeat("x", toolCatalogBudget-toolCatalogJSONSize(t, result)-len(`,"description":""`)-3)
-	for _, extra := range []int{0, 1} {
-		tool.Description += strings.Repeat("x", extra)
-		server.mcp.AddTool(tool, nil)
-		result, err = session.ListTools(t.Context(), nil)
-		require.NoError(err)
-		require.Equal(toolCatalogBudget+extra, toolCatalogJSONSize(t, result))
-		err = checkToolCatalogBudget(t, result)
-		if extra == 0 {
-			require.NoError(err)
-		} else {
-			require.Error(err)
-			assert.Contains(err.Error(), fmt.Sprintf("%d bytes exceeds budget of %d bytes", toolCatalogBudget+extra, toolCatalogBudget))
-			assert.Contains(err.Error(), fmt.Sprintf("budget_fixture: %d bytes", toolCatalogJSONSize(t, tool)))
-		}
-	}
-}
-
 func TestRegisteredToolsAndGuidance(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

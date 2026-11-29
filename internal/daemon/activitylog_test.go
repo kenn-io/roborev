@@ -128,40 +128,17 @@ func TestActivityLog_FileFormat(t *testing.T) {
 	}
 }
 
-func TestActivityLog_Details(t *testing.T) {
-	al, _ := createTestActivityLog(t)
-
-	details := map[string]string{
-		"version": "1.0.0",
-		"address": "127.0.0.1:7373",
-		"pid":     "1234",
-	}
-	al.Log("daemon.started", "server", "started", details)
-
-	recent := al.Recent()
-	if len(recent) != 1 {
-		assert.Len(t, recent, 1, "assertion failed: expected 1 entry, got %d", len(recent))
-	}
-
-	got := recent[0].Details
-	if !maps.Equal(got, details) {
-		assert.Equal(t, details, got, "details = %v, want %v", got, details)
-	}
-}
-
 func TestActivityLog_DetailsCopied(t *testing.T) {
 	al, _ := createTestActivityLog(t)
 
-	details := map[string]string{"key": "original"}
+	details := map[string]string{"key": "original", "version": "1.0.0"}
 	al.Log("test", "test", "msg", details)
 
 	details["key"] = "mutated"
 	details["extra"] = "added"
 
 	recent := al.Recent()
-	assert.Equal(t, "original", recent[0].Details["key"], "stored details mutated: got %q, want %q", recent[0].Details["key"], "original")
-
-	assert.NotContains(t, recent[0].Details, "extra", "stored details gained extra key from caller mutation")
+	assert.Equal(t, map[string]string{"key": "original", "version": "1.0.0"}, recent[0].Details)
 
 	recent[0].Details["key"] = "returned-mutated"
 	again := al.Recent()

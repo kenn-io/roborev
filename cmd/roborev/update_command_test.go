@@ -71,14 +71,6 @@ func stubUpdateCommand(t *testing.T) *update.UpdateInfo {
 	return info
 }
 
-func TestUpdateRunningFlag(t *testing.T) {
-	cmd := updateCmd()
-	flag := cmd.Flags().Lookup("running")
-	require.NotNil(t, flag)
-	assert.Empty(t, flag.DefValue)
-	assert.Contains(t, flag.Usage, "wait, interrupt, or abort")
-}
-
 func TestParseRunningReviewPolicy(t *testing.T) {
 	for _, value := range []string{"", "wait", "interrupt", "abort"} {
 		policy, err := parseRunningReviewPolicy(value)

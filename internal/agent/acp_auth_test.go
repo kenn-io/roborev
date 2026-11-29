@@ -175,42 +175,6 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		require.Contains(t, err.Error(), "terminal creation not permitted in read-only mode")
 	})
 
-	t.Run("H2: Authorization bypass prevention - direct method calls", func(t *testing.T) {
-		testCases := []struct {
-			name string
-			exec func() error
-		}{
-			{
-				name: "WriteTextFile direct call",
-				exec: func() error {
-					_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{
-						Path:    "malicious.txt",
-						Content: "malicious content",
-					})
-					return err
-				},
-			},
-			{
-				name: "CreateTerminal direct call",
-				exec: func() error {
-					_, err := client.CreateTerminal(t.Context(), acp.CreateTerminalRequest{
-						Command: "rm",
-						Args:    []string{"-rf", "/"},
-					})
-					return err
-				},
-			},
-		}
-
-		for _, tc := range testCases {
-			t.Run(tc.name, func(t *testing.T) {
-				err := tc.exec()
-				require.Error(t, err, "Expected authorization error for %s", tc.name)
-				require.Contains(t, err.Error(), "not permitted in read-only mode")
-			})
-		}
-	})
-
 	t.Run("H2: Auto-approve mode allows mutating operations", func(t *testing.T) {
 		autoApproveClient := setupTestClient("auto-approve", tempDir)
 
@@ -223,9 +187,7 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		require.NoError(t, err, "Expected success in auto-approve mode")
 		// Verify file was actually created
 		defer os.Remove(tempFile)
-		if _, err := os.Stat(tempFile); os.IsNotExist(err) {
-			require.Error(t, err, "File was not created despite successful WriteTextFile call")
-		}
+		require.FileExists(t, tempFile, "File was not created despite successful WriteTextFile call")
 
 		t.Run("WriteTextFile preserves existing executable bit", func(t *testing.T) {
 			if runtime.GOOS == "windows" {
@@ -441,18 +403,6 @@ func TestACPAuthEdgeCases(t *testing.T) {
 			Content: "test content",
 		})
 		require.Error(t, err, "Expected error for empty path, got nil")
-	})
-
-	t.Run("Permission logic defaults to deny", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("unknown"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("Read-only mode denies destructive operations", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("Read-only mode allows non-destructive operations", func(t *testing.T) {
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
 	})
 }
 

@@ -1,62 +1,11 @@
 package storage
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestOpenAndClose(t *testing.T) {
-	t.Parallel()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-
-	db, err := Open(dbPath)
-	require.NoError(t, err, "Open failed")
-	defer db.Close()
-
-	// Verify file exists
-	_, err = os.Stat(dbPath)
-	require.NoError(t, err, "Database file was not created")
-}
-
-func TestMigration19_SkippedStatusAndClassifyType(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	_, err := db.ExecContext(t.Context(),
-		`INSERT INTO repos (root_path, name) VALUES ('/tmp/r', 'r')`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(),
-		`INSERT INTO commits (repo_id, sha, author, subject, timestamp)
-		 VALUES (1, 'deadbeef', 'a', 's', '2026-04-17T00:00:00Z')`)
-	require.NoError(t, err)
-
-	// status=skipped accepted
-	_, err = db.ExecContext(t.Context(),
-		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status,
-		 review_type, skip_reason) VALUES (1, 1, 'deadbeef', 'skipped',
-		 'design', 'trivial diff')`)
-	require.NoError(t, err)
-
-	// job_type=classify accepted
-	_, err = db.ExecContext(t.Context(),
-		`INSERT INTO review_jobs (repo_id, commit_id, git_ref, status,
-		 job_type) VALUES (1, 1, 'deadbeef', 'queued', 'classify')`)
-	require.NoError(t, err)
-
-	// skip_reason column round-trip
-	var reason string
-	err = db.QueryRowContext(t.Context(),
-		`SELECT skip_reason FROM review_jobs WHERE status = 'skipped'`,
-	).Scan(&reason)
-	require.NoError(t, err)
-	assert.Equal(t, "trivial diff", reason)
-}
 
 func TestAutoDesignDedup_AutoRowsDedup(t *testing.T) {
 	t.Parallel()

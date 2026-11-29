@@ -27,134 +27,92 @@ type statusJSONOutput struct {
 	Error   string               `json:"error,omitempty"`
 }
 
-func TestStatusCmdShowsWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
+func TestStatusCmdWebUI(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		runtime            daemon.RuntimeInfo
+		jsonMode           bool
+		wantLine           string
+		wantWebURL         string
+		wantDisabledReason string
+	}{
+		{
+			name:     "text shows web UI URL",
+			runtime:  daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			wantLine: "Web UI: https://reviews.example.com\n",
+		},
+		{
+			name:     "text shows unavailable web UI",
+			runtime:  daemon.RuntimeInfo{},
+			wantLine: "Web UI: unavailable\n",
+		},
+		{
+			name:     "text explains web disabled reason",
+			runtime:  daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonMissingAssets},
+			wantLine: "Web UI: disabled (this build has no embedded web assets; reinstall from an official release)\n",
+		},
+		{
+			name:     "json includes empty web_url when unavailable",
+			runtime:  daemon.RuntimeInfo{},
+			jsonMode: true,
+		},
+		{
+			name:               "json includes web_disabled_reason",
+			runtime:            daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonConfig},
+			jsonMode:           true,
+			wantDisabledReason: daemon.WebDisabledReasonConfig,
+		},
+		{
+			name:       "json includes web_url",
+			runtime:    daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"},
+			jsonMode:   true,
+			wantWebURL: "https://reviews.example.com",
+		},
+		{
+			name: "json includes prefixed web_url",
+			runtime: daemon.RuntimeInfo{
+				WebOrigin:   "https://reviews.example.com",
+				WebBasePath: "/roborev-ci",
+			},
+			jsonMode:   true,
+			wantWebURL: "https://reviews.example.com/roborev-ci/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := NewMockDaemon(t, MockRefineHooks{})
+			defer md.Close()
 
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
-	})
+			rt := tc.runtime
+			withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
+				return &rt, nil
+			})
 
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
+			output := captureStdout(t, func() {
+				cmd := statusCmd()
+				if tc.jsonMode {
+					cmd.SetArgs([]string{"--json"})
+				}
+				require.NoError(t, cmd.Execute())
+			})
 
-	assert.Contains(t, output, "Web UI: https://reviews.example.com\n")
-}
+			if !tc.jsonMode {
+				assert.Contains(t, output, tc.wantLine)
+				return
+			}
 
-func TestStatusCmdShowsUnavailableWebUI(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(output), &raw))
+			assert.Contains(t, raw, "web_url")
 
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{}, nil
-	})
-
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
-
-	assert.Contains(t, output, "Web UI: unavailable\n")
-}
-
-func TestStatusCmdJSONIncludesEmptyWebUIURLWhenUnavailable(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed map[string]any
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Contains(t, parsed, "web_url")
-	assert.Empty(t, parsed["web_url"])
-}
-
-func TestStatusCmdExplainsWebDisabledReason(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonMissingAssets}, nil
-	})
-
-	output := captureStdout(t, func() {
-		require.NoError(t, statusCmd().Execute())
-	})
-
-	assert.Contains(t, output,
-		"Web UI: disabled (this build has no embedded web assets; reinstall from an official release)\n")
-}
-
-func TestStatusCmdJSONIncludesWebDisabledReason(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebDisabledReason: daemon.WebDisabledReasonConfig}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed struct {
-		WebURL            string `json:"web_url"`
-		WebDisabledReason string `json:"web_disabled_reason"`
+			var parsed struct {
+				WebURL            string `json:"web_url"`
+				WebDisabledReason string `json:"web_disabled_reason"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(output), &parsed))
+			assert.Equal(t, tc.wantWebURL, parsed.WebURL)
+			assert.Equal(t, tc.wantDisabledReason, parsed.WebDisabledReason)
+		})
 	}
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Empty(t, parsed.WebURL)
-	assert.Equal(t, daemon.WebDisabledReasonConfig, parsed.WebDisabledReason)
-}
-
-func TestStatusCmdJSONIncludesWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{WebOrigin: "https://reviews.example.com"}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed statusJSONOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Equal(t, "https://reviews.example.com", parsed.WebURL)
-}
-
-func TestStatusCmdJSONIncludesPrefixedWebUIURL(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	withStatusWebRuntime(t, func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{
-			WebOrigin:   "https://reviews.example.com",
-			WebBasePath: "/roborev-ci",
-		}, nil
-	})
-
-	output := captureStdout(t, func() {
-		cmd := statusCmd()
-		cmd.SetArgs([]string{"--json"})
-		require.NoError(t, cmd.Execute())
-	})
-
-	var parsed statusJSONOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &parsed))
-	assert.Equal(t, "https://reviews.example.com/roborev-ci/", parsed.WebURL)
 }
 
 func TestDaemonStatusUsesSharedStatusOutput(t *testing.T) {

@@ -1009,60 +1009,6 @@ func TestTasksParentReviewOpensInStackedDespiteJobsRefresh(t *testing.T) {
 	assert.Equal(viewReview, got3.currentView, "the ordinary response opens the review directly, unaffected by reconcile")
 }
 
-// TestFollowFailureResolvesSupersededPendingReviewOpen: the reconcile
-// follow that supersedes tasks 'P”s ordinary fetch
-// (TestTasksParentReviewOpensDespiteReconcileFollowRace's setup) can also
-// simply FAIL. Nothing else would ever resolve pendingReviewOpenJobID on
-// that outcome -- "reconcile will save us" does not hold, since reconcile
-// dispatches follows, which never re-arm the intent. This pins the
-// terminal-outcome treatment: one bounded retry first (the intent's own
-// originating ordinary dispatch may still be in flight and even its
-// SUCCESS arrives fetchSeq-superseded, unable to serve the open -- see
-// pendingReviewOpenRetried's doc comment), then the second failure
-// resolves (clears) the intent, the same shape reviewFixPanelPending gets.
-func TestFollowFailureResolvesSupersededPendingReviewOpen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
-	parentID := int64(2)
-	m := initTestModel(withCurrentView(viewTasks), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Split
-	m.fixJobs = []storage.ReviewJob{
-		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
-	}
-	m.fixSelectedIdx = 0
-
-	got, cmd := pressKey(m, 'P')
-	require.NotNil(cmd)
-	require.Equal(parentID, got.pendingReviewOpenJobID, "sanity: 'P' arms the pending-open intent")
-
-	res, reconcileCmd := got.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
-	got2 := res.(model)
-	require.NotNil(reconcileCmd, "reconcile must dispatch a competing follow")
-	followSeq := got2.reviewFetchSeq
-
-	// The reconcile follow FAILS: retried once, intent survives.
-	res2, retryCmd := got2.handleReviewFollowErrMsg(reviewFollowErrMsg{
-		jobID: parentID, err: errors.New("boom"),
-		gen: got2.detailFollowGen, fetchSeq: followSeq,
-	})
-	got3 := res2.(model)
-	require.NotNil(retryCmd, "first failure with an armed open intent must retry")
-	require.Equal(parentID, got3.pendingReviewOpenJobID)
-
-	// The retry FAILS too: terminal, the intent is resolved.
-	res3, _ := got3.handleReviewFollowErrMsg(reviewFollowErrMsg{
-		jobID: parentID, err: errors.New("boom"),
-		gen: got3.detailFollowGen, fetchSeq: got3.reviewFetchSeq,
-	})
-	got4 := res3.(model)
-
-	assert.Equal(int64(0), got4.pendingReviewOpenJobID,
-		"the retry's failure must resolve (clear) the pending-open intent, not leave it stranded with nothing in flight")
-}
-
 // TestOrdinaryFetchStillOpensReviewAfterLayoutToggleBeforeResponseLands:
 // stacked queue, Enter on a done job, immediately L before the response
 // lands. The response then lands gen-stale (L's bootstrap bumped
@@ -1389,6 +1335,7 @@ func TestFollowFailureAfterTasksParentReviewShowsVisibleFlashNotSilence(t *testi
 		jobID: parentID, err: errors.New("boom"), gen: got2.detailFollowGen, fetchSeq: followSeq,
 	})
 	require.NotNil(retryCmd)
+	require.Equal(parentID, res2.(model).pendingReviewOpenJobID)
 	res2, _ = res2.(model).handleReviewFollowErrMsg(reviewFollowErrMsg{
 		jobID: parentID, err: errors.New("boom"),
 		gen: res2.(model).detailFollowGen, fetchSeq: res2.(model).reviewFetchSeq,

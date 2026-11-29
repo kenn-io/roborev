@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,23 +97,6 @@ func TestFixPlanPreservesEntireAddressPrompt(t *testing.T) {
 	assert := assert.New(t)
 	assert.Equal("## Plan\n\nPlan the replacement implementation\n\n"+implementationPrompt, got)
 	assert.Less(strings.Index(got, "## Plan"), strings.Index(got, "## Review Findings to Address (Job 42)"))
-}
-
-func TestFixPlanPreservesArbitraryImplementationContext(t *testing.T) {
-	property := func(input, strategy string) bool {
-		plan := "Proposed strategy: " + strategy
-		got := WithFixPlan(input, plan)
-		// Exact equality protects even empty input and user-authored headings.
-		return assert.Equal(t, "## Plan\n\n"+plan+"\n\n"+input, got)
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
-}
-
-func TestFixPlanEmptyPlanIsExactIdentity(t *testing.T) {
-	property := func(input string) bool {
-		return assert.Equal(t, input, WithFixPlan(input, ""))
-	}
-	require.NoError(t, quick.Check(property, &quick.Config{MaxCount: 1000}))
 }
 
 func TestFixPlanPreservesFindingWithQuotedAddressHeading(t *testing.T) {

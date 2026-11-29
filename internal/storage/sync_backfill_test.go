@@ -265,32 +265,30 @@ func TestUpsertPulledJob_BackfillsModel(t *testing.T) {
 	assert.False(t, modelCleared.Valid)
 }
 
-func TestGetJobsToSync_IncludesWorktreePath(t *testing.T) {
+func TestGetJobsToSync_IncludesMetadataFields(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 
-	// Enqueue a job with a worktree path
-	commit, err := h.db.GetOrCreateCommit(h.repo.ID, "wt-sync-abc", "Author", "Subject", time.Now())
+	commit, err := h.db.GetOrCreateCommit(h.repo.ID, "meta-sync-abc", "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
 	job, err := h.db.EnqueueJob(EnqueueOpts{
 		RepoID:       h.repo.ID,
 		CommitID:     commit.ID,
-		GitRef:       "wt-sync-abc",
+		GitRef:       "meta-sync-abc",
 		Agent:        "test",
 		WorktreePath: "/worktrees/feature-branch",
+		Source:       JobSourceCI,
 	})
 	require.NoError(t, err)
 
-	// Complete the job so it becomes syncable
-	claimed, err := h.db.ClaimJob("w-sync-wt")
+	claimed, err := h.db.ClaimJob("w-sync-meta")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
 
 	jobs, err := h.db.GetJobsToSync(h.machineID, 10)
 	require.NoError(t, err)
-	require.NotEmpty(t, jobs)
 
 	var found *SyncableJob
 	for i := range jobs {
@@ -301,40 +299,6 @@ func TestGetJobsToSync_IncludesWorktreePath(t *testing.T) {
 	}
 	require.NotNil(t, found, "expected job %s in sync results", job.UUID)
 	assert.Equal(t, "/worktrees/feature-branch", found.WorktreePath)
-}
-
-func TestGetJobsToSync_IncludesSource(t *testing.T) {
-	t.Parallel()
-	h := newSyncTestHelper(t)
-
-	commit, err := h.db.GetOrCreateCommit(h.repo.ID, "source-sync-abc", "Author", "Subject", time.Now())
-	require.NoError(t, err)
-
-	job, err := h.db.EnqueueJob(EnqueueOpts{
-		RepoID:   h.repo.ID,
-		CommitID: commit.ID,
-		GitRef:   "source-sync-abc",
-		Agent:    "test",
-		Source:   JobSourceCI,
-	})
-	require.NoError(t, err)
-
-	claimed, err := h.db.ClaimJob("w-sync-source")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
-
-	jobs, err := h.db.GetJobsToSync(h.machineID, 10)
-	require.NoError(t, err)
-
-	var found *SyncableJob
-	for i := range jobs {
-		if job.UUID != nil && jobs[i].UUID == *job.UUID {
-			found = &jobs[i]
-			break
-		}
-	}
-	require.NotNil(t, found, "expected job %s in sync results", job.UUID)
 	assert.Equal(t, JobSourceCI, found.Source)
 }
 
@@ -393,84 +357,51 @@ func TestUpsertPulledJob_TerminalRerunClearsStaleCost(t *testing.T) {
 	assert.Empty(tokenUsage(), "terminal unpriced rerun pull clears the stale cost")
 }
 
-func TestUpsertPulledJob_PreservesWorktreePath(t *testing.T) {
+func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
 
-	repo, err := db.GetOrCreateRepo("/test/repo-wt-sync")
+	repo, err := db.GetOrCreateRepo("/test/repo-meta-sync")
 	require.NoError(t, err)
 
-	jobUUID := testUUID("test-uuid-wt-" + time.Now().Format("20060102150405"))
-
+	jobUUID := testUUID("test-uuid-meta-sync")
+	base := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
 	pulledJob := PulledJob{
 		UUID:            jobUUID,
-		RepoIdentity:    "/test/repo-wt-sync",
+		RepoIdentity:    "/test/repo-meta-sync",
 		GitRef:          "HEAD",
 		Agent:           "test-agent",
 		Status:          "done",
 		WorktreePath:    "/worktrees/my-branch",
-		SourceMachineID: testUUID("test-machine"),
-		EnqueuedAt:      time.Now(),
-		UpdatedAt:       time.Now(),
-	}
-	err = db.UpsertPulledJob(pulledJob, repo.ID, nil)
-	require.NoError(t, err)
-
-	// Verify worktree_path was stored
-	var wt string
-	err = db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(worktree_path, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&wt)
-	require.NoError(t, err)
-	assert.Equal(t, "/worktrees/my-branch", wt)
-
-	// Upsert with empty worktree_path should not clear existing value
-	pulledJob.WorktreePath = ""
-	err = db.UpsertPulledJob(pulledJob, repo.ID, nil)
-	require.NoError(t, err)
-
-	err = db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(worktree_path, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&wt)
-	require.NoError(t, err)
-	assert.Equal(t, "/worktrees/my-branch", wt)
-}
-
-func TestUpsertPulledJob_PreservesSource(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo, err := db.GetOrCreateRepo("/test/repo-source-sync")
-	require.NoError(t, err)
-
-	jobUUID := testUUID("test-uuid-source-" + time.Now().Format("20060102150405"))
-	pulledJob := PulledJob{
-		UUID:            jobUUID,
-		RepoIdentity:    "/test/repo-source-sync",
-		GitRef:          "HEAD",
-		Agent:           "test-agent",
-		Status:          "done",
 		Source:          JobSourceCI,
 		SourceMachineID: testUUID("test-machine"),
-		EnqueuedAt:      time.Now(),
-		UpdatedAt:       time.Now(),
+		EnqueuedAt:      base,
+		UpdatedAt:       base,
 	}
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
 
-	var source string
+	var wt, source, updatedAt string
 	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(source, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&source))
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
+	assert.Equal(t, "/worktrees/my-branch", wt)
 	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(base))
 
+	// A newer upsert with empty metadata must apply the update without clearing existing values.
+	newer := base.Add(time.Minute)
+	pulledJob.WorktreePath = ""
 	pulledJob.Source = ""
+	pulledJob.UpdatedAt = newer
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+
 	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(source, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&source))
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
+	assert.Equal(t, "/worktrees/my-branch", wt)
 	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(newer), "newer update must be persisted")
 }
 
 func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {

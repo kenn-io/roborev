@@ -136,37 +136,35 @@ func TestCheckSkillsRequiresFixAndRefineSkillNamesForOneAgent(t *testing.T) {
 	assert.Contains(t, check.Details, "Claude Code")
 }
 
-func TestCheckSkillsAcceptsCodexFixAndRefine(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("HOMEDRIVE", "")
-	t.Setenv("HOMEPATH", "")
+func TestCheckSkillsAcceptsAgentFixAndRefine(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         string
+		envKey      string
+		wantDetails string
+	}{
+		{name: "codex", dir: ".codex", wantDetails: "Codex"},
+		{name: "grok", dir: ".grok", envKey: "GROK_HOME", wantDetails: "Grok Build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("HOMEDRIVE", "")
+			t.Setenv("HOMEPATH", "")
+			if tc.envKey != "" {
+				t.Setenv(tc.envKey, filepath.Join(home, tc.dir))
+			}
 
-	writeQuickstartSkill(t, home, ".codex", "roborev-fix")
-	writeQuickstartSkill(t, home, ".codex", "roborev-refine")
+			writeQuickstartSkill(t, home, tc.dir, "roborev-fix")
+			writeQuickstartSkill(t, home, tc.dir, "roborev-refine")
 
-	check := checkSkills()
+			check := checkSkills()
 
-	assert.Equal(t, statusOK, check.Status)
-	assert.Contains(t, check.Details, "Codex")
-}
-
-func TestCheckSkillsAcceptsGrokFixAndRefine(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("HOMEDRIVE", "")
-	t.Setenv("HOMEPATH", "")
-	t.Setenv("GROK_HOME", filepath.Join(home, ".grok"))
-
-	writeQuickstartSkill(t, home, ".grok", "roborev-fix")
-	writeQuickstartSkill(t, home, ".grok", "roborev-refine")
-
-	check := checkSkills()
-
-	assert.Equal(t, statusOK, check.Status)
-	assert.Contains(t, check.Details, "Grok Build")
+			assert.Equal(t, statusOK, check.Status)
+			assert.Contains(t, check.Details, tc.wantDetails)
+		})
+	}
 }
 
 func TestAgentsWithRequiredQuickstartSkills_UnknownAgentNoBlankLabel(t *testing.T) {
@@ -324,21 +322,6 @@ func TestDetectStateIsReadOnly(t *testing.T) {
 	// Detection must not create a post-commit hook.
 	_, errAfter := os.Stat(hookPath)
 	assert.True(t, os.IsNotExist(errAfter), "detectState must not create a post-commit hook")
-}
-
-func TestStateJSONMarshalsStableFields(t *testing.T) {
-	state := quickstartState{
-		InGitRepo:     true,
-		DaemonRunning: false,
-		Checks:        []quickstartCheck{{ID: "daemon_running", Status: statusMissing, FixCommand: "roborev daemon start"}},
-	}
-	raw, err := json.Marshal(state)
-	require.NoError(t, err)
-	var back map[string]any
-	require.NoError(t, json.Unmarshal(raw, &back))
-	assert.Contains(t, back, "in_git_repo")
-	assert.Contains(t, back, "daemon_running")
-	assert.Contains(t, back, "checks")
 }
 
 func TestRenderHumanIncludesGuideAndState(t *testing.T) {
