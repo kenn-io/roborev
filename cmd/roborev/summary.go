@@ -436,6 +436,19 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 	cmd.Printf("  Documents unavailable: %d missing, %d invalid, %d legacy, %d unable to review\n", f.MissingDocuments, f.InvalidDocuments, f.LegacyDocuments, f.UnableDocuments)
 	cmd.Printf("  Rebuttals: %d valid, %d unbound, %d stale, %d unmatched/ambiguous, %d invalid, %d ineligible\n", f.Rebuttals.Valid, f.Rebuttals.Unbound, f.Rebuttals.Stale, f.Rebuttals.Ambiguous, f.Rebuttals.Invalid, f.Rebuttals.Ineligible)
 	cmd.Println("  R confirms/refutes agent assertions; closure is resolution only. K, D and panel R labels unavailable.")
+	if f.Cost.JobsTotal > 0 {
+		// The total covers every logical review, including clean ones that
+		// produce no severity row, so it stays visible when the table is empty.
+		spend := "unavailable"
+		if f.Cost.HasUsableSpend() {
+			spend = formatFindingSpend(f.Cost, f.Cost.TotalUSD)
+		}
+		if f.Cost.Complete || !f.Cost.HasUsableSpend() {
+			// Partial lower bounds already carry their coverage.
+			spend += fmt.Sprintf(" (%d/%d priced)", f.Cost.JobsWithCost, f.Cost.JobsTotal)
+		}
+		cmd.Printf("  Total retained spend: %s\n", spend)
+	}
 	showSpend := false
 	for _, r := range f.Rows {
 		if r.Cost.HasUsableSpend() {
@@ -478,8 +491,12 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		fmt.Fprintln(w)
 	}
 	_ = w.Flush()
-	if f.GroupBy == "severity" && showSpend {
-		cmd.Println("  Severity spend overlaps across cells; each review is charged once per cell.")
+	if (f.GroupBy == "severity" || f.GroupBy == "arm") && len(f.Rows) > 0 {
+		counted := "resolution counts"
+		if showSpend {
+			counted = "resolution and spend count"
+		}
+		cmd.Printf("  A review can appear in several %s cells; each review's %s once per cell, so cells do not add up to the total.\n", f.GroupBy, counted)
 	}
 	cmd.Println()
 }

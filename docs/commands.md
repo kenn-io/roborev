@@ -1183,8 +1183,11 @@ below a passing review's configured threshold.
     [lever's five-example evidence rule](https://github.com/github/lever/blob/f859d0a/automations/precision-review/improver-prompt.md).
     It does not limit reads or agent execution.
 - **Review resolution**: Distinct closed failing reviews / distinct failing
-    reviews contributing to the cell. Each review counts once per cell. Closure
-    never turns a finding into a positive or negative label.
+    reviews contributing to the cell. Each review counts once per cell. Severity
+    and arm cells can overlap: a review with several severities, or assigned to
+    several experiments, counts in each of its cells, so cell counts do not add
+    up to the total. Closure never turns a finding into a positive or negative
+    label.
 - **Coverage**: Structured / logical reviews and labeled / total findings, with
     effective tier counts and rejected rebuttal coverage. The R cohort coverage
     denominator is structured findings from local standalone reviews; it does
@@ -1205,8 +1208,11 @@ is not additive. Runs that never invoked an agent do not reduce cost coverage. A
 fully priced zero-dollar execution counts as priced. A partly priced execution
 adds its recorded dollars to spend and leaves coverage incomplete. Cost per
 positive finding is unavailable without positive findings. Partial prices show a
-lower bound such as `≥$2.00 (0/1 priced)`. Human cost columns are omitted when
-no row has usable prices. JSON always preserves eligible and priced
+lower bound such as `≥$2.00 (0/1 priced)`. The human output always shows total
+retained spend with priced/eligible coverage when any execution is eligible,
+including clean reviews that produce no severity row; it reads `unavailable`
+when nothing was priced and no dollars were recorded. Per-cell cost columns are
+omitted when no row has usable prices. JSON always preserves eligible and priced
 denominators.
 
 ## Aggregate Cost

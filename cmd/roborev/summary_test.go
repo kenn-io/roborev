@@ -195,6 +195,40 @@ func TestPrintFindingSummary(t *testing.T) {
 	assert.NotContains(t, out.String(), "Cost/positive")
 }
 
+func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {
+	assert := assert.New(t)
+	cmd := summaryCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	f := storage.FindingStats{
+		GroupBy:           "severity",
+		MinSamples:        5,
+		LogicalReviews:    1,
+		StructuredReviews: 1,
+		Cost:              storage.CostAggregate{TotalUSD: 2, JobsTotal: 1},
+	}
+	printFindingSummary(cmd, &f)
+	assert.Contains(out.String(), "Total retained spend: ≥$2.00 (0/1 priced)")
+	out.Reset()
+	f.Cost = storage.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}
+	printFindingSummary(cmd, &f)
+	assert.Contains(out.String(), "Total retained spend: ~$2.00 (1/1 priced)")
+	out.Reset()
+	f.Cost = storage.CostAggregate{JobsTotal: 1}
+	printFindingSummary(cmd, &f)
+	assert.Contains(out.String(), "Total retained spend: unavailable (0/1 priced)")
+}
+
+func TestPrintFindingSummaryOverlapNote(t *testing.T) {
+	for _, group := range []string{"severity", "arm"} {
+		cmd := summaryCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		printFindingSummary(cmd, &storage.FindingStats{GroupBy: group, Rows: []storage.FindingStatsRow{{Key: "a"}}})
+		assert.Contains(t, out.String(), "each review's resolution counts once per cell", group)
+	}
+}
+
 func TestSummaryFindingRequest(t *testing.T) {
 	queries := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
