@@ -36,6 +36,16 @@ type integrationEnv struct {
 	pgURL  string
 }
 
+func (e *integrationEnv) stallRepoWrites() {
+	e.T.Helper()
+	_, err := e.Pool.pool.Exec(e.T.Context(), `
+		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
+		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
+	require.NoError(e.T, err)
+}
+
 func (e *integrationEnv) rejectJobWrites(condition, errorCode, message string) {
 	e.T.Helper()
 	_, err := e.Pool.pool.Exec(e.T.Context(), fmt.Sprintf(`
@@ -563,12 +573,7 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	createBatchReviews(t, db, repo.ID, 30, "initial", "Test", "Review")
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
-	_, err = env.Pool.pool.Exec(t.Context(), `
-		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
-		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
-	require.NoError(t, err)
+	env.stallRepoWrites()
 	attempts := 0
 	connected := initialSync(t.Context(), func() error {
 		attempts++
@@ -609,12 +614,7 @@ func TestIntegration_InitialSyncRetryScansPastSkippedJobs(t *testing.T) { //noli
 	}
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
-	_, err := env.Pool.pool.Exec(t.Context(), `
-		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
-		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
-	require.NoError(t, err)
+	env.stallRepoWrites()
 	attempts := 0
 	connected := initialSync(t.Context(), func() error {
 		attempts++

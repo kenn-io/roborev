@@ -81,6 +81,21 @@ func TestInitialSyncStopsOnConnectionLoss(t *testing.T) {
 	assert.Equal(t, 1, probes)
 }
 
+func TestInitialSyncReturnsToScheduleAfterRepeatedDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*syncPassTimeout)
+		defer cancel()
+		attempts := 0
+		connected := initialSync(ctx, func() error {
+			attempts++
+			time.Sleep(syncPassTimeout)
+			return errSyncPassDeadline
+		}, func() error { return nil })
+		assert.True(t, connected, "repeated deadlines should return to the periodic schedule")
+		assert.Greater(t, attempts, 1, "a transient first deadline should be retried")
+	})
+}
+
 func TestSyncPassDeadlineClassification(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
