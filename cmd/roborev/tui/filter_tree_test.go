@@ -72,6 +72,7 @@ func TestTUITreeFilterSelectBranch(t *testing.T) {
 		makeJob(1, withBranch("main")),
 		makeJob(2, withBranch("feature")),
 	}
+	m.loadingJobs = false
 
 	m2, cmd := pressSpecial(m, tea.KeyEnter)
 

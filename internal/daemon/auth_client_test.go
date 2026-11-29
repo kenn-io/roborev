@@ -148,7 +148,7 @@ func TestAuthClientIgnoresUnrelatedConfigErrors(t *testing.T) {
 			s := newAuthTestServer(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 			server := httptest.NewServer(s.httpServer.Handler)
 			defer server.Close()
-			getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/ping", nil)
+			getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/status", nil)
 			require.NoError(t, err)
 			resp, err := authEndpoint(t, server.URL).HTTPClient(time.Second).Do(getRequest)
 			require.NoError(t, err)

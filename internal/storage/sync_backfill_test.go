@@ -366,6 +366,7 @@ func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
 	require.NoError(t, err)
 
 	jobUUID := testUUID("test-uuid-meta-sync")
+	base := time.Date(2026, time.April, 1, 12, 0, 0, 0, time.UTC)
 	pulledJob := PulledJob{
 		UUID:            jobUUID,
 		RepoIdentity:    "/test/repo-meta-sync",
@@ -375,28 +376,32 @@ func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
 		WorktreePath:    "/worktrees/my-branch",
 		Source:          JobSourceCI,
 		SourceMachineID: testUUID("test-machine"),
-		EnqueuedAt:      time.Now(),
-		UpdatedAt:       time.Now(),
+		EnqueuedAt:      base,
+		UpdatedAt:       base,
 	}
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
 
-	var wt, source string
+	var wt, source, updatedAt string
 	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(worktree_path, ''), COALESCE(source, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&wt, &source))
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
 	assert.Equal(t, "/worktrees/my-branch", wt)
 	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(base))
 
-	// Upsert with empty metadata should not clear existing values
+	// A newer upsert with empty metadata must apply the update without clearing existing values.
+	newer := base.Add(time.Minute)
 	pulledJob.WorktreePath = ""
 	pulledJob.Source = ""
+	pulledJob.UpdatedAt = newer
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
 
 	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(worktree_path, ''), COALESCE(source, '') FROM review_jobs WHERE uuid = ?`, jobUUID,
-	).Scan(&wt, &source))
+		`SELECT COALESCE(worktree_path, ''), COALESCE(source, ''), updated_at FROM review_jobs WHERE uuid = ?`, jobUUID,
+	).Scan(&wt, &source, &updatedAt))
 	assert.Equal(t, "/worktrees/my-branch", wt)
 	assert.Equal(t, JobSourceCI, source)
+	assert.True(t, parseSQLiteTime(updatedAt).Equal(newer), "newer update must be persisted")
 }
 
 func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
