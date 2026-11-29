@@ -83,9 +83,9 @@ the working tree's file. This lets a repository keep local review guidance
 without committing it to the default branch.
 
 When the repository has no guidelines of its own, `roborev doctor` adds a note
-to its guidelines check that reminders stay off there. Like the daemon, it
-looks for them at the main checkout, even from a linked worktree. Global
-guidelines alone keep that check OK, because reviews still use them.
+to its guidelines check that reminders stay off there. Like the daemon, it looks
+for them at the main checkout, even from a linked worktree. Global guidelines
+alone keep that check OK, because reviews still use them.
 
 The rule exists because the agent fixes what the reviewer flags. A reviewer
 without project guidance flags generic concerns, such as defensive checks, extra
