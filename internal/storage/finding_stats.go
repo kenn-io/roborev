@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -463,9 +464,9 @@ func findingArmKeys(q querier, r *findingReview) ([]string, error) {
 }
 
 // findingChronologyBefore compares at the precision both stored boundaries retain.
-// ClaimJob uses preciseTimestampAt (fixed-width nanos), but insertJobTx and
-// completeJob write RFC3339 seconds; reruns can also enqueue with nanos. Without
-// a fraction, events within that second cannot be ordered. Explicit fractional
+// ClaimJob and CompleteJob use fixed-width nanos, but insertJobTx writes RFC3339
+// seconds and legacy or synced rows can lack fractions; reruns can also enqueue
+// with nanos. Without a fraction, events within that second cannot be ordered. Explicit fractional
 // zeroes remain precise. As-of filtering and latest-label ordering stay exact.
 func findingChronologyBefore(a, b string) bool {
 	first, second := parseSQLiteTime(a), parseSQLiteTime(b)
@@ -503,7 +504,7 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),COALESCE(zstd_decompress(jc.prompt),''),COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IN (SELECT value FROM json_each(?)) OR (j.parent_job_id IS NULL AND j.repo_id IN (SELECT r2.id FROM repos r2 WHERE r2.id IN (SELECT value FROM json_each(?)) OR (COALESCE(r2.identity,'')<>'' AND r2.identity IN (SELECT identity FROM repos WHERE id IN (SELECT value FROM json_each(?))))))) ORDER BY j.id`, string(parents), string(repos), string(repos))
+	rows, err := q.Query(`SELECT j.id,COALESCE(j.uuid,''),j.parent_job_id,j.repo_id,j.status,j.enqueued_at,COALESCE(j.started_at,''),COALESCE(j.finished_at,''),jc.prompt,COALESCE(rv.output,'') FROM review_jobs j LEFT JOIN job_content jc ON jc.job_id=j.id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE j.source='rebuttal' AND j.job_type='task' AND (j.parent_job_id IN (SELECT value FROM json_each(?)) OR (j.parent_job_id IS NULL AND j.repo_id IN (SELECT r2.id FROM repos r2 WHERE r2.id IN (SELECT value FROM json_each(?)) OR (COALESCE(r2.identity,'')<>'' AND r2.identity IN (SELECT identity FROM repos WHERE id IN (SELECT value FROM json_each(?))))))) ORDER BY j.id`, string(parents), string(repos), string(repos))
 	if err != nil {
 		return err
 	}
@@ -512,7 +513,8 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 	for rows.Next() {
 		var id, repoID int64
 		var parent sql.NullInt64
-		var uuid, status, enqueued, started, finished, prompt, output string
+		var uuid, status, enqueued, started, finished, output string
+		var prompt []byte
 		if err = rows.Scan(&id, &uuid, &parent, &repoID, &status, &enqueued, &started, &finished, &prompt, &output); err != nil {
 			return err
 		}
@@ -520,7 +522,14 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 		if end.After(asOf) || parseSQLiteTime(enqueued).After(asOf) || status == "queued" || status == "running" {
 			continue
 		}
-		selection, selectionErr := rebuttal.DecodeSelection(prompt)
+		// Decode only eligible candidates, so irrelevant damaged payloads cannot
+		// fail the summary while eligible corruption stays a visible error.
+		text, err := sqlZstdDecompress(nil, []driver.Value{prompt})
+		if err != nil {
+			return err
+		}
+		promptText, _ := text.(string)
+		selection, selectionErr := rebuttal.DecodeSelection(promptText)
 		r := byParent[parent.Int64]
 		if !parent.Valid {
 			r = byVersion[selection.ReviewUUID]
@@ -567,23 +576,29 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, cov
 		}
 		coverage.Valid++
 		evidence := &r.evidence[index]
-		previous, seen := latest[evidence]
-		key, previousKey := uuid, evidence.AssessmentUUID
-		if key == "" {
-			key = fmt.Sprintf("%020d", id)
-		}
-		if previousKey == "" {
-			previousKey = fmt.Sprintf("%020d", evidence.AssessmentJobID)
-		}
-		if seen && (end.Before(previous) || (end.Equal(previous) && (key < previousKey || (key == previousKey && id <= evidence.AssessmentJobID)))) {
-			continue
-		}
-		latest[evidence] = end
-		evidence.Outcome = assessment.Outcome
-		evidence.Tier = "R"
-		evidence.AssessmentJobID = id
-		evidence.AssessmentUUID = uuid
-		evidence.Explanation = assessment.Explanation
+		recordLatestAssessment(latest, evidence, id, uuid, end, assessment)
 	}
 	return rows.Err()
+}
+
+// recordLatestAssessment keeps the newest valid assessment for a finding.
+// Completion time wins; ties fall back to assessment UUID, then job ID.
+func recordLatestAssessment(latest map[*FindingEvidence]time.Time, evidence *FindingEvidence, id int64, uuid string, end time.Time, assessment rebuttal.Assessment) {
+	previous, seen := latest[evidence]
+	key, previousKey := uuid, evidence.AssessmentUUID
+	if key == "" {
+		key = fmt.Sprintf("%020d", id)
+	}
+	if previousKey == "" {
+		previousKey = fmt.Sprintf("%020d", evidence.AssessmentJobID)
+	}
+	if seen && (end.Before(previous) || (end.Equal(previous) && (key < previousKey || (key == previousKey && id <= evidence.AssessmentJobID)))) {
+		return
+	}
+	latest[evidence] = end
+	evidence.Outcome = assessment.Outcome
+	evidence.Tier = "R"
+	evidence.AssessmentJobID = id
+	evidence.AssessmentUUID = uuid
+	evidence.Explanation = assessment.Explanation
 }

@@ -790,6 +790,62 @@ func TestFindingStatsParentlessCorruptPromptScope(t *testing.T) {
 	require.ErrorContains(t, err, "zstd_decompress")
 }
 
+func TestFindingStatsIgnoresIrrelevantCorruptCandidates(t *testing.T) {
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	sibling := createRepo(t, db, "/tmp/outcome-sibling")
+	require.NoError(t, db.SetRepoIdentity(repo.ID, "example/selected"))
+	require.NoError(t, db.SetRepoIdentity(sibling.ID, "example/selected"))
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{{Severity: "high", Problem: "unique bug", Fix: "repair"}})
+	review, err := db.GetReviewByJobID(parent)
+	require.NoError(t, err)
+	prompt, err := rebuttal.EncodeSelection(rebuttal.Selection{ReviewUUID: findingVersionText(review), Finding: "unique bug"}, "instructions")
+	require.NoError(t, err)
+	task := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20T12:00:00.000000000Z")
+	opts := SummaryOptions{RepoPath: repo.RootPath, Branch: "topic", AsOf: time.Date(2026, 10, 20, 12, 0, 0, 1, time.UTC)}
+	for _, tc := range []struct {
+		name, status, enqueued, finished string
+		sibling, corrupt, wantError      bool
+		valid, invalid                   int
+	}{
+		{name: "queued", status: "queued", enqueued: "2026-10-20T11:00:00Z", corrupt: true},
+		{name: "running sibling", status: "running", enqueued: "2026-10-20T11:00:00Z", sibling: true, corrupt: true},
+		{name: "future enqueue nanosecond", status: "done", enqueued: "2026-10-20T12:00:00.000000002Z", finished: "2026-10-20T12:00:00Z", corrupt: true},
+		{name: "future finish nanosecond sibling", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00.000000002Z", sibling: true, corrupt: true},
+		{name: "at as-of", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00.000000001Z", valid: 1},
+		{name: "malformed finish", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "invalid", invalid: 1},
+		{name: "failed", status: "failed", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
+		{name: "canceled", status: "canceled", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", invalid: 1},
+		{name: "eligible sibling drift", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", sibling: true, invalid: 1},
+		{name: "eligible corrupt", status: "done", enqueued: "2026-10-20T11:00:00Z", finished: "2026-10-20T12:00:00Z", corrupt: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoID := repo.ID
+			if tc.sibling {
+				repoID = sibling.ID
+			}
+			_, err := db.Exec("UPDATE review_jobs SET parent_job_id=NULL,repo_id=?,branch='other',status=?,enqueued_at=?,finished_at=? WHERE id=?", repoID, tc.status, tc.enqueued, tc.finished, task)
+			require.NoError(t, err)
+			_, err = db.Exec("UPDATE job_content SET prompt=zstd_compress(?) WHERE job_id=?", prompt, task)
+			require.NoError(t, err)
+			if tc.corrupt {
+				_, err = db.Exec("UPDATE job_content SET prompt=? WHERE job_id=?", []byte{0x28, 0xb5, 0x2f, 0xfd, 0xff}, task)
+				require.NoError(t, err)
+			}
+			stats, err := db.GetFindingStats(t.Context(), opts, "severity")
+			if tc.wantError {
+				require.ErrorContains(t, err, "zstd_decompress")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, stats.LogicalReviews)
+			assert.Equal(t, tc.valid, stats.Rebuttals.Valid)
+			assert.Equal(t, tc.invalid, stats.Rebuttals.Invalid)
+		})
+	}
+}
+
 func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
