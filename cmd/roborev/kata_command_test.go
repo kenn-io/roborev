@@ -187,7 +187,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	}
 	require.Equal(t, "other", fields["Project"])
 	require.Equal(t, "destination", fields["Destination"])
-	key, body := "Case-'Key", "It's evidence\n\twith 'quotes'"
+	key, body := "Case-'Key", "It's evidence\n\twith 'quotes'\n\n"
 	args := []string{"--server", server.URL, "kata", "comment", "issue-uid", "--project", fields["Project"], "--destination-id", fields["Destination"], "--reply", rootUID, "--idempotency-key", key, "-m", body}
 	staleArgs := append([]string(nil), args...)
 	staleArgs[8] = "changed-destination"
@@ -196,6 +196,14 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	stale.SetErr(&output)
 	stale.SetArgs(staleArgs)
 	require.ErrorContains(t, stale.Execute(), "destination changed")
+	assert.Zero(t, posts.Load())
+	emptyArgs := append([]string(nil), args...)
+	emptyArgs[8] = ""
+	empty := newRootCmd()
+	empty.SetOut(&output)
+	empty.SetErr(&output)
+	empty.SetArgs(emptyArgs)
+	require.ErrorContains(t, empty.Execute(), "destination-id must not be empty")
 	assert.Zero(t, posts.Load())
 	changedTeammate := newRootCmd()
 	changedTeammate.SetOut(&output)
@@ -219,7 +227,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	require.NoError(t, root.Execute())
 	assert.Equal(t, int64(1), posts.Load())
 	assert.Equal(t, "other", selectedProject.Load())
-	assert.Contains(t, output.String(), "Retry: roborev --server '"+strings.TrimPrefix(server.URL, "http://")+"'")
+	assert.Contains(t, output.String(), "roborev --server '"+strings.TrimPrefix(server.URL, "http://")+"'")
 	assert.Contains(t, output.String(), "Comment: reply-uid")
 	assert.Contains(t, output.String(), "Author: actual-author")
 	assert.Contains(t, output.String(), "Teammate: roborev")
@@ -238,9 +246,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	} else {
 		// Execute only a shell printf function to verify the pasted argument tuple.
 		command := "roborev() { printf '%s\\0' \"$@\"; }; " + retry
-		shells := []string{"/bin/bash"}
-		if runtime.GOOS == "darwin" {
-			shells = append(shells, "/bin/sh")
+		shells := []string{"/bin/sh"}
+		if dash, err := exec.LookPath("dash"); err == nil {
+			shells = append(shells, dash)
 		}
 		for _, shell := range shells {
 			got, err := exec.CommandContext(t.Context(), shell, "-c", command).Output()
@@ -305,5 +313,28 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			assert.Contains(t, prePostOutput.Load().(string), "Target: "+tc.want+"\n")
 			assert.Contains(t, prePostOutput.Load().(string), "--reply '"+tc.want+"' ")
 		})
+	}
+}
+
+func TestKataRetryEscapeShellArguments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	values := []string{"ordinary 'quoted' text", "producer\x1b[2J\rvalue", "trailing\n\n", "first\nsecond\n"}
+	var assignments, escaped []string
+	for _, value := range values {
+		escaped = append(escaped, kataRetryEscape(value, &assignments))
+	}
+	command := strings.Join(assignments, "; ") + "; printf '%s\\0' " + strings.Join(escaped, " ")
+	assert.NotContains(t, command, "\x1b")
+	assert.NotContains(t, command, "\n")
+	shells := []string{"/bin/sh"}
+	if dash, err := exec.LookPath("dash"); err == nil {
+		shells = append(shells, dash)
+	}
+	for _, shell := range shells {
+		got, err := exec.CommandContext(t.Context(), shell, "-c", command).Output()
+		require.NoError(t, err)
+		assert.Equal(t, append(values, ""), strings.Split(string(got), "\x00"), shell)
 	}
 }

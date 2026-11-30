@@ -246,9 +246,6 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 		if named == "" {
 			return nil, huma.Error400BadRequest("empty project in issue reference")
 		}
-		if project != "" && project != named {
-			return nil, huma.Error400BadRequest("conflicting project selectors")
-		}
 		projectName, issueRef = named, rest
 	}
 	destination, err := client.ResolvePublicationProject(ctx, projectName)
