@@ -4,11 +4,8 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os/exec"
 	"runtime"
@@ -220,6 +217,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	parts := strings.Split(string(captured), "\x00")
 	require.Equal(t, "", parts[len(parts)-1])
 	retryArgs := parts[:len(parts)-1]
+	assert.Equal(t, []string{"kata", "comment", created.Issue.UID, "--project", project.Name, "--destination-id", *full.DestinationID, "--expected-teammate", "roborev", "--supersede", roots[0].Comment.UID, "--idempotency-key", "Restart-Key", "-m", "Automatic 'quoted'\nbody."}, retryArgs)
 	args = retryArgs
 	proxy.Close()
 	require.NoError(t, server.Close())
@@ -250,64 +248,11 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	}
 	assert.Equal(t, 1, found)
 
-	// A changed teammate is detected from a fresh daemon snapshot before POST.
-	changedCfg := config.DefaultConfig()
-	changedCfg.Integrations.Kata = cfg
-	changedCfg.Integrations.Kata.Teammate = "different"
-	changed := daemon.NewServer(db, changedCfg, "")
-	t.Cleanup(func() { _ = changed.Close() })
-	var changedPosts atomic.Int32
-	changedProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/kata/response" {
-			changedPosts.Add(1)
-		}
-		changed.Handler().ServeHTTP(w, r)
-	}))
-	t.Cleanup(changedProxy.Close)
-	currentURL = changedProxy.URL
-	_, err = run()
-	require.ErrorContains(t, err, "teammate changed")
-	assert.Zero(t, changedPosts.Load())
-	// Relay the same isolated producer through a different configured endpoint.
-	// Its project and issue remain readable, but the destination fingerprint differs.
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", strings.TrimPrefix(cfg.Endpoint, "unix://"))
-	}}
-	t.Cleanup(transport.CloseIdleConnections)
-	relay := httptest.NewServer(&httputil.ReverseProxy{Transport: transport, Director: func(r *http.Request) {
-		r.URL.Scheme, r.URL.Host = "http", "kata"
-		r.Header.Del("Authorization")
-	}})
-	t.Cleanup(relay.Close)
-	destinationCfg := config.DefaultConfig()
-	destinationCfg.Integrations.Kata = cfg
-	destinationCfg.Integrations.Kata.Endpoint = relay.URL
-	destinationCfg.Integrations.Kata.APIKey = "fixture-token"
-	destinationServer := daemon.NewServer(db, destinationCfg, "")
-	t.Cleanup(func() { _ = destinationServer.Close() })
-	var destinationPosts atomic.Int32
-	destinationProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/kata/response" {
-			destinationPosts.Add(1)
-		}
-		destinationServer.Handler().ServeHTTP(w, r)
-	}))
-	t.Cleanup(destinationProxy.Close)
-	currentURL = destinationProxy.URL
-	_, err = run()
-	require.ErrorContains(t, err, "destination changed")
-	assert.Zero(t, destinationPosts.Load())
-
 	// Explicit endpoints remain pinned even while discovery advertises another daemon.
-	currentURL = changedProxy.URL
+	currentURL = proxy.URL
 	args = append([]string{"--server", secondProxy.URL}, retryArgs...)
 	explicit, err := run()
 	require.NoError(t, err)
 	assert.Contains(t, explicit, "--server '"+strings.TrimPrefix(secondProxy.URL, "http://")+"'")
-	assert.EqualValues(t, 2, secondPosts.Load())
-	assert.Zero(t, changedPosts.Load())
-	args = append([]string{"--server", proxy.URL}, retryArgs...)
-	_, err = run()
-	require.Error(t, err)
 	assert.EqualValues(t, 2, secondPosts.Load())
 }

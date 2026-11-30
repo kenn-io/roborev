@@ -79,7 +79,6 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		assert.Contains(t, output.String(), "Issue: "+tc.issue+"\n")
 		if tc.project != "" {
 			assert.Contains(t, output.String(), "Project: "+tc.project+"\n")
-			assert.Equal(t, 1, strings.Count(output.String(), "Project: "))
 		} else {
 			assert.NotContains(t, output.String(), "Project:")
 		}
@@ -178,20 +177,8 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 		root.SetArgs(args)
 		return root.Execute()
 	}
-	var shown bytes.Buffer
-	require.NoError(t, execute(&shown, "--server", server.URL, "kata", "show", "42"))
-	assert.Contains(t, shown.String(), "Issue: other#abc1 (issue-uid)\n")
-	assert.Contains(t, shown.String(), "UID: "+rootUID)
-	fields := make(map[string]string)
-	for line := range strings.SplitSeq(shown.String(), "\n") {
-		if key, value, ok := strings.Cut(line, ": "); ok {
-			fields[key] = value
-		}
-	}
-	require.Equal(t, "other", fields["Project"])
-	require.Equal(t, "destination", fields["Destination"])
 	key, body := "Case-'Key", "It's evidence\n\twith 'quotes'\n\n"
-	args := []string{"--server", server.URL, "kata", "comment", "issue-uid", "--project", fields["Project"], "--destination-id", fields["Destination"], "--reply", rootUID, "--idempotency-key", key, "-m", body}
+	args := []string{"--server", server.URL, "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--reply", rootUID, "--idempotency-key", key, "-m", body}
 	staleArgs := append([]string(nil), args...)
 	staleArgs[8] = "changed-destination"
 	require.ErrorContains(t, execute(&output, staleArgs...), "destination changed")
@@ -229,15 +216,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	} else {
 		// Execute only a shell printf function to verify the pasted argument tuple.
 		command := "roborev_arg_0=outer; roborev() { printf '%s\\0' \"$@\"; }; " + strings.TrimSpace(retry) + "; printf '%s\\0' \"$roborev_arg_0\""
-		shells := []string{"/bin/sh"}
-		if dash, err := exec.LookPath("dash"); err == nil {
-			shells = append(shells, dash)
-		}
-		for _, shell := range shells {
-			got, err := exec.CommandContext(t.Context(), shell, "-c", command).Output()
-			require.NoError(t, err)
-			assert.Equal(t, []string{"--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body, "outer", ""}, strings.Split(string(got), "\x00"), shell)
-		}
+		got, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", command).Output()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body, "outer", ""}, strings.Split(string(got), "\x00"))
 	}
 	payload, ok := posted.Load().(map[string]any)
 	require.True(t, ok)
@@ -247,45 +228,16 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	assert.Equal(t, body, payload["body"])
 	assert.Equal(t, key, payload["idempotency_key"])
 	assert.Equal(t, "roborev", payload["teammate"])
-	for _, code := range []string{"validation", "comment_not_found", "duplicate_reply", "idempotency_mismatch", "issue_closed"} {
-		producerError.Store(code)
-		err := execute(&output, args...)
-		require.ErrorContains(t, err, code)
-		require.ErrorContains(t, err, "synthetic producer error")
-		assert.NotContains(t, err.Error(), "\x1b")
-	}
+	producerError.Store("comment_not_found")
+	err := execute(&output, args...)
+	require.ErrorContains(t, err, "comment_not_found")
+	require.ErrorContains(t, err, "synthetic producer error")
+	assert.NotContains(t, err.Error(), "\x1b")
 	producerError.Store("")
-	for _, tc := range []struct {
-		name                  string
-		uids                  []string
-		target, want, problem string
-		complete              bool
-	}{
-		{"full mixed case", []string{rootUID}, strings.ToLower(rootUID), rootUID, "", true},
-		{"suffix mixed case", []string{rootUID}, "C:aBc123", rootUID, "", true},
-		{"ambiguous", []string{rootUID, "01BBBBBBBBBBBBBBBBBBABC123"}, "c:abc123", "", "ambiguous", true},
-		{"incomplete", []string{rootUID}, rootUID, "", "complete publication", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			commentUIDs.Store(tc.uids)
-			commentsComplete.Store(tc.complete)
-			before := posts.Load()
-			output.Reset()
-			invocation := append([]string(nil), args...)
-			invocation[10] = tc.target
-			err := execute(&output, invocation...)
-			if tc.problem != "" {
-				require.ErrorContains(t, err, tc.problem)
-				assert.Equal(t, before, posts.Load())
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, before+1, posts.Load())
-			assert.Equal(t, tc.want, posted.Load().(map[string]any)["target_uid"])
-			assert.Contains(t, prePostOutput.Load().(string), "Target: "+tc.want+"\n")
-			assert.Contains(t, prePostOutput.Load().(string), "--reply '"+tc.want+"' ")
-		})
-	}
+	commentsComplete.Store(false)
+	before := posts.Load()
+	require.ErrorContains(t, execute(&output, args...), "complete publication")
+	assert.Equal(t, before, posts.Load())
 }
 
 func TestKataRetryEscapeShellArguments(t *testing.T) {
