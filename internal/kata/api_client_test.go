@@ -76,6 +76,7 @@ func TestAPIClientBinding(t *testing.T) {
 		c := apiClientFor(t, f, namedWorkspace(t, ""), func(c *config.KataIntegrationConfig) { c.DefaultProject = "" })
 		_, err := c.Binding(ctx)
 		require.ErrorIs(t, err, ErrNoBinding)
+		assert.Empty(t, f.AllRequests(), "an unbound workspace does not need to contact Kata")
 	})
 	t.Run("a broken binding file stops instead of using the default", func(t *testing.T) {
 		dir := namedWorkspace(t, "")
