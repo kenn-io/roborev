@@ -1662,6 +1662,7 @@ func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {
 	assert.Equal(t, reason, stored.SkipReason)
 	assert.False(t, synthCalled, "no agent should run when every member was skipped")
 }
+
 func TestKataMarkerCapturedBySynthesisBranches(t *testing.T) {
 	for _, tcCase := range []struct{ useAgent, ci bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		t.Run(fmt.Sprintf("agent=%t/ci=%t", tcCase.useAgent, tcCase.ci), func(t *testing.T) {

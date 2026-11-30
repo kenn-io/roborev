@@ -494,7 +494,7 @@ func TestReadPublicationEnvelopeClassifiesVersion(t *testing.T) {
 	} {
 		_, err := ReadPublicationEnvelope(metadata)
 		require.Error(t, err, name)
-		assert.NotErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
+		require.NotErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
 	}
 	got, err := ReadPublicationEnvelope(valid)
 	require.NoError(t, err)
