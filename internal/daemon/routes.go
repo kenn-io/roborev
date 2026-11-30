@@ -445,6 +445,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 	huma.Post(api, "/api/kata/response", s.humaKataResponse,
 		func(o *huma.Operation) {
 			o.OperationID = "kata-response"
+			// The producer validates its own encoded body limit.
 			o.MaxBodyBytes = -1
 			o.Summary = "Reply to a Kata finding"
 			o.Tags = []string{"kata"}

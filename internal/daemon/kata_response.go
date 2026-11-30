@@ -85,8 +85,5 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 		}
 		return nil, kataProxyError(err)
 	}
-	if receipt.Comment.Teammate == nil {
-		return nil, huma.Error502BadGateway("invalid Kata comment receipt")
-	}
 	return &KataResponseOutput{Body: KataReplyReceipt{UID: receipt.Comment.UID, Author: receipt.Comment.Author, Teammate: *receipt.Comment.Teammate, Changed: receipt.Changed, Body: receipt.Comment.Body, EditedAt: receipt.Comment.EditedAt}}, nil
 }

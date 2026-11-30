@@ -299,8 +299,8 @@ func checkDoctorKata(env *doctorEnv) []doctorCheck {
 	if !status.SupportsReplies {
 		return []doctorCheck{{
 			ID: id, Category: "integrations", Status: doctorInfo,
-			Summary: fmt.Sprintf("the Kata connection is ready (%sserver %s), but the server does not store typed replies (API schema %s; needs 0.28.0 or later)", project, status.ServerVersion, status.APISchemaVersion),
-			Fix:     "upgrade Kata to v0.19.0 or later to use typed replies; everything else works without them",
+			Summary: fmt.Sprintf("the Kata connection is ready (%sserver %s), but the server does not store typed replies (API schema %s; needs %s or later)", project, status.ServerVersion, status.APISchemaVersion, kata.PublicationAPISchemaVersion),
+			Fix:     "upgrade Kata to v0.19.0 or later to use typed replies and publication",
 		}}
 	}
 	return []doctorCheck{{
