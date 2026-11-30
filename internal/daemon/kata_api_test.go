@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -384,9 +385,7 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
 		other := fake.AddIssue(7, id, "findings", "body", "roborev")
 		other.Out.Metadata = make(map[string]any, len(issue.Out.Metadata))
-		for key, value := range issue.Out.Metadata {
-			other.Out.Metadata[key] = value
-		}
+		maps.Copy(other.Out.Metadata, issue.Out.Metadata)
 		other.Out.Metadata["roborev.review_uuid"] = id
 		other.Comments = []katagen.CommentOut{{UID: id, Handle: new("c:other"), Body: fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, id, digest), Author: "service"}}
 	}
