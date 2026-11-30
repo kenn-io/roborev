@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	katagen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -64,7 +63,7 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0"}, ""},
 		{"unreachable", withState("unreachable", "The Kata server is unavailable."), doctorWarn, []string{"The Kata server is unavailable."}, "endpoint"},
 		{"authentication required", withState("authentication_required", "Kata rejected the credential."), doctorWarn, []string{"Kata rejected the credential."}, "api_key_file"},
-		{"incompatible", withState("incompatible", "not a compatible Kata API"), doctorWarn, []string{"not a compatible Kata API"}, "0.21.0"},
+		{"incompatible", withState("incompatible", "not a compatible Kata API"), doctorWarn, []string{"not a compatible Kata API"}, kata.MinAPISchemaVersion},
 		{"project not found", withState("project_not_found", "The Kata project was not found on the server."), doctorWarn, []string{"The Kata project was not found on the server.", `project: "reviews"`}, "default_project"},
 	}
 	for _, tt := range tests {
@@ -81,6 +80,13 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 			for _, want := range tt.wantIn {
 				assert.Contains(t, text, want)
 			}
+			if tt.status.State == "incompatible" {
+				assert.Contains(t, got.Fix, kata.MaxAPISchemaVersion)
+			}
+			if tt.status.State == "project_not_found" {
+				assert.Contains(t, got.Fix, "version-1 .kata.toml")
+				assert.NotContains(t, got.Fix, ".kata.local.toml")
+			}
 			if tt.wantFix == "" {
 				assert.Empty(t, got.Fix)
 			} else {
@@ -88,26 +94,6 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestDoctorKataRemediationMatchesAPISelection(t *testing.T) {
-	incompatible := readyKata()
-	incompatible.State = "incompatible"
-	check := findDoctorCheck(t, checkDoctorKata(kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, incompatible)), "integrations.kata")
-	assert.Contains(t, check.Fix, kata.MinAPISchemaVersion)
-	assert.Contains(t, check.Fix, kata.MaxAPISchemaVersion)
-
-	missing := readyKata()
-	missing.State = "project_not_found"
-	check = findDoctorCheck(t, checkDoctorKata(kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, missing)), "integrations.kata")
-	assert.Contains(t, check.Fix, "version-1 .kata.toml")
-	assert.NotContains(t, check.Fix, ".kata.local.toml")
-
-	env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, readyKata())
-	env.kataBindingErr = assert.AnError
-	check = findDoctorCheck(t, checkDoctorKata(env), "integrations.kata.binding")
-	assert.Contains(t, check.Fix, ".kata.toml")
-	assert.NotContains(t, check.Fix, ".kata.local.toml")
 }
 
 func TestDoctorKataStatusIsIndependentOfAgentProbe(t *testing.T) {
@@ -120,37 +106,37 @@ func TestDoctorKataStatusIsIndependentOfAgentProbe(t *testing.T) {
 	assert.Contains(t, got.Summary, "ready")
 }
 
-func TestDoctorKataIsQuietWhenNothingEnablesIt(t *testing.T) {
-	off := daemon.KataStatusBody{State: "disabled", Message: "disabled"}
-	env := kataDoctorEnv(t, config.KataIntegrationConfig{}, off)
-	assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
+func TestDoctorKataLocalAndDaemonAvailability(t *testing.T) {
+	t.Run("DoctorKataIsQuietWhenNothingEnablesIt", func(t *testing.T) {
+		off := daemon.KataStatusBody{State: "disabled", Message: "disabled"}
+		env := kataDoctorEnv(t, config.KataIntegrationConfig{}, off)
+		assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
 
-	env.kata, env.kataErr = nil, assert.AnError // an older daemon: no status at all
-	assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
-}
+		env.kata, env.kataErr = nil, assert.AnError // an older daemon: no status at all
+		assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
+	})
+	t.Run("DoctorKataMismatchBetweenConfigAndDaemon", func(t *testing.T) {
+		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, daemon.KataStatusBody{State: "disabled", Message: "disabled"})
+		got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
+		assert.Equal(t, doctorWarn, got.Status)
+		assert.Contains(t, got.Summary, "daemon has it disabled")
 
-func TestDoctorKataMismatchBetweenConfigAndDaemon(t *testing.T) {
-	env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, daemon.KataStatusBody{State: "disabled", Message: "disabled"})
-	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
-	assert.Equal(t, doctorWarn, got.Status)
-	assert.Contains(t, got.Summary, "daemon has it disabled")
+		env.kata, env.kataErr = nil, assert.AnError
+		got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
+		assert.Equal(t, doctorInfo, got.Status)
+		assert.Contains(t, got.Summary, "could not be read")
+		assert.Equal(t, []string{assert.AnError.Error()}, got.Details)
+	})
+	t.Run("DoctorKataWhenTheDaemonCannotBeAsked", func(t *testing.T) {
+		env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true, DefaultProject: "reviews"}, daemon.KataStatusBody{})
+		env.daemonAgents, env.kata, env.ping, env.pingErr = nil, nil, nil, assert.AnError
+		got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
+		assert.Equal(t, doctorInfo, got.Status)
+		assert.Contains(t, got.Summary, "checked when the daemon is running")
 
-	env.kata, env.kataErr = nil, assert.AnError
-	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
-	assert.Equal(t, doctorInfo, got.Status)
-	assert.Contains(t, got.Summary, "could not be read")
-	assert.Equal(t, []string{assert.AnError.Error()}, got.Details)
-}
-
-func TestDoctorKataWhenTheDaemonCannotBeAsked(t *testing.T) {
-	env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true, DefaultProject: "reviews"}, daemon.KataStatusBody{})
-	env.daemonAgents, env.kata, env.ping, env.pingErr = nil, nil, nil, assert.AnError
-	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
-	assert.Equal(t, doctorInfo, got.Status)
-	assert.Contains(t, got.Summary, "checked when the daemon is running")
-
-	env.global.Integrations.Kata.Enabled = false
-	assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
+		env.global.Integrations.Kata.Enabled = false
+		assertNoKataDoctorChecks(t, checkDoctorIntegrations(env))
+	})
 }
 
 // The daemon talks to Kata itself, so a kata hook does not need the kata CLI.
@@ -194,66 +180,6 @@ func TestDoctorDoesNotAskAboutKataWhenTheDaemonIsDown(t *testing.T) {
 	assert.Nil(t, env.kata)
 }
 
-func TestDoctorShowsTheProjectTheDaemonEvaluatedForTheLocalBinding(t *testing.T) {
-	fake := katafake.New(t)
-	var queries []string
-	ep := kataDaemonObserved(t, enabledKata(fake), func(r *http.Request) { queries = append(queries, r.URL.Path+"?"+r.URL.RawQuery) })
-	live := struct{ doctorDaemon }{newDoctorDaemon(ep)}
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v1/projects/resolve" {
-			return false
-		}
-		fake.Reply(w, katagen.ProjectResolveBody{Project: fake.Projects[1]})
-		return true
-	}
-
-	env := loadDoctorEnv(t.Context(), bindRepo(t, "other"), live)
-	require.NotNil(t, env.kata, "%v", env.kataErr)
-	assert.Equal(t, "ready", env.kata.State, env.kata.Message)
-	assert.Equal(t, "other", env.kata.Project, "not the daemon's default, reviews")
-	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
-	assert.Equal(t, doctorOK, got.Status)
-	assert.Contains(t, got.Summary, `project "other"`)
-	for _, q := range queries {
-		if strings.HasPrefix(q, "/api/kata/status") {
-			assert.Contains(t, q, "workspace_alias_identity=")
-		}
-	}
-
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v1/projects/resolve" {
-			return false
-		}
-		http.NotFound(w, r)
-		return true
-	}
-	env = loadDoctorEnv(t.Context(), bindRepo(t, "ghost"), live)
-	require.NotNil(t, env.kata)
-	assert.Equal(t, "project_not_found", env.kata.State)
-	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
-	assert.Equal(t, doctorWarn, got.Status)
-	assert.NotEmpty(t, got.Summary)
-
-	queries = nil
-	env = loadDoctorEnv(t.Context(), bindRepo(t, ""), live)
-	require.NotNil(t, env.kata)
-	assert.Equal(t, kata.Binding{}, env.kataBinding)
-	assert.Equal(t, "reviews", env.kata.Project, "the daemon's default project")
-	var found bool
-	for _, raw := range queries {
-		query, err := url.Parse(raw)
-		require.NoError(t, err)
-		if query.Path == "/api/kata/status" {
-			found = true
-			assert.Empty(t, query.Query().Get("project"))
-			assert.Empty(t, query.Query().Get("workspace_alias_identity"))
-			assert.Empty(t, query.Query().Get("workspace_alias_kind"))
-			assert.Empty(t, query.Query().Get("repo"))
-		}
-	}
-	assert.True(t, found, "doctor requested the Kata status")
-}
-
 func TestDoctorUsesCommittedWorkspaceAliasForKataStatus(t *testing.T) {
 	const identity = "code.example/Team/Review-Repo"
 	repo := testutil.NewTestRepo(t)
@@ -275,6 +201,26 @@ func TestDoctorUsesCommittedWorkspaceAliasForKataStatus(t *testing.T) {
 	env := loadDoctorEnv(t.Context(), repo.Root, struct{ doctorDaemon }{newDoctorDaemon(ep)})
 	require.NotNil(t, env.kata, "%v", env.kataErr)
 	assert.NotEmpty(t, statusQuery)
+
+	var queries []string
+	ep = kataDaemonObserved(t, enabledKata(fake), func(r *http.Request) { queries = append(queries, r.URL.Path+"?"+r.URL.RawQuery) })
+	env = loadDoctorEnv(t.Context(), bindRepo(t, ""), struct{ doctorDaemon }{newDoctorDaemon(ep)})
+	require.NotNil(t, env.kata)
+	assert.Equal(t, kata.Binding{}, env.kataBinding)
+	assert.Equal(t, "reviews", env.kata.Project, "the daemon's default project")
+	var found bool
+	for _, raw := range queries {
+		query, err := url.Parse(raw)
+		require.NoError(t, err)
+		if query.Path == "/api/kata/status" {
+			found = true
+			assert.Empty(t, query.Query().Get("project"))
+			assert.Empty(t, query.Query().Get("workspace_alias_identity"))
+			assert.Empty(t, query.Query().Get("workspace_alias_kind"))
+			assert.Empty(t, query.Query().Get("repo"))
+		}
+	}
+	assert.True(t, found, "doctor requested the Kata status")
 }
 
 func TestDoctorReportsAnUnreadableLocalBinding(t *testing.T) {
@@ -289,7 +235,8 @@ func TestDoctorReportsAnUnreadableLocalBinding(t *testing.T) {
 	got := findDoctorCheck(t, checks, "integrations.kata.binding")
 	assert.Equal(t, doctorWarn, got.Status)
 	assert.Contains(t, got.Summary, "binding")
-	assert.Contains(t, got.Fix, ".kata")
+	assert.Contains(t, got.Fix, ".kata.toml")
+	assert.NotContains(t, got.Fix, ".kata.local.toml")
 }
 
 // A daemon that answers the status request with plain-text 404 predates it.

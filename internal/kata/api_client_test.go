@@ -673,3 +673,41 @@ func TestAPIClientRegisteredGitAlias(t *testing.T) {
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "/api/v1/projects/resolve", reqs[0].Path)
 }
+
+func TestAPIClientWithoutWorkspaceIgnoresBindingFiles(t *testing.T) {
+	f := katafake.New(t)
+	dir := namedWorkspace(t, "other")
+	t.Chdir(dir)
+	cfg := kataConfigFor(f.URL())
+	c, err := NewAPIClient("", cfg, WithProxyWorkspace(nil))
+	require.NoError(t, err)
+	b, err := c.Binding(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "reviews", b.Project, "the daemon's own directory must not select a project")
+
+	cfg.DefaultProject = ""
+	c, err = NewAPIClient("", cfg, WithProxyWorkspace(nil))
+	require.NoError(t, err)
+	_, err = c.Binding(t.Context())
+	require.ErrorIs(t, err, ErrNoBinding)
+}
+
+func TestAPIClientListProjectReadsTheNamedProject(t *testing.T) {
+	f := katafake.New(t)
+	f.AddIssue(7, "aaa1", "In reviews", "")
+	f.AddIssue(8, "bbb2", "In other", "")
+	c, err := NewAPIClient("", kataConfigFor(f.URL()), WithProxyWorkspace(nil))
+	require.NoError(t, err)
+
+	issues, err := c.ListProject(t.Context(), "other", ListOpts{})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "bbb2", issues[0].ShortID)
+
+	_, err = c.ListProject(t.Context(), "ghost", ListOpts{})
+	require.ErrorIs(t, err, ErrProjectNotFound)
+	issues, err = c.ListProject(t.Context(), "", ListOpts{})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "aaa1", issues[0].ShortID, "an empty project is the default one")
+}

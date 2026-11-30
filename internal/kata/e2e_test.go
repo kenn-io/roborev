@@ -33,11 +33,6 @@ func TestCLIClientE2E(t *testing.T) {
 	t.Setenv("KATA_AUTHOR", "inherited-author")
 	t.Setenv("KATA_TEAMMATE", "inherited-teammate")
 	t.Setenv("KATA_HOME", t.TempDir())
-	runCLIClientE2E(t)
-}
-
-func runCLIClientE2E(t *testing.T) {
-	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	k := katatest.StartReal(t, ctx)

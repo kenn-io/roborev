@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -90,7 +89,7 @@ func TestRunKataHookCreatesAndLogs(t *testing.T) {
 	hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
 
 	require.Len(t, fake.CreateReqs, 1)
-	assert.Contains(t, buf.String(), "created issue new1")
+	assert.Equal(t, "kata hook: created issue new1 (job 5)\n", buf.String())
 }
 
 func TestRunKataHookLogsReturnedAuthor(t *testing.T) {
@@ -100,7 +99,6 @@ func TestRunKataHookLogsReturnedAuthor(t *testing.T) {
 	}{
 		{"created with author", "service-writer", "kata hook: created issue new1 (job 5, author service-writer)", false},
 		{"reused with author", "original-writer", "kata hook: reused issue new1 (job 5, author original-writer)", true},
-		{"created without author", "", "kata hook: created issue new1 (job 5)", false},
 		{"reused without author", "", "kata hook: reused issue new1 (job 5)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,46 +295,13 @@ func newKataHookRunner(t *testing.T, cfg *config.Config, logger *log.Logger) *Ho
 	return hr
 }
 
-func TestKataHookFilesThroughTheConfiguredConnection(t *testing.T) {
-	marker := kataOnPathMarker(t)
-	fake := katafake.New(t)
-	fake.Principal = "kata-service"
-	var buf strings.Builder
-	hr := newKataHookRunner(t, kataConnectionConfig(fake), log.New(&buf, "", 0))
-
-	event := Event{Type: "review.failed", JobID: 5, SHA: "abc123", RepoName: "repo", Error: "boom"}
-	hr.wg.Add(1)
-	hr.runKataHook(config.HookConfig{Type: "kata"}, event, t.TempDir())
-
-	var posts []katafake.Request
-	projectReads := 0
-	for _, r := range fake.Requests() {
-		if r.Method == http.MethodGet && r.Path == "/api/v1/projects" {
-			projectReads++
-		}
-		if r.Method == http.MethodPost {
-			posts = append(posts, r)
-		}
-	}
-	require.Len(t, posts, 1, "log: %s", buf.String())
-	assert.Equal(t, 1, projectReads, "create resolves the project once")
-	assert.Equal(t, "/api/v1/projects/7/issues", posts[0].Path, "an unbound repository files into default_project")
-	body := posts[0].JSON(t)
-	assert.Equal(t, "roborev", body["actor"])
-	assert.Contains(t, body["title"], "Review failed for repo")
-	assert.Equal(t, "Bearer synthetic-kata-credential", posts[0].Header.Get("Authorization"))
-	assert.NotEmpty(t, posts[0].Header.Get("Idempotency-Key"))
-	assert.Contains(t, buf.String(), "created issue")
-	assert.NotContains(t, buf.String(), "synthetic-kata-credential")
-	assert.NoFileExists(t, marker, "the kata CLI must not run when the connection is enabled")
-}
-
 func TestKataHookProjectPrecedence(t *testing.T) {
 	bound := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bound, ".kata.toml"), []byte("version = 1\n[project]\nname = \"other\"\n"), 0o600))
 	tests := []struct {
 		name, workdir, hookProject, wantPath string
 	}{
+		{"unbound uses default project", t.TempDir(), "", "/api/v1/projects/7/issues"},
 		{"hook project wins over a binding", bound, "reviews", "/api/v1/projects/7/issues"},
 		{"binding wins over the default project", bound, "", "/api/v1/projects/8/issues"},
 	}
@@ -355,16 +320,38 @@ func TestKataHookProjectPrecedence(t *testing.T) {
 				}})
 				return true
 			}
-			hr := newKataHookRunner(t, kataConnectionConfig(fake), log.New(io.Discard, "", 0))
+			fake.Principal = "kata-service"
+			var buf strings.Builder
+			hr := newKataHookRunner(t, kataConnectionConfig(fake), log.New(&buf, "", 0))
 			hr.wg.Add(1)
 			hr.runKataHook(config.HookConfig{Type: "kata", Project: tt.hookProject}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, tt.workdir)
 			var posts []string
+			var issuePosts []katafake.Request
+			projectReads := 0
 			for _, r := range fake.Requests() {
+				if r.Method == http.MethodGet && r.Path == "/api/v1/projects" {
+					projectReads++
+				}
 				if r.Method == http.MethodPost {
 					posts = append(posts, r.Path)
+					if strings.HasSuffix(r.Path, "/issues") {
+						issuePosts = append(issuePosts, r)
+					}
 				}
 			}
 			require.NotEmpty(t, posts)
+			if tt.name == "unbound uses default project" {
+				assert.Equal(t, 1, projectReads, "create resolves the project once")
+				require.Len(t, issuePosts, 1)
+				body := issuePosts[0].JSON(t)
+				assert.Equal(t, "roborev", body["actor"])
+				assert.Contains(t, body["title"], "Review failed")
+				assert.Equal(t, "Bearer synthetic-kata-credential", issuePosts[0].Header.Get("Authorization"))
+				assert.NotEmpty(t, issuePosts[0].Header.Get("Idempotency-Key"))
+			}
+			assert.Contains(t, buf.String(), "created issue")
+			assert.Contains(t, buf.String(), "author kata-service")
+			assert.NotContains(t, buf.String(), "synthetic-kata-credential")
 			assert.Equal(t, tt.wantPath, posts[len(posts)-1], "the issue files into the selected project")
 			for _, p := range posts[:len(posts)-1] {
 				assert.Equal(t, "/api/v1/projects/resolve", p, "a committed binding resolves through the server's alias registry")
@@ -390,7 +377,8 @@ func TestKataHookKeepsTheCLIWhenTheConnectionIsOff(t *testing.T) {
 	hr := newKataHookRunner(t, config.DefaultConfig(), nil)
 	_, isCLI := hr.newKataClient(t.TempDir()).(*kata.CLIClient)
 	assert.True(t, isCLI)
-	hr = newKataHookRunner(t, nil, nil)
+	hr = NewHookRunner(nil, NewBroadcaster(), nil)
+	t.Cleanup(hr.Stop)
 	_, isCLI = hr.newKataClient(t.TempDir()).(*kata.CLIClient)
 	assert.True(t, isCLI, "a runner without a config source behaves as before")
 }

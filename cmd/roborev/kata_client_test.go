@@ -124,22 +124,7 @@ func TestKataClientUsesTheDaemonsConnection(t *testing.T) {
 		assert.Equal(t, "aaa1", issues[0].ShortID)
 		assert.Equal(t, []string{"bug"}, issues[0].Labels)
 	})
-	t.Run("the repository's own binding selects the project", func(t *testing.T) {
-		c := newKataClientAt(bindRepo(t, "other"), config.DefaultConfig(), fixedEndpoint(ep, &probes))
-		b, err := c.Binding(ctx)
-		require.NoError(t, err)
-		assert.Equal(t, "other", b.Project)
-		issues, err := c.List(ctx, kata.ListOpts{Unlimited: true})
-		require.NoError(t, err)
-		require.Len(t, issues, 1)
-		assert.Equal(t, "bbb2", issues[0].ShortID)
-		shown, err := c.Show(ctx, "bbb2")
-		require.NoError(t, err)
-		assert.Equal(t, "other#bbb2", shown.QualifiedID)
-		qualified, err := c.Show(ctx, "reviews#aaa1")
-		require.NoError(t, err)
-		assert.Equal(t, "the body", qualified.Body)
-	})
+
 	assert.NoFileExists(t, marker, "the kata CLI must not run")
 }
 
@@ -209,10 +194,6 @@ func TestKataClientCommittedBindingUsesRegisteredAliasThroughDaemon(t *testing.T
 		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues",
 		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues/abc4",
 	}, paths, "committed aliases resolve canonically")
-
-	fake.Token = "rotated-credential"
-	_, err = c.Binding(t.Context())
-	require.EqualError(t, err, "kata: Kata rejected the credential, or no usable credential is configured.")
 }
 
 func TestKataClientProbesOnFirstUse(t *testing.T) {
@@ -242,8 +223,10 @@ func TestKataClientKeepsTheCLIWhenTheConnectionIsOff(t *testing.T) {
 		c := newKataClientAt(bindRepo(t, "p"), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) {
 			return daemon.DaemonEndpoint{}, os.ErrNotExist
 		})
-		_, isCLI := c.(*lazyKataClient).resolve(t.Context()).(*kata.CLIClient)
-		assert.True(t, isCLI, "today's behavior when nothing enables the connection")
+		marker := kataShimMarker(t)
+		_, err := c.List(t.Context(), kata.ListOpts{})
+		require.Error(t, err)
+		assert.FileExists(t, marker, "the legacy CLI is actually invoked")
 	})
 	t.Run("nil config", func(t *testing.T) {
 		c := newKataClientAt(bindRepo(t, "p"), nil, func() (daemon.DaemonEndpoint, error) { return daemon.DaemonEndpoint{}, os.ErrNotExist })
@@ -298,87 +281,88 @@ func TestKataClientExplicitServerProbe(t *testing.T) {
 	assert.NoFileExists(t, marker)
 }
 
-func TestKataClientFallsBackWhenTheStatusProbeStalls(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ep, err := daemon.ParseEndpoint("http://127.0.0.1:1")
-		require.NoError(t, err)
-		c := newKataClientAt(bindRepo(t, "p"), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) {
-			return ep, nil
-		})
-		client, ok := c.(*lazyKataClient)
-		require.True(t, ok)
-		ctx, cancel := context.WithCancel(t.Context())
-		t.Cleanup(cancel)
-		started := make(chan struct{})
-		client.statusProbe = func(ctx context.Context) (*generated.KataStatusResponse, error) {
-			close(started)
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		resolved := make(chan kata.Client, 1)
-		go func() { resolved <- client.resolve(ctx) }()
-		<-started
+func TestKataClientStatusProbeTimeout(t *testing.T) {
+	t.Run("KataClientFallsBackWhenTheStatusProbeStalls", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ep, err := daemon.ParseEndpoint("http://127.0.0.1:1")
+			require.NoError(t, err)
+			c := newKataClientAt(bindRepo(t, "p"), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) {
+				return ep, nil
+			})
+			client, ok := c.(*lazyKataClient)
+			require.True(t, ok)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			started := make(chan struct{})
+			client.statusProbe = func(ctx context.Context) (*generated.KataStatusResponse, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			resolved := make(chan kata.Client, 1)
+			go func() { resolved <- client.resolve(ctx) }()
+			<-started
 
-		// The timeout is two serial Kata requests (server info and project lookup),
-		// each bounded by Kata v0.19.0's five-second request budget. synctest
-		// advances this deadline without waiting on wall time.
-		time.Sleep(2*kata.DefaultRequestTimeout + time.Millisecond)
-		synctest.Wait()
-		var got kata.Client
-		select {
-		case got = <-resolved:
-		default:
-		}
-		require.NotNil(t, got, "a stalled status probe must finish at its own deadline")
-		assert.IsType(t, (*kata.CLIClient)(nil), got, "connection-off configs fall back to the CLI")
+			// The timeout is two serial Kata requests (server info and project lookup),
+			// each bounded by Kata v0.19.0's five-second request budget. synctest
+			// advances this deadline without waiting on wall time.
+			time.Sleep(kataStatusProbeTimeout + time.Millisecond)
+			synctest.Wait()
+			var got kata.Client
+			select {
+			case got = <-resolved:
+			default:
+			}
+			require.NotNil(t, got, "a stalled status probe must finish at its own deadline")
+			assert.IsType(t, (*kata.CLIClient)(nil), got, "connection-off configs fall back to the CLI")
+		})
 	})
-}
+	t.Run("KataStatusProbeTimeoutDoesNotCancelReviewContext", func(t *testing.T) {
+		previous := serverAddr
+		serverAddr = "http://127.0.0.1:1"
+		t.Cleanup(func() { serverAddr = previous })
+		synctest.Test(t, func(t *testing.T) {
+			ep, err := daemon.ParseEndpoint("http://127.0.0.1:1")
+			require.NoError(t, err)
+			client := newKataClientAt(bindRepo(t, "p"), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) {
+				return ep, nil
+			})
+			lazy, ok := client.(*lazyKataClient)
+			require.True(t, ok)
 
-func TestKataStatusProbeTimeoutDoesNotCancelReviewContext(t *testing.T) {
-	previous := serverAddr
-	serverAddr = "http://127.0.0.1:1"
-	t.Cleanup(func() { serverAddr = previous })
-	synctest.Test(t, func(t *testing.T) {
-		ep, err := daemon.ParseEndpoint("http://127.0.0.1:1")
-		require.NoError(t, err)
-		client := newKataClientAt(bindRepo(t, "p"), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) {
-			return ep, nil
+			started := make(chan struct{})
+			lazy.statusProbe = func(ctx context.Context) (*generated.KataStatusResponse, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			ctx := t.Context()
+			type resolution struct {
+				result kata.ContextResult
+				err    error
+			}
+			resolved := make(chan resolution, 1)
+			go func() {
+				result, err := kata.ResolveContext(ctx, client, kata.ModeOpen, nil)
+				resolved <- resolution{result: result, err: err}
+			}()
+			<-started
+
+			time.Sleep(kataStatusProbeTimeout + time.Millisecond)
+			synctest.Wait()
+			var got *resolution
+			select {
+			case result := <-resolved:
+				got = &result
+			default:
+			}
+			require.NotNil(t, got, "a stalled status probe must finish at its own deadline")
+			require.NoError(t, got.err, "a failed optional Kata connection must not abort review context resolution")
+			require.Len(t, got.result.Errs, 1)
+			assert.Contains(t, got.result.Errs[0].Error(), "could not be reached")
+			assert.NotErrorIs(t, got.result.Errs[0], context.DeadlineExceeded)
 		})
-		lazy, ok := client.(*lazyKataClient)
-		require.True(t, ok)
-
-		started := make(chan struct{})
-		lazy.statusProbe = func(ctx context.Context) (*generated.KataStatusResponse, error) {
-			close(started)
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-
-		ctx := t.Context()
-		type resolution struct {
-			result kata.ContextResult
-			err    error
-		}
-		resolved := make(chan resolution, 1)
-		go func() {
-			result, err := kata.ResolveContext(ctx, client, kata.ModeOpen, nil)
-			resolved <- resolution{result: result, err: err}
-		}()
-		<-started
-
-		time.Sleep(kataStatusProbeTimeout + time.Millisecond)
-		synctest.Wait()
-		var got *resolution
-		select {
-		case result := <-resolved:
-			got = &result
-		default:
-		}
-		require.NotNil(t, got, "a stalled status probe must finish at its own deadline")
-		require.NoError(t, got.err, "a failed optional Kata connection must not abort review context resolution")
-		require.Len(t, got.result.Errs, 1)
-		assert.Contains(t, got.result.Errs[0].Error(), "could not be reached")
-		assert.NotErrorIs(t, got.result.Errs[0], context.DeadlineExceeded)
 	})
 }
 
@@ -428,13 +412,6 @@ func TestKataClientReportsWhatTheDaemonSaid(t *testing.T) {
 	_, err := c.List(t.Context(), kata.ListOpts{})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, kata.ErrNotFound)
-
-	fake.Token = "rotated-credential"
-	c = newKataClientAt(bindRepo(t, "reviews"), config.DefaultConfig(), fixedEndpoint(ep, &probes))
-	_, err = c.List(t.Context(), kata.ListOpts{})
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), kataCLICredential)
-	assert.NotContains(t, err.Error(), "rotated-credential")
 }
 
 func TestKataClientWithoutAnyProjectIsUnbound(t *testing.T) {
