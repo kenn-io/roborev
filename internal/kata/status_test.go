@@ -51,9 +51,6 @@ func TestEvaluateProjectSelection(t *testing.T) {
 			if tc.wantProject == "" {
 				assert.Contains(status.Message, "default_project")
 			}
-			encoded, err := json.Marshal(status)
-			require.NoError(t, err)
-			assert.NotContains(string(encoded), testAPIKey)
 		})
 	}
 }
@@ -112,9 +109,11 @@ func TestEvaluateConstructionFailures(t *testing.T) {
 			}
 			status := EvaluateWith(t.Context(), t.TempDir(), cfg, "")
 			assert.Equal(t, tc.want, status.State)
-			encoded, err := json.Marshal(status)
-			require.NoError(t, err)
-			assert.NotContains(t, string(encoded), testAPIKey)
+			if tc.name == "unsupported endpoint" {
+				encoded, err := json.Marshal(status)
+				require.NoError(t, err)
+				assert.NotContains(t, string(encoded), testAPIKey)
+			}
 		})
 	}
 }

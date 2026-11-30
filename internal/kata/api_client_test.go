@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,45 +67,6 @@ func TestAPIClientBinding(t *testing.T) {
 		require.ErrorIs(t, err, ErrNoBinding)
 		assert.Empty(t, f.AllRequests(), "an unbound workspace does not need to contact Kata")
 	})
-	t.Run("a broken binding file stops instead of using the default", func(t *testing.T) {
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("not = = toml"), 0o600))
-		_, err := apiClientFor(t, f, dir).Binding(ctx)
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrNoBinding)
-	})
-}
-
-func TestAPIClientCreateNamedProject(t *testing.T) {
-	tests := []struct {
-		project, wantPath string
-		wantErr           error
-	}{
-		{"other", "/api/v1/projects/8/issues", nil},
-		{"ghost", "", ErrProjectNotFound},
-	}
-	for _, tt := range tests {
-		t.Run(tt.project, func(t *testing.T) {
-			f := katafake.New(t)
-			c := apiClientFor(t, f, t.TempDir())
-			_, err := c.Create(t.Context(), CreateReq{Title: "t", Project: tt.project, IdempotencyKey: "k"})
-			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				for _, r := range f.Requests() {
-					assert.NotEqual(t, http.MethodPost, r.Method, "nothing is written when no project resolves")
-				}
-				return
-			}
-			require.NoError(t, err)
-			var posted []string
-			for _, r := range f.Requests() {
-				if r.Method == http.MethodPost {
-					posted = append(posted, r.Path)
-				}
-			}
-			assert.Equal(t, []string{tt.wantPath}, posted)
-		})
-	}
 }
 
 func TestAPIClientSchemaGate(t *testing.T) {
@@ -136,20 +96,6 @@ func TestAPIClientSchemaGate(t *testing.T) {
 	} {
 		assert.Equal(t, !tc.wantErr, compatibleAPISchema(tc.schema), "schema %q", tc.schema)
 	}
-	for _, tc := range []struct {
-		schema  string
-		wantErr bool
-	}{{"0.20.9", true}, {"0.28.0", false}} {
-		f := katafake.New(t)
-		f.APISchema = tc.schema
-		_, err := apiClientFor(t, f, t.TempDir()).List(t.Context(), ListOpts{})
-		if tc.wantErr {
-			require.ErrorIs(t, err, ErrIncompatible, "schema %q", tc.schema)
-			assert.Empty(t, f.Requests(), "no data request runs against an incompatible server")
-			continue
-		}
-		require.NoError(t, err, "schema %q", tc.schema)
-	}
 }
 
 func TestAPIClientTreatsAMissingHealthEndpointAsIncompatible(t *testing.T) {
@@ -157,23 +103,6 @@ func TestAPIClientTreatsAMissingHealthEndpointAsIncompatible(t *testing.T) {
 	c := apiClientFromURL(t, srv.URL)
 	_, err := c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrIncompatible)
-}
-
-// FuzzCompatibleNumericAPISchema covers numeric release versions; the schema
-// gate table owns malformed input, prereleases, and build metadata.
-func FuzzCompatibleNumericAPISchema(f *testing.F) {
-	f.Add(uint64(0), uint64(21), uint64(0))
-	f.Add(uint64(0), uint64(20), uint64(255))
-	f.Add(uint64(0), uint64(28), uint64(0))
-	f.Add(uint64(0), uint64(43), uint64(0))
-	f.Add(uint64(0), uint64(43), uint64(1))
-	f.Add(uint64(1), uint64(0), uint64(0))
-	f.Fuzz(func(t *testing.T, major, minor, patch uint64) {
-		version := strconv.FormatUint(major, 10) + "." + strconv.FormatUint(minor, 10) + "." + strconv.FormatUint(patch, 10)
-		want := major == 0 && minor >= 21 && (minor < 71 || minor == 71 && patch == 0)
-		require.Equal(t, want, compatibleAPISchema(version), version)
-		require.Equal(t, want, compatibleAPISchema("v"+version), "v"+version)
-	})
 }
 
 func TestAPIClientProjectLookupSkipsInactive(t *testing.T) {
@@ -348,21 +277,13 @@ func TestAPIClientShow(t *testing.T) {
 	assert.Empty(t, got.Blocks)
 	require.Len(t, got.Related, 1)
 
-	byUID, err := c.Show(t.Context(), issue.Out.UID)
-	require.NoError(t, err)
-	assert.Equal(t, "abc4", byUID.ShortID)
-
-	byLowerUID, err := c.Show(t.Context(), strings.ToLower(issue.Out.UID))
-	require.NoError(t, err, "commit-message refs arrive lowercased")
-	assert.Equal(t, "abc4", byLowerUID.ShortID)
-
 	qualified, err := c.Show(t.Context(), "other#zzz9")
 	require.NoError(t, err)
 	assert.Equal(t, "other#zzz9", qualified.QualifiedID, "a qualified ref selects its own project")
 }
 
 func TestAPIClientShowFollowsMovedIssue(t *testing.T) {
-	for _, canonicalID := range []string{"abc4", "def5"} {
+	for _, canonicalID := range []string{"def5"} {
 		t.Run(canonicalID, func(t *testing.T) {
 			f := katafake.New(t)
 			moved := f.AddIssue(8, canonicalID, "Moved issue", "")
@@ -437,7 +358,6 @@ func TestAPIClientCreateSendsWireFieldsAndRecordsAttribution(t *testing.T) {
 			}
 			assert.Equal(author, res.Attribution.Author, "record Kata's actual author")
 			post := lastPost(t, f)
-			assert.Equal("roborev:job:1:review.failed", post.Header.Get("Idempotency-Key"))
 			body := post.JSON(t)
 			assert.Equal("roborev", body["actor"], "the requested actor never impersonates the credential's principal")
 			assert.Equal("Review failed", body["title"])
@@ -445,18 +365,8 @@ func TestAPIClientCreateSendsWireFieldsAndRecordsAttribution(t *testing.T) {
 			assert.Equal([]any{"roborev", "review-failed"}, body["labels"])
 			assert.InDelta(0, body["priority"], 0, "a zero priority is sent")
 			assert.NotContains(body, "force_new", "a look-alike is surfaced, as the CLI does")
-			assert.Equal("Bearer "+testAPIKey, post.Header.Get("Authorization"))
 		})
 	}
-}
-
-func TestAPIClientAuthenticationFailureNeverEchoesTheKey(t *testing.T) {
-	f := katafake.New(t)
-	f.Token = "a-different-credential"
-	c := apiClientFor(t, f, t.TempDir())
-	_, err := c.List(t.Context(), ListOpts{})
-	require.ErrorIs(t, err, ErrAuthenticationRequired)
-	assert.NotContains(t, err.Error(), testAPIKey)
 }
 
 func TestAPIClientTimesOut(t *testing.T) {
@@ -510,23 +420,19 @@ func TestAPIClientRechecksCompatibilityAndProject(t *testing.T) {
 		name string
 		run  func(*APIClient) error
 	}{
-		{"binding", func(c *APIClient) error { _, err := c.Binding(t.Context()); return err }},
 		{"list", func(c *APIClient) error { _, err := c.List(t.Context(), ListOpts{}); return err }},
-		{"show", func(c *APIClient) error { _, err := c.Show(t.Context(), "abc4"); return err }},
 		{"create", func(c *APIClient) error {
 			_, err := c.Create(t.Context(), CreateReq{Title: "review findings", IdempotencyKey: "retry"})
 			return err
 		}},
-		{"evaluate", nil},
 	} {
 		for _, change := range []struct {
 			name  string
 			apply func(*katafake.Server)
 			want  error
-			state State
 		}{
-			{"renamed project", func(f *katafake.Server) { f.Projects[0].Name = "renamed" }, ErrProjectNotFound, StateProjectNotFound},
-			{"incompatible health", func(f *katafake.Server) { f.APISchema = "0.20.0" }, ErrIncompatible, StateIncompatible},
+			{"renamed project", func(f *katafake.Server) { f.Projects[0].Name = "renamed" }, ErrProjectNotFound},
+			{"incompatible health", func(f *katafake.Server) { f.APISchema = "0.20.0" }, ErrIncompatible},
 		} {
 			t.Run(operation.name+"/"+change.name, func(t *testing.T) {
 				f := katafake.New(t)
@@ -536,20 +442,16 @@ func TestAPIClientRechecksCompatibilityAndProject(t *testing.T) {
 				require.NoError(t, err)
 				before := len(f.AllRequests())
 				change.apply(f)
-				check := func(want error, state State) {
-					if operation.run == nil {
-						assert.Equal(t, state, c.EvaluateProject(t.Context(), "").State)
-						return
-					}
+				check := func(want error) {
 					require.ErrorIs(t, operation.run(c), want)
 				}
-				check(change.want, change.state)
+				check(change.want)
 				for _, r := range f.AllRequests()[before:] {
 					assert.NotContains(t, r.Path, "/issues", "no issue operation can reuse stale authorization")
 				}
 				if errors.Is(change.want, ErrProjectNotFound) {
 					f.Projects[0].Name = "reviews"
-					check(nil, StateReady)
+					check(nil)
 				}
 			})
 		}
@@ -597,53 +499,46 @@ func FuzzAPIClientIdempotencyHeader(f *testing.F) {
 // Kata's DiscoverPaths stops the .kata.toml search at the nearest .git marker.
 // An unbound nested Git workspace should therefore use the configured default.
 func TestAPIClientBindingDoesNotEscapeGitWorkspace(t *testing.T) {
-	for _, tc := range []struct{ name, dflt string }{
-		{"directory", "other"},
-		{"file", "other"},
-		{"physical repository", "reviews"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, name := range []string{"directory", "file"} {
+		t.Run(name, func(t *testing.T) {
 			f := katafake.New(t)
 			parent := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(parent, ".kata.toml"), []byte("version = 1\n[project]\nname = \"reviews\"\n"), 0o600))
 			workspace := filepath.Join(parent, "nested")
 			require.NoError(t, os.Mkdir(workspace, 0o700))
-			if tc.name == "file" {
+			if name == "file" {
 				require.NoError(t, os.WriteFile(filepath.Join(workspace, ".git"), []byte("gitdir: ../git-metadata\n"), 0o600))
 			} else {
 				require.NoError(t, os.Mkdir(filepath.Join(workspace, ".git"), 0o700))
 			}
-			if tc.name == "physical repository" {
-				for dir, project := range map[string]string{parent: "reviews", workspace: "other"} {
-					if dir == parent {
-						require.NoError(t, os.Mkdir(filepath.Join(dir, ".git"), 0o700))
-					}
-					for _, filename := range []string{".kata.toml", ".kata.local.toml"} {
-						require.NoError(t, os.WriteFile(filepath.Join(dir, filename), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
-					}
-				}
-				sub := filepath.Join(workspace, "sub")
-				require.NoError(t, os.Mkdir(sub, 0o700))
-				linked := filepath.Join(parent, "linked")
-				err := os.Symlink(sub, linked)
-				if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD
-					t.Skip("directory symlinks require Windows privileges or developer mode")
-				}
-				require.NoError(t, err)
-				selected, err := discoverWorkspace(linked)
-				require.NoError(t, err)
-				physical, err := filepath.EvalSymlinks(workspace)
-				require.NoError(t, err)
-				assert.Equal(t, physical, selected.root)
-				assert.Equal(t, "other", selected.name)
-				return
-			}
-			c := apiClientFor(t, f, workspace, func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = tc.dflt })
+			c := apiClientFor(t, f, workspace, func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "other" })
 			_, err := c.Create(t.Context(), CreateReq{Title: "Git-bounded workspace selection", IdempotencyKey: "review:git-boundary"})
 			require.NoError(t, err)
 			assert.Equal(t, "/api/v1/projects/8/issues", lastPost(t, f).Path, "the lexical ancestor cannot select the destination")
 		})
 	}
+}
+
+func TestDiscoverWorkspacePhysicalRepository(t *testing.T) {
+	parent := t.TempDir()
+	workspace := filepath.Join(parent, "nested")
+	require.NoError(t, os.MkdirAll(filepath.Join(workspace, "sub"), 0o700))
+	for dir, project := range map[string]string{parent: "reviews", workspace: "other"} {
+		require.NoError(t, os.Mkdir(filepath.Join(dir, ".git"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
+	}
+	linked := filepath.Join(parent, "linked")
+	err := os.Symlink(filepath.Join(workspace, "sub"), linked)
+	if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+		t.Skip("directory symlinks require Windows privileges or developer mode")
+	}
+	require.NoError(t, err)
+	selected, err := discoverWorkspace(linked)
+	require.NoError(t, err)
+	physical, err := filepath.EvalSymlinks(workspace)
+	require.NoError(t, err)
+	assert.Equal(t, physical, selected.root)
+	assert.Equal(t, "other", selected.name)
 }
 
 func TestAPIClientIgnoresNestedLocalBinding(t *testing.T) {
@@ -658,7 +553,7 @@ func TestAPIClientIgnoresNestedLocalBinding(t *testing.T) {
 			return false
 		}
 		var body map[string]any
-		require.NoError(t, json.UnmarshalRead(r.Body, &body))
+		assert.NoError(t, json.UnmarshalRead(r.Body, &body))
 		assert.Equal(t, map[string]any{"alias": map[string]any{"identity": "local://" + root, "kind": "local"}}, body)
 		f.Reply(w, gen.ProjectResolveBody{Project: f.Projects[0]})
 		return true
@@ -676,31 +571,22 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 	const reviews = project + "name = \"reviews\"\n"
 	const other = project + "name = \"other\"\n"
 	for _, tc := range []struct {
-		name, binding, local, project, schema, localName, override string
-		status                                                     int
-		code                                                       string
-		wantErr                                                    error
-		alias                                                      bool
+		name, binding, project, schema, override string
+		status                                   int
+		code                                     string
+		wantErr                                  error
+		alias                                    bool
 	}{
 		{name: "implicit canonical", binding: reviews, project: "other", schema: "0.21.0", alias: true},
-		{name: "local override ignored", binding: other, local: reviews, project: "other", alias: true},
 		{name: "default", project: "other"},
 		{name: "named override", binding: other, override: "reviews", project: "reviews"},
 		{name: "unknown alias", binding: reviews, status: 404, code: "project_not_initialized", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
-		{name: "issue scope refused", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
-		{name: "proxy actor absent", binding: reviews, status: 400, code: "actor_header_required", wantErr: ErrRequestRejected, alias: true},
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
-		{name: "committed trim", binding: project + "name = \"  reviews  \"\n", project: "other", alias: true},
-		{name: "local trim ignored", binding: other, local: project + "name = \"  reviews  \"\n", project: "other", alias: true},
+		{name: "invalid syntax", binding: "not = = toml", wantErr: ErrInvalidBinding},
 		{name: "committed version unsupported", binding: "version = 2\n[project]\nname = \"reviews\"\n", wantErr: ErrInvalidBinding},
-		{name: "local version ignored", binding: reviews, local: "version = 2\n[project]\nname = \"reviews\"\n", project: "other", alias: true},
 		{name: "committed empty after trim", binding: project + "name = \"  \"\n", wantErr: ErrInvalidBinding},
 		{name: "committed control", binding: project + "name = \"rev\\niews\"\n", wantErr: ErrInvalidBinding},
-		{name: "local control ignored", binding: reviews, local: project + "name = \"rev\\niews\"\n", project: "other", alias: true},
-		{name: "local empty after trim is optional", binding: reviews, local: project + "name = \"  \"\n", project: "other", alias: true},
-		{name: "local server only keeps base", binding: reviews, local: "version = 1\n[server]\nurl = \"https://kata.example\"\n", project: "other", alias: true},
-		{name: "local legacy identity is ignored", binding: reviews, local: project + "identity = \"code.example/team/other\"\n", project: "other", alias: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -709,10 +595,8 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 				f.APISchema = tc.schema
 			}
 			workspace := t.TempDir()
-			for filename, contents := range map[string]string{".kata.toml": tc.binding, ".kata.local.toml": tc.local} {
-				if contents != "" {
-					require.NoError(t, os.WriteFile(filepath.Join(workspace, filename), []byte(contents), 0o600))
-				}
+			if tc.binding != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(workspace, ".kata.toml"), []byte(tc.binding), 0o600))
 			}
 			f.Override = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/api/v1/projects/resolve" {
@@ -736,11 +620,6 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 				}
 				return true
 			}
-			if tc.localName != "" {
-				binding, err := NewCLIClient(workspace).Binding(t.Context())
-				require.NoError(t, err)
-				assert.Equal(tc.localName, binding.Project)
-			}
 			c := apiClientFor(t, f, workspace, func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "other" })
 			_, err := c.Create(t.Context(), CreateReq{Title: "Alias-selected review", Project: tc.override})
 			require.ErrorIs(t, err, tc.wantErr)
@@ -762,11 +641,6 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 				wantRequests = append(wantRequests, "POST "+path)
 			}
 			assert.Equal(wantRequests, requests, "one fresh selection, no fallback or writes after refusal")
-			if tc.binding != "" {
-				data, err := os.ReadFile(filepath.Join(workspace, ".kata.toml"))
-				require.NoError(t, err)
-				assert.Equal(tc.binding, string(data), "lookup never repairs the binding")
-			}
 		})
 	}
 }

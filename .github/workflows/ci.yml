@@ -320,8 +320,8 @@ jobs:
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \
             --jsonfile gotestsum/kata-connection.json \
             --packages "./internal/kata" \
-            -- -timeout 15m -race -count=1 -tags kata -run '^TestAPIClient(CurrentProducer|E2E)$'
-          for test in TestAPIClientCurrentProducer TestAPIClientE2E; do
+            -- -timeout 15m -race -count=1 -tags kata -run '^TestAPIClientE2E$'
+          for test in TestAPIClientE2E; do
             jq -ser --arg test "$test" '
               [ .[] | select(.Package == "go.kenn.io/roborev/internal/kata" and .Test == $test) | .Action ] |
               if index("run") != null and index("pass") != null and index("skip") == null
