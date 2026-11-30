@@ -149,16 +149,9 @@ func discoverWorkspace(workdir string) (workspaceProject, error) {
 	if err != nil {
 		return workspaceProject{}, err
 	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return workspaceProject{}, fmt.Errorf("kata: stat workspace: %w", err)
-	}
 	resolved, err := pathresolve.EvalSymlinks(abs)
 	if err != nil {
 		return workspaceProject{}, fmt.Errorf("kata: resolve workspace: %w", err)
-	}
-	if !info.IsDir() {
-		abs, resolved = filepath.Dir(abs), filepath.Dir(resolved)
 	}
 	lexicalGit, err := workspaceGitRoot(abs)
 	if err != nil {
