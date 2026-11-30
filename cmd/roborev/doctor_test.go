@@ -38,7 +38,7 @@ type fakeDoctorDaemon struct {
 	summary      *generated.Summary
 	summaryErr   error
 	summaryCalls *int
-	pingFn func() (*daemon.PingInfo, error)
+	pingFn       func() (*daemon.PingInfo, error)
 	// kata is the canned Kata status; kataBindings records each status request's
 	// project-name or workspace-alias selection.
 	kata         *daemon.KataStatusBody

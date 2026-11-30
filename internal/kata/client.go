@@ -141,20 +141,16 @@ func readKataProjectName(path string) (name string, found bool, err error) {
 }
 
 // WorkspaceBinding resolves the workspace selection for a daemon proxy. It
-// includes the registered alias for committed bindings, while local overrides
-// keep selecting their project name directly.
+// includes the registered alias for version-1 bindings.
 func WorkspaceBinding(ctx context.Context, workdir string) (Binding, error) {
 	selection, err := discoverWorkspace(workdir)
 	if err != nil {
 		return Binding{}, err
 	}
 	binding := Binding{Project: selection.name}
-	if selection.local {
-		return binding, nil
-	}
 	alias, err := workspaceAlias(ctx, selection)
 	if err != nil {
-		return Binding{}, fmt.Errorf("%w: %w", ErrIncompatible, err)
+		return Binding{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 	}
 	binding.Alias = &ProjectAlias{Identity: alias.Identity, Kind: alias.Kind}
 	return binding, nil

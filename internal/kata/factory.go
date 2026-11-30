@@ -20,10 +20,13 @@ func NewFromConfig(workdir string, cfg *config.Config) Client {
 	}
 	client, err := NewAPIClient(workdir, cfg.Integrations.Kata)
 	if err != nil {
-		return failedClient{err: err}
+		return FailedClient(err)
 	}
 	return client
 }
+
+// FailedClient returns a client that reports err on every call.
+func FailedClient(err error) Client { return failedClient{err: err} }
 
 // failedClient reports one construction error from every call.
 type failedClient struct{ err error }

@@ -267,9 +267,8 @@ form GitHub uses for squash merges (`Title (#123)`) or merge commits
 (`Merge pull request #123 from ...`). The links never include credentials from
 the remote URL.
 
-The Kata hook runs in the repo's working directory and uses the repo's committed
-`.kata.toml` binding by default. Set `project = "myproj"` to override the target
-project. Every issue receives the `roborev` label plus a marker label
+The Kata hook runs in the repo's working directory. It selects the hook's
+`project`, then the repo's binding, then the configured API `default_project`. Every issue receives the `roborev` label plus a marker label
 (`review-failed` or `review-finding`) and any extra `labels` you configure.
 roborev uses an idempotency key per job/event so rerunning a job does not create
 a duplicate Kata issue. A review of a commit that landed on the default branch
@@ -285,9 +284,9 @@ fail silently.
 
 To file through Kata's API instead, with a credential that belongs to roborev
 and no CLI on the daemon's `PATH`, enable `[integrations.kata]` in the global
-config. The hook then writes as `roborev`, and its log line names the author
-Kata recorded. A misconfigured connection fails every hook run with the reason;
-it never falls back to the CLI. See
+config. The hook then writes through the configured connection. A
+misconfigured connection fails every hook run with the reason; it never falls
+back to the CLI. See
 [Connecting the daemon to Kata's API](/docs/integrations/kata/#connecting-the-daemon-to-katas-api).
 
 ## Built-in: Webhook Integration

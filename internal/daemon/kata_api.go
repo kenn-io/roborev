@@ -18,6 +18,7 @@ import (
 
 // KataStatusInput holds query parameters for GET /api/kata/status.
 type KataStatusInput struct {
+	ConnectionOnly         bool   `query:"connection_only" doc:"Return connection configuration without contacting Kata"`
 	Project                string `query:"project" doc:"Project to check instead of the default project"`
 	WorkspaceAliasIdentity string `query:"workspace_alias_identity" doc:"Registered workspace alias identity; use with workspace_alias_kind instead of project"`
 	WorkspaceAliasKind     string `query:"workspace_alias_kind" doc:"Registered workspace alias kind: git or local"`
@@ -29,10 +30,8 @@ type KataStatusBody struct {
 	State            string `json:"state" doc:"Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"`
 	Project          string `json:"project,omitempty" doc:"Project in effect: the requested one or the default project"`
 	DefaultProject   string `json:"default_project,omitempty" doc:"The configured default project"`
-	Teammate         string `json:"teammate,omitempty" doc:"Teammate name for roborev's own Kata writes"`
 	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
 	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
-	SupportsReplies  bool   `json:"supports_replies" doc:"Whether the server stores typed comment replies (API schema 0.28.0 or later)"`
 	Message          string `json:"message" doc:"Plain description of the state"`
 	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
 }
@@ -93,7 +92,7 @@ type KataIssueOutput struct{ Body KataIssue }
 // It never fails: a broken connection is a state.
 func (s *Server) kataStatus(ctx context.Context, project string, alias *kata.ProjectAlias) KataStatusBody {
 	cfg := s.configWatcher.Config().Integrations.Kata
-	body := KataStatusBody{Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject, Teammate: cfg.ResolvedTeammate()}
+	body := KataStatusBody{Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject}
 	opts := []kata.APIOption{kata.WithoutWorkspace()}
 	if alias != nil {
 		opts = append(opts, kata.WithWorkspaceAlias(*alias))
@@ -103,13 +102,16 @@ func (s *Server) kataStatus(ctx context.Context, project string, alias *kata.Pro
 	body.Project = status.Project
 	body.ServerVersion = status.ServerVersion
 	body.APISchemaVersion = status.APISchemaVersion
-	body.SupportsReplies = status.SupportsReplies()
 	body.Message = status.Message
 	body.SecurityNote = status.SecurityNote
 	return body
 }
 
 func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*KataStatusOutput, error) {
+	if in.ConnectionOnly {
+		cfg := s.configWatcher.Config().Integrations.Kata
+		return &KataStatusOutput{Body: KataStatusBody{Enabled: cfg.Enabled}}, nil
+	}
 	project := strings.TrimSpace(in.Project)
 	alias, err := kataWorkspaceAlias(in.WorkspaceAliasIdentity, in.WorkspaceAliasKind, project)
 	if err != nil {
