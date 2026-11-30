@@ -73,7 +73,7 @@ func collectKataSelection(ctx context.Context, cfg *config.Config, job *storage.
 	}
 	inputs := &kataSelectionInputs{connection: connection}
 	for _, hook := range hooks {
-		if hook.Type != "kata" || hook.Findings == "" || !matchEvent(hook.Event, "review.completed") || !matchBranch(hook.Branches, job.HookBranch()) {
+		if hook.Type != "kata" || hook.Findings == "" || !matchEvent(hook.Event, "review.completed") || !matchBranch(hook.Branches, job.HookBranch()) || !matchSource(hook.Sources, job.Source) {
 			continue
 		}
 		if hook.Findings != "comments" && hook.Findings != "summary" {
@@ -201,7 +201,7 @@ func kataInspectionProject(cfg *config.Config, job *storage.ReviewJob, checkout 
 	}
 	var selected string
 	for _, hook := range hooks {
-		if hook.Type != "kata" || (hook.Findings != "comments" && hook.Findings != "summary") || !matchEvent(hook.Event, "review.completed") || !matchBranch(hook.Branches, job.HookBranch()) {
+		if hook.Type != "kata" || (hook.Findings != "comments" && hook.Findings != "summary") || !matchEvent(hook.Event, "review.completed") || !matchBranch(hook.Branches, job.HookBranch()) || !matchSource(hook.Sources, job.Source) {
 			continue
 		}
 		name := strings.TrimSpace(hook.Project)
