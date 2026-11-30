@@ -631,10 +631,10 @@ session context, so a repository opt-out is never skipped.
 
 ### Kata Integration
 
-If your repo is bound to a [Kata](https://github.com/kenn-io/kata) project with
-`.kata.toml` (committed) or `.kata.local.toml` (a local override), roborev can
-include Kata task context in review prompts. For an overview of both directions
-of the integration, see [Kata](/docs/integrations/kata/).
+Roborev can include [Kata](https://github.com/kenn-io/kata) task context in
+review prompts. The API connection selects a repository through a version-1
+`.kata.toml`; the legacy CLI also supports `.kata.local.toml`. For an overview
+of both directions of the integration, see [Kata](/docs/integrations/kata/).
 
 ```toml
 # .roborev.toml or ~/.roborev/config.toml
@@ -698,7 +698,7 @@ teammate = "roborev"
 | `endpoint` | - | Required when enabled: `https://host`, loopback `http://localhost:port`, or `unix:///path/to/socket` |
 | `api_key` | - | Bearer credential, masked in config output. Mutually exclusive with `api_key_file` |
 | `api_key_file` | - | File holding the credential; a leading `~/` is your home directory |
-| `default_project` | - | Project used when a repo has no `.kata.local.toml` or `.kata.toml` binding |
+| `default_project` | - | Project used when a repo has no version-1 `.kata.toml` binding; `.kata.local.toml` is ignored by the API connection |
 | `teammate` | `roborev` | Teammate name Kata records on comments roborev posts; nothing posts comments yet |
 
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote

@@ -773,9 +773,13 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		hr.logger.Printf("kata hook error (job %d): %v", event.JobID, err)
 		return
 	}
+	action := "created"
 	if res.Reused {
-		hr.logger.Printf("kata hook: reused issue %s (job %d)", res.ShortID, event.JobID)
+		action = "reused"
+	}
+	if res.Attribution.Author != "" {
+		hr.logger.Printf("kata hook: %s issue %s (job %d, author %s)", action, res.ShortID, event.JobID, res.Attribution.Author)
 		return
 	}
-	hr.logger.Printf("kata hook: created issue %s (job %d)", res.ShortID, event.JobID)
+	hr.logger.Printf("kata hook: %s issue %s (job %d)", action, res.ShortID, event.JobID)
 }

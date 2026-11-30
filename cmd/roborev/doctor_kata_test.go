@@ -90,6 +90,26 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 	}
 }
 
+func TestDoctorKataRemediationMatchesAPISelection(t *testing.T) {
+	incompatible := readyKata()
+	incompatible.State = "incompatible"
+	check := findDoctorCheck(t, checkDoctorKata(kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, incompatible)), "integrations.kata")
+	assert.Contains(t, check.Fix, kata.MinAPISchemaVersion)
+	assert.Contains(t, check.Fix, kata.MaxAPISchemaVersion)
+
+	missing := readyKata()
+	missing.State = "project_not_found"
+	check = findDoctorCheck(t, checkDoctorKata(kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, missing)), "integrations.kata")
+	assert.Contains(t, check.Fix, "version-1 .kata.toml")
+	assert.NotContains(t, check.Fix, ".kata.local.toml")
+
+	env := kataDoctorEnv(t, config.KataIntegrationConfig{Enabled: true}, readyKata())
+	env.kataBindingErr = assert.AnError
+	check = findDoctorCheck(t, checkDoctorKata(env), "integrations.kata.binding")
+	assert.Contains(t, check.Fix, ".kata.toml")
+	assert.NotContains(t, check.Fix, ".kata.local.toml")
+}
+
 func TestDoctorKataStatusIsIndependentOfAgentProbe(t *testing.T) {
 	status := readyKata()
 	d := fakeDoctorDaemon{ping: &daemon.PingInfo{OK: true}, agentsErr: assert.AnError, kata: &status}

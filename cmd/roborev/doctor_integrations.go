@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -221,15 +222,15 @@ func checkDoctorUsageProvider(env *doctorEnv) doctorCheck {
 var kataFixes = map[string]string{
 	"unreachable":             "check that Kata is running and that integrations.kata.endpoint in the daemon's config is right",
 	"authentication_required": "give roborev its own Kata credential in integrations.kata.api_key_file so its writes are not attributed to a person",
-	"incompatible":            "use a Kata with API schema 0.21.0 through 0.43.0 (Kata v0.23.0 reports 0.43.0) and an allowed endpoint: https, loopback http, or unix://",
-	"project_not_found":       "create the Kata project, bind the repository with .kata.local.toml or .kata.toml, or set integrations.kata.default_project",
+	"incompatible":            "use a Kata with API schema " + kata.MinAPISchemaVersion + " through " + kata.MaxAPISchemaVersion + " and an allowed endpoint: https, loopback http, or unix://",
+	"project_not_found":       "create the Kata project, bind the repository with a version-1 .kata.toml, or set integrations.kata.default_project",
 }
 
 // checkDoctorKata reports the daemon's Kata connection: its state, the project
 // the daemon evaluated (this repository's binding as this machine sees it,
-// else the daemon's default), the server version, and whether the server
-// stores typed replies. The daemon owns the connection, so its answer wins;
-// the shell's config is only used to notice that the two disagree.
+// else the daemon's default), and the server version. The daemon owns the
+// connection, so its answer wins; the shell's config is only used to notice
+// that the two disagree.
 func checkDoctorKata(env *doctorEnv) []doctorCheck {
 	localEnabled := env.global != nil && env.global.Integrations.Kata.Enabled
 	const id = "integrations.kata"
@@ -260,7 +261,7 @@ func checkDoctorKata(env *doctorEnv) []doctorCheck {
 			ID: id + ".binding", Category: "integrations", Status: doctorWarn,
 			Summary: "the repository's Kata binding file cannot be read, so Kata calls from this repository fail",
 			Details: []string{env.kataBindingErr.Error()},
-			Fix:     "fix or remove the .kata.local.toml or .kata.toml in this repository",
+			Fix:     "fix or remove the .kata.toml in this repository",
 		})
 	}
 	switch {

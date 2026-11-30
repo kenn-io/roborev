@@ -93,6 +93,28 @@ func TestRunKataHookCreatesAndLogs(t *testing.T) {
 	assert.Contains(t, buf.String(), "created issue new1")
 }
 
+func TestRunKataHookLogsReturnedAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name, author, want string
+		reused             bool
+	}{
+		{"created with author", "service-writer", "kata hook: created issue new1 (job 5, author service-writer)", false},
+		{"reused with author", "original-writer", "kata hook: reused issue new1 (job 5, author original-writer)", true},
+		{"created without author", "", "kata hook: created issue new1 (job 5)", false},
+		{"reused without author", "", "kata hook: reused issue new1 (job 5)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1", Reused: tc.reused, Attribution: kata.Attribution{Author: tc.author}}}
+			hr := &HookRunner{logger: log.New(&buf, "", 0), newKataClient: func(string) kata.Client { return fake }}
+			hr.wg.Add(1)
+			hr.runKataHook(config.HookConfig{Type: "kata", Project: "p"}, Event{Type: "review.failed", JobID: 5, SHA: "x"}, t.TempDir())
+			require.Len(t, fake.CreateReqs, 1)
+			assert.Equal(t, tc.want+"\n", buf.String())
+		})
+	}
+}
+
 func TestRunKataHookLogsNoBinding(t *testing.T) {
 	var buf strings.Builder
 	fake := &katatest.FakeClient{BindingErr: kata.ErrNoBinding}

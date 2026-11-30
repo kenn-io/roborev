@@ -99,3 +99,8 @@ type Client interface {
 	Show(ctx context.Context, ref string) (Issue, error)
 	Create(ctx context.Context, req CreateReq) (CreateResult, error)
 }
+
+// ProjectShower preserves the selected project while resolving a reference.
+type ProjectShower interface {
+	ShowInProject(ctx context.Context, project, ref string) (Issue, error)
+}
