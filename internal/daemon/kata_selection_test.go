@@ -122,6 +122,26 @@ func TestKataSelectionCoalescesAndRejectsConflicts(t *testing.T) {
 	selection, err = selectKataPublication(t.Context(), cfg, job, "")
 	require.Error(t, err)
 	assert.Nil(t, selection)
+	cfg.Hooks[1].Findings = "comments"
+	cfg.Hooks[1].Project = "different"
+	cfg.Hooks[1].Sources = []string{storage.JobSourcePostCommit}
+	selection, err = selectKataPublication(t.Context(), cfg, job, "")
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	assert.Equal(t, "reviews", selection.seed.Project)
+	sole := *cfg
+	sole.Hooks = cfg.Hooks[1:]
+	selection, err = selectKataPublication(t.Context(), &sole, job, "")
+	require.NoError(t, err)
+	assert.Nil(t, selection)
+	job.Source = storage.JobSourcePostCommit
+	_, err = selectKataPublication(t.Context(), cfg, job, "")
+	require.ErrorContains(t, err, "conflicting")
+	cfg.Hooks = cfg.Hooks[1:]
+	selection, err = selectKataPublication(t.Context(), cfg, job, "")
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	assert.Equal(t, "different", selection.seed.Project)
 	job.Source = storage.JobSourceCI
 	selection, err = selectKataPublication(t.Context(), cfg, job, "")
 	require.NoError(t, err)
@@ -239,6 +259,17 @@ func TestKataInspectionProjectRequiresUnambiguousExplicitProject(t *testing.T) {
 	cfg.Hooks[1].Project = "different"
 	_, err = kataInspectionProject(cfg, job, "")
 	require.ErrorContains(t, err, "ambiguous")
+	cfg.Hooks[1].Sources = []string{storage.JobSourcePostCommit}
+	name, err = kataInspectionProject(cfg, job, "")
+	require.NoError(t, err)
+	assert.Equal(t, "other", name)
+	job.Source = storage.JobSourcePostCommit
+	_, err = kataInspectionProject(cfg, job, "")
+	require.ErrorContains(t, err, "ambiguous")
+	cfg.Hooks = cfg.Hooks[1:]
+	name, err = kataInspectionProject(cfg, job, "")
+	require.NoError(t, err)
+	assert.Equal(t, "different", name)
 	cfg.Hooks = nil
 	name, err = kataInspectionProject(cfg, job, "")
 	require.NoError(t, err)

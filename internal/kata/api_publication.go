@@ -345,7 +345,7 @@ func (c *APIClient) CreatePublicationIssue(ctx context.Context, project Publicat
 	if err == nil && (out.Issue.UID == "" || out.Issue.ProjectID != project.ID || !p.MatchesIssueEnvelope(out.Issue.Metadata)) {
 		return gen.MutationResponseBody{}, fmt.Errorf("%w: created issue identity or envelope mismatch", ErrInvalidResponse)
 	}
-	return out, publicationWriteError(err)
+	return out, err
 }
 
 // CreatePublicationRoot sends exactly one preflighted comment request.
@@ -369,17 +369,7 @@ func (c *APIClient) CreatePublicationRoot(ctx context.Context, project Publicati
 	if err == nil && (out.Comment.UID == "" || out.Comment.Body != p.roots[position].Body || out.Comment.ReplyToUID != nil || !strings.EqualFold(out.Issue.UID, issueUID)) {
 		return gen.CommentResponseBody{}, fmt.Errorf("%w: created comment identity or body mismatch", ErrInvalidResponse)
 	}
-	return out, publicationWriteError(err)
-}
-
-// ErrConflict indicates a rejected publication write or idempotency replay.
-var ErrConflict = errors.New("kata: conflict")
-
-func publicationWriteError(err error) error {
-	if apiErr, ok := AsAPIError(err); ok && (apiErr.Status == http.StatusConflict || apiErr.Status == http.StatusPreconditionFailed) {
-		return fmt.Errorf("%w: %w", ErrConflict, err)
-	}
-	return err
+	return out, err
 }
 
 // PublicationEnvelope is untrusted correlation metadata returned by Kata.
