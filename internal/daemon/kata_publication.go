@@ -24,6 +24,7 @@ type KataPublicationStatus struct {
 	ReviewUUID    uuid.UUID
 	DocumentHash  string
 	DestinationID string
+	ReplyTeammate string
 	Project       kata.PublicationProject
 	Issue         *kata.PublicationIssue
 	Roots         []kata.PublicationRoot
@@ -208,7 +209,7 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64, id uuid.UUID) (*Ka
 	if err != nil {
 		return nil, err
 	}
-	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
+	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), ReplyTeammate: attempt.teammate, Project: project, State: "missing"}
 	if record.Marker == nil {
 		return status, errors.New("review has no local publication authorization")
 	}
@@ -513,7 +514,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if record.Marker != nil && record.Marker.ProjectUID != "" && record.Marker.ProjectUID != project.UID {
 		return nil, errors.New("kata publication destination changed")
 	}
-	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
+	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), ReplyTeammate: cfg.Integrations.Kata.ResolvedTeammate(), Project: project, State: "missing"}
 	candidates, err := client.SearchPublicationIssues(ctx, project, record.ReviewUUID)
 	if err != nil || len(candidates) == 0 {
 		return status, err

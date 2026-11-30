@@ -2643,7 +2643,6 @@ type KataIssue struct {
 	Comments            []KataComment        `json:"comments,omitempty"`
 	CommentsComplete    *bool                `json:"comments_complete,omitempty"`
 	DestinationID       *string              `json:"destination_id,omitempty"`
-	Generation          int64                `json:"generation" validate:"gte=0"`
 	Labels              []string             `json:"labels" validate:"required"`
 	Metadata            jsontext.Value       `json:"metadata,omitempty"`
 	Parent              *KataLinkPeer        `json:"parent,omitempty"`
@@ -2686,9 +2685,6 @@ func (k KataIssue) Validate() error {
 				errors = errors.Append(fmt.Sprintf("Comments[%d]", i), err)
 			}
 		}
-	}
-	if err := typesValidator.Var(k.Generation, "gte=0"); err != nil {
-		errors = errors.Append("Generation", err)
 	}
 	if err := typesValidator.Var(k.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
@@ -2794,6 +2790,7 @@ type KataPublicationBody struct {
 	Policy        *string       `json:"policy,omitempty"`
 	Project       *string       `json:"project,omitempty"`
 	ProjectUID    *string       `json:"project_uid,omitempty"`
+	ReplyTeammate *string       `json:"reply_teammate,omitempty"`
 	ReviewUUID    string        `json:"review_uuid" validate:"required"`
 	Roots         []KataRoot    `json:"roots" validate:"required"`
 	State         string        `json:"state" validate:"required"`
@@ -2867,7 +2864,6 @@ type KataResponseRequest struct {
 	Schema         *string `json:"$schema,omitempty"`
 	Body           string  `json:"body" validate:"required"`
 	DestinationID  string  `json:"destination_id" validate:"required"`
-	Generation     int64   `json:"generation" validate:"gte=0"`
 	IdempotencyKey string  `json:"idempotency_key" validate:"required"`
 	IssueUID       string  `json:"issue_uid" validate:"required"`
 	Kind           string  `json:"kind" validate:"required"`
@@ -2931,7 +2927,8 @@ type KataStatusBody struct {
 	ServerVersion *string `json:"server_version,omitempty"`
 
 	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
-	State string `json:"state" validate:"required"`
+	State           string `json:"state" validate:"required"`
+	SupportsReplies bool   `json:"supports_replies"`
 }
 
 func (k KataStatusBody) Validate() error {

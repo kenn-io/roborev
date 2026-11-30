@@ -117,3 +117,17 @@ func TestEvaluateConstructionFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusSupportsRepliesFromSchema(t *testing.T) {
+	for _, tc := range []struct {
+		state  State
+		schema string
+		want   bool
+	}{
+		{StateReady, "0.27.9", false},
+		{StateReady, "0.28.0", true},
+		{StateIncompatible, "0.28.0", false},
+	} {
+		assert.Equal(t, tc.want, (Status{State: tc.state, APISchemaVersion: tc.schema}).SupportsReplies())
+	}
+}
