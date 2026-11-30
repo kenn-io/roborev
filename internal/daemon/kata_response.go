@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -69,7 +70,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 		}
 		return nil, kataProxyError(err)
 	}
-	if target != req.TargetUID {
+	if !strings.EqualFold(target, req.TargetUID) {
 		return nil, huma.Error409Conflict("target UID changed")
 	}
 	// Compare the connection immediately before writing. The client retains the snapshot.

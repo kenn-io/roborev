@@ -2922,12 +2922,9 @@ components:
         state:
           description: "Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"
           type: string
-        supports_replies:
-          type: boolean
       required:
         - enabled
         - state
-        - supports_replies
         - message
       type: object
     LegacyConversionReport:

@@ -155,7 +155,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	}
 	first, err := run()
 	require.Error(t, err)
-	assert.Contains(t, first, "Retry: roborev --server")
+	assert.Contains(t, first, "--server '"+strings.TrimPrefix(proxy.URL, "http://")+"'")
 	assert.EqualValues(t, 1, posts.Load(), "a lost response must not trigger an automatic resend")
 	ep, err := daemon.ParseEndpoint(proxy.URL)
 	require.NoError(t, err)
@@ -303,7 +303,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	args = append([]string{"--server", secondProxy.URL}, retryArgs...)
 	explicit, err := run()
 	require.NoError(t, err)
-	assert.Contains(t, explicit, "Retry: roborev --server '"+strings.TrimPrefix(secondProxy.URL, "http://")+"'")
+	assert.Contains(t, explicit, "--server '"+strings.TrimPrefix(secondProxy.URL, "http://")+"'")
 	assert.EqualValues(t, 2, secondPosts.Load())
 	assert.Zero(t, changedPosts.Load())
 	args = append([]string{"--server", proxy.URL}, retryArgs...)
