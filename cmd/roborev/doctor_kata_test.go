@@ -35,7 +35,7 @@ func kataDoctorEnv(t *testing.T, local config.KataIntegrationConfig, status daem
 func readyKata() daemon.KataStatusBody {
 	return daemon.KataStatusBody{
 		Enabled: true, State: "ready", Project: "reviews", DefaultProject: "reviews",
-		SupportsReplies: true, ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
+		ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
 	}
 }
 
@@ -63,7 +63,6 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0", "server stores typed replies"}, ""},
 		{"older server", func() daemon.KataStatusBody {
 			s := ready
-			s.SupportsReplies = false
 			s.APISchemaVersion = "0.27.0"
 			return s
 		}(), doctorInfo, []string{"server does not store typed replies", "0.27.0"}, "upgrade Kata"},
