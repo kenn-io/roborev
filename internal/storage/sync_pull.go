@@ -10,6 +10,14 @@ import (
 // and its commit before the pull yields the write gate.
 const pullTxBudget = 500 * time.Microsecond
 
+type pullLockMode uint8
+
+const (
+	pullLockNone pullLockMode = iota
+	pullLockReview
+	pullLockJob
+)
+
 // pullSession reuses one connection and its compiled statements across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
@@ -18,7 +26,7 @@ type pullSession struct {
 	stmts   statementCache
 	started time.Time
 	budget  time.Duration
-	jobs    bool
+	lock    pullLockMode
 	changed bool
 	cancels []func()
 	notify  func()
@@ -33,7 +41,7 @@ func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
 }
 
 // pullOne runs one row in its own transaction for callers outside the sync worker.
-func pullOne[T any](db *DB, jobs bool, row func(context.Context, *pullSession) (T, error)) (T, error) {
+func pullOne[T any](db *DB, mode pullLockMode, row func(context.Context, *pullSession) (T, error)) (T, error) {
 	// This API predates caller contexts; workers pass their context directly.
 	ctx := context.Background()
 	var zero T
@@ -42,7 +50,7 @@ func pullOne[T any](db *DB, jobs bool, row func(context.Context, *pullSession) (
 		return zero, err
 	}
 	defer s.close()
-	if err := s.begin(ctx, jobs); err != nil {
+	if err := s.begin(ctx, mode); err != nil {
 		return zero, err
 	}
 	v, err := row(ctx, s)
@@ -58,20 +66,25 @@ func (s *pullSession) close() {
 	_ = s.conn.Close()
 }
 
-func (s *pullSession) begin(ctx context.Context, jobs bool) error {
+func (s *pullSession) begin(ctx context.Context, mode pullLockMode) error {
 	if !s.started.IsZero() {
-		if !jobs || s.jobs {
+		if s.lock >= mode {
 			return nil
 		}
-		// A review/job mutation needs the attempt lock before the write gate.
-		// Finish an unlocked batch instead of trying to acquire it inside SQLite.
+		// Commit the lower-level batch before acquiring locks outside SQLite.
 		if err := s.commit(ctx); err != nil {
 			return err
 		}
 	}
-	// Attempt changes always lock attempts before entering the write gate.
-	if jobs {
+	// Source gate, then attempt lock, then SQLite write transaction.
+	if mode >= pullLockReview {
+		if err := s.db.sourceGate.LockContext(ctx); err != nil {
+			return err
+		}
+	}
+	if mode >= pullLockJob {
 		if err := s.db.attempts.mu.LockContext(ctx); err != nil {
+			s.db.sourceGate.Unlock()
 			return err
 		}
 	}
@@ -79,21 +92,27 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		// Finalize statements while their driver connection is still alive.
 		_ = s.stmts.close()
 		discardConn(s.conn)
-		if jobs {
+		if mode >= pullLockJob {
 			s.db.attempts.mu.Unlock()
+		}
+		if mode >= pullLockReview {
+			s.db.sourceGate.Unlock()
 		}
 		return err
 	}
-	s.jobs = jobs
+	s.lock = mode
 	s.started = time.Now()
 	return nil
 }
 
 func (s *pullSession) reset() {
-	if s.jobs {
+	if s.lock >= pullLockJob {
 		s.db.attempts.mu.Unlock()
 	}
-	s.jobs = false
+	if s.lock >= pullLockReview {
+		s.db.sourceGate.Unlock()
+	}
+	s.lock = pullLockNone
 	s.started = time.Time{}
 	s.changed = false
 	s.cancels = nil
