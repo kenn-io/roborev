@@ -27,7 +27,6 @@ func TestAPIClientCurrentProducer(t *testing.T) {
 	}
 	c, err := kata.NewAPIClient(k.Repo, cfg)
 	require.NoError(t, err)
-	defer c.CloseIdleConnections()
 
 	info, err := c.Info(ctx)
 	require.NoError(t, err)
@@ -47,7 +46,6 @@ func TestAPIClientE2E(t *testing.T) {
 	}
 	c, err := kata.NewAPIClient(k.Repo, cfg)
 	require.NoError(t, err)
-	defer c.CloseIdleConnections()
 
 	_, err = c.Info(ctx)
 	require.NoError(t, err)

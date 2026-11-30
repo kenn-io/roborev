@@ -3,7 +3,6 @@ package kata
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/net/http/httpguts"
 
@@ -142,18 +140,12 @@ func newTransport(opts transportOptions) (*transport, error) {
 	return t, nil
 }
 
-func (t *transport) closeIdleConnections() {
-	if t != nil && t.http != nil {
-		t.http.CloseIdleConnections()
-	}
-}
-
 // do sends one request and decodes a success reply into out. path is a decoded
 // URL path; identifier segments must pass validatePathSegment first.
 func (t *transport) do(ctx context.Context, method, path string, query url.Values, body any, header http.Header, out any, success ...int) (http.Header, error) {
 	var reader io.Reader
 	if body != nil {
-		encoded, err := json.Marshal(body, json.Deterministic(true))
+		encoded, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("encode kata request: %w", err)
 		}
@@ -209,12 +201,8 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 		}
 		return nil, fmt.Errorf("%w: read response", ErrUnreachable)
 	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(data))
-	if err := json.UnmarshalDecode(decoder, out); err != nil {
+	if err := json.Unmarshal(data, out); err != nil {
 		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: trailing response data", ErrInvalidResponse)
 	}
 	return resp.Header.Clone(), nil
 }
@@ -234,21 +222,10 @@ func readAPIError(resp *http.Response) error {
 		return fmt.Errorf("%w: read error response", ErrUnreachable)
 	}
 	if json.Unmarshal(data, &envelope) == nil {
-		apiErr.Code = sanitizeServerText(envelope.Error.Code)
-		apiErr.Message = sanitizeServerText(envelope.Error.Message)
+		apiErr.Code = envelope.Error.Code
+		apiErr.Message = envelope.Error.Message
 	}
 	return apiErr
-}
-
-// sanitizeServerText removes control characters that could forge a log line
-// or drive a terminal. All other text is preserved.
-func sanitizeServerText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
 }
 
 func classifyStatus(status int) error {
