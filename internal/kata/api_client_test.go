@@ -79,7 +79,7 @@ func TestAPIClientBinding(t *testing.T) {
 	})
 	t.Run("a broken binding file stops instead of using the default", func(t *testing.T) {
 		dir := namedWorkspace(t, "")
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"), []byte("not = = toml"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("not = = toml"), 0o600))
 		_, err := apiClientFor(t, f, dir).Binding(ctx)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrNoBinding)
@@ -132,7 +132,9 @@ func TestAPIClientSchemaGate(t *testing.T) {
 		{"0.28.1", false},
 		{"v0.30.1", false},
 		{"0.43.0", false},
-		{"0.43.1", true},
+		{"0.43.1", false},
+		{"0.71.0", false},
+		{"0.71.1", true},
 		{"1.0.0", true},
 		{"99.0.0", true},
 		{"0.20.9", true},
@@ -177,7 +179,7 @@ func FuzzCompatibleNumericAPISchema(f *testing.F) {
 	f.Add(uint64(1), uint64(0), uint64(0))
 	f.Fuzz(func(t *testing.T, major, minor, patch uint64) {
 		version := strconv.FormatUint(major, 10) + "." + strconv.FormatUint(minor, 10) + "." + strconv.FormatUint(patch, 10)
-		want := major == 0 && minor >= 21 && (minor < 43 || minor == 43 && patch == 0)
+		want := major == 0 && minor >= 21 && (minor < 71 || minor == 71 && patch == 0)
 		require.Equal(t, want, compatibleAPISchema(version), version)
 		require.Equal(t, want, compatibleAPISchema("v"+version), "v"+version)
 	})
@@ -188,11 +190,11 @@ func TestAPIClientProjectLookupSkipsInactive(t *testing.T) {
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: 9, Name: "retired", Active: false, UID: "P9"})
 	deleted := time.Unix(1, 0).UTC()
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: 10, Name: "gone", Active: true, DeletedAt: &deleted, UID: "P10"})
-	c := apiClientFor(t, f, namedWorkspace(t, "retired"))
+	c := apiClientFor(t, f, namedWorkspace(t, "retired"), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "retired" })
 	_, err := c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 
-	c = apiClientFor(t, f, namedWorkspace(t, "gone"))
+	c = apiClientFor(t, f, namedWorkspace(t, "gone"), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "gone" })
 	_, err = c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 }
@@ -611,7 +613,13 @@ func TestAPIClientBindingDoesNotEscapeGitWorkspace(t *testing.T) {
 					t.Skip("directory symlinks require Windows privileges or developer mode")
 				}
 				require.NoError(t, err)
-				workspace = linked
+				selected, err := discoverWorkspace(linked)
+				require.NoError(t, err)
+				physical, err := filepath.EvalSymlinks(workspace)
+				require.NoError(t, err)
+				assert.Equal(t, physical, selected.root)
+				assert.Equal(t, "other", selected.name)
+				return
 			}
 			c := apiClientFor(t, f, workspace, func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = tc.dflt })
 			_, err := c.Create(t.Context(), CreateReq{Title: "Git-bounded workspace selection", IdempotencyKey: "review:git-boundary"})
@@ -619,6 +627,28 @@ func TestAPIClientBindingDoesNotEscapeGitWorkspace(t *testing.T) {
 			assert.Equal(t, "/api/v1/projects/8/issues", lastPost(t, f).Path, "the lexical ancestor cannot select the destination")
 		})
 	}
+}
+
+func TestAPIClientIgnoresNestedLocalBinding(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	require.NoError(t, os.Mkdir(child, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"), []byte("version = 1\n[project]\nname = \"reviews\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.local.toml"), []byte("version = 1\n[project]\nname = \"other\"\n"), 0o600))
+	f := katafake.New(t)
+	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		var body map[string]any
+		require.NoError(t, json.UnmarshalRead(r.Body, &body))
+		assert.Equal(t, map[string]any{"alias": map[string]any{"identity": "local://" + root, "kind": "local"}}, body)
+		f.Reply(w, gen.ProjectResolveBody{Project: f.Projects[0]})
+		return true
+	}
+	b, err := apiClientFor(t, f, child).Binding(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "reviews", b.Project)
 }
 
 // Implicit workspace selection follows a registered alias, while explicit
@@ -636,20 +666,20 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 		alias                                            bool
 	}{
 		{name: "implicit canonical", binding: reviews, project: "other", schema: "0.21.0", alias: true},
-		{name: "local override", binding: other, local: reviews, project: "reviews"},
+		{name: "local override ignored", binding: other, local: reviews, project: "other", alias: true},
 		{name: "default", project: "other"},
 		{name: "unknown alias", binding: reviews, status: 404, code: "project_not_initialized", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "issue scope refused", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "proxy actor absent", binding: reviews, status: 400, code: "actor_header_required", wantErr: ErrRequestRejected, alias: true},
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
-		{name: "committed trim", binding: project + "name = \"  reviews  \"\n", project: "other", localName: "reviews", alias: true},
-		{name: "local trim", binding: other, local: project + "name = \"  reviews  \"\n", project: "reviews", localName: "reviews"},
+		{name: "committed trim", binding: project + "name = \"  reviews  \"\n", project: "other", alias: true},
+		{name: "local trim ignored", binding: other, local: project + "name = \"  reviews  \"\n", project: "other", alias: true},
 		{name: "committed version unsupported", binding: "version = 2\n[project]\nname = \"reviews\"\n", wantErr: ErrIncompatible},
-		{name: "local version unsupported", binding: reviews, local: "version = 2\n[project]\nname = \"reviews\"\n", wantErr: ErrIncompatible},
+		{name: "local version ignored", binding: reviews, local: "version = 2\n[project]\nname = \"reviews\"\n", project: "other", alias: true},
 		{name: "committed empty after trim", binding: project + "name = \"  \"\n", wantErr: ErrIncompatible},
 		{name: "committed control", binding: project + "name = \"rev\\niews\"\n", wantErr: ErrIncompatible},
-		{name: "local control", binding: reviews, local: project + "name = \"rev\\niews\"\n", wantErr: ErrIncompatible},
+		{name: "local control ignored", binding: reviews, local: project + "name = \"rev\\niews\"\n", project: "other", alias: true},
 		{name: "local empty after trim is optional", binding: reviews, local: project + "name = \"  \"\n", project: "other", alias: true},
 		{name: "local server only keeps base", binding: reviews, local: "version = 1\n[server]\nurl = \"https://kata.example\"\n", project: "other", alias: true},
 		{name: "local legacy identity is ignored", binding: reviews, local: project + "identity = \"code.example/team/other\"\n", project: "other", alias: true},

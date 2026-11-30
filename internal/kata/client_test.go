@@ -14,7 +14,7 @@ import (
 func TestBindingReadsKataToml(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"myproj\"\n"), 0o644))
+		[]byte("[project]\nname = \"myproj\"\n"), 0o644))
 
 	c := NewCLIClient(dir)
 	b, err := c.Binding(t.Context())
@@ -28,6 +28,7 @@ func TestBindingWalksUp(t *testing.T) {
 		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "a", "b")
 	require.NoError(t, os.MkdirAll(child, 0o755))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "a", ".git"), 0o755))
 
 	b, err := NewCLIClient(child).Binding(t.Context())
 	require.NoError(t, err)
@@ -39,7 +40,7 @@ func TestBindingNoBinding(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoBinding)
 }
 
-func TestBindingEmptyNameStops(t *testing.T) {
+func TestBindingEmptyNameFallsThrough(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
 		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
@@ -49,9 +50,8 @@ func TestBindingEmptyNameStops(t *testing.T) {
 		[]byte("version = 1\n[project]\n"), 0o644)) // present but no name
 
 	b, err := NewCLIClient(child).Binding(t.Context())
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrNoBinding)
-	assert.Empty(t, b.Project)
+	require.NoError(t, err)
+	assert.Equal(t, "parentproj", b.Project)
 }
 
 func TestBindingMalformedTomlStops(t *testing.T) {

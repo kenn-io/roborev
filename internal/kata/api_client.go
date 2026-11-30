@@ -24,8 +24,10 @@ import (
 const (
 	// MinAPISchemaVersion is the oldest Kata API schema the connection accepts.
 	MinAPISchemaVersion = "0.21.0"
-	// MaxAPISchemaVersion is the newest producer contract checked against the stack.
-	MaxAPISchemaVersion = "0.43.0"
+	// MaxAPISchemaVersion is the newest producer contract reviewed for the connection.
+	// Kata v0.24.0 internal/daemon/openapi.go reports 0.71.0; its
+	// docs/reference/http-api.md records the 0.53.0 content_revision addition.
+	MaxAPISchemaVersion = "0.71.0"
 	// PaginationAPISchemaVersion is the first schema that honors a list cursor
 	// (Kata v0.19.0's cmd/kata/api_compat.go, apiVersionDiscoveryPagination).
 	// An older server ignores the cursor and would repeat the first page.
@@ -225,7 +227,7 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 	if err != nil {
 		return 0, "", info, err
 	}
-	if selected.name != "" && !selected.local {
+	if selected.name != "" {
 		alias, err := workspaceAlias(ctx, selected)
 		if err != nil {
 			return 0, "", info, fmt.Errorf("%w: %w", ErrIncompatible, err)
