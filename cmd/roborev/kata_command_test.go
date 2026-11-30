@@ -320,7 +320,7 @@ func TestKataRetryEscapeShellArguments(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
-	values := []string{"ordinary 'quoted' text", "producer\x1b[2J\rvalue", "trailing\n\n", "first\nsecond\n", "quote ' and \\ with\ncontrol"}
+	values := []string{"ordinary 'quoted' text", "producer\x1b[2J\rvalue", "trailing\n\n", "first\nsecond\n", "quote ' and \\ with\ncontrol", "bidi\u202evalue", "line\u2028separator", "paragraph\u2029separator"}
 	var assignments, escaped []string
 	for _, value := range values {
 		escaped = append(escaped, kataRetryEscape(value, &assignments))
@@ -328,6 +328,10 @@ func TestKataRetryEscapeShellArguments(t *testing.T) {
 	command := strings.Join(assignments, "; ") + "; printf '%s\\0' " + strings.Join(escaped, " ")
 	assert.NotContains(t, command, "\x1b")
 	assert.NotContains(t, command, "\n")
+	for _, r := range []rune{'\u202e', '\u2028', '\u2029'} {
+		assert.NotContains(t, command, string(r))
+		assert.Equal(t, "ab", sanitizeKataSingleLine("a"+string(r)+"b"))
+	}
 	shells := []string{"/bin/sh"}
 	if dash, err := exec.LookPath("dash"); err == nil {
 		shells = append(shells, dash)

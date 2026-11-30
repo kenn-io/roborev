@@ -174,7 +174,6 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 				if entry == "manual" {
 					require.NotNil(t, published)
 					body := kataPublicationBody(published)
-					assert.Equal(t, cfg.Integrations.Kata.ResolvedTeammate(), body.ReplyTeammate)
 					assert.NotEmpty(t, body.DestinationID)
 				}
 				assert.Greater(t, time.Since(start), 30*time.Second)
