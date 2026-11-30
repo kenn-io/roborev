@@ -189,7 +189,7 @@ type daemonKataClient struct {
 var _ kata.Client = (*daemonKataClient)(nil)
 
 func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
-	b, err := c.selectionBinding(ctx)
+	b, err := selectionBinding(ctx, c.workdir)
 	if err != nil {
 		return b, err
 	}
@@ -219,8 +219,8 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 // selectionBinding reads the caller's selection without contacting the daemon.
 // List, Show, and Create send its alias to their endpoint; only Binding needs a
 // canonical project name for parsing commit-message references.
-func (c *daemonKataClient) selectionBinding(ctx context.Context) (kata.Binding, error) {
-	b, err := localKataBinding(ctx, c.workdir)
+func selectionBinding(ctx context.Context, workdir string) (kata.Binding, error) {
+	b, err := kata.WorkspaceBinding(ctx, workdir)
 	if err == nil {
 		return b, nil
 	}
@@ -231,7 +231,7 @@ func (c *daemonKataClient) selectionBinding(ctx context.Context) (kata.Binding, 
 }
 
 func (c *daemonKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata.Issue, error) {
-	b, err := c.selectionBinding(ctx)
+	b, err := selectionBinding(ctx, c.workdir)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func (c *daemonKataClient) list(ctx context.Context, project, aliasIdentity, ali
 func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, error) {
 	query := &generated.KataShowIssueQuery{Ref: ref}
 	if !strings.Contains(ref, "#") {
-		b, err := c.selectionBinding(ctx)
+		b, err := selectionBinding(ctx, c.workdir)
 		if err != nil {
 			return kata.Issue{}, err
 		}
@@ -291,12 +291,6 @@ func (c *daemonKataClient) Create(_ context.Context, _ kata.CreateReq) (kata.Cre
 	return kata.CreateResult{}, errors.New("creating Kata issues through the daemon is not supported")
 }
 
-// localKataBinding resolves the repository's local selection and captures the
-// registered alias for committed bindings. It does not contact Kata.
-func localKataBinding(ctx context.Context, workdir string) (kata.Binding, error) {
-	return kata.WorkspaceBinding(ctx, workdir)
-}
-
 func kataSelectionFields(binding kata.Binding) (project, aliasIdentity, aliasKind *string) {
 	if binding.Alias != nil {
 		return nil, &binding.Alias.Identity, &binding.Alias.Kind
@@ -315,13 +309,12 @@ func kataDaemonError(action string, err error) error {
 }
 
 func kataIssueFromDaemon(issue generated.KataIssue) kata.Issue {
-	out := kata.Issue{
+	return kata.Issue{
 		ShortID: issue.ShortID, QualifiedID: issue.QualifiedID, Title: issue.Title, Body: issue.Body,
 		Status: issue.Status, Labels: issue.Labels, Parent: kataPeerFromDaemon(issue.Parent),
 		Blocks: kataPeersFromDaemon(issue.Blocks), BlockedBy: kataPeersFromDaemon(issue.BlockedBy),
 		Related: kataPeersFromDaemon(issue.Related),
 	}
-	return out
 }
 
 func kataPeerFromDaemon(peer *generated.KataLinkPeer) *kata.LinkPeer {

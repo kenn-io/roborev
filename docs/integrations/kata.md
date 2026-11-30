@@ -214,7 +214,9 @@ Only the daemon holds the Kata credential. When the connection is enabled,
 `roborev review --local` and goal reviews that need Kata ask the daemon to read
 it through its Kata endpoints. Because the daemon may not see the same files,
 the CLI reads the repo's binding itself. It sends a workspace alias for a
-committed binding and a project name for a local override or configured default.
+committed binding. With no binding, it sends an empty selection and the daemon
+supplies the configured default project. Local overrides are used by the legacy
+CLI, not the API connection.
 
 Cross-machine access requires a tunnel from a loopback address to the daemon's
 local API. Point the CLI at that address; it needs neither the Kata endpoint nor

@@ -144,14 +144,14 @@ func TestAPIClientWithoutWorkspaceIgnoresBindingFiles(t *testing.T) {
 	dir := namedWorkspace(t, "other")
 	t.Chdir(dir)
 	cfg := kataConfigFor(f.URL())
-	c, err := NewAPIClient("", cfg, WithoutWorkspace())
+	c, err := NewAPIClient("", cfg, WithProxyWorkspace(nil))
 	require.NoError(t, err)
 	b, err := c.Binding(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "reviews", b.Project, "the daemon's own directory must not select a project")
 
 	cfg.DefaultProject = ""
-	c, err = NewAPIClient("", cfg, WithoutWorkspace())
+	c, err = NewAPIClient("", cfg, WithProxyWorkspace(nil))
 	require.NoError(t, err)
 	_, err = c.Binding(t.Context())
 	require.ErrorIs(t, err, ErrNoBinding)
@@ -161,7 +161,7 @@ func TestAPIClientListProjectReadsTheNamedProject(t *testing.T) {
 	f := katafake.New(t)
 	f.AddIssue(7, "aaa1", "In reviews", "")
 	f.AddIssue(8, "bbb2", "In other", "")
-	c, err := NewAPIClient("", kataConfigFor(f.URL()), WithoutWorkspace())
+	c, err := NewAPIClient("", kataConfigFor(f.URL()), WithProxyWorkspace(nil))
 	require.NoError(t, err)
 
 	issues, err := c.ListProject(t.Context(), "other", ListOpts{})
