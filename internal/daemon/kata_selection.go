@@ -71,9 +71,6 @@ func collectKataSelection(ctx context.Context, cfg *config.Config, job *storage.
 		if hook.Type != "kata" || hook.Findings == "" || !matchEvent(hook.Event, "review.completed") || !matchBranch(hook.Branches, job.HookBranch()) || !matchSource(hook.Sources, job.Source) {
 			continue
 		}
-		if hook.Findings != "comments" && hook.Findings != "summary" {
-			return nil, errors.New("invalid Kata findings policy")
-		}
 		candidate := kataSelection{seed: storage.KataPublicationSeed{Endpoint: endpoint, Project: strings.TrimSpace(hook.Project), Policy: hook.Findings}, options: kata.PublicationOptions{Labels: append([]string{kata.RoborevLabel}, hook.Labels...), Priority: hook.Priority}}
 		if hook.Priority != nil {
 			candidate.options.Priority = new(*hook.Priority)
