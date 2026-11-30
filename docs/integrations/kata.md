@@ -328,9 +328,9 @@ command before sending. Keep that command if the outcome is uncertain. It
 retries the same body, destination, target, kind, teammate, and key; a changed
 teammate stops the retry. Automatic daemon selection is repeated on retry; an
 explicit `--server` stays pinned. On Unix, retry commands containing control
-characters use Bash-compatible quoting; run them in Bash or Zsh. Kata checks the
-authenticated actor as part of
-the keyed request, so a changed actor can cause an idempotency mismatch. Inspect
+characters use portable shell quoting. Kata checks the authenticated actor as
+part of the keyed request, so a changed actor can cause an idempotency mismatch.
+Inspect
 the thread before using a new key after Kata's seven-day deduplication window.
 
 Kata returns the actual author and the configured teammate. Use native Kata to

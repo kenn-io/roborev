@@ -749,9 +749,12 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 			full := decodeKata[KataIssue](t, read)
 			request := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: target, Kind: "reply", Body: "evidence", IdempotencyKey: "Exact-Key"}
 			configBefore := server.configWatcher.kataSnapshot()
+			workersBefore := server.configWatcher.Config().MaxWorkers
 			if scenario == "reload" {
 				server.configWatcher.configPath = filepath.Join(t.TempDir(), "config.toml")
-				require.NoError(t, config.SaveGlobalTo(server.configWatcher.configPath, server.configWatcher.Config()))
+				updatedConfig := server.configWatcher.Config()
+				updatedConfig.MaxWorkers++
+				require.NoError(t, config.SaveGlobalTo(server.configWatcher.configPath, updatedConfig))
 			}
 			entered, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -789,6 +792,7 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 				server.configWatcher.reloadConfig()
 				reloaded := server.configWatcher.kataSnapshot()
 				assert.Equal(t, configBefore, reloaded)
+				assert.Equal(t, workersBefore+1, server.configWatcher.Config().MaxWorkers)
 			} else {
 				server.configWatcher.cfgMu.Lock()
 				server.configWatcher.cfg.Integrations.Kata.Teammate = "changed"

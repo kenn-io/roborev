@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"runtime"
 	"strings"
 	"unicode"
@@ -45,6 +44,9 @@ func kataResponseCmd() *cobra.Command {
 		if kind == "" {
 			return validationErr(cmd, errors.New("select exactly one reply kind"))
 		}
+		if cmd.Flags().Changed("destination-id") && destination == "" {
+			return validationErr(cmd, errors.New("destination-id must not be empty"))
+		}
 		if !cmd.Flags().Changed("idempotency-key") {
 			key = uuid.New().String()
 		}
@@ -57,26 +59,16 @@ func kataResponseCmd() *cobra.Command {
 		}
 		ep := getDaemonEndpoint()
 		api := ep.APIClient(0)
-		query := &generated.KataShowIssueQuery{Ref: ref}
-		if project != "" {
-			query.Project = &project
-		} else if !strings.Contains(ref, "#") {
-			dir, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			binding, err := selectionBinding(cmd.Context(), dir)
-			if err != nil {
-				return err
-			}
-			query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(binding)
+		query, err := kataShowQuery(cmd.Context(), "", project, ref)
+		if err != nil {
+			return err
 		}
 		issue, err := api.KataShowIssue(cmd.Context(), &generated.KataShowIssueRequestOptions{Query: query})
 		if err != nil {
 			return kataResponseError("read Kata issue", err)
 		}
 		if issue.UID == nil || *issue.UID == "" || issue.Project == nil || *issue.Project == "" || issue.DestinationID == nil || *issue.DestinationID == "" || issue.ReplyTeammate == nil || *issue.ReplyTeammate == "" || issue.CommentsComplete == nil || !*issue.CommentsComplete {
-			return errors.New("kata issue lacks complete publication identity or comments")
+			return errors.New("kata issue lacks complete publication identity or comments; inspect the issue and its thread before retrying")
 		}
 		if destination != "" && destination != *issue.DestinationID {
 			return errors.New("kata destination changed")
@@ -93,11 +85,18 @@ func kataResponseCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		var assignments []string
+		escape := func(value string) string {
+			return kataRetryEscape(value, &assignments)
+		}
 		server := ""
 		if serverAddr != "" {
-			server = " --server " + kataRetryEscape(ep.ConfigAddr())
+			server = " --server " + escape(ep.ConfigAddr())
 		}
-		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, kataRetryEscape(*issue.UID), kataRetryEscape(*issue.Project), kataRetryEscape(*issue.DestinationID), kataRetryEscape(teammate), kind, kataRetryEscape(selected), kataRetryEscape(key), kataRetryEscape(body))
+		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, escape(*issue.UID), escape(*issue.Project), escape(*issue.DestinationID), escape(teammate), kind, escape(selected), escape(key), escape(body))
+		if len(assignments) > 0 {
+			retry = strings.Join(assignments, "; ") + "; " + retry
+		}
 		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeSearchSingleLine(*issue.UID), sanitizeSearchSingleLine(selected), kind, sanitizeSearchSingleLine(key), sanitizeSearchSingleLine(*issue.DestinationID), sanitizeSearchSingleLine(*issue.Project), sanitizeSearchSingleLine(teammate), retry)
 		n, err := io.WriteString(cmd.OutOrStdout(), instructions)
 		if err == nil && n != len(instructions) {
@@ -137,36 +136,35 @@ func (e kataTerminalError) Unwrap() error { return e.error }
 
 // kataRetryEscape keeps control characters out of terminal output while
 // preserving the exact argument when the retry is pasted into a shell.
-func kataRetryEscape(value string) string {
+func kataRetryEscape(value string, assignments *[]string) string {
 	if !strings.ContainsFunc(value, unicode.IsControl) {
 		return daemon.ShellEscape(value)
 	}
 	if runtime.GOOS == "windows" {
 		var parts []string
+		var plain strings.Builder
+		flush := func() {
+			if plain.Len() > 0 {
+				parts = append(parts, daemon.ShellEscape(plain.String()))
+				plain.Reset()
+			}
+		}
 		for _, r := range value {
 			if unicode.IsControl(r) {
+				flush()
 				parts = append(parts, fmt.Sprintf("[string][char]%d", r))
 			} else {
-				parts = append(parts, daemon.ShellEscape(string(r)))
+				plain.WriteRune(r)
 			}
 		}
+		flush()
 		return "(" + strings.Join(parts, "+") + ")"
 	}
-	var out strings.Builder
-	out.WriteString("$'")
-	for _, r := range value {
-		switch {
-		case unicode.IsControl(r):
-			for _, b := range []byte(string(r)) {
-				fmt.Fprintf(&out, "\\%03o", b)
-			}
-		case r == '\\' || r == '\'':
-			out.WriteByte('\\')
-			out.WriteRune(r)
-		default:
-			out.WriteRune(r)
-		}
+	var encoded strings.Builder
+	for _, b := range []byte(value) {
+		fmt.Fprintf(&encoded, "\\%03o", b)
 	}
-	out.WriteByte('\'')
-	return out.String()
+	name := fmt.Sprintf("roborev_arg_%d", len(*assignments))
+	*assignments = append(*assignments, fmt.Sprintf("%s=$(printf '%%bX' '%s')", name, encoded.String()))
+	return `"${` + name + `%X}"`
 }

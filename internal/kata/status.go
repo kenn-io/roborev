@@ -34,12 +34,9 @@ type Status struct {
 	SecurityNote     string `json:"security_note,omitempty"`
 }
 
-// RepliesAPISchemaVersion is the first schema that stores typed replies.
-const RepliesAPISchemaVersion = "0.28.0"
-
 // SupportsReplies reports the server capability after a successful connection check.
 func (s Status) SupportsReplies() bool {
-	return s.State == StateReady && schemaAtLeast(s.APISchemaVersion, RepliesAPISchemaVersion)
+	return s.State == StateReady && schemaAtLeast(s.APISchemaVersion, PublicationAPISchemaVersion)
 }
 
 // EvaluateWith checks the connection without writing anything: the server's

@@ -353,12 +353,14 @@ jobs:
         run: |
           set -o pipefail
           kata_version="$(go mod edit -json | jq -er '[.Require[] | select(.Path == "go.kenn.io/kata") | .Version] | if length == 1 then .[0] else error("missing Kata module pin") end')"
-          producers=("$kata_version")
+          producers=("$KATA_CURRENT_VERSION")
           if [[ "$KATA_CURRENT_VERSION" != "$kata_version" ]]; then
-            producers+=("$KATA_CURRENT_VERSION")
+            producers+=("$kata_version")
           fi
           for producer in "${producers[@]}"; do
-            GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install "go.kenn.io/kata/cmd/kata@$producer"
+            if [[ "$producer" != "$KATA_CURRENT_VERSION" ]]; then
+              GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install "go.kenn.io/kata/cmd/kata@$producer"
+            fi
             test -x "$RUNNER_TEMP/kata-bin/kata"
             export PATH="$RUNNER_TEMP/kata-bin:$PATH"
             result="gotestsum/kata-real-$producer.json"
