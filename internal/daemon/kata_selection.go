@@ -54,12 +54,7 @@ func (a *kataSelectionInputs) equal(b *kataSelectionInputs) bool {
 
 // collectKataSelection reads only local inputs; it never contacts Kata.
 func collectKataSelection(ctx context.Context, cfg *config.Config, job *storage.ReviewJob, checkout string) (*kataSelectionInputs, error) {
-	if cfg == nil || !cfg.Integrations.Kata.Enabled || job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal {
-		return nil, nil
-	}
-	switch job.JobType {
-	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty, storage.JobTypeSynthesis:
-	default:
+	if cfg == nil || !cfg.Integrations.Kata.Enabled || suppressKataHooks(job) {
 		return nil, nil
 	}
 	hooks, err := kataPublicationHooks(cfg, job, checkout)
