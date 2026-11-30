@@ -293,8 +293,8 @@ github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
 github.com/segmentio/asm v1.2.1/go.mod h1:BqMnlJP91P8d+4ibuonYZw9mfnzI9HfxselHZr5aAcs=
 github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfvNt0=
 github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
-github.com/sergi/go-diff v1.3.2-0.20230802210424-5b0b94c5c0d3 h1:n661drycOFuPLCN3Uc8sB6B/s6Z4t2xvBgU1htSHuq8=
-github.com/sergi/go-diff v1.3.2-0.20230802210424-5b0b94c5c0d3/go.mod h1:A0bzQcvG0E7Rwjx0REVgAGH58e96+X0MeOfepqsbeW4=
+github.com/sergi/go-diff v1.4.0 h1:n/SP9D5ad1fORl+llWyN+D6qoUETXNZARKjyY2/KVCw=
+github.com/sergi/go-diff v1.4.0/go.mod h1:A0bzQcvG0E7Rwjx0REVgAGH58e96+X0MeOfepqsbeW4=
 github.com/shirou/gopsutil/v4 v4.26.10 h1:MJN6euesJx53MVEjscYeyRSRcrdIcy3sz5k9nosjldg=
 github.com/shirou/gopsutil/v4 v4.26.10/go.mod h1:XpkIrcUMQhwte/dGxu57KtnMMFsbKelI7PP23zweKBk=
 github.com/sirupsen/logrus v1.7.0/go.mod h1:yWOB1SBYBC5VeMP7gHvWumXLIWorT60ONWic61uBYv0=
@@ -365,10 +365,17 @@ github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.40.0 h1:aWkVhgglUeNPqFVMiYDYv5tmfd8xPqDm7mCwwrsrBKE=
 gitlab.com/gitlab-org/api/client-go/v3 v3.40.0/go.mod h1:jBFhGkTHLKkgeHEdS/A8yA0tQ6UHq96QVsS5muu6flM=
+<<<<<<< HEAD
 go.kenn.io/kata v0.19.0 h1:zbIQUhOWxMIz9KENB09LoB81TNJ/soFWhr6VMkt3mUk=
 go.kenn.io/kata v0.19.0/go.mod h1:oP17iU1zQA6jHlRNbxZ4hn6qI57yjoNCA3BvogI6JJ4=
 go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4 h1:CMfLSMi/lx8oq7VGxhkvpbnvnBmhKtZVjlWPUJEDOX0=
 go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4/go.mod h1:1k0ebi/ghoVrKCovoqkPK0QrUdjDHL0oRj192xZMqI4=
+=======
+go.kenn.io/kata v0.24.0 h1:tWLZeGWFRtOCg5dUlffT68kbSD60YBE25WO/WTPSRKU=
+go.kenn.io/kata v0.24.0/go.mod h1:nHuuNQ5S+JF0TJCvJaaT2YTt67khDfHFNrBaGXHUudA=
+go.kenn.io/kit v0.60.0 h1:lJlIGLchU+XotWPZH+fR9jUxMqg8hkbCywhMIAw2Sm4=
+go.kenn.io/kit v0.60.0/go.mod h1:6m/WhWIJwuNR0JopZ6l+LchRhAnUxQmvPqJF3hbl3/A=
+>>>>>>> a8dedd0b (fix(kata): align connection with current producer)
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=

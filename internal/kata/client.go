@@ -87,22 +87,61 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 
 // Binding resolves the workspace project by reading .kata.local.toml (local
 // override) then .kata.toml, from workdir upward. It does not require the kata
-// binary. A present-but-unreadable or unsupported config file stops the search
+// binary. A present-but-unreadable config file stops the search with an error
 // rather than silently binding to a parent project.
 func (c *CLIClient) Binding(_ context.Context) (Binding, error) {
-	return workspaceBinding(c.workdir)
+	dir := c.workdir
+	if dir == "" {
+		dir = "."
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Binding{}, err
+	}
+	for {
+		for _, base := range []string{".kata.local.toml", ".kata.toml"} {
+			name, found, err := readKataProjectName(filepath.Join(abs, base))
+			if err != nil {
+				return Binding{}, err
+			}
+			if found {
+				return Binding{Project: name}, nil
+			}
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return Binding{}, ErrNoBinding
+		}
+		abs = parent
+	}
 }
 
-// workspaceBinding reads the binding for workdir. Both clients use it, so the
-// API connection resolves a workspace exactly as the kata CLI does.
-func workspaceBinding(workdir string) (Binding, error) {
-	selection, err := discoverWorkspace(workdir)
-	return Binding{Project: selection.name}, err
+// readKataProjectName reads [project].name from a kata config file. found is
+// true only when the file exists, parses, and carries a non-empty name. A
+// missing file returns (found=false, err=nil) so the caller keeps searching; a
+// present-but-unreadable or malformed file returns a non-nil err so the caller
+// stops rather than silently binding to a parent project.
+func readKataProjectName(path string) (name string, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("kata: read %s: %w", path, err)
+	}
+	var doc struct {
+		Project struct {
+			Name string `toml:"name"`
+		} `toml:"project"`
+	}
+	if _, err := toml.Decode(string(data), &doc); err != nil {
+		return "", false, fmt.Errorf("kata: parse %s: %w", path, err)
+	}
+	return doc.Project.Name, doc.Project.Name != "", nil
 }
 
 type workspaceProject struct {
 	name, root, gitRoot string
-	local               bool
 }
 
 func discoverWorkspace(workdir string) (workspaceProject, error) {
@@ -137,15 +176,12 @@ func discoverWorkspace(workdir string) (workspaceProject, error) {
 		}
 	}
 	for {
-		for _, base := range []string{".kata.local.toml", ".kata.toml"} {
-			local := base == ".kata.local.toml"
-			name, found, err := readKataProjectName(filepath.Join(abs, base), local)
-			if err != nil {
-				return workspaceProject{}, err
-			}
-			if found {
-				return workspaceProject{name: name, root: abs, gitRoot: gitRoot, local: local}, nil
-			}
+		name, found, err := readAPIProjectName(filepath.Join(abs, ".kata.toml"))
+		if err != nil {
+			return workspaceProject{}, err
+		}
+		if found {
+			return workspaceProject{name: name, root: abs, gitRoot: gitRoot}, nil
 		}
 		if abs == gitRoot {
 			break
@@ -174,7 +210,7 @@ func workspaceGitRoot(start string) (string, error) {
 	}
 }
 
-func readKataProjectName(path string, local bool) (name string, found bool, err error) {
+func readAPIProjectName(path string) (name string, found bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
@@ -197,13 +233,10 @@ func readKataProjectName(path string, local bool) (name string, found bool, err 
 	}
 	name = strings.TrimSpace(doc.Project.Name)
 	identity := strings.TrimSpace(doc.Project.Identity)
-	if !local && name == "" && identity != "" {
+	if name == "" && identity != "" {
 		name = identity[strings.LastIndexAny(identity, "/:")+1:]
 	}
 	if name == "" {
-		if local {
-			return "", false, nil
-		}
 		return "", false, fmt.Errorf("kata: %s: project.name must be non-empty", path)
 	}
 	for _, r := range name {

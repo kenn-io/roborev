@@ -314,7 +314,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -o pipefail
-          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.23.0
+          GOBIN="$RUNNER_TEMP/kata-bin" kit-retry 3 5 go install go.kenn.io/kata/cmd/kata@v0.24.0
           test -x "$RUNNER_TEMP/kata-bin/kata"
           export PATH="$RUNNER_TEMP/kata-bin:$PATH"
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \

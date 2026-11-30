@@ -31,7 +31,7 @@ type KataIntegrationConfig struct {
 	Endpoint       string `toml:"endpoint" comment:"Kata API endpoint: https://host, loopback http://localhost:port, or unix:///path/to/socket."`
 	APIKey         string `toml:"api_key" json:"-" sensitive:"true" comment:"Bearer credential for Kata. Prefer api_key_file; masked in config output."`
 	APIKeyFile     string `toml:"api_key_file" comment:"File holding the Kata credential, read by the daemon. A leading ~/ is the home directory."`
-	DefaultProject string `toml:"default_project" comment:"Kata project used when a repository has no .kata.local.toml or .kata.toml binding."`
+	DefaultProject string `toml:"default_project" comment:"Kata project used when a repository has no .kata.toml binding."`
 	Teammate       string `toml:"teammate" comment:"Configured teammate handle reserved for Kata replies (default roborev)."`
 }
 
