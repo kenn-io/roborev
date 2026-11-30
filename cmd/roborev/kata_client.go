@@ -164,9 +164,7 @@ func (c *lazyKataClient) Show(ctx context.Context, ref string) (kata.Issue, erro
 
 func (c *lazyKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
 	client := c.resolve(ctx)
-	if scoped, ok := client.(interface {
-		ShowInProject(context.Context, string, string) (kata.Issue, error)
-	}); ok {
+	if scoped, ok := client.(kata.ProjectShower); ok {
 		return scoped.ShowInProject(ctx, project, ref)
 	}
 	return client.Show(ctx, ref)
