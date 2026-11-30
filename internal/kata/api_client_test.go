@@ -697,10 +697,10 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
 		{name: "committed trim", binding: project + "name = \"  reviews  \"\n", project: "other", alias: true},
 		{name: "local trim ignored", binding: other, local: project + "name = \"  reviews  \"\n", project: "other", alias: true},
-		{name: "committed version unsupported", binding: "version = 2\n[project]\nname = \"reviews\"\n", wantErr: ErrIncompatible},
+		{name: "committed version unsupported", binding: "version = 2\n[project]\nname = \"reviews\"\n", wantErr: ErrInvalidBinding},
 		{name: "local version ignored", binding: reviews, local: "version = 2\n[project]\nname = \"reviews\"\n", project: "other", alias: true},
-		{name: "committed empty after trim", binding: project + "name = \"  \"\n", wantErr: ErrIncompatible},
-		{name: "committed control", binding: project + "name = \"rev\\niews\"\n", wantErr: ErrIncompatible},
+		{name: "committed empty after trim", binding: project + "name = \"  \"\n", wantErr: ErrInvalidBinding},
+		{name: "committed control", binding: project + "name = \"rev\\niews\"\n", wantErr: ErrInvalidBinding},
 		{name: "local control ignored", binding: reviews, local: project + "name = \"rev\\niews\"\n", project: "other", alias: true},
 		{name: "local empty after trim is optional", binding: reviews, local: project + "name = \"  \"\n", project: "other", alias: true},
 		{name: "local server only keeps base", binding: reviews, local: "version = 1\n[server]\nurl = \"https://kata.example\"\n", project: "other", alias: true},
@@ -749,7 +749,7 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 			_, err := c.Create(t.Context(), CreateReq{Title: "Alias-selected review", Project: tc.override})
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(tc.code, ErrorCode(err))
-			if errors.Is(tc.wantErr, ErrIncompatible) {
+			if errors.Is(tc.wantErr, ErrInvalidBinding) {
 				assert.Empty(f.AllRequests(), "invalid local input must not contact the server or select a default")
 				return
 			}
