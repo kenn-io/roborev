@@ -189,6 +189,9 @@ func TestKataSelectionEligibility(t *testing.T) {
 			selected, err := selectKataPublication(t.Context(), cfg, &tc.job, "")
 			require.NoError(t, err)
 			assert.Equal(t, tc.eligible, selected != nil)
+			if tc.name != "branch" {
+				assert.Equal(t, !tc.eligible, eventForJob("review.completed", &tc.job, 0).SuppressKataHooks)
+			}
 		})
 	}
 }
