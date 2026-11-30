@@ -108,7 +108,7 @@ func (p *kataPublisher) Publish(ctx context.Context, jobID int64) (*KataPublicat
 	if record.Marker == nil {
 		return nil, errors.New("review has no local publication authorization")
 	}
-	return p.run(ctx, jobID)
+	return p.run(ctx, jobID, record.ReviewUUID)
 }
 
 func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
@@ -129,6 +129,9 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	record, err := p.db.GetKataPublication(ctx, jobID)
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
+	}
+	if attempt.reviewID != uuid.Nil() && record.ReviewUUID != attempt.reviewID {
+		return nil, nil, nil, nil, zero, nil, storage.ErrReviewChanged
 	}
 	review, err := p.db.GetReviewByJobIDContext(ctx, jobID)
 	if err != nil {
@@ -201,8 +204,8 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	return record, review, selection, client, project, publication, nil
 }
 
-func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
-	attempt := &kataPreparedAttempt{}
+func (p *kataPublisher) run(ctx context.Context, jobID int64, id uuid.UUID) (*KataPublicationStatus, error) {
+	attempt := &kataPreparedAttempt{reviewID: id}
 	record, review, _, client, project, publication, err := p.current(ctx, jobID, attempt)
 	if err != nil {
 		return nil, err
@@ -211,6 +214,7 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 	if record.Marker == nil {
 		return status, errors.New("review has no local publication authorization")
 	}
+	issueAcknowledged, issueObserved, rootAcknowledged := false, false, -1
 	for {
 		candidates, err := client.SearchPublicationIssues(ctx, project, record.ReviewUUID)
 		if err != nil {
@@ -221,6 +225,10 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			return status, errors.New("multiple Kata publication issues")
 		}
 		if len(candidates) == 0 {
+			if issueAcknowledged || issueObserved {
+				status.State, status.Issue, status.Roots = "missing", nil, nil
+				return status, errors.New("acknowledged or observed Kata issue is not visible")
+			}
 			err = p.post(ctx, jobID, record, review, project, publication, attempt, func(ctx context.Context, c *kata.APIClient, dest kata.PublicationProject, pub *kata.Publication) error {
 				_, err := c.CreatePublicationIssue(ctx, dest, pub)
 				return err
@@ -228,6 +236,7 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			if err != nil && !errors.Is(err, errKataSelectionChanged) {
 				return status, err
 			}
+			issueAcknowledged = err == nil
 			record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 			if err != nil {
 				return status, err
@@ -253,9 +262,14 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			status.State = "truncated"
 			return status, errors.New("kata comments are truncated")
 		}
+		issueObserved = true
 		status.State = "complete"
 		missing := -1
 		for _, root := range status.Roots {
+			if root.Position == rootAcknowledged && root.State == "missing" {
+				status.State = "partial"
+				return status, fmt.Errorf("acknowledged Kata finding %d is not visible", root.Position+1)
+			}
 			if root.State != "complete" {
 				status.State = "partial"
 				if root.State == "missing" && missing < 0 {
@@ -287,6 +301,10 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 		})
 		if err != nil && !errors.Is(err, errKataSelectionChanged) {
 			return status, err
+		}
+		rootAcknowledged = -1
+		if err == nil {
+			rootAcknowledged = missing
 		}
 		record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 		if err != nil {
