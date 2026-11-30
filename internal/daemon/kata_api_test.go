@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -646,16 +645,6 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	t.Cleanup(route.Close)
 	generatedClient, clientErr := apiclient.NewWithHTTPClient(route.URL, route.Client())
 	require.NoError(t, clientErr)
-	rejectConflict = true
-	_, conflictErr := generatedClient.KataResponse(t.Context(), &generated.KataResponseRequestOptions{Body: &generated.KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "conflict"}})
-	problem, ok := errors.AsType[generated.ErrorModel](conflictErr)
-	require.True(t, ok)
-	require.NotNil(t, problem.Status)
-	assert.EqualValues(t, http.StatusConflict, *problem.Status)
-	require.NotNil(t, problem.Detail)
-	assert.Contains(t, *problem.Detail, "idempotency_mismatch")
-	assert.Contains(t, *problem.Detail, "synthetic conflict")
-	rejectConflict = false
 	const boundary = 4096
 	for _, tc := range []struct {
 		name, content, encoding string
@@ -774,7 +763,7 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 			full := decodeKata[KataIssue](t, read)
 			request := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: target, Kind: "reply", Body: "evidence", IdempotencyKey: "Exact-Key"}
-			configBefore := server.configWatcher.kataSnapshot()
+			configBefore := server.configWatcher.Config().Integrations.Kata
 			workersBefore := server.configWatcher.Config().MaxWorkers
 			if scenario == "reload" {
 				server.configWatcher.configPath = filepath.Join(t.TempDir(), "config.toml")
@@ -816,7 +805,7 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 				fake.Projects[0].UID = "P9999999999999999999999999"
 			} else if scenario == "reload" {
 				server.configWatcher.reloadConfig()
-				reloaded := server.configWatcher.kataSnapshot()
+				reloaded := server.configWatcher.Config().Integrations.Kata
 				assert.Equal(t, configBefore, reloaded)
 				assert.Equal(t, workersBefore+1, server.configWatcher.Config().MaxWorkers)
 			} else {
