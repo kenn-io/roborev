@@ -343,6 +343,10 @@ func TestAPIClientShowFollowsMovedIssue(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, canonicalID, got.ShortID)
 			assert.Equal(t, "other#"+canonicalID, got.QualifiedID)
+			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
+			require.NoError(t, err)
+			_, err = c.ShowPublicationIssue(t.Context(), project, "abc4")
+			require.ErrorIs(t, err, ErrPublicationIdentityMismatch)
 		})
 	}
 }
