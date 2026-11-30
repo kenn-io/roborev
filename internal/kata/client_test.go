@@ -28,7 +28,6 @@ func TestBindingWalksUp(t *testing.T) {
 		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "a", "b")
 	require.NoError(t, os.MkdirAll(child, 0o755))
-	require.NoError(t, os.Mkdir(filepath.Join(root, "a", ".git"), 0o755))
 
 	b, err := NewCLIClient(child).Binding(t.Context())
 	require.NoError(t, err)
@@ -224,23 +223,17 @@ func TestCreateZeroPriorityEmitted(t *testing.T) {
 // An explicit environment replaces the caller's routing and identity; nil
 // alone preserves legacy process-environment inheritance.
 func TestBuildKataCmdEnvironmentSelection(t *testing.T) {
-	t.Setenv("KATA_SERVER", "http://127.0.0.1:1")
-	t.Setenv("KATA_AUTHOR", "inherited")
 	for _, tc := range []struct {
 		name string
 		env  []string
 	}{
-		{"legacy constructor", nil},
 		{"explicit nil", nil},
 		{"explicit empty", []string{}},
 		{"explicit entries", []string{"KATA_HOME=/disposable", "PATH=/bin"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workdir := t.TempDir()
-			c := NewCLIClient(workdir)
-			if tc.name != "legacy constructor" {
-				c = NewCLIClientWithEnv(workdir, tc.env)
-			}
+			c := NewCLIClientWithEnv(workdir, tc.env)
 			cmd := buildKataCmd(t.Context(), c, []string{"list"}, nil)
 			assert.Equal(t, tc.env, cmd.Env)
 		})

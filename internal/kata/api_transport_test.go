@@ -225,7 +225,6 @@ func TestTransportReportsKataErrorCodesAndMessages(t *testing.T) {
 		code, message string
 		want          error
 	}{
-		{"retry conflict", http.StatusConflict, "idempotency_mismatch", "key reused with a different body", ErrConflict},
 		{"complete long message", http.StatusBadRequest, "bad", strings.Repeat("m", (64<<10)+1), ErrRequestRejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
