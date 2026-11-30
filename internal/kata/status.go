@@ -55,6 +55,14 @@ func EvaluateWith(ctx context.Context, workdir string, cfg config.KataIntegratio
 func (c *APIClient) EvaluateProject(ctx context.Context, project string) Status {
 	result := Status{SecurityNote: c.SecurityNote()}
 	_, project, info, err := c.selectProject(ctx, project)
+	if errors.Is(err, ErrNoBinding) {
+		// Diagnostics still check the connection when no project is selected.
+		var serverErr error
+		info, serverErr = c.Info(ctx)
+		if serverErr != nil {
+			err = serverErr
+		}
+	}
 	result.ServerVersion, result.APISchemaVersion = info.Version, info.APISchemaVersion
 	result.Project = project
 	if err != nil {
