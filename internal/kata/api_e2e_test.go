@@ -16,23 +16,6 @@ import (
 	"go.kenn.io/roborev/internal/kata/katatest"
 )
 
-// TestAPIClientCurrentProducer checks the published Kata v0.24.0 contract.
-// CI installs that exact producer so an incompatible schema cannot be skipped.
-func TestAPIClientCurrentProducer(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
-	k := katatest.StartReal(t, ctx)
-	cfg := config.KataIntegrationConfig{
-		Enabled: true, Endpoint: k.SocketEndpoint(t, ctx), DefaultProject: "e2etest",
-	}
-	c, err := kata.NewAPIClient(k.Repo, cfg)
-	require.NoError(t, err)
-
-	info, err := c.Info(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, "0.71.0", info.APISchemaVersion)
-}
-
 // TestAPIClientE2E runs the API client against a real Kata daemon in a
 // disposable home, reached over its private Unix socket. It covers the calls
 // the connection makes: health and project checks, create with an idempotency
@@ -47,8 +30,9 @@ func TestAPIClientE2E(t *testing.T) {
 	c, err := kata.NewAPIClient(k.Repo, cfg)
 	require.NoError(t, err)
 
-	_, err = c.Info(ctx)
+	info, err := c.Info(ctx)
 	require.NoError(t, err)
+	assert.Equal(t, "0.71.0", info.APISchemaVersion)
 
 	b, err := c.Binding(ctx)
 	require.NoError(t, err)
