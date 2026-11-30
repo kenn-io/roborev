@@ -101,9 +101,9 @@ func statusForError(err error, project string) Status {
 	case errors.Is(err, ErrAuthenticationRequired):
 		s.State = StateAuthenticationRequired
 		s.Message = "Kata rejected the credential, or no usable credential is configured."
-	case errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrNoBinding):
+	case errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrNoBinding), errors.Is(err, ErrInvalidBinding):
 		s.State = StateProjectNotFound
-		s.Message = "The Kata project was not found on the server."
+		s.Message = "The Kata project could not be selected. Check the project name or workspace binding."
 	case errors.Is(err, ErrIncompatible), errors.Is(err, ErrInvalidResponse),
 		errors.Is(err, ErrRedirect), errors.Is(err, ErrRequestRejected), errors.Is(err, ErrNotFound):
 		s.State = StateIncompatible
