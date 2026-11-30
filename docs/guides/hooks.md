@@ -268,13 +268,14 @@ form GitHub uses for squash merges (`Title (#123)`) or merge commits
 the remote URL.
 
 The Kata hook runs in the repo's working directory. It selects the hook's
-`project`, then the repo's binding, then the configured API `default_project`. Every issue receives the `roborev` label plus a marker label
-(`review-failed` or `review-finding`) and any extra `labels` you configure.
-roborev uses an idempotency key per job/event so rerunning a job does not create
-a duplicate Kata issue. A review of a commit that landed on the default branch
-is keyed by its repository and commit, so rerunning it or renaming the
-repository with `roborev repo rename` reuses the commit's issue. Rerunning any
-other review panel starts new jobs and can open another issue.
+`project`, then the repo's binding, then the configured API `default_project`.
+Every issue receives the `roborev` label plus a marker label (`review-failed` or
+`review-finding`) and any extra `labels` you configure. roborev uses an
+idempotency key per job/event so rerunning a job does not create a duplicate
+Kata issue. A review of a commit that landed on the default branch is keyed by
+its repository and commit, so rerunning it or renaming the repository with
+`roborev repo rename` reuses the commit's issue. Rerunning any other review
+panel starts new jobs and can open another issue.
 
 By default the hook runs the `kata` CLI, which must be on `PATH`. If it is
 missing, or the repo is not bound to a Kata project, the hook is skipped. If you
@@ -284,9 +285,9 @@ fail silently.
 
 To file through Kata's API instead, with a credential that belongs to roborev
 and no CLI on the daemon's `PATH`, enable `[integrations.kata]` in the global
-config. The hook then writes through the configured connection. A
-misconfigured connection fails every hook run with the reason; it never falls
-back to the CLI. See
+config. The hook then writes through the configured connection. A misconfigured
+connection fails every hook run with the reason; it never falls back to the CLI.
+See
 [Connecting the daemon to Kata's API](/docs/integrations/kata/#connecting-the-daemon-to-katas-api).
 
 ## Built-in: Webhook Integration
