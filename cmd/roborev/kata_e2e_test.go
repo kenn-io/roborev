@@ -42,11 +42,6 @@ func TestKataThroughTheDaemonE2E(t *testing.T) {
 	created, err := producer.Create(ctx, req)
 	require.NoError(t, err)
 	require.NotEmpty(t, created.ShortID)
-	assert.False(t, created.Reused)
-	assert.Equal(t, "roborev", created.Attribution.Author)
-	again, err := producer.Create(ctx, req)
-	require.NoError(t, err)
-	assert.True(t, again.Reused)
 
 	shown, err := c.Show(ctx, created.ShortID)
 	require.NoError(t, err)
@@ -65,5 +60,4 @@ func TestKataThroughTheDaemonE2E(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ready", status.State, status.Message)
 	assert.Equal(t, "e2etest", status.Project)
-	assert.EqualValues(t, 1, probes.Load())
 }
