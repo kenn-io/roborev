@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/json/v2"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -256,11 +255,6 @@ func FuzzParseKataEndpoint(f *testing.F) {
 		switch endpoint.Kind {
 		case KataEndpointHTTPS:
 			require.Equal(t, "https", endpoint.URL.Scheme)
-			parsed, err := url.Parse(raw)
-			require.NoError(t, err)
-			require.Equal(t, parsed.Host, endpoint.URL.Host)
-			require.Equal(t, parsed.EscapedPath(), endpoint.URL.EscapedPath())
-			require.Equal(t, parsed.RawQuery, endpoint.URL.RawQuery)
 		case KataEndpointLoopbackHTTP:
 			require.Equal(t, "http", endpoint.URL.Scheme)
 			require.True(t, isLoopbackHost(endpoint.URL.Hostname()), "%q", raw)

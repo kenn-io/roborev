@@ -16,10 +16,10 @@ import (
 	"go.kenn.io/roborev/internal/kata/katatest"
 )
 
-// TestCLIClientE2EIgnoresInheritedKataRouting proves the isolation: with
+// TestCLIClientE2E proves the isolation: with
 // KATA_SERVER pointing at a closed port and a token and identity in the
 // environment, the full client flow still reaches only the disposable daemon.
-func TestCLIClientE2EIgnoresInheritedKataRouting(t *testing.T) {
+func TestCLIClientE2E(t *testing.T) {
 	if _, err := exec.LookPath("kata"); err != nil {
 		t.Skip("kata not on PATH")
 	}
@@ -33,11 +33,6 @@ func TestCLIClientE2EIgnoresInheritedKataRouting(t *testing.T) {
 	t.Setenv("KATA_AUTHOR", "inherited-author")
 	t.Setenv("KATA_TEAMMATE", "inherited-teammate")
 	t.Setenv("KATA_HOME", t.TempDir())
-	runCLIClientE2E(t)
-}
-
-func runCLIClientE2E(t *testing.T) {
-	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	k := katatest.StartReal(t, ctx)
