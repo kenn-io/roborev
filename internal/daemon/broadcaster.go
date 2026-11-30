@@ -71,7 +71,15 @@ func suppressJobHooks(job *storage.ReviewJob) bool {
 
 // suppressKataHooks captures job eligibility before the event is queued.
 func suppressKataHooks(job *storage.ReviewJob) bool {
-	return job != nil && (job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal)
+	if job == nil {
+		return false
+	}
+	switch job.JobType {
+	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty, storage.JobTypeSynthesis:
+		return job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal
+	default:
+		return true
+	}
 }
 
 // Subscriber represents a client subscribed to events

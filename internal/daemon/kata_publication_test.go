@@ -316,7 +316,9 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	require.NoError(t, err)
 	beforeVersion := len(fake.AllRequests())
 	_, err = publisher.Publish(t.Context(), job.ID)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "unsupported kata publication marker version 2")
+	_, err = publisher.Inspect(t.Context(), job.ID)
+	require.ErrorContains(t, err, "unsupported kata publication marker version 2")
 	for _, req := range fake.AllRequests()[beforeVersion:] {
 		assert.NotEqual(t, http.MethodPost, req.Method)
 	}

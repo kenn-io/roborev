@@ -527,7 +527,7 @@ func TestClassifyEventsCarryKataSuppression(t *testing.T) {
 		job  storage.ReviewJob
 		want bool
 	}{
-		{"local", storage.ReviewJob{}, false},
+		{"local", storage.ReviewJob{JobType: storage.JobTypeReview}, false},
 		{"ci source", storage.ReviewJob{Source: storage.JobSourceCI}, true},
 		{"ci base", storage.ReviewJob{CIBaseBranch: "main"}, true},
 		{"panel member", storage.ReviewJob{PanelRole: "member"}, true},
