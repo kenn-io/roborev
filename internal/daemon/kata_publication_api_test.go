@@ -316,7 +316,9 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 		if probeConfig {
 			// A producer HTTP callback must be able to reload the global config.
 			server.configWatcher.cfgMu.Lock()
+			teammate := server.configWatcher.cfg.Integrations.Kata.ResolvedTeammate()
 			server.configWatcher.cfgMu.Unlock()
+			assert.Equal(t, "roborev", teammate)
 		}
 		raw, readErr := io.ReadAll(r.Body)
 		if readErr != nil {
