@@ -165,6 +165,58 @@ func TestKataPublicationAuthorizationAndCompareAndSwap(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
 
+func TestKataPublicationGateKeepsJobRegistrationLive(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		env := setupJobEnv(t, t.TempDir(), "source")
+		claimJob(t, env.db, "source-worker")
+		seed := kataTestSeed()
+		require.NoError(t, env.db.CompleteJobResult(env.job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: finding"), KataPublication: &seed}))
+		record, err := env.db.GetKataPublication(t.Context(), env.job.ID)
+		require.NoError(t, err)
+		_, err = env.db.EnqueueJob(EnqueueOpts{RepoID: env.repo.ID, GitRef: "other", Agent: "test"})
+		require.NoError(t, err)
+		other := claimJob(t, env.db, "other-worker")
+		entered, release := make(chan struct{}), make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+		}()
+		guardDone := make(chan error, 1)
+		go func() {
+			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+		rerunDone := make(chan error, 1)
+		go func() { rerunDone <- env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}) }()
+		synctest.Wait()
+		assert.Empty(t, rerunDone, "rerun must wait for publication")
+		registered := make(chan error, 1)
+		go func() {
+			stop, err := env.db.StartJobAttempt(t.Context(), other, "other-worker", func() {})
+			if err == nil {
+				stop()
+			}
+			registered <- err
+		}()
+		synctest.Wait()
+		assert.NotEmpty(t, registered, "unrelated job registration blocked by publication")
+		close(release)
+		released = true
+		require.NoError(t, <-registered)
+		require.NoError(t, <-guardDone)
+		require.NoError(t, <-rerunDone)
+		err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil })
+		require.ErrorIs(t, err, ErrReviewChanged)
+	})
+}
+
 func TestKataPublicationGuardBlocksMutationsAndAllowsMarkerUpdate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -270,7 +322,7 @@ func TestKataBothReviewPullPathsWaitForPublication(t *testing.T) {
 				s, err := h.db.newPullSession(t.Context())
 				require.NoError(t, err)
 				defer s.close()
-				h.db.attempts.mu.RLock()
+				h.db.sourceGate.RLock()
 				done := make(chan error, 1)
 				go func() {
 					if batched {
@@ -281,22 +333,74 @@ func TestKataBothReviewPullPathsWaitForPublication(t *testing.T) {
 				}()
 				synctest.Wait()
 				assert.Empty(t, done, "review pull must wait for the publication guard")
-				assert.True(t, s.started.IsZero(), "transaction must not start before the attempt lock")
-				h.db.attempts.mu.RUnlock()
+				assert.True(t, s.started.IsZero(), "transaction must not start before the source gate")
+				require.NoError(t, h.db.attempts.mu.LockContext(t.Context()))
+				h.db.attempts.mu.Unlock()
+				h.db.sourceGate.RUnlock()
 				require.NoError(t, <-done)
 				require.NoError(t, s.commit(t.Context()))
 				if batched {
-					// Unlocked batches must finish before acquiring the attempt lock.
-					require.NoError(t, s.begin(t.Context(), false))
+					// Lower-level batches must finish before acquiring additional locks.
+					require.NoError(t, s.begin(t.Context(), pullLockNone))
 					s.budget = time.Hour
-					require.NoError(t, s.begin(t.Context(), true))
-					assert.True(t, s.jobs)
+					require.NoError(t, s.begin(t.Context(), pullLockReview))
+					assert.Equal(t, pullLockReview, s.lock)
+					require.NoError(t, s.begin(t.Context(), pullLockJob))
+					assert.Equal(t, pullLockJob, s.lock)
 					require.NoError(t, s.commit(t.Context()))
 				}
 				edited, err := h.db.GetKataPublication(t.Context(), job.ID)
 				require.NoError(t, err)
 				require.NotNil(t, edited.Marker)
 				assert.NotEqual(t, edited.DocumentHash, edited.Marker.DocumentHash)
+			})
+		})
+	}
+}
+
+func TestKataBothJobPullPathsWaitForPublication(t *testing.T) {
+	t.Parallel()
+	for _, batched := range []bool{false, true} {
+		t.Run(map[bool]string{false: "single", true: "batched"}[batched], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newSyncTestHelper(t)
+				job := h.createPendingJob("guarded-job-pull")
+				setJobStatus(t, h.db, job.ID, JobStatusRunning)
+				seed := kataTestSeed()
+				require.NoError(t, h.db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: first"), KataPublication: &seed}))
+				record, err := h.db.GetKataPublication(t.Context(), job.ID)
+				require.NoError(t, err)
+				identity := "https://example.test/guarded-job.git"
+				_, err = h.db.ExecContext(t.Context(), `UPDATE repos SET identity = ? WHERE id = ?`, identity, h.repo.ID)
+				require.NoError(t, err)
+				pulled := PulledJob{UUID: *job.UUID, RepoIdentity: identity, GitRef: job.GitRef, Agent: "test", JobType: job.JobType, Status: "queued", SourceMachineID: testUUID("new-owner"), EnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID).Add(time.Hour), UpdatedAt: time.Now().Add(time.Hour)}
+				s, err := h.db.newPullSession(t.Context())
+				require.NoError(t, err)
+				defer s.close()
+				h.db.sourceGate.RLock()
+				locked := true
+				defer func() {
+					if locked {
+						h.db.sourceGate.RUnlock()
+					}
+				}()
+				done := make(chan error, 1)
+				go func() {
+					if batched {
+						done <- NewSyncWorker(h.db, testSyncConfig()).pullJob(t.Context(), s, pulled)
+						return
+					}
+					done <- h.db.UpsertPulledJob(pulled, job.RepoID, job.CommitID)
+				}()
+				synctest.Wait()
+				assert.Empty(t, done)
+				assert.True(t, s.started.IsZero())
+				h.db.sourceGate.RUnlock()
+				locked = false
+				require.NoError(t, <-done)
+				require.NoError(t, s.commit(t.Context()))
+				err = h.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil })
+				require.ErrorIs(t, err, ErrReviewChanged)
 			})
 		})
 	}
