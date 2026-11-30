@@ -5699,3 +5699,17 @@ func TestLoadGlobalCheckLogDir(t *testing.T) {
 		})
 	}
 }
+
+func TestKataHookFindingsValidation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Hooks = []HookConfig{{Type: "kata", Findings: "comments"}}
+	require.NoError(t, cfg.Validate())
+	cfg.Hooks[0].Findings = "summary"
+	require.NoError(t, cfg.Validate())
+	cfg.Hooks[0].Findings = "unexpected"
+	require.ErrorContains(t, cfg.Validate(), "findings")
+	cfg.Hooks[0] = HookConfig{Type: "webhook", Findings: "comments"}
+	require.ErrorContains(t, cfg.Validate(), "findings")
+	repo := &RepoConfig{Hooks: []HookConfig{{Type: "kata", Findings: "unexpected"}}}
+	require.ErrorContains(t, repo.Validate(), "findings")
+}

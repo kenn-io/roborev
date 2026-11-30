@@ -19,6 +19,13 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	require.NoError(t, err)
 	defer s.close()
 	s.budget = time.Hour
+	require.NoError(t, s.begin(t.Context(), pullLockNone))
+	require.NoError(t, s.begin(t.Context(), pullLockReview))
+	assert.Equal(t, pullLockReview, s.lock)
+	require.NoError(t, s.begin(t.Context(), pullLockJob))
+	assert.Equal(t, pullLockJob, s.lock)
+	require.NoError(t, s.commit(t.Context()))
+
 	var notifications int
 	s.notify = func() { notifications++ }
 	now := time.Now().UTC()
