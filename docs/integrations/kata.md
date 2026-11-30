@@ -117,12 +117,13 @@ priority = 2
 
 | Event | Verdict | Action |
 |-------|---------|--------|
-| `review.failed` | n/a | Creates a priority-1 Kata issue for the failed review job |
-| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
+| `review.failed` | n/a | Legacy hook creates a priority-1 Kata issue for the failed review job |
+| `review.completed` | `F` (fail) | Legacy hook creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
 | `review.completed` | `P` (pass) | No action |
 
-A review panel files one issue, from its synthesis review. The issue names the
-reviewed commit and, for GitHub repos, links to the commit and its pull request.
+A review panel files one issue, from its synthesis review. A legacy hook issue
+names the reviewed commit and, for GitHub repos, links to the commit and its
+pull request.
 
 To file issues only for the daemon's reviews of commits that landed on the
 default branch, add `sources = ["ci_branch"]` and use
@@ -130,13 +131,15 @@ default branch, add `sources = ["ci_branch"]` and use
 [Review commits on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch).
 
 The hook uses the repo's committed `.kata.toml` binding by default; set
-`project = "myproj"` to override. Every issue receives the `roborev` label plus
-a marker label (`review-failed` or `review-finding`) and any extra `labels` you
-configure. roborev uses an idempotency key per job/event, so rerunning a job
-does not create a duplicate issue. A review of a commit that landed on the
-default branch is keyed by its repository and commit, so rerunning it or
-renaming the repository with `roborev repo rename` reuses the commit's issue.
-Rerunning any other review panel starts new jobs and can open another issue.
+`project = "myproj"` to override. Legacy hook issues receive the `roborev`
+label, a marker label (`review-failed` or `review-finding`), and any configured
+extra `labels`. Structured publications receive `roborev` and the configured
+labels, and send a priority when configured. Legacy hooks use an idempotency key
+per job/event, so rerunning a job does not create a duplicate issue. A review of
+a commit that landed on the default branch is keyed by its repository and
+commit, so rerunning it or renaming the repository with `roborev repo rename`
+reuses the commit's issue. Rerunning any other review panel starts new jobs and
+can open another issue.
 
 ### Publish individual findings
 
