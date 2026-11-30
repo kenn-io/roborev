@@ -157,7 +157,7 @@ func TestKataPublicationAuthorizationAndCompareAndSwap(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, env.db.UpdateKataPublication(t.Context(), record, changed), ErrReviewChanged)
 	called := false
-	err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context) error { called = true; return nil })
+	err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { called = true; return nil })
 	require.ErrorIs(t, err, ErrReviewChanged)
 	assert.False(t, called)
 	require.NoError(t, env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}))
@@ -177,7 +177,8 @@ func TestKataPublicationGuardBlocksMutationsAndAllowsMarkerUpdate(t *testing.T) 
 		entered, release := make(chan struct{}), make(chan struct{})
 		guardDone := make(chan error, 1)
 		go func() {
-			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(ctx context.Context) error {
+			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(ctx context.Context, locked *KataPublicationRecord) error {
+				assert.Equal(t, record, locked)
 				close(entered)
 				<-release
 				// No nested attempt reader: a waiting writer must not deadlock this update.
@@ -193,7 +194,7 @@ func TestKataPublicationGuardBlocksMutationsAndAllowsMarkerUpdate(t *testing.T) 
 		close(release)
 		require.NoError(t, <-guardDone)
 		require.NoError(t, <-deleteDone)
-		err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context) error { return errors.New("unexpected callback") })
+		err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return errors.New("unexpected callback") })
 		require.ErrorIs(t, err, ErrReviewChanged)
 	})
 }
@@ -233,7 +234,7 @@ func TestKataPublicationPullKeepsAuthorizationLocalAndGuardsEdits(t *testing.T) 
 			require.NoError(t, err)
 			require.NotNil(t, edited.Marker)
 			assert.NotEqual(t, edited.DocumentHash, edited.Marker.DocumentHash)
-			require.ErrorIs(t, h.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context) error { return nil }), ErrReviewChanged)
+			require.ErrorIs(t, h.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil }), ErrReviewChanged)
 			// A replacement review never inherits the old local authorization.
 			pulled.UUID = testUUID("replacement-review")
 			pulled.CreatedAt = now.Add(time.Hour)

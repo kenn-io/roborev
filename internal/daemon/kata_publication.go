@@ -130,6 +130,9 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
+	if record.Marker != nil && record.Marker.Version != 1 {
+		return nil, nil, nil, nil, zero, nil, fmt.Errorf("unsupported kata publication marker version %d", record.Marker.Version)
+	}
 	if attempt.reviewID != uuid.Nil() && record.ReviewUUID != attempt.reviewID {
 		return nil, nil, nil, nil, zero, nil, storage.ErrReviewChanged
 	}
@@ -152,7 +155,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if selection == nil {
 		return nil, nil, nil, nil, zero, nil, errors.New("kata publication hook is no longer authorized")
 	}
-	if record.Marker != nil && (record.Marker.Version != 1 || (record.Marker.State != "pending" && record.Marker.State != "complete") || (record.Marker.ProjectUID == "") != (record.Marker.RequestFingerprint == "") || !sameKataAuthorization(record.Marker.KataPublicationSeed, selection.seed) || record.Marker.DocumentHash != record.DocumentHash) {
+	if record.Marker != nil && ((record.Marker.State != "pending" && record.Marker.State != "complete") || (record.Marker.ProjectUID == "") != (record.Marker.RequestFingerprint == "") || !sameKataAuthorization(record.Marker.KataPublicationSeed, selection.seed) || record.Marker.DocumentHash != record.DocumentHash) {
 		return nil, nil, nil, nil, zero, nil, errors.New("kata publication authorization changed")
 	}
 	selection.inputs.credential, err = selection.inputs.connection.ResolveAPIKey()
@@ -342,13 +345,9 @@ func (p *kataPublisher) post(ctx context.Context, jobID int64, record *storage.K
 	}
 	postCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	return p.db.RunKataPublication(postCtx, record.ReviewUUID, record.DocumentHash, func(ctx context.Context) error {
+	return p.db.RunKataPublication(postCtx, record.ReviewUUID, record.DocumentHash, func(ctx context.Context, locked *storage.KataPublicationRecord) error {
 		if !p.now().Add(kata.DefaultRequestTimeout).Before(deadline) {
 			return errors.New("kata publication window expired")
-		}
-		locked, err := p.db.GetKataPublicationByUUID(ctx, record.ReviewUUID)
-		if err != nil {
-			return err
 		}
 		if locked.Marker == nil || locked.Marker.Version != 1 || (locked.Marker.State != "pending" && locked.Marker.State != "complete") || locked.Marker.DocumentHash != locked.DocumentHash || locked.Marker.KataPublicationSeed != current.Marker.KataPublicationSeed || locked.Marker.ProjectUID != dest.UID || locked.Marker.RequestFingerprint != prepared.Fingerprint {
 			return storage.ErrReviewChanged
@@ -442,6 +441,9 @@ func (p *kataPublisher) Authorize(ctx context.Context, jobID int64, policy strin
 // inspectPublication reads only the selected destination. It does not require
 // the authorization or request fingerprint that govern subsequent writes.
 func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.KataPublicationRecord) (*KataPublicationStatus, error) {
+	if record.Marker != nil && record.Marker.Version != 1 {
+		return nil, fmt.Errorf("unsupported kata publication marker version %d", record.Marker.Version)
+	}
 	review, err := p.db.GetReviewByJobIDContext(ctx, record.JobID)
 	if err != nil {
 		return nil, err
@@ -460,7 +462,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	var seed *storage.KataPublicationSeed
 	missingCheckout := false
 	if record.Marker != nil {
-		if record.Marker.Version != 1 || record.Marker.DocumentHash != record.DocumentHash {
+		if record.Marker.DocumentHash != record.DocumentHash {
 			return nil, storage.ErrReviewChanged
 		}
 		endpoint, err := kata.NormalizePublicationEndpoint(cfg.Integrations.Kata.Endpoint)
