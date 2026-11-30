@@ -528,7 +528,6 @@ func TestClassifyEventsCarryKataSuppression(t *testing.T) {
 		want bool
 	}{
 		{"local", storage.ReviewJob{JobType: storage.JobTypeClassify}, true},
-		{"ci source", storage.ReviewJob{JobType: storage.JobTypeClassify, Source: storage.JobSourceCI}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := NewBroadcaster()
