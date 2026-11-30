@@ -14,7 +14,7 @@ import (
 func TestBindingReadsKataToml(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("[project]\nname = \"myproj\"\n"), 0o644))
+		[]byte("version = 1\n[project]\nname = \"myproj\"\n"), 0o644))
 
 	c := NewCLIClient(dir)
 	b, err := c.Binding(t.Context())
@@ -25,7 +25,7 @@ func TestBindingReadsKataToml(t *testing.T) {
 func TestBindingWalksUp(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
+		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "a", "b")
 	require.NoError(t, os.MkdirAll(child, 0o755))
 	require.NoError(t, os.Mkdir(filepath.Join(root, "a", ".git"), 0o755))
@@ -40,14 +40,14 @@ func TestBindingNoBinding(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoBinding)
 }
 
-func TestBindingEmptyNameFallsThrough(t *testing.T) {
+func TestBindingEmptyNameKeepsWalking(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
+		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.MkdirAll(child, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.toml"),
-		[]byte("version = 1\n[project]\n"), 0o644)) // present but no name
+		[]byte("[project]\n"), 0o644)) // present but no name
 
 	b, err := NewCLIClient(child).Binding(t.Context())
 	require.NoError(t, err)
@@ -57,7 +57,7 @@ func TestBindingEmptyNameFallsThrough(t *testing.T) {
 func TestBindingMalformedTomlStops(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
+		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.MkdirAll(child, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.toml"),
@@ -72,9 +72,9 @@ func TestBindingMalformedTomlStops(t *testing.T) {
 func TestBindingLocalTomlOverrides(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"committed\"\n"), 0o644))
+		[]byte("[project]\nname = \"committed\"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"),
-		[]byte("version = 1\n[project]\nname = \"local\"\n"), 0o644))
+		[]byte("[project]\nname = \"local\"\n"), 0o644))
 
 	b, err := NewCLIClient(dir).Binding(t.Context())
 	require.NoError(t, err)
@@ -84,9 +84,9 @@ func TestBindingLocalTomlOverrides(t *testing.T) {
 func TestBindingLocalServerOnlyFallsThrough(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"committed\"\n"), 0o644))
+		[]byte("[project]\nname = \"committed\"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"),
-		[]byte("version = 1\n[server]\nurl = \"http://x\"\n"), 0o644))
+		[]byte("[server]\nurl = \"http://x\"\n"), 0o644))
 
 	b, err := NewCLIClient(dir).Binding(t.Context())
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestBindingLocalServerOnlyFallsThrough(t *testing.T) {
 func TestBindingMalformedLocalTomlStops(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"parentproj\"\n"), 0o644))
+		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.MkdirAll(child, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.local.toml"),
@@ -166,7 +166,7 @@ func TestShowNoLabels(t *testing.T) {
 func TestShowUsesProjectQualifiedLinkDirection(t *testing.T) {
 	workdir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(workdir, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"current\"\n"), 0o600))
+		[]byte("[project]\nname = \"current\"\n"), 0o600))
 	c, _ := stubClient(`{"issue":{"short_id":"same","title":"Current"},"links":[
 		{"type":"blocks","from":{"short_id":"same","project":"other","qualified_id":"other#same"},
 		 "to":{"short_id":"same","project":"current","qualified_id":"current#same"}}]}`, nil)
