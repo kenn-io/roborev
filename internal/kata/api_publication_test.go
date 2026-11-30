@@ -494,3 +494,39 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 		})
 	}
 }
+
+func TestReadPublicationEnvelopeClassifiesVersion(t *testing.T) {
+	t.Parallel()
+	valid := publicationFixture(t, "comments").issue.Metadata
+	with := func(overrides map[string]any) map[string]any {
+		metadata := maps.Clone(valid)
+		maps.Copy(metadata, overrides)
+		return metadata
+	}
+	for name, metadata := range map[string]map[string]any{
+		"future version":                    with(map[string]any{publicationVersionKey: 2}),
+		"future version with float number":  with(map[string]any{publicationVersionKey: 3.0}),
+		"future version, incompatible uuid": with(map[string]any{publicationVersionKey: 2, publicationReviewKey: map[string]any{"id": "x"}}),
+		"future version, incompatible rest": {publicationVersionKey: 9, publicationCountKey: "many", publicationTimeKey: []any{1}, publicationPolicyKey: 4},
+	} {
+		_, err := ReadPublicationEnvelope(metadata)
+		require.ErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
+	}
+	for name, metadata := range map[string]map[string]any{
+		"nil metadata":         nil,
+		"no version":           {"other": 1},
+		"zero version":         with(map[string]any{publicationVersionKey: 0}),
+		"negative version":     with(map[string]any{publicationVersionKey: -2}),
+		"string version":       with(map[string]any{publicationVersionKey: "2"}),
+		"fractional version":   with(map[string]any{publicationVersionKey: 2.5}),
+		"v1 with invalid uuid": with(map[string]any{publicationReviewKey: "not-a-uuid"}),
+		"v1 with bad type":     with(map[string]any{publicationCountKey: "many"}),
+	} {
+		_, err := ReadPublicationEnvelope(metadata)
+		require.Error(t, err, name)
+		assert.NotErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
+	}
+	got, err := ReadPublicationEnvelope(valid)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Version)
+}
