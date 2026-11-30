@@ -313,9 +313,9 @@ func logConfigChanges(old, new *config.Config) {
 	}
 }
 
-// kataSnapshot keeps the connection and its generation in one atomic read.
-func (cw *ConfigWatcher) kataSnapshot() (config.KataIntegrationConfig, uint64) {
+// kataSnapshot returns an immutable connection configuration.
+func (cw *ConfigWatcher) kataSnapshot() config.KataIntegrationConfig {
 	cw.cfgMu.RLock()
 	defer cw.cfgMu.RUnlock()
-	return cw.cfg.Integrations.Kata, cw.reloadCounter
+	return cw.cfg.Integrations.Kata
 }

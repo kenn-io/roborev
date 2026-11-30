@@ -172,6 +172,7 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 				runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
 				defer runner.Stop()
 				start := time.Now()
+				var published *KataPublicationStatus
 				switch entry {
 				case "direct":
 					_, err = publisher.Publish(t.Context(), job.ID)
@@ -179,13 +180,19 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 					tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID})
 					runner.WaitUntilIdle()
 				case "manual":
-					_, err = runner.publishKataManual(t.Context(), job.ID, "")
+					published, err = runner.publishKataManual(t.Context(), job.ID, "")
 				case "startup":
 					runner.startKataRecovery()
 					<-started // The startup goroutine has entered the transport.
 					runner.WaitUntilIdle()
 				}
 				require.NoError(t, err)
+				if entry == "manual" {
+					require.NotNil(t, published)
+					body := kataPublicationBody(published)
+					assert.Equal(t, cfg.Integrations.Kata.ResolvedTeammate(), body.ReplyTeammate)
+					assert.NotEmpty(t, body.DestinationID)
+				}
 				assert.Greater(t, time.Since(start), 30*time.Second)
 				record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 				require.NoError(t, err)

@@ -30,7 +30,7 @@ func kataDoctorEnv(t *testing.T, local config.KataIntegrationConfig, status daem
 func readyKata() daemon.DoctorKataConnection {
 	return daemon.DoctorKataConnection{
 		Enabled: true, State: "ready", Project: "reviews", DefaultProject: "reviews",
-		ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
+		SupportsReplies: true, ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
 	}
 }
 
@@ -55,7 +55,13 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 		wantIn     []string
 		wantFix    string
 	}{
-		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0"}, ""},
+		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0", "server stores typed replies"}, ""},
+		{"older server", func() daemon.KataStatusBody {
+			s := ready
+			s.SupportsReplies = false
+			s.APISchemaVersion = "0.27.0"
+			return s
+		}(), doctorInfo, []string{"server does not store typed replies", "0.27.0"}, "upgrade Kata"},
 		{"unreachable", withState("unreachable", "The Kata server is unavailable."), doctorWarn, []string{"The Kata server is unavailable."}, "endpoint"},
 		{"authentication required", withState("authentication_required", "Kata rejected the credential."), doctorWarn, []string{"Kata rejected the credential."}, "api_key_file"},
 		{"incompatible", withState("incompatible", "not a compatible Kata API"), doctorWarn, []string{"not a compatible Kata API"}, kata.MinAPISchemaVersion},

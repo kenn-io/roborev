@@ -37,6 +37,7 @@ type KataPublicationBody struct {
 	Expired       bool          `json:"expired"`
 	Policy        string        `json:"policy,omitempty"`
 	DestinationID string        `json:"destination_id,omitempty"`
+	ReplyTeammate string        `json:"reply_teammate,omitempty"`
 	ProjectUID    string        `json:"project_uid,omitempty"`
 	Project       string        `json:"project,omitempty"`
 	IssueUID      string        `json:"issue_uid,omitempty"`
@@ -64,7 +65,7 @@ func kataComment(c gen.CommentOut) KataComment {
 }
 
 func kataPublicationBody(status *KataPublicationStatus) KataPublicationBody {
-	body := KataPublicationBody{ReviewUUID: status.ReviewUUID.String(), DocumentHash: status.DocumentHash, State: status.State, DestinationID: status.DestinationID, ProjectUID: status.Project.UID, Project: status.Project.Name, Roots: []KataRoot{}, Comments: []KataComment{}}
+	body := KataPublicationBody{ReviewUUID: status.ReviewUUID.String(), DocumentHash: status.DocumentHash, State: status.State, DestinationID: status.DestinationID, ReplyTeammate: status.ReplyTeammate, ProjectUID: status.Project.UID, Project: status.Project.Name, Roots: []KataRoot{}, Comments: []KataComment{}}
 	if status.Issue != nil {
 		issue := status.Issue.Issue
 		body.IssueUID, body.IssueShortID, body.IssueAuthor, body.IssueTeammate = issue.UID, issue.ShortID, issue.Author, issue.Teammate

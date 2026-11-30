@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/google/shlex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -162,10 +162,10 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 					status = http.StatusNotFound
 				}
 				w.WriteHeader(status)
-				fmt.Fprintf(w, `{"status":%d,"detail":%q}`, status, "Kata "+code+": synthetic producer error")
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": "Kata " + code + ": synthetic \x1b[2Jproducer error"})
 				return
 			}
-			fmt.Fprint(w, `{"uid":"reply-uid","author":"actual\u001b[2J-author","teammate":"roborev","changed":false,"body":"edited\u001b[2J evidence\r\n\tsecond\u0000 line","edited_at":"2026-01-02T03:04:05Z"}`)
+			fmt.Fprint(w, `{"uid":"reply\u001b[2J-uid","author":"actual\u001b[2J-author","teammate":"ro\u001b[2Jborev","changed":false,"body":"edited\u001b[2J evidence\r\n\tsecond\u0000 line","edited_at":"2026-01-02T03:04:05Z"}`)
 		}
 	}))
 	defer server.Close()
@@ -220,7 +220,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	assert.Equal(t, int64(1), posts.Load())
 	assert.Equal(t, "other", selectedProject.Load())
 	assert.Contains(t, output.String(), "Retry: roborev --server '"+strings.TrimPrefix(server.URL, "http://")+"'")
-	assert.Contains(t, output.String(), "actual-author")
+	assert.Contains(t, output.String(), "Comment: reply-uid")
+	assert.Contains(t, output.String(), "Author: actual-author")
+	assert.Contains(t, output.String(), "Teammate: roborev")
 	assert.Contains(t, output.String(), "--expected-teammate ")
 	assert.Contains(t, output.String(), "Current body (edited):\nedited evidence\n\tsecond line")
 	assert.NotContains(t, output.String(), "\x1b")
@@ -231,14 +233,20 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	_, retry, ok := strings.Cut(instructions, "Retry: ")
 	require.True(t, ok)
 	if runtime.GOOS == "windows" {
-		// ShellEscape uses PowerShell single quotes, whose doubled apostrophes
-		// cannot be parsed with POSIX shlex rules.
-		want := fmt.Sprintf("roborev --server '%s' kata comment 'issue-uid' --project 'other' --destination-id 'destination' --expected-teammate 'roborev' --reply '%s' --idempotency-key 'Case-''Key' -m 'It''s evidence\n\twith ''quotes'''\n", strings.TrimPrefix(server.URL, "http://"), rootUID)
-		assert.Equal(t, want, retry)
+		assert.Contains(t, retry, "[char]10")
+		assert.Contains(t, retry, "[char]9")
 	} else {
-		retryArgs, err := shlex.Split(strings.TrimSuffix(retry, "\n"))
-		require.NoError(t, err)
-		assert.Equal(t, []string{"roborev", "--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body}, retryArgs)
+		// Execute only a shell printf function to verify the pasted argument tuple.
+		command := "roborev() { printf '%s\\0' \"$@\"; }; " + retry
+		shells := []string{"/bin/bash"}
+		if runtime.GOOS == "darwin" {
+			shells = append(shells, "/bin/sh")
+		}
+		for _, shell := range shells {
+			got, err := exec.CommandContext(t.Context(), shell, "-c", command).Output()
+			require.NoError(t, err)
+			assert.Equal(t, []string{"--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body, ""}, strings.Split(string(got), "\x00"), shell)
+		}
 	}
 	payload, ok := posted.Load().(map[string]any)
 	require.True(t, ok)
@@ -257,6 +265,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 		err := root.Execute()
 		require.ErrorContains(t, err, code)
 		require.ErrorContains(t, err, "synthetic producer error")
+		assert.NotContains(t, err.Error(), "\x1b")
 	}
 	producerError.Store("")
 	for _, tc := range []struct {

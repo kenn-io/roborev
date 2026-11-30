@@ -170,7 +170,6 @@ func TestTypedReplyRealKataLostReceiptAndRetry(t *testing.T) {
 	cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: "http://127.0.0.1:1", APIKey: "fixture-token", DefaultProject: "e2etest", Teammate: "roborev"}
 	c, err := kata.NewAPIClient(k.Repo, cfg, kata.WithHTTPClient(&http.Client{Transport: dropped}))
 	require.NoError(t, err)
-	defer c.CloseIdleConnections()
 	project, err := c.ResolvePublicationProject(ctx, "e2etest")
 	require.NoError(t, err)
 	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Findings: []structuredreview.Finding{{Severity: "high", Problem: "first", Fix: "fix"}, {Severity: "medium", Problem: "second", Fix: "fix"}}}

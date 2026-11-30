@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -17,7 +18,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/google/shlex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,7 +41,6 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: k.SocketEndpoint(t, ctx), DefaultProject: "e2etest", Teammate: "roborev"}
 	client, err := kata.NewAPIClient(k.Repo, cfg)
 	require.NoError(t, err)
-	defer client.CloseIdleConnections()
 	project, err := client.ResolvePublicationProject(ctx, "e2etest")
 	require.NoError(t, err)
 	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary"}
@@ -167,10 +166,14 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	assert.Contains(t, retryText, roots[0].Comment.UID)
 	assert.Contains(t, retryText, "Restart-Key")
 	assert.Contains(t, retryText, "--expected-teammate 'roborev'")
-	retryArgs, splitErr := shlex.Split(strings.TrimSuffix(retryText, "\n"))
-	require.NoError(t, splitErr)
-	require.Equal(t, "roborev", retryArgs[0])
-	args = retryArgs[1:]
+	// Capture the exact shell arguments without running the retry command yet.
+	command := "roborev() { printf '%s\\0' \"$@\"; }; " + retryText
+	captured, captureErr := exec.CommandContext(t.Context(), "/bin/bash", "-c", command).Output()
+	require.NoError(t, captureErr)
+	parts := strings.Split(string(captured), "\x00")
+	require.Equal(t, "", parts[len(parts)-1])
+	retryArgs := parts[:len(parts)-1]
+	args = retryArgs
 	proxy.Close()
 	require.NoError(t, server.Close())
 
@@ -250,13 +253,13 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 
 	// Explicit endpoints remain pinned even while discovery advertises another daemon.
 	currentURL = changedProxy.URL
-	args = append([]string{"--server", secondProxy.URL}, retryArgs[1:]...)
+	args = append([]string{"--server", secondProxy.URL}, retryArgs...)
 	explicit, err := run()
 	require.NoError(t, err)
 	assert.Contains(t, explicit, "Retry: roborev --server '"+strings.TrimPrefix(secondProxy.URL, "http://")+"'")
 	assert.EqualValues(t, 2, secondPosts.Load())
 	assert.Zero(t, changedPosts.Load())
-	args = append([]string{"--server", proxy.URL}, retryArgs[1:]...)
+	args = append([]string{"--server", proxy.URL}, retryArgs...)
 	_, err = run()
 	require.Error(t, err)
 	assert.EqualValues(t, 2, secondPosts.Load())
