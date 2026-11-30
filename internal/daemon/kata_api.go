@@ -88,25 +88,6 @@ type KataIssueInput struct {
 // KataIssueOutput is the response for GET /api/kata/issue.
 type KataIssueOutput struct{ Body KataIssue }
 
-// kataStatus evaluates the connection for an explicit project or alias.
-// It never fails: a broken connection is a state.
-func (s *Server) kataStatus(ctx context.Context, project string, alias *kata.ProjectAlias) KataStatusBody {
-	cfg := s.configWatcher.Config().Integrations.Kata
-	body := KataStatusBody{Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject}
-	opts := []kata.APIOption{kata.WithoutWorkspace()}
-	if alias != nil {
-		opts = append(opts, kata.WithWorkspaceAlias(*alias))
-	}
-	status := kata.EvaluateWith(ctx, "", cfg, project, opts...)
-	body.State = string(status.State)
-	body.Project = status.Project
-	body.ServerVersion = status.ServerVersion
-	body.APISchemaVersion = status.APISchemaVersion
-	body.Message = status.Message
-	body.SecurityNote = status.SecurityNote
-	return body
-}
-
 func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*KataStatusOutput, error) {
 	if in.ConnectionOnly {
 		cfg := s.configWatcher.Config().Integrations.Kata
@@ -117,7 +98,14 @@ func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*Kata
 	if err != nil {
 		return nil, err
 	}
-	return &KataStatusOutput{Body: s.kataStatus(ctx, project, alias)}, nil
+	cfg := s.configWatcher.Config().Integrations.Kata
+	status := kata.EvaluateWith(ctx, "", cfg, project, kata.WithProxyWorkspace(alias))
+	return &KataStatusOutput{Body: KataStatusBody{
+		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
+		State: string(status.State), Project: status.Project,
+		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
+		Message: status.Message, SecurityNote: status.SecurityNote,
+	}}, nil
 }
 
 // kataProxyClient builds the API client for a proxied call. It ignores the
@@ -128,11 +116,7 @@ func (s *Server) kataProxyClient(alias *kata.ProjectAlias) (*kata.APIClient, err
 	if !cfg.Enabled {
 		return nil, huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
 	}
-	opts := []kata.APIOption{kata.WithoutWorkspace()}
-	if alias != nil {
-		opts = append(opts, kata.WithWorkspaceAlias(*alias))
-	}
-	client, err := kata.NewAPIClient("", cfg, opts...)
+	client, err := kata.NewAPIClient("", cfg, kata.WithProxyWorkspace(alias))
 	if err != nil {
 		return nil, huma.NewError(http.StatusBadGateway, "the Kata connection is misconfigured: "+err.Error())
 	}
@@ -155,9 +139,7 @@ func kataWorkspaceAlias(identity, kind, project string) (*kata.ProjectAlias, err
 	return &kata.ProjectAlias{Identity: identity, Kind: kind}, nil
 }
 
-// kataProxyError turns a Kata failure into the daemon's response. Kata's own
-// error code stays in the message so a caller can tell a replayed key from a
-// rejected one.
+// kataProxyError turns a Kata failure into the daemon's response.
 func kataProxyError(err error) error {
 	switch {
 	case errors.Is(err, kata.ErrNoBinding):
@@ -166,8 +148,6 @@ func kataProxyError(err error) error {
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, kata.ErrRequestRejected):
 		return huma.Error400BadRequest(err.Error())
-	case errors.Is(err, kata.ErrConflict):
-		return huma.Error409Conflict(err.Error())
 	}
 	return huma.NewError(http.StatusBadGateway, "the daemon could not complete the Kata request: "+err.Error())
 }

@@ -747,11 +747,7 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 
-	factory := hr.newKataClient
-	if factory == nil {
-		factory = hr.defaultKataClient
-	}
-	client := factory(workdir)
+	client := hr.newKataClient(workdir)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

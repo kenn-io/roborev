@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -87,28 +86,12 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 	env.ping, env.pingErr = d.Ping()
 	if env.pingErr == nil {
 		env.daemonAgents, env.daemonAgentsErr = d.Agents(ctx, repoPath, doctorAgentNames(env))
-		env.kataBinding, env.kataBindingErr = doctorKataBinding(ctx, repoPath)
+		if repoPath != "" {
+			env.kataBinding, env.kataBindingErr = selectionBinding(ctx, repoPath)
+		}
 		env.kata, env.kataErr = d.KataStatus(ctx, env.kataBinding)
 	}
 	return env
-}
-
-// doctorKataBinding is the selection `roborev review --local` would send to
-// the daemon: the repository's local binding, including its alias when the
-// committed name may have changed, else an empty selection for the default.
-// An unreadable binding file is returned so the doctor can say so.
-func doctorKataBinding(ctx context.Context, repoPath string) (kata.Binding, error) {
-	if repoPath == "" {
-		return kata.Binding{}, nil
-	}
-	binding, err := localKataBinding(ctx, repoPath)
-	if err != nil {
-		if errors.Is(err, kata.ErrNoBinding) {
-			return kata.Binding{}, nil
-		}
-		return kata.Binding{}, err
-	}
-	return binding, nil
 }
 
 // doctorAgentNames lists the agent names the doctor asks the daemon to
