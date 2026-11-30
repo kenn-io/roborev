@@ -207,11 +207,6 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if client != nil {
-			client.CloseIdleConnections()
-		}
-	}()
 	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
 	if record.Marker == nil {
 		return status, errors.New("review has no local publication authorization")
@@ -233,7 +228,6 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			if err != nil && !errors.Is(err, errKataSelectionChanged) {
 				return status, err
 			}
-			client.CloseIdleConnections()
 			record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 			if err != nil {
 				return status, err
@@ -294,7 +288,6 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 		if err != nil && !errors.Is(err, errKataSelectionChanged) {
 			return status, err
 		}
-		client.CloseIdleConnections()
 		record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 		if err != nil {
 			return status, err
@@ -311,7 +304,6 @@ func (p *kataPublisher) post(ctx context.Context, jobID int64, record *storage.K
 	if err != nil {
 		return err
 	}
-	defer client.CloseIdleConnections()
 	if current.ReviewUUID != record.ReviewUUID || current.DocumentHash != record.DocumentHash || current.Marker == nil || dest.UID != project.UID || prepared.Fingerprint != publication.Fingerprint {
 		return storage.ErrReviewChanged
 	}
@@ -490,7 +482,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	var client *kata.APIClient
 	var name string
 	if seed == nil && missingCheckout {
-		client, err = kata.NewAPIClient("", cfg.Integrations.Kata, kata.WithoutWorkspace())
+		client, err = kata.NewAPIClient("", cfg.Integrations.Kata, kata.WithProxyWorkspace(nil))
 	} else if seed == nil {
 		client, err = kata.NewAPIClient(checkout, cfg.Integrations.Kata)
 	} else {
@@ -499,7 +491,6 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if err != nil {
 		return nil, err
 	}
-	defer client.CloseIdleConnections()
 	project, err := client.ResolvePublicationProject(ctx, name)
 	if err != nil {
 		return nil, err

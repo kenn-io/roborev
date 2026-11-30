@@ -102,22 +102,24 @@ func (db *DB) GetKataPublicationByUUID(ctx context.Context, id uuid.UUID) (*Kata
 	return scanKataPublication(db.QueryRowContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication FROM reviews WHERE uuid = ?`, id))
 }
 
-// PendingKataPublications lists local authorizations to consider at startup.
-func (db *DB) PendingKataPublications(ctx context.Context) ([]KataPublicationRecord, error) {
-	rows, err := db.QueryContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication FROM reviews WHERE kata_publication IS NOT NULL AND json_extract(kata_publication, '$.state') = 'pending' AND julianday(created_at) > julianday('now', '-7 days', '+5 seconds') ORDER BY id`)
+// PendingKataPublications lists job IDs to consider at startup. Each job is
+// validated independently by the publisher so a damaged review cannot block
+// recovery of other reviews.
+func (db *DB) PendingKataPublications(ctx context.Context) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT job_id FROM reviews WHERE kata_publication IS NOT NULL AND (NOT json_valid(kata_publication) OR json_extract(kata_publication, '$.state') = 'pending') AND julianday(created_at) > julianday('now', '-7 days', '+5 seconds') ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var records []KataPublicationRecord
+	var jobs []int64
 	for rows.Next() {
-		record, err := scanKataPublication(rows)
-		if err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		records = append(records, *record)
+		jobs = append(jobs, id)
 	}
-	return records, rows.Err()
+	return jobs, rows.Err()
 }
 
 // AuthorizeKataPublication saves an explicit authorization only if the
