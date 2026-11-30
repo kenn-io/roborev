@@ -104,3 +104,14 @@ type Client interface {
 type ProjectShower interface {
 	ShowInProject(ctx context.Context, project, ref string) (Issue, error)
 }
+
+// ListBoundProject keeps a previously selected project for API clients while
+// preserving the legacy CLI's workspace selection behavior.
+func ListBoundProject(ctx context.Context, client Client, project string, opts ListOpts) ([]Issue, error) {
+	if scoped, ok := client.(interface {
+		ListProject(context.Context, string, ListOpts) ([]Issue, error)
+	}); ok {
+		return scoped.ListProject(ctx, project, opts)
+	}
+	return client.List(ctx, opts)
+}

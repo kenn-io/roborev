@@ -76,7 +76,7 @@ func TestRemoteRequiredSigningAndDeniedRoutes(t *testing.T) {
 	out = httptest.NewRecorder()
 	remote.ServeHTTP(out, r)
 	assert.Equal(t, 401, out.Code)
-	for _, path := range []string{"/api/shutdown", "/api/enqueue", "/api/config", "/mcp", "/debug/pprof/", "/api/events", "/api/jobs?panel_run=synthetic"} {
+	for _, path := range []string{"/api/shutdown", "/api/enqueue", "/api/config", "/mcp", "/debug/pprof/", "/api/events", "/api/jobs?panel_run=synthetic", "/api/kata/status", "/api/kata/issues", "/api/kata/issue?ref=abc4"} {
 		r = remoteRequest(t, key, path)
 		out = httptest.NewRecorder()
 		remote.ServeHTTP(out, r)
