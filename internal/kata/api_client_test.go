@@ -42,7 +42,6 @@ func apiClientFor(t *testing.T, f *katafake.Server, workdir string, mutate ...fu
 	}
 	c, err := NewAPIClient(workdir, cfg)
 	require.NoError(t, err)
-	t.Cleanup(c.CloseIdleConnections)
 	return c
 }
 
@@ -469,7 +468,6 @@ func TestAPIClientTimesOut(t *testing.T) {
 		cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKey: testAPIKey, DefaultProject: "reviews"}
 		c, err := NewAPIClient(t.TempDir(), cfg, WithHTTPClient(hung), WithTimeout(2*time.Second))
 		require.NoError(t, err)
-		t.Cleanup(c.CloseIdleConnections)
 		errc := make(chan error, 1)
 		go func() { _, err := c.List(t.Context(), ListOpts{}); errc <- err }()
 		synctest.Wait()
@@ -502,7 +500,6 @@ func apiClientFromURL(t *testing.T, rawURL string) *APIClient {
 	cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: rawURL, APIKey: testAPIKey, DefaultProject: "reviews"}
 	c, err := NewAPIClient(t.TempDir(), cfg)
 	require.NoError(t, err)
-	t.Cleanup(c.CloseIdleConnections)
 	return c
 }
 
@@ -580,7 +577,6 @@ func FuzzAPIClientIdempotencyHeader(f *testing.F) {
 			Enabled: true, Endpoint: "https://kata.example.com",
 		}, WithHTTPClient(client))
 		require.NoError(t, err)
-		t.Cleanup(c.CloseIdleConnections)
 		_, err = c.Create(t.Context(), CreateReq{Title: "retry test", Project: "reviews", IdempotencyKey: key})
 		valid := true
 		for i := range len(key) {
