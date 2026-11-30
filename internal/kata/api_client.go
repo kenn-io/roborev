@@ -258,7 +258,11 @@ func (c *APIClient) issuesPath(ctx context.Context, project string) (string, str
 	if err != nil {
 		return "", "", info, err
 	}
-	return "/api/v1/projects/" + strconv.FormatInt(id, 10) + "/issues", project, info, nil
+	return projectPath(id) + "/issues", project, info, nil
+}
+
+func projectPath(id int64) string {
+	return "/api/v1/projects/" + strconv.FormatInt(id, 10)
 }
 
 func (c *APIClient) listPage(ctx context.Context, path string, query url.Values) (gen.ListIssuesResponseBody, error) {
@@ -383,18 +387,28 @@ func (c *APIClient) Show(ctx context.Context, ref string) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
-	path, project, _, err := c.issuesPath(ctx, project)
+	projectID, project, _, err := c.selectProject(ctx, project)
 	if err != nil {
 		return Issue{}, err
 	}
 	var shown gen.ShowIssueResponseBody
-	if _, err := c.tr.do(ctx, http.MethodGet, path+"/"+id, nil, nil, nil, &shown, http.StatusOK); err != nil {
+	if _, err := c.tr.do(ctx, http.MethodGet, projectPath(projectID)+"/issues/"+id, nil, nil, nil, &shown, http.StatusOK); err != nil {
 		return Issue{}, err
 	}
-	// Kata accepts a ULID in either case and returns it in uppercase, and
-	// ParseRefs lowercases every ref it finds in a commit message.
-	if !strings.EqualFold(shown.Issue.ShortID, id) && !strings.EqualFold(shown.Issue.UID, id) {
-		return Issue{}, fmt.Errorf("%w: Kata returned a different issue than %q", ErrInvalidResponse, id)
+	if shown.Issue.ProjectID <= 0 || shown.Issue.ShortID == "" || shown.Issue.UID == "" {
+		return Issue{}, fmt.Errorf("%w: Kata returned incomplete issue identity", ErrInvalidResponse)
+	}
+	// Kata resolves historical references and authorizes the destination.
+	// A moved issue can have both a new project and a new short ID.
+	if shown.Issue.ProjectID != projectID {
+		var dest gen.ShowProjectResponseBody
+		if _, err := c.tr.do(ctx, http.MethodGet, projectPath(shown.Issue.ProjectID), nil, nil, nil, &dest, http.StatusOK); err != nil {
+			return Issue{}, err
+		}
+		if dest.Project.ID != shown.Issue.ProjectID || dest.Project.Name == "" {
+			return Issue{}, fmt.Errorf("%w: Kata returned a different destination project", ErrInvalidResponse)
+		}
+		project = dest.Project.Name
 	}
 	iss := Issue{
 		ShortID: shown.Issue.ShortID, QualifiedID: project + "#" + shown.Issue.ShortID, Title: shown.Issue.Title,

@@ -77,6 +77,8 @@ func TestKataIntegrationRejected(t *testing.T) {
 		{"missing endpoint", enabled, "endpoint"},
 		{"remote plaintext http", enabled + "endpoint = \"http://kata.example.com\"\napi_key = \"k\"\n", "plaintext"},
 		{"loopback http without key", enabled + "endpoint = \"http://localhost:7777\"\n", "api_key"},
+		{"loopback with blank key", enabled + "endpoint = \"http://localhost:7777\"\napi_key = \" \"\n", "api_key"},
+		{"inline key with whitespace", enabled + "endpoint = \"https://kata.example.com\"\napi_key = \"two words\"\n", "single token"},
 		{"both key sources", enabled + "endpoint = \"https://kata.example.com\"\napi_key = \"" + secret + "\"\napi_key_file = \"/f\"\n", "mutually exclusive"},
 		{"teammate with leading dash", enabled + "endpoint = \"https://kata.example.com\"\nteammate = \"-bot\"\n", "teammate"},
 		{"default project with newline", enabled + "endpoint = \"https://kata.example.com\"\ndefault_project = \"a\\nb\"\n", "default_project"},

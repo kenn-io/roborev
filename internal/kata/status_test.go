@@ -34,18 +34,18 @@ func TestEvaluateDisabledMakesNoRequest(t *testing.T) {
 
 func TestEvaluateProjectSelection(t *testing.T) {
 	for _, tc := range []struct {
-		name, binding, dflt, override, wantProject string
-		want                                       State
+		name, dflt, override, wantProject string
+		want                              State
 	}{
-		{"named project", "reviews", "reviews", "other", "other", StateReady},
-		{"missing named project", "reviews", "reviews", "ghost", "ghost", StateProjectNotFound},
-		{"no selection", "", "", "", "", StateProjectNotFound},
+		{"named project", "reviews", "other", "other", StateReady},
+		{"missing named project", "reviews", "ghost", "ghost", StateProjectNotFound},
+		{"no selection", "", "", "", StateProjectNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := katafake.New(t)
 			cfg := kataConfigFor(f.URL())
 			cfg.DefaultProject = tc.dflt
-			status := EvaluateWith(t.Context(), namedWorkspace(t, tc.binding), cfg, tc.override)
+			status := EvaluateWith(t.Context(), t.TempDir(), cfg, tc.override)
 			assert := assert.New(t)
 			assert.Equal(tc.want, status.State, status.Message)
 			assert.Equal(tc.wantProject, status.Project)
@@ -85,7 +85,7 @@ func TestEvaluateWithClosesDiscardedClientConnections(t *testing.T) {
 	srv.Start()
 	defer srv.Close()
 
-	status := EvaluateWith(t.Context(), namedWorkspace(t, "reviews"), kataConfigFor(srv.URL), "reviews")
+	status := EvaluateWith(t.Context(), t.TempDir(), kataConfigFor(srv.URL), "reviews")
 	require.Equal(t, StateReady, status.State)
 	// This waits for the external HTTP socket to close in the server goroutine.
 	require.Eventually(t, func() bool {
