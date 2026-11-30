@@ -195,9 +195,6 @@ func (c *APIClient) Info(ctx context.Context) (ServerInfo, error) {
 }
 
 func (c *APIClient) projectID(ctx context.Context, name string) (int64, error) {
-	if name == "" {
-		return 0, ErrNoBinding
-	}
 	var list gen.ListProjectsResponseBody
 	if _, err := c.tr.do(ctx, http.MethodGet, "/api/v1/projects", nil, nil, nil, &list, http.StatusOK); err != nil {
 		return 0, err
@@ -222,6 +219,9 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 		if errors.Is(err, ErrNoBinding) {
 			project = c.defaultProject
 		}
+	}
+	if project == "" {
+		return 0, "", ServerInfo{}, ErrNoBinding
 	}
 	info, err := c.Info(ctx)
 	if err != nil {
