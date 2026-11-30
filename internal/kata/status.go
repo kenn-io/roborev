@@ -35,8 +35,8 @@ type Status struct {
 }
 
 // SupportsReplies reports the server capability after a successful connection check.
-func (s Status) SupportsReplies() bool {
-	return s.State == StateReady && schemaAtLeast(s.APISchemaVersion, PublicationAPISchemaVersion)
+func SupportsReplies(schema string) bool {
+	return schemaAtLeast(schema, PublicationAPISchemaVersion)
 }
 
 // EvaluateWith checks the connection without writing anything: the server's
