@@ -255,8 +255,8 @@ connection and schema 0.28.0. See
 [Publish individual findings](/docs/integrations/kata/#publish-individual-findings)
 for disclosure, retry and deadline behavior.
 
-Kata hooks skip CI reviews, panel members, and rebuttal jobs in both legacy and
-finding publication modes. Other hook types retain their own event behavior.
+Finding publication skips CI reviews, panel members, and rebuttal jobs. Legacy
+Kata hooks follow the event rules below.
 
 What the `type = "kata"` hook does for each event in legacy mode:
 

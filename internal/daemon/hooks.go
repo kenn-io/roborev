@@ -236,10 +236,10 @@ func (hr *HookRunner) handleEvent(event Event) {
 		}
 
 		if hook.Type == "kata" {
-			if event.SuppressKataHooks {
-				continue
-			}
 			if hook.Findings != "" && event.Type == "review.completed" {
+				if event.SuppressKataHooks {
+					continue
+				}
 				if hr.publisher != nil && event.Verdict == "F" && !publicationScheduled {
 					publicationScheduled = true
 					fired++
@@ -847,13 +847,13 @@ func (hr *HookRunner) recoverKataPublications() {
 		hr.logger.Printf("Kata publication recovery: %v", err)
 		return
 	}
-	for _, record := range records {
+	for _, jobID := range records {
 		if hr.publicationCtx.Err() != nil {
 			return
 		}
-		_, err := hr.publisher.Publish(hr.publicationCtx, record.JobID)
+		_, err := hr.publisher.Publish(hr.publicationCtx, jobID)
 		if err != nil {
-			hr.logger.Printf("Kata publication recovery for job %d: %v", record.JobID, err)
+			hr.logger.Printf("Kata publication recovery for job %d: %v", jobID, err)
 		}
 	}
 }

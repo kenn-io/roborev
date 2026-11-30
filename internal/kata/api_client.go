@@ -269,9 +269,6 @@ func (c *APIClient) selectProjectObject(ctx context.Context, project string) (ge
 		if resolved.Project.ID <= 0 || resolved.Project.Name == "" {
 			return gen.ProjectOut{}, info, ErrInvalidResponse
 		}
-		if !resolved.Project.Active || resolved.Project.DeletedAt != nil {
-			return gen.ProjectOut{}, info, ErrProjectNotFound
-		}
 		return resolved.Project, info, nil
 	}
 	selected, err := c.projectByName(ctx, project)

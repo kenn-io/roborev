@@ -113,9 +113,8 @@ func TestKataClientUsesTheDaemonsConnection(t *testing.T) {
 	ep := kataDaemon(t, enabledKata(fake))
 	var probes atomic.Int32
 	ctx := t.Context()
-	direct, err := kata.NewAPIClient("", enabledKata(fake), kata.WithoutWorkspace())
+	direct, err := kata.NewAPIClient("", enabledKata(fake), kata.WithProxyWorkspace(nil))
 	require.NoError(t, err)
-	t.Cleanup(direct.CloseIdleConnections)
 	project, err := direct.ResolvePublicationProject(ctx, "reviews")
 	require.NoError(t, err)
 	full, err := direct.ShowPublicationIssue(ctx, project, "aaa1")
