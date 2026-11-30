@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -24,6 +25,7 @@ import (
 	katagen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -202,6 +204,7 @@ func TestKataIssuesListsTheDefaultProjectForTheCaller(t *testing.T) {
 }
 
 func TestKataEndpointsRejectInvalidOrUnavailableConnections(t *testing.T) {
+	t.Run("KataResponseRejectsInvalidRequestsBeforeWriting", kataResponseRejectsInvalidRequestsBeforeWriting)
 	t.Run("KataIssuesRejectsBadInput", func(t *testing.T) {
 		server, fake := kataAPIServer(t)
 		for name, tc := range map[string]struct {
@@ -456,10 +459,9 @@ func TestKataIssueRejectsFuturePublicationEnvelope(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, future.Code, future.Body.String())
 }
 
-func TestKataResponseRejectsInvalidRequestsBeforeWriting(t *testing.T) {
+func kataResponseRejectsInvalidRequestsBeforeWriting(t *testing.T) {
 	server, fake := kataAPIServer(t)
-	_, generation := server.configWatcher.kataSnapshot()
-	base := KataResponseRequest{Project: "reviews", DestinationID: "wrong", Generation: generation, Teammate: "roborev", IssueUID: "issue-uid", TargetUID: "01AAAAAAAAAAAAAAAAAAABC123", Kind: "reply", Body: "text", IdempotencyKey: "key"}
+	base := KataResponseRequest{Project: "reviews", DestinationID: "wrong", Teammate: "roborev", IssueUID: "issue-uid", TargetUID: "01AAAAAAAAAAAAAAAAAAABC123", Kind: "reply", Body: "text", IdempotencyKey: "key"}
 	for _, tc := range []struct {
 		name         string
 		request      KataResponseRequest
@@ -469,7 +471,6 @@ func TestKataResponseRejectsInvalidRequestsBeforeWriting(t *testing.T) {
 	}{
 		{"missing fields", KataResponseRequest{}, http.StatusBadRequest, "missing destination or target", 0},
 		{"invalid key", func() KataResponseRequest { r := base; r.IdempotencyKey = ""; return r }(), http.StatusBadRequest, "invalid idempotency key", 0},
-		{"generation", func() KataResponseRequest { r := base; r.Generation++; return r }(), http.StatusConflict, "configuration changed", 0},
 		{"teammate", func() KataResponseRequest { r := base; r.Teammate = "other"; return r }(), http.StatusConflict, "teammate changed", 0},
 		{"destination", base, http.StatusConflict, "destination changed", 1},
 	} {
@@ -503,15 +504,24 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	var request katagen.CommentRequestBody
 	var requestErr error
 	var requestKey string
-	var rejectValidation bool
+	var rejectValidation, rejectConflict, probeConfig bool
 	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
 			return false
+		}
+		if probeConfig {
+			// A producer HTTP callback must be able to reload the global config.
+			server.configWatcher.cfgMu.Lock()
+			server.configWatcher.cfgMu.Unlock()
 		}
 		requestErr = json.NewDecoder(r.Body).Decode(&request)
 		requestKey = r.Header.Get("Idempotency-Key")
 		if requestErr != nil || request.ReplyTo == nil || request.Kind == nil || request.Teammate == nil {
 			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if rejectConflict {
+			fake.Fail(w, http.StatusConflict, "idempotency_mismatch", "synthetic conflict")
 			return true
 		}
 		if rejectValidation {
@@ -544,14 +554,14 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			issue.Comments[0].ReplyToUID = &issue.Comments[1].UID
 			issue.Comments[0].ReplyKind = new("reply")
 		}, http.StatusBadRequest, "cyclic comment ancestry"},
-		{"unsupported envelope", func() { issue.Out.Metadata["roborev.version"] = 2 }, http.StatusBadRequest, "invalid publication envelope"},
+		{"unsupported envelope", func() { issue.Out.Metadata["roborev.version"] = 2 }, http.StatusBadRequest, "unsupported publication envelope version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := append([]katagen.CommentOut(nil), issue.Comments...)
 			tc.mutate()
 			defer func() { issue.Comments = original; issue.Out.Metadata["roborev.version"] = 1 }()
 			before := len(fake.AllRequests())
-			result := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Generation: full.Generation, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "Thread-Key"})
+			result := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "Thread-Key"})
 			assert.Equal(t, tc.status, result.Code, result.Body.String())
 			assert.Contains(t, result.Body.String(), tc.message)
 			for _, sent := range fake.AllRequests()[before:] {
@@ -561,7 +571,7 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	}
 	rejectValidation = true
 	beforeInvalid := len(fake.AllRequests())
-	invalid := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Generation: full.Generation, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "confirm", Body: "short", IdempotencyKey: "Evidence-Key"})
+	invalid := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "confirm", Body: "short", IdempotencyKey: "Evidence-Key"})
 	assert.Equal(t, http.StatusBadRequest, invalid.Code)
 	assert.Contains(t, invalid.Body.String(), "validation")
 	assert.Contains(t, invalid.Body.String(), "synthetic evidence error")
@@ -579,9 +589,17 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	assert.Equal(t, 1, invalidPosts)
 	assert.Len(t, issue.Comments, 2)
 	rejectValidation = false
+	rejectConflict = true
+	conflict := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "conflict"})
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+	assert.Contains(t, conflict.Body.String(), "idempotency_mismatch")
+	assert.Contains(t, conflict.Body.String(), "synthetic conflict")
+	rejectConflict = false
 	body := strings.Repeat("e", 40)
-	posted := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Generation: full.Generation, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
+	probeConfig = true
+	posted := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
 	require.Equal(t, http.StatusOK, posted.Code, posted.Body.String())
+	probeConfig = false
 	receipt := decodeKata[KataReplyReceipt](t, posted)
 	require.NoError(t, requestErr)
 	require.NotNil(t, request.ReplyTo)
@@ -609,6 +627,16 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	t.Cleanup(route.Close)
 	generatedClient, clientErr := apiclient.NewWithHTTPClient(route.URL, route.Client())
 	require.NoError(t, clientErr)
+	rejectConflict = true
+	_, conflictErr := generatedClient.KataResponse(t.Context(), &generated.KataResponseRequestOptions{Body: &generated.KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "conflict"}})
+	problem, ok := errors.AsType[generated.ErrorModel](conflictErr)
+	require.True(t, ok)
+	require.NotNil(t, problem.Status)
+	assert.EqualValues(t, http.StatusConflict, *problem.Status)
+	require.NotNil(t, problem.Detail)
+	assert.Contains(t, *problem.Detail, "idempotency_mismatch")
+	assert.Contains(t, *problem.Detail, "synthetic conflict")
+	rejectConflict = false
 	for _, tc := range []struct {
 		name, content, encoding string
 		producerSize            int
@@ -627,13 +655,13 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			if tc.producerSize != 0 {
 				require.Len(t, encoded, tc.producerSize)
 			}
-			requestBody := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Generation: full.Generation, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: tc.content, IdempotencyKey: "Boundary-Key"}
+			requestBody := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: tc.content, IdempotencyKey: "Boundary-Key"}
 			before := len(fake.AllRequests())
 			var status int
 			var reply KataReplyReceipt
 			var wrapperBytes int64
 			if tc.encoding == "generated" {
-				input := generated.KataResponseRequest{Project: requestBody.Project, DestinationID: requestBody.DestinationID, Generation: int64(requestBody.Generation), Teammate: requestBody.Teammate, IssueUID: requestBody.IssueUID, TargetUID: requestBody.TargetUID, Kind: requestBody.Kind, Body: requestBody.Body, IdempotencyKey: requestBody.IdempotencyKey}
+				input := generated.KataResponseRequest{Project: requestBody.Project, DestinationID: requestBody.DestinationID, Teammate: requestBody.Teammate, IssueUID: requestBody.IssueUID, TargetUID: requestBody.TargetUID, Kind: requestBody.Kind, Body: requestBody.Body, IdempotencyKey: requestBody.IdempotencyKey}
 				got, callErr := generatedClient.KataResponse(t.Context(), &generated.KataResponseRequestOptions{Body: &input}, func(_ context.Context, r *http.Request) error { wrapperBytes = r.ContentLength; return nil })
 				require.NoError(t, callErr)
 				reply = KataReplyReceipt{UID: got.UID, Author: got.Author, Teammate: got.Teammate, Changed: got.Changed, Body: got.Body}
@@ -700,13 +728,13 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 	updated := decodeKata[KataIssue](t, read)
 	beforeChangeRetry := len(fake.AllRequests())
-	retry := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: updated.Project, DestinationID: updated.DestinationID, Generation: updated.Generation, Teammate: full.ReplyTeammate, IssueUID: updated.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
+	retry := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: updated.Project, DestinationID: updated.DestinationID, Teammate: full.ReplyTeammate, IssueUID: updated.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
 	assert.Equal(t, http.StatusConflict, retry.Code, retry.Body.String())
 	assert.Len(t, fake.AllRequests(), beforeChangeRetry)
 }
 
 func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
-	for _, scenario := range []string{"project UID", "reload"} {
+	for _, scenario := range []string{"project UID", "reload", "destination config"} {
 		t.Run(scenario, func(t *testing.T) {
 			server, fake := kataAPIServer(t)
 			issue := fake.AddIssue(7, "a123", "findings", "body")
@@ -719,15 +747,19 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 			read := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {issue.Out.UID}, "project": {"reviews"}})
 			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 			full := decodeKata[KataIssue](t, read)
-			request := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Generation: full.Generation, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: target, Kind: "reply", Body: "evidence", IdempotencyKey: "Exact-Key"}
-			configBefore, _ := server.configWatcher.kataSnapshot()
+			request := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: target, Kind: "reply", Body: "evidence", IdempotencyKey: "Exact-Key"}
+			configBefore := server.configWatcher.kataSnapshot()
 			if scenario == "reload" {
 				server.configWatcher.configPath = filepath.Join(t.TempDir(), "config.toml")
 				require.NoError(t, config.SaveGlobalTo(server.configWatcher.configPath, server.configWatcher.Config()))
 			}
 			entered, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			fake.Override = func(_ http.ResponseWriter, r *http.Request) bool {
+			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost {
+					fake.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"id": issue.Out.ID, "uid": issue.Out.UID, "project_id": 7}, "comment": map[string]any{"uid": "reply-uid", "issue_id": issue.Out.ID, "body": "evidence", "author": "author", "teammate": "roborev", "reply_to_uid": target, "reply_kind": "reply"}})
+					return true
+				}
 				path := "/api/v1/projects/7/issues/" + issue.Out.UID
 				if scenario == "project UID" {
 					path = "/api/v1/projects"
@@ -753,14 +785,21 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 			}
 			if scenario == "project UID" {
 				fake.Projects[0].UID = "P9999999999999999999999999"
-			} else {
+			} else if scenario == "reload" {
 				server.configWatcher.reloadConfig()
-				reloaded, generation := server.configWatcher.kataSnapshot()
+				reloaded := server.configWatcher.kataSnapshot()
 				assert.Equal(t, configBefore, reloaded)
-				assert.Equal(t, full.Generation+1, generation)
+			} else {
+				server.configWatcher.cfgMu.Lock()
+				server.configWatcher.cfg.Integrations.Kata.Teammate = "changed"
+				server.configWatcher.cfgMu.Unlock()
 			}
 			close(resume)
 			<-done
+			if scenario == "reload" {
+				assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				return
+			}
 			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 			if scenario == "project UID" {
 				assert.Contains(t, w.Body.String(), "destination changed")

@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
+	"unicode"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -63,12 +65,11 @@ func kataResponseCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			binding, err := localKataBinding(cmd.Context(), dir)
-			if err == nil {
-				query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(binding)
-			} else if !errors.Is(err, kata.ErrNoBinding) {
+			binding, err := selectionBinding(cmd.Context(), dir)
+			if err != nil {
 				return err
 			}
+			query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(binding)
 		}
 		issue, err := api.KataShowIssue(cmd.Context(), &generated.KataShowIssueRequestOptions{Query: query})
 		if err != nil {
@@ -94,10 +95,10 @@ func kataResponseCmd() *cobra.Command {
 		}
 		server := ""
 		if serverAddr != "" {
-			server = " --server " + daemon.ShellEscape(ep.ConfigAddr())
+			server = " --server " + kataRetryEscape(ep.ConfigAddr())
 		}
-		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, daemon.ShellEscape(*issue.UID), daemon.ShellEscape(*issue.Project), daemon.ShellEscape(*issue.DestinationID), daemon.ShellEscape(teammate), kind, daemon.ShellEscape(selected), daemon.ShellEscape(key), daemon.ShellEscape(body))
-		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", *issue.UID, selected, kind, key, *issue.DestinationID, *issue.Project, teammate, retry)
+		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, kataRetryEscape(*issue.UID), kataRetryEscape(*issue.Project), kataRetryEscape(*issue.DestinationID), kataRetryEscape(teammate), kind, kataRetryEscape(selected), kataRetryEscape(key), kataRetryEscape(body))
+		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeSearchSingleLine(*issue.UID), sanitizeSearchSingleLine(selected), kind, sanitizeSearchSingleLine(key), sanitizeSearchSingleLine(*issue.DestinationID), sanitizeSearchSingleLine(*issue.Project), sanitizeSearchSingleLine(teammate), retry)
 		n, err := io.WriteString(cmd.OutOrStdout(), instructions)
 		if err == nil && n != len(instructions) {
 			err = io.ErrShortWrite
@@ -105,12 +106,12 @@ func kataResponseCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("write retry instructions: %w", err)
 		}
-		request := generated.KataResponseRequest{Project: *issue.Project, DestinationID: *issue.DestinationID, Generation: issue.Generation, IssueUID: *issue.UID, TargetUID: selected, Kind: kind, Body: body, IdempotencyKey: key, Teammate: teammate}
+		request := generated.KataResponseRequest{Project: *issue.Project, DestinationID: *issue.DestinationID, IssueUID: *issue.UID, TargetUID: selected, Kind: kind, Body: body, IdempotencyKey: key, Teammate: teammate}
 		receipt, err := api.KataResponse(cmd.Context(), &generated.KataResponseRequestOptions{Body: &request})
 		if err != nil {
 			return kataResponseError("send Kata reply", err)
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Comment: %s\nAuthor: %s\nTeammate: %s\nChanged: %t\n", receipt.UID, sanitizeSearchSingleLine(receipt.Author), receipt.Teammate, receipt.Changed)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Comment: %s\nAuthor: %s\nTeammate: %s\nChanged: %t\n", sanitizeSearchSingleLine(receipt.UID), sanitizeSearchSingleLine(receipt.Author), sanitizeSearchSingleLine(receipt.Teammate), receipt.Changed)
 		if err == nil && receipt.EditedAt != nil {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Current body (edited):\n%s\n", sanitizeSearchExcerpt(receipt.Body))
 		}
@@ -125,5 +126,47 @@ func kataResponseError(action string, err error) error {
 			return errors.New("daemon does not support Kata replies; restart it")
 		}
 	}
-	return kataDaemonError(action, err)
+	return kataTerminalError{kataDaemonError(action, err)}
+}
+
+// kataTerminalError retains error identity while removing producer terminal controls.
+type kataTerminalError struct{ error }
+
+func (e kataTerminalError) Error() string { return sanitizeSearchSingleLine(e.error.Error()) }
+func (e kataTerminalError) Unwrap() error { return e.error }
+
+// kataRetryEscape keeps control characters out of terminal output while
+// preserving the exact argument when the retry is pasted into a shell.
+func kataRetryEscape(value string) string {
+	if !strings.ContainsFunc(value, unicode.IsControl) {
+		return daemon.ShellEscape(value)
+	}
+	if runtime.GOOS == "windows" {
+		var parts []string
+		for _, r := range value {
+			if unicode.IsControl(r) {
+				parts = append(parts, fmt.Sprintf("[string][char]%d", r))
+			} else {
+				parts = append(parts, daemon.ShellEscape(string(r)))
+			}
+		}
+		return "(" + strings.Join(parts, "+") + ")"
+	}
+	var out strings.Builder
+	out.WriteString("$'")
+	for _, r := range value {
+		switch {
+		case unicode.IsControl(r):
+			for _, b := range []byte(string(r)) {
+				fmt.Fprintf(&out, "\\%03o", b)
+			}
+		case r == '\\' || r == '\'':
+			out.WriteByte('\\')
+			out.WriteRune(r)
+		default:
+			out.WriteRune(r)
+		}
+	}
+	out.WriteByte('\'')
+	return out.String()
 }

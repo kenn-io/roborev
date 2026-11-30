@@ -33,6 +33,7 @@ type KataStatusBody struct {
 	DefaultProject   string `json:"default_project,omitempty" doc:"The configured default project"`
 	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
 	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
+	SupportsReplies  bool   `json:"supports_replies"`
 	Message          string `json:"message" doc:"Plain description of the state"`
 	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
 }
@@ -54,7 +55,6 @@ type KataIssue struct {
 	Author           string                    `json:"author,omitempty"`
 	Teammate         *string                   `json:"teammate,omitempty"`
 	Project          string                    `json:"project,omitempty"`
-	Generation       uint64                    `json:"generation"`
 	ReplyTeammate    string                    `json:"reply_teammate,omitempty"`
 	ProjectUID       string                    `json:"project_uid,omitempty"`
 	DestinationID    string                    `json:"destination_id,omitempty"`
@@ -118,7 +118,7 @@ func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*Kata
 		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
 		State: string(status.State), Project: status.Project,
 		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
-		Message: status.Message, SecurityNote: status.SecurityNote,
+		Message: status.Message, SecurityNote: status.SecurityNote, SupportsReplies: status.SupportsReplies(),
 	}}, nil
 }
 
@@ -235,7 +235,7 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
 	}
-	cfg, generation := s.configWatcher.kataSnapshot()
+	cfg := s.configWatcher.kataSnapshot()
 	client, err := kataProxyClientFor(cfg, alias)
 	if err != nil {
 		return nil, err
@@ -269,7 +269,6 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	result := kataIssueFromClient(full.Legacy)
 	result.UID = full.Issue.UID
 	result.Project = destination.Name
-	result.Generation = generation
 	result.ReplyTeammate = cfg.ResolvedTeammate()
 	result.Author, result.Teammate = full.Issue.Author, full.Issue.Teammate
 	result.ProjectUID = destination.UID

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,7 +14,6 @@ import (
 type KataResponseRequest struct {
 	Project        string `json:"project"`
 	DestinationID  string `json:"destination_id"`
-	Generation     uint64 `json:"generation"`
 	IssueUID       string `json:"issue_uid"`
 	TargetUID      string `json:"target_uid"`
 	Kind           string `json:"kind"`
@@ -43,10 +43,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	if err := kata.ValidateReplyKey(req.IdempotencyKey); err != nil {
 		return nil, kataProxyError(err)
 	}
-	cfg, generation := s.configWatcher.kataSnapshot()
-	if generation != req.Generation {
-		return nil, huma.Error409Conflict("Kata configuration changed; read the destination again")
-	}
+	cfg := s.configWatcher.kataSnapshot()
 	if req.Teammate != cfg.ResolvedTeammate() {
 		return nil, huma.Error409Conflict("Kata teammate changed; inspect the thread before retrying")
 	}
@@ -67,22 +64,25 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	}
 	target, err := kata.ResolvePublicationTarget(project, issue, req.TargetUID)
 	if err != nil {
+		if errors.Is(err, kata.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		return nil, kataProxyError(err)
 	}
 	if target != req.TargetUID {
 		return nil, huma.Error409Conflict("target UID changed")
 	}
-	// Keep reload from changing the credential or destination during the bounded write.
-	cw := s.configWatcher
-	cw.cfgMu.RLock()
-	defer cw.cfgMu.RUnlock()
-	if cw.reloadCounter != generation || !cw.cfg.Integrations.Kata.Enabled || cw.cfg.Integrations.Kata != cfg {
+	// Compare the connection immediately before writing. The client retains the snapshot.
+	if s.configWatcher.kataSnapshot() != cfg {
 		return nil, huma.Error409Conflict("Kata configuration changed; read the destination again")
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, kata.DefaultRequestTimeout)
 	defer cancel()
 	receipt, err := client.Comment(writeCtx, project, req.IssueUID, target, req.Kind, req.Body, req.IdempotencyKey, cfg.ResolvedTeammate())
 	if err != nil {
+		if errors.Is(err, kata.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		return nil, kataProxyError(err)
 	}
 	if receipt.Comment.Teammate == nil {

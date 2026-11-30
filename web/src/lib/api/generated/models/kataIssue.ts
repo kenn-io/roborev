@@ -17,8 +17,6 @@ export interface KataIssue {
   comments?: KataComment[];
   comments_complete?: boolean;
   destination_id?: string;
-  /** @minimum 0 */
-  generation: number;
   labels: string[];
   metadata?: KataIssueMetadata;
   parent?: KataLinkPeer;

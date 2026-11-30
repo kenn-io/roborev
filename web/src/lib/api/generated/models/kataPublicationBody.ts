@@ -19,6 +19,7 @@ export interface KataPublicationBody {
   policy?: string;
   project?: string;
   project_uid?: string;
+  reply_teammate?: string;
   review_uuid: string;
   roots: KataRoot[];
   state: string;
