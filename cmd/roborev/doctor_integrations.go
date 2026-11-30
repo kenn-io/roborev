@@ -296,7 +296,7 @@ func checkDoctorKata(env *doctorEnv) []doctorCheck {
 			Details: details, Fix: kataFixes[status.State],
 		}}
 	}
-	if !status.SupportsReplies {
+	if !(kata.Status{State: kata.State(status.State), APISchemaVersion: status.APISchemaVersion}).SupportsReplies() {
 		return []doctorCheck{{
 			ID: id, Category: "integrations", Status: doctorInfo,
 			Summary: fmt.Sprintf("the Kata connection is ready (%sserver %s), but the server does not store typed replies (API schema %s; needs %s or later)", project, status.ServerVersion, status.APISchemaVersion, kata.PublicationAPISchemaVersion),

@@ -657,11 +657,7 @@ func ValidateReplyKey(key string) error {
 
 func (c *APIClient) postComment(ctx context.Context, path, issueUID string, request gen.CommentRequestBody, key string) (gen.CommentResponseBody, error) {
 	var out gen.CommentResponseBody
-	encoded, err := encodeRequest(request)
-	if err != nil || len(encoded) >= PublicationMaxRequestBytes {
-		return out, fmt.Errorf("%w: comment request exceeds Kata's request limit", ErrRequestRejected)
-	}
-	_, err = c.tr.do(ctx, http.MethodPost, path+"/"+issueUID+"/comments", nil, request, http.Header{"Idempotency-Key": {key}}, &out, http.StatusOK, http.StatusCreated)
+	_, err := c.tr.do(ctx, http.MethodPost, path+"/"+issueUID+"/comments", nil, request, http.Header{"Idempotency-Key": {key}}, &out, http.StatusOK, http.StatusCreated)
 	return out, err
 }
 

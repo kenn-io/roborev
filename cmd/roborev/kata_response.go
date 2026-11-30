@@ -95,7 +95,7 @@ func kataResponseCmd() *cobra.Command {
 		}
 		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, escape(*issue.UID), escape(*issue.Project), escape(*issue.DestinationID), escape(teammate), kind, escape(selected), escape(key), escape(body))
 		if len(assignments) > 0 {
-			retry = strings.Join(assignments, "; ") + "; " + retry
+			retry = "( " + strings.Join(assignments, "; ") + "; " + retry + " )"
 		}
 		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeSearchSingleLine(*issue.UID), sanitizeSearchSingleLine(selected), kind, sanitizeSearchSingleLine(key), sanitizeSearchSingleLine(*issue.DestinationID), sanitizeSearchSingleLine(*issue.Project), sanitizeSearchSingleLine(teammate), retry)
 		n, err := io.WriteString(cmd.OutOrStdout(), instructions)
@@ -162,7 +162,11 @@ func kataRetryEscape(value string, assignments *[]string) string {
 	}
 	var encoded strings.Builder
 	for _, b := range []byte(value) {
-		fmt.Fprintf(&encoded, "\\%03o", b)
+		if b >= ' ' && b <= '~' && b != '\'' && b != '\\' {
+			encoded.WriteByte(b)
+		} else {
+			fmt.Fprintf(&encoded, "\\0%03o", b)
+		}
 	}
 	name := fmt.Sprintf("roborev_arg_%d", len(*assignments))
 	*assignments = append(*assignments, fmt.Sprintf("%s=$(printf '%%bX' '%s')", name, encoded.String()))
