@@ -265,16 +265,31 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	for _, comment := range full.Comments {
 		result.Comments = append(result.Comments, kataComment(comment))
 	}
-	if envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata); err == nil {
-		result.Envelope = &envelope
-		for _, root := range kata.ReadPublicationRoots(envelope, full) {
-			item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
-			if root.Comment != nil {
-				comment := kataComment(*root.Comment)
-				item.Comment = &comment
-			}
-			result.Roots = append(result.Roots, item)
-		}
+	if err := presentKataEnvelope(&result, full); err != nil {
+		return nil, kataProxyError(err)
 	}
 	return &KataIssueOutput{Body: result}, nil
+}
+
+// presentKataEnvelope adds a readable v1 envelope and its roots to the issue.
+// Ordinary or malformed metadata leaves the issue unannotated, but a
+// recognized future version is refused so its roots are not misreported.
+func presentKataEnvelope(result *KataIssue, full kata.PublicationIssue) error {
+	envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata)
+	if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
+		return err
+	}
+	if err != nil {
+		return nil
+	}
+	result.Envelope = &envelope
+	for _, root := range kata.ReadPublicationRoots(envelope, full) {
+		item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
+		if root.Comment != nil {
+			comment := kataComment(*root.Comment)
+			item.Comment = &comment
+		}
+		result.Roots = append(result.Roots, item)
+	}
+	return nil
 }
