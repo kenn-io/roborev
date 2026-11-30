@@ -22,8 +22,8 @@ Roborev reaches Kata in one of two ways:
     [Connecting the daemon to Kata's API](#connecting-the-daemon-to-katas-api).
 
 The legacy CLI finds a repo binding in `.kata.local.toml` or `.kata.toml`,
-searching parent directories. The API connection uses a version-1
-`.kata.toml` binding and resolves its workspace alias.
+searching parent directories. The API connection uses a version-1 `.kata.toml`
+binding and resolves its workspace alias.
 
 ## Explicit API connection
 
@@ -196,7 +196,8 @@ credential just for roborev so its issues are not attributed to a person.
 ### How the project is chosen
 
 1. The hook's `project`, when it sets one.
-1. The repo's version-1 `.kata.toml` binding, resolved through its workspace alias.
+1. The repo's version-1 `.kata.toml` binding, resolved through its workspace
+    alias.
 1. `default_project`.
 
 The legacy CLI uses `.kata.local.toml` before `.kata.toml`.
@@ -236,10 +237,10 @@ error.
 
 ### Check the connection
 
-`roborev doctor` shows the daemon's view under Integrations: the state, the Kata
-server version. It checks the project that `roborev review --local` would send: the repo's binding as this
-machine sees it, else the daemon's `default_project`. A binding file that cannot
-be read is reported separately.
+`roborev doctor` shows the connection state, selected project, and Kata server
+version under Integrations. It checks the project that `roborev review --local`
+would send: the repo's binding as this machine sees it, else the daemon's
+`default_project`. A binding file that cannot be read is reported separately.
 
 | State | Meaning | What to do |
 |-------|---------|------------|
