@@ -194,12 +194,12 @@ func (db *DB) writeKataPublication(ctx context.Context, record *KataPublicationR
 // RunKataPublication guards one callback (normally one POST) against rerun,
 // deletion, and pulled review replacement. The caller must bound ctx and the
 // callback must honor it. No SQL transaction spans the callback. The callback
-// must not recursively acquire the attempt lock or mutate jobs.
+// must not acquire the source gate or attempt lock, or mutate jobs.
 func (db *DB) RunKataPublication(ctx context.Context, id uuid.UUID, hash string, callback func(context.Context, *KataPublicationRecord) error) error {
-	if err := db.attempts.mu.RLockContext(ctx); err != nil {
+	if err := db.sourceGate.RLockContext(ctx); err != nil {
 		return err
 	}
-	defer db.attempts.mu.RUnlock()
+	defer db.sourceGate.RUnlock()
 	record, err := db.GetKataPublicationByUUID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrReviewChanged
