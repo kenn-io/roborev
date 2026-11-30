@@ -46,15 +46,6 @@ func apiClientFor(t *testing.T, f *katafake.Server, workdir string, mutate ...fu
 	return c
 }
 
-func namedWorkspace(t *testing.T, project string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if project != "" {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
-	}
-	return dir
-}
-
 func TestNewAPIClientFailsExplicitlyOnABadConfiguration(t *testing.T) {
 	_, err := NewAPIClient(t.TempDir(), config.KataIntegrationConfig{Enabled: true, Endpoint: "ftp://x"})
 	require.ErrorIs(t, err, ErrInsecureEndpoint)
@@ -73,13 +64,13 @@ func TestAPIClientBinding(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("no binding and no default", func(t *testing.T) {
-		c := apiClientFor(t, f, namedWorkspace(t, ""), func(c *config.KataIntegrationConfig) { c.DefaultProject = "" })
+		c := apiClientFor(t, f, t.TempDir(), func(c *config.KataIntegrationConfig) { c.DefaultProject = "" })
 		_, err := c.Binding(ctx)
 		require.ErrorIs(t, err, ErrNoBinding)
 		assert.Empty(t, f.AllRequests(), "an unbound workspace does not need to contact Kata")
 	})
 	t.Run("a broken binding file stops instead of using the default", func(t *testing.T) {
-		dir := namedWorkspace(t, "")
+		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("not = = toml"), 0o600))
 		_, err := apiClientFor(t, f, dir).Binding(ctx)
 		require.Error(t, err)
@@ -87,7 +78,7 @@ func TestAPIClientBinding(t *testing.T) {
 	})
 }
 
-func TestAPIClientProjectPrecedenceOnCreate(t *testing.T) {
+func TestAPIClientCreateNamedProject(t *testing.T) {
 	tests := []struct {
 		project, wantPath string
 		wantErr           error
@@ -98,7 +89,7 @@ func TestAPIClientProjectPrecedenceOnCreate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.project, func(t *testing.T) {
 			f := katafake.New(t)
-			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+			c := apiClientFor(t, f, t.TempDir())
 			_, err := c.Create(t.Context(), CreateReq{Title: "t", Project: tt.project, IdempotencyKey: "k"})
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
@@ -152,7 +143,7 @@ func TestAPIClientSchemaGate(t *testing.T) {
 	}{{"0.20.9", true}, {"0.28.0", false}} {
 		f := katafake.New(t)
 		f.APISchema = tc.schema
-		_, err := apiClientFor(t, f, namedWorkspace(t, "reviews")).List(t.Context(), ListOpts{})
+		_, err := apiClientFor(t, f, t.TempDir()).List(t.Context(), ListOpts{})
 		if tc.wantErr {
 			require.ErrorIs(t, err, ErrIncompatible, "schema %q", tc.schema)
 			assert.Empty(t, f.Requests(), "no data request runs against an incompatible server")
@@ -191,11 +182,11 @@ func TestAPIClientProjectLookupSkipsInactive(t *testing.T) {
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: 9, Name: "retired", Active: false, UID: "P9"})
 	deleted := time.Unix(1, 0).UTC()
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: 10, Name: "gone", Active: true, DeletedAt: &deleted, UID: "P10"})
-	c := apiClientFor(t, f, namedWorkspace(t, "retired"), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "retired" })
+	c := apiClientFor(t, f, t.TempDir(), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "retired" })
 	_, err := c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 
-	c = apiClientFor(t, f, namedWorkspace(t, "gone"), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "gone" })
+	c = apiClientFor(t, f, t.TempDir(), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "gone" })
 	_, err = c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 }
@@ -209,7 +200,7 @@ func TestAPIClientListMapsIssuesAndSendsFilters(t *testing.T) {
 	issue.Out.Related = []gen.LinkPeer{{ShortID: "r1", Project: "reviews", QualifiedID: "reviews#r1", Status: "open"}}
 	closed := f.AddIssue(7, "def5", "Done", "", "x")
 	closed.Out.Status = "closed"
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 
 	issues, err := c.List(t.Context(), ListOpts{})
 	require.NoError(t, err)
@@ -240,7 +231,7 @@ func TestAPIClientListUnlimitedFollowsCursors(t *testing.T) {
 		"c1": {Issues: []gen.IssueOut{{ShortID: "a2", QualifiedID: "reviews#a2", Status: "open"}}, NextCursor: new("c2"), Truncated: true},
 		"c2": {Issues: []gen.IssueOut{{ShortID: "a3", QualifiedID: "reviews#a3", Status: "open"}}, Complete: true},
 	}
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 	issues, err := c.List(t.Context(), ListOpts{Unlimited: true})
 	require.NoError(t, err)
 	var ids []string
@@ -263,7 +254,7 @@ func TestAPIClientListUnlimitedStopsOnARepeatedCursor(t *testing.T) {
 		"":     {Issues: []gen.IssueOut{{ShortID: "a1", Status: "open"}}, NextCursor: new("same"), Truncated: true},
 		"same": {Issues: []gen.IssueOut{{ShortID: "a2", Status: "open"}}, NextCursor: new("same"), Truncated: true},
 	}
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 	_, err := c.List(t.Context(), ListOpts{Unlimited: true})
 	require.ErrorIs(t, err, ErrInvalidResponse)
 }
@@ -288,7 +279,7 @@ func TestAPIClientListUnlimitedOnAServerWithoutCursorPagination(t *testing.T) {
 			}})
 			return true
 		}
-		c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+		c := apiClientFor(t, f, t.TempDir())
 		issues, err := c.List(t.Context(), ListOpts{Unlimited: true})
 		require.NoError(t, err, schema)
 		require.Len(t, issues, 3, schema)
@@ -328,7 +319,7 @@ func TestAPIClientListRejectsInvalidPages(t *testing.T) {
 				jsonHandler(tc.body)(w, r)
 				return true
 			}
-			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+			c := apiClientFor(t, f, t.TempDir())
 			_, err := c.List(t.Context(), ListOpts{Unlimited: tc.unlimited})
 			require.ErrorIs(t, err, ErrInvalidResponse)
 		})
@@ -344,7 +335,7 @@ func TestAPIClientShow(t *testing.T) {
 		{Type: "related", From: gen.LinkPeer{ShortID: "abc4", Project: "reviews", QualifiedID: "reviews#abc4", Status: "open"}, To: gen.LinkPeer{ShortID: "r1", Project: "reviews", QualifiedID: "reviews#r1", Status: "closed"}},
 	}
 	f.AddIssue(8, "zzz9", "Elsewhere", "")
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 
 	got, err := c.Show(t.Context(), "abc4")
 	require.NoError(t, err)
@@ -371,9 +362,38 @@ func TestAPIClientShow(t *testing.T) {
 	assert.Equal(t, "other#zzz9", qualified.QualifiedID, "a qualified ref selects its own project")
 }
 
+func TestAPIClientShowFollowsMovedIssue(t *testing.T) {
+	for _, canonicalID := range []string{"abc4", "def5"} {
+		t.Run(canonicalID, func(t *testing.T) {
+			f := katafake.New(t)
+			moved := f.AddIssue(8, canonicalID, "Moved issue", "")
+			f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/api/v1/projects/7/issues/abc4":
+					f.Reply(w, gen.ShowIssueResponseBody{Issue: gen.ShowIssueOut{
+						ProjectID: moved.Out.ProjectID, UID: moved.Out.UID, ShortID: moved.Out.ShortID,
+						Title: moved.Out.Title, Status: moved.Out.Status,
+					}})
+				case "/api/v1/projects/8":
+					f.Reply(w, gen.ShowProjectResponseBody{Project: f.Projects[1]})
+				default:
+					return false
+				}
+				return true
+			}
+			c := apiClientFor(t, f, t.TempDir())
+
+			got, err := c.Show(t.Context(), "reviews#abc4")
+			require.NoError(t, err)
+			assert.Equal(t, canonicalID, got.ShortID)
+			assert.Equal(t, "other#"+canonicalID, got.QualifiedID)
+		})
+	}
+}
+
 func TestAPIClientShowRejectsHostileRefsWithoutARequest(t *testing.T) {
 	f := katafake.New(t)
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 	for _, ref := range []string{"", "a/b", "../x", "a?b", "other#", "#abc4", "x#a/b"} {
 		_, err := c.Show(t.Context(), ref)
 		require.ErrorIs(t, err, ErrRequestRejected, ref)
@@ -381,10 +401,10 @@ func TestAPIClientShowRejectsHostileRefsWithoutARequest(t *testing.T) {
 	assert.Empty(t, f.AllRequests())
 }
 
-func TestAPIClientShowRefusesAnIssueThatIsNotTheOneAsked(t *testing.T) {
+func TestAPIClientShowRejectsIncompleteIdentity(t *testing.T) {
 	f := katafake.New(t)
 	f.AddIssue(7, "abc4", "Task", "")
-	// Answer every issue read with a different issue than the one requested.
+	// A reply without a project ID cannot identify the resolved issue.
 	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v1/projects/7/issues/") {
 			return false
@@ -392,7 +412,7 @@ func TestAPIClientShowRefusesAnIssueThatIsNotTheOneAsked(t *testing.T) {
 		f.Reply(w, gen.ShowIssueResponseBody{Issue: gen.ShowIssueOut{ShortID: "zzzz", UID: "U1", Status: "open"}, Labels: []gen.IssueLabel{}, Links: []gen.LinkOut{}, Comments: []gen.CommentOut{}})
 		return true
 	}
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 	_, err := c.Show(t.Context(), "abc4")
 	require.ErrorIs(t, err, ErrInvalidResponse)
 }
@@ -402,7 +422,7 @@ func TestAPIClientCreateSendsWireFieldsAndRecordsAttribution(t *testing.T) {
 		t.Run("principal="+principal, func(t *testing.T) {
 			f := katafake.New(t)
 			f.Principal = principal
-			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+			c := apiClientFor(t, f, t.TempDir())
 			priority := 0
 			res, err := c.Create(t.Context(), CreateReq{
 				Title: "Review failed", Body: "body", Labels: []string{"roborev", "review-failed"}, Priority: &priority,
@@ -434,7 +454,7 @@ func TestAPIClientCreateSendsWireFieldsAndRecordsAttribution(t *testing.T) {
 func TestAPIClientAuthenticationFailureNeverEchoesTheKey(t *testing.T) {
 	f := katafake.New(t)
 	f.Token = "a-different-credential"
-	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	c := apiClientFor(t, f, t.TempDir())
 	_, err := c.List(t.Context(), ListOpts{})
 	require.ErrorIs(t, err, ErrAuthenticationRequired)
 	assert.NotContains(t, err.Error(), testAPIKey)
@@ -514,7 +534,7 @@ func TestAPIClientRechecksCompatibilityAndProject(t *testing.T) {
 			t.Run(operation.name+"/"+change.name, func(t *testing.T) {
 				f := katafake.New(t)
 				f.AddIssue(7, "abc4", "Task", "")
-				c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+				c := apiClientFor(t, f, t.TempDir())
 				_, err := c.List(t.Context(), ListOpts{})
 				require.NoError(t, err)
 				before := len(f.AllRequests())
@@ -660,15 +680,16 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 	const reviews = project + "name = \"reviews\"\n"
 	const other = project + "name = \"other\"\n"
 	for _, tc := range []struct {
-		name, binding, local, project, schema, localName string
-		status                                           int
-		code                                             string
-		wantErr                                          error
-		alias                                            bool
+		name, binding, local, project, schema, localName, override string
+		status                                                     int
+		code                                                       string
+		wantErr                                                    error
+		alias                                                      bool
 	}{
 		{name: "implicit canonical", binding: reviews, project: "other", schema: "0.21.0", alias: true},
 		{name: "local override ignored", binding: other, local: reviews, project: "other", alias: true},
 		{name: "default", project: "other"},
+		{name: "named override", binding: other, override: "reviews", project: "reviews"},
 		{name: "unknown alias", binding: reviews, status: 404, code: "project_not_initialized", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "issue scope refused", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
@@ -725,7 +746,7 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 				assert.Equal(tc.localName, binding.Project)
 			}
 			c := apiClientFor(t, f, workspace, func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "other" })
-			_, err := c.Create(t.Context(), CreateReq{Title: "Alias-selected review"})
+			_, err := c.Create(t.Context(), CreateReq{Title: "Alias-selected review", Project: tc.override})
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(tc.code, ErrorCode(err))
 			if errors.Is(tc.wantErr, ErrIncompatible) {
