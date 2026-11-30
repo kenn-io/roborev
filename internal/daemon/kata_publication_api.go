@@ -113,12 +113,18 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 	if in.JobID <= 0 {
 		return nil, huma.Error400BadRequest("job_id must be positive")
 	}
+	if s.hookRunner == nil || s.hookRunner.publisher == nil {
+		return nil, huma.Error503ServiceUnavailable("Kata publication unavailable")
+	}
 	status, err := s.hookRunner.publisher.Inspect(ctx, in.JobID)
 	return s.publicationResult(ctx, in.JobID, status, err)
 }
 
 func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*KataPublicationOutput, error) {
 	req := in.Body
+	if s.hookRunner == nil || s.hookRunner.publisher == nil {
+		return nil, huma.Error503ServiceUnavailable("Kata publication unavailable")
+	}
 	if req.JobID <= 0 {
 		return nil, huma.Error400BadRequest("job_id must be positive")
 	}
