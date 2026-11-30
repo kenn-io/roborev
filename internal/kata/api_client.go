@@ -232,18 +232,15 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 			// may provide its registered alias with WithWorkspaceAlias.
 			project = c.defaultProject
 		default:
-			selected, err := discoverWorkspace(c.workdir)
+			binding, err := WorkspaceBinding(ctx, c.workdir)
 			if err != nil && !errors.Is(err, ErrNoBinding) {
 				return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 			}
 			if errors.Is(err, ErrNoBinding) {
 				project = c.defaultProject
 			} else {
-				project = selected.name
-				alias, err = workspaceAlias(ctx, selected)
-				if err != nil {
-					return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
-				}
+				project = binding.Project
+				alias = &gen.AliasInput{Identity: binding.Alias.Identity, Kind: binding.Alias.Kind}
 			}
 		}
 	}

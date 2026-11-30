@@ -45,7 +45,8 @@ discovery stops at the nearest `.git` file or directory and reads the nearest
 `.kata.toml`. It follows the physical Git boundary when a symlink crosses into
 another repository. The binding must use version 1 and contain a valid project
 name or legacy `project.identity`. An invalid binding stops lookup. Local
-`.kata.local.toml` files do not select the API project. Existing CLI-based
+`.kata.local.toml` files do not select the API project. A repository with only
+that local binding uses `default_project` when configured. Existing CLI-based
 workflows retain their previous binding rules.
 
 Implicit API selection sends the workspace's Git or local alias without a
@@ -243,13 +244,9 @@ be read is reported separately.
 | `ready` | The server is compatible and the project exists | Nothing |
 | `unreachable` | The server did not answer | Check that Kata is running and the endpoint is right |
 | `authentication_required` | Kata rejected the credential, or none could be read | Set `api_key_file` to a credential for roborev |
-| `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use Kata with API schema 0.21.0 through 0.43.0 |
+| `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use a compatible Kata API schema as described above |
 | `project_not_found` | The project does not exist or is not active | Create it, bind the repo, or set `default_project` |
 | `disabled` | The connection is off | Set `enabled = true` to use it |
-
-The connection needs Kata API schema 0.21.0 through 0.43.0. Typed comment
-replies need 0.28.0, which Kata v0.19.0 reports. A `ready` connection to an
-older server is shown as ready without typed reply support.
 
 ## Closing the Loop
 
