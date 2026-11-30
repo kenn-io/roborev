@@ -153,9 +153,12 @@ func TestKataPublicationAuthorizationAndCompareAndSwap(t *testing.T) {
 	assert.Empty(t, pending)
 
 	// A same-UUID document edit invalidates both a stale update and a POST.
+	record, err = env.db.GetKataPublication(t.Context(), env.job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, record.Marker)
 	_, err = env.db.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(reviewFixtureJSON("FAIL: edited")), env.job.ID)
 	require.NoError(t, err)
-	require.ErrorIs(t, env.db.UpdateKataPublication(t.Context(), record, changed), ErrReviewChanged)
+	require.ErrorIs(t, env.db.UpdateKataPublication(t.Context(), record, *record.Marker), ErrReviewChanged)
 	called := false
 	err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { called = true; return nil })
 	require.ErrorIs(t, err, ErrReviewChanged)
