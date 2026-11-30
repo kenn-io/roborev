@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 type observingBroadcaster struct {
@@ -1697,7 +1698,7 @@ func TestKataMarkerCapturedBySynthesisBranches(t *testing.T) {
 			registerPassingAgent(t, member)
 			const synthAgent = "kata-marker-synthesis"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: synthAgent, ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
-				return `{"schema_version":3,"summary":"Verified","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Nil map write.","fix":"Initialize the map.","file":"alpha.go","start_line":3,"end_line":3,"sources":[1]}]}`, nil
+				return fmt.Sprintf(`{"schema_version":%d,"summary":"Verified","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Nil map write.","fix":"Initialize the map.","file":"alpha.go","start_line":3,"end_line":3,"sources":[1]}]}`, structuredreview.SchemaVersion), nil
 			}})
 			run, members, _ := enqueuePanelRun(t, tc, "kata-marker-panel", []memberSpec{{name: "m0", agent: member}, {name: "m1", agent: member}})
 			setSynthesisAgent(t, tc, run, synthAgent)
