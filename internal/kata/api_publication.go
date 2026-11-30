@@ -150,6 +150,9 @@ func (c *APIClient) SearchPublicationIssues(ctx context.Context, project Publica
 	return c.listAllIssuePages(ctx, path, url.Values{"meta": {publicationReviewKey + "=" + id.String()}}, true)
 }
 
+// ErrPublicationIdentityMismatch signals a resolved reference outside the pinned identity.
+var ErrPublicationIdentityMismatch = errors.New("publication issue identity mismatch")
+
 // ShowPublicationIssue reads the unfiltered issue and every comment. Truncated
 // or absent comment arrays remain visible but never establish completeness.
 func (c *APIClient) ShowPublicationIssue(ctx context.Context, project PublicationProject, ref string) (PublicationIssue, error) {
@@ -171,7 +174,7 @@ func (c *APIClient) ShowPublicationIssue(ctx context.Context, project Publicatio
 		return PublicationIssue{}, err
 	}
 	if response.Issue.UID == "" || (!strings.EqualFold(response.Issue.UID, ref) && !strings.EqualFold(response.Issue.ShortID, ref)) || response.Issue.ProjectID != project.ID {
-		return PublicationIssue{}, fmt.Errorf("%w: issue identity mismatch", ErrInvalidResponse)
+		return PublicationIssue{}, fmt.Errorf("%w: %w", ErrInvalidResponse, ErrPublicationIdentityMismatch)
 	}
 	legacy, err := mapShownIssue(project.Name, response.Issue, response.Labels, response.Links)
 	if err != nil {
