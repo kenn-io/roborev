@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -268,19 +269,36 @@ func (c *daemonKataClient) list(ctx context.Context, project, aliasIdentity, ali
 }
 
 func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, error) {
-	query := &generated.KataShowIssueQuery{Ref: ref}
-	if !strings.Contains(ref, "#") {
-		b, err := selectionBinding(ctx, c.workdir)
-		if err != nil {
-			return kata.Issue{}, err
-		}
-		query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(b)
+	query, err := kataShowQuery(ctx, c.workdir, "", ref)
+	if err != nil {
+		return kata.Issue{}, err
 	}
 	resp, err := c.api.KataShowIssue(ctx, &generated.KataShowIssueRequestOptions{Query: query})
 	if err != nil {
 		return kata.Issue{}, kataDaemonError("show a Kata issue through the daemon", err)
 	}
 	return kataIssueFromDaemon(*resp), nil
+}
+
+func kataShowQuery(ctx context.Context, workdir, project, ref string) (*generated.KataShowIssueQuery, error) {
+	query := &generated.KataShowIssueQuery{Ref: ref}
+	if project != "" {
+		query.Project = &project
+	} else if !strings.Contains(ref, "#") {
+		if workdir == "" {
+			var err error
+			workdir, err = os.Getwd()
+			if err != nil {
+				return nil, err
+			}
+		}
+		binding, err := selectionBinding(ctx, workdir)
+		if err != nil {
+			return nil, err
+		}
+		query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(binding)
+	}
+	return query, nil
 }
 
 func (c *daemonKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
