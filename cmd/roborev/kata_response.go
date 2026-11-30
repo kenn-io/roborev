@@ -97,7 +97,7 @@ func kataResponseCmd() *cobra.Command {
 		if len(assignments) > 0 {
 			retry = "( " + strings.Join(assignments, "; ") + "; " + retry + " )"
 		}
-		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeSearchSingleLine(*issue.UID), sanitizeSearchSingleLine(selected), kind, sanitizeSearchSingleLine(key), sanitizeSearchSingleLine(*issue.DestinationID), sanitizeSearchSingleLine(*issue.Project), sanitizeSearchSingleLine(teammate), retry)
+		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeKataSingleLine(*issue.UID), sanitizeKataSingleLine(selected), kind, sanitizeKataSingleLine(key), sanitizeKataSingleLine(*issue.DestinationID), sanitizeKataSingleLine(*issue.Project), sanitizeKataSingleLine(teammate), retry)
 		n, err := io.WriteString(cmd.OutOrStdout(), instructions)
 		if err == nil && n != len(instructions) {
 			err = io.ErrShortWrite
@@ -110,7 +110,7 @@ func kataResponseCmd() *cobra.Command {
 		if err != nil {
 			return kataResponseError("send Kata reply", err)
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Comment: %s\nAuthor: %s\nTeammate: %s\nChanged: %t\n", sanitizeSearchSingleLine(receipt.UID), sanitizeSearchSingleLine(receipt.Author), sanitizeSearchSingleLine(receipt.Teammate), receipt.Changed)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Comment: %s\nAuthor: %s\nTeammate: %s\nChanged: %t\n", sanitizeKataSingleLine(receipt.UID), sanitizeKataSingleLine(receipt.Author), sanitizeKataSingleLine(receipt.Teammate), receipt.Changed)
 		if err == nil && receipt.EditedAt != nil {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Current body (edited):\n%s\n", sanitizeSearchExcerpt(receipt.Body))
 		}
@@ -131,13 +131,26 @@ func kataResponseError(action string, err error) error {
 // kataTerminalError retains error identity while removing producer terminal controls.
 type kataTerminalError struct{ error }
 
-func (e kataTerminalError) Error() string { return sanitizeSearchSingleLine(e.error.Error()) }
+func (e kataTerminalError) Error() string { return sanitizeKataSingleLine(e.error.Error()) }
 func (e kataTerminalError) Unwrap() error { return e.error }
+
+func kataUnsafeDisplayRune(r rune) bool {
+	return unicode.IsControl(r) || r == '\u061c' || r == '\u200e' || r == '\u200f' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') || r == '\u2028' || r == '\u2029'
+}
+
+func sanitizeKataSingleLine(value string) string {
+	return strings.Map(func(r rune) rune {
+		if kataUnsafeDisplayRune(r) {
+			return -1
+		}
+		return r
+	}, sanitizeSearchSingleLine(value))
+}
 
 // kataRetryEscape keeps control characters out of terminal output while
 // preserving the exact argument when the retry is pasted into a shell.
 func kataRetryEscape(value string, assignments *[]string) string {
-	if !strings.ContainsFunc(value, unicode.IsControl) {
+	if !strings.ContainsFunc(value, kataUnsafeDisplayRune) {
 		return daemon.ShellEscape(value)
 	}
 	if runtime.GOOS == "windows" {
@@ -150,7 +163,7 @@ func kataRetryEscape(value string, assignments *[]string) string {
 			}
 		}
 		for _, r := range value {
-			if unicode.IsControl(r) {
+			if kataUnsafeDisplayRune(r) {
 				flush()
 				parts = append(parts, fmt.Sprintf("[string][char]%d", r))
 			} else {
