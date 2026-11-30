@@ -19,5 +19,4 @@ export interface DoctorKataConnection {
   server_version?: string;
   /** Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready */
   state: string;
-  supports_replies: boolean;
 }
