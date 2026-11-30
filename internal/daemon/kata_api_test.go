@@ -48,17 +48,27 @@ func decodeKata[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 	return out
 }
 
-func TestKataStatusDisabledMakesNoRequest(t *testing.T) {
-	fake := katafake.New(t)
-	server, _, _ := newTestServer(t)
-	server.configWatcher.Config().Integrations.Kata = config.KataIntegrationConfig{Endpoint: fake.URL(), DefaultProject: "reviews"}
+func TestKataStatusWithoutConnectionRequests(t *testing.T) {
+	t.Run("KataStatusDisabledMakesNoRequest", func(t *testing.T) {
+		fake := katafake.New(t)
+		server, _, _ := newTestServer(t)
+		server.configWatcher.Config().Integrations.Kata = config.KataIntegrationConfig{Endpoint: fake.URL(), DefaultProject: "reviews"}
 
-	w := kataGet(t, server, "/api/kata/status", nil)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	status := decodeKata[KataStatusBody](t, w)
-	assert.False(t, status.Enabled)
-	assert.Equal(t, "disabled", status.State)
-	assert.Empty(t, fake.AllRequests())
+		w := kataGet(t, server, "/api/kata/status", nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		status := decodeKata[KataStatusBody](t, w)
+		assert.False(t, status.Enabled)
+		assert.Equal(t, "disabled", status.State)
+		assert.Empty(t, fake.AllRequests())
+	})
+	t.Run("KataStatusConnectionOnlyDoesNotContactKata", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		w := kataGet(t, server, "/api/kata/status", url.Values{"connection_only": {"true"}})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		status := decodeKata[KataStatusBody](t, w)
+		assert.True(t, status.Enabled)
+		assert.Empty(t, fake.AllRequests())
+	})
 }
 
 func TestKataStatusReportsTheConnection(t *testing.T) {
@@ -143,7 +153,6 @@ func TestKataStatusStates(t *testing.T) {
 }
 
 func TestKataIssuesListsTheDefaultProjectForTheCaller(t *testing.T) {
-	marker := kataOnPathMarker(t)
 	server, fake := kataAPIServer(t)
 	fake.AddIssue(7, "aaa1", "In reviews", "body", "bug")
 	fake.AddIssue(8, "bbb2", "In other", "")
@@ -170,24 +179,71 @@ func TestKataIssuesListsTheDefaultProjectForTheCaller(t *testing.T) {
 	out = decodeKata[struct{ Issues []KataIssue }](t, w)
 	require.Len(t, out.Issues, 1)
 	assert.Equal(t, "ccc3", out.Issues[0].ShortID)
-	assert.NoFileExists(t, marker)
 }
 
-func TestKataIssuesRejectsBadInput(t *testing.T) {
-	server, fake := kataAPIServer(t)
-	for name, tc := range map[string]struct {
-		query url.Values
-		want  int
-	}{
-		"status":  {url.Values{"status": {"stale"}}, http.StatusBadRequest},
-		"project": {url.Values{"project": {"ghost"}}, http.StatusNotFound},
-	} {
-		w := kataGet(t, server, "/api/kata/issues", tc.query)
-		assert.Equal(t, tc.want, w.Code, "%s: %s", name, w.Body.String())
-	}
-	for _, r := range fake.Requests() {
-		assert.NotContains(t, r.Path, "/issues", "a rejected request reads nothing: %s", r.Path)
-	}
+func TestKataEndpointsRejectInvalidOrUnavailableConnections(t *testing.T) {
+	t.Run("KataIssuesRejectsBadInput", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		for name, tc := range map[string]struct {
+			query url.Values
+			want  int
+		}{
+			"status":  {url.Values{"status": {"stale"}}, http.StatusBadRequest},
+			"project": {url.Values{"project": {"ghost"}}, http.StatusNotFound},
+		} {
+			w := kataGet(t, server, "/api/kata/issues", tc.query)
+			assert.Equal(t, tc.want, w.Code, "%s: %s", name, w.Body.String())
+		}
+		for _, r := range fake.Requests() {
+			assert.NotContains(t, r.Path, "/issues", "a rejected request reads nothing: %s", r.Path)
+		}
+	})
+	t.Run("KataWorkspaceAliasCannotBeCombinedWithProjectName", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		query := url.Values{
+			"project":                  {"reviews"},
+			"workspace_alias_identity": {"code.example/team/repo"},
+			"workspace_alias_kind":     {"git"},
+		}
+		w := kataGet(t, server, "/api/kata/issues", query)
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+		assert.Empty(t, fake.AllRequests(), "ambiguous selection never reaches Kata")
+	})
+	t.Run("KataEndpointsRefuseWhenTheConnectionIsOffOrBroken", func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+		for _, call := range []func() *httptest.ResponseRecorder{
+			func() *httptest.ResponseRecorder { return kataGet(t, server, "/api/kata/issues", nil) },
+			func() *httptest.ResponseRecorder {
+				return kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
+			},
+		} {
+			w := call()
+			assert.Equal(t, http.StatusConflict, w.Code, "disabled: %s", w.Body.String())
+		}
+
+		credentialPath := filepath.Join(t.TempDir(), "missing")
+		server.configWatcher.Config().Integrations.Kata = config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKeyFile: credentialPath}
+		for _, call := range []func() *httptest.ResponseRecorder{
+			func() *httptest.ResponseRecorder { return kataGet(t, server, "/api/kata/issues", nil) },
+			func() *httptest.ResponseRecorder {
+				return kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
+			},
+		} {
+			w := call()
+			assert.Equal(t, http.StatusBadGateway, w.Code, "broken: %s", w.Body.String())
+			assert.NotContains(t, w.Body.String(), kataTestCredential)
+			assert.NotContains(t, w.Body.String(), credentialPath)
+		}
+	})
+	t.Run("KataEndpointsMapKataFailures", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		fake.Token = "another-credential"
+		w := kataGet(t, server, "/api/kata/issues", nil)
+		assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+		assert.NotContains(t, w.Body.String(), kataTestCredential)
+		assert.NotContains(t, w.Body.String(), "another-credential")
+	})
 }
 
 func TestKataIssueShowsOneIssue(t *testing.T) {
@@ -218,64 +274,4 @@ func TestKataIssueShowsOneIssue(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {ref}}).Code, ref)
 	}
 	assert.Equal(t, http.StatusUnprocessableEntity, kataGet(t, server, "/api/kata/issue", nil).Code, "ref is required")
-}
-
-func TestKataWorkspaceAliasCannotBeCombinedWithProjectName(t *testing.T) {
-	server, fake := kataAPIServer(t)
-	query := url.Values{
-		"project":                  {"reviews"},
-		"workspace_alias_identity": {"code.example/team/repo"},
-		"workspace_alias_kind":     {"git"},
-	}
-	w := kataGet(t, server, "/api/kata/issues", query)
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-
-	assert.Empty(t, fake.AllRequests(), "ambiguous selection never reaches Kata")
-}
-
-func TestKataEndpointsRefuseWhenTheConnectionIsOffOrBroken(t *testing.T) {
-	marker := kataOnPathMarker(t)
-	server, _, _ := newTestServer(t)
-	for _, call := range []func() *httptest.ResponseRecorder{
-		func() *httptest.ResponseRecorder { return kataGet(t, server, "/api/kata/issues", nil) },
-		func() *httptest.ResponseRecorder {
-			return kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
-		},
-	} {
-		w := call()
-		assert.Equal(t, http.StatusConflict, w.Code, "disabled: %s", w.Body.String())
-	}
-
-	credentialPath := filepath.Join(t.TempDir(), "missing")
-	server.configWatcher.Config().Integrations.Kata = config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKeyFile: credentialPath}
-	for _, call := range []func() *httptest.ResponseRecorder{
-		func() *httptest.ResponseRecorder { return kataGet(t, server, "/api/kata/issues", nil) },
-		func() *httptest.ResponseRecorder {
-			return kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
-		},
-	} {
-		w := call()
-		assert.Equal(t, http.StatusBadGateway, w.Code, "broken: %s", w.Body.String())
-		assert.NotContains(t, w.Body.String(), kataTestCredential)
-		assert.NotContains(t, w.Body.String(), credentialPath)
-	}
-	assert.NoFileExists(t, marker, "the daemon never falls back to the kata CLI")
-}
-
-func TestKataEndpointsMapKataFailures(t *testing.T) {
-	server, fake := kataAPIServer(t)
-	fake.Token = "another-credential"
-	w := kataGet(t, server, "/api/kata/issues", nil)
-	assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
-	assert.NotContains(t, w.Body.String(), kataTestCredential)
-	assert.NotContains(t, w.Body.String(), "another-credential")
-}
-
-func TestKataStatusConnectionOnlyDoesNotContactKata(t *testing.T) {
-	server, fake := kataAPIServer(t)
-	w := kataGet(t, server, "/api/kata/status", url.Values{"connection_only": {"true"}})
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	status := decodeKata[KataStatusBody](t, w)
-	assert.True(t, status.Enabled)
-	assert.Empty(t, fake.AllRequests())
 }

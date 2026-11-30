@@ -117,6 +117,3 @@ func TestEvaluateConstructionFailures(t *testing.T) {
 		})
 	}
 }
-
-// Typed replies are stored from API schema 0.28.0, and only a ready
-// connection reports support for them.
