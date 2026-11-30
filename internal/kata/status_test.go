@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -59,6 +60,17 @@ func TestEvaluateProjectSelection(t *testing.T) {
 			assert.NotContains(string(encoded), testAPIKey)
 		})
 	}
+}
+
+func TestEvaluateInvalidWorkspaceBinding(t *testing.T) {
+	f := katafake.New(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("version = 2\n[project]\nname = \"reviews\"\n"), 0o600))
+
+	status := EvaluateWith(t.Context(), dir, kataConfigFor(f.URL()), "")
+	assert.Equal(t, StateProjectNotFound, status.State)
+	assert.Contains(t, status.Message, "binding")
+	assert.Empty(t, f.AllRequests())
 }
 
 func TestEvaluateWithClosesDiscardedClientConnections(t *testing.T) {

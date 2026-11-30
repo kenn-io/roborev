@@ -21,6 +21,8 @@ var (
 	ErrDaemonUnavailable = errors.New("kata: daemon unavailable; check the Kata daemon")
 	// ErrDocbankNotConfigured means the Kata daemon has no Docbank configured.
 	ErrDocbankNotConfigured = errors.New("kata: Docbank not configured; run kata docbank setup")
+	// ErrInvalidBinding means a workspace binding cannot select a project.
+	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
 
 // Issue is the subset of a kata issue roborev consumes. Field names match the
