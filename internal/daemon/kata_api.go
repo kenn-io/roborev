@@ -241,17 +241,17 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 		projectName, issueRef = named, rest
 	}
 	destination, err := client.ResolvePublicationProject(ctx, projectName)
-	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) {
+	var full kata.PublicationIssue
+	if err == nil {
+		full, err = client.ShowPublicationIssue(ctx, destination, issueRef)
+	}
+	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) || errors.Is(err, kata.ErrPublicationIdentityMismatch) {
 		issue, showErr := client.Show(ctx, ref)
 		if showErr != nil {
 			return nil, kataProxyError(showErr)
 		}
 		return &KataIssueOutput{Body: kataIssueFromClient(issue)}, nil
 	}
-	if err != nil {
-		return nil, kataProxyError(err)
-	}
-	full, err := client.ShowPublicationIssue(ctx, destination, issueRef)
 	if err != nil {
 		return nil, kataProxyError(err)
 	}

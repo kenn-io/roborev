@@ -92,7 +92,11 @@ func kataCmd() *cobra.Command {
 					fmt.Fprintf(out, " %s", handle)
 				}
 				if root.Comment != nil {
-					fmt.Fprintf(out, " (author: %s; UID: %s)", sanitizeSearchSingleLine(root.Comment.Author), sanitizeSearchSingleLine(root.Comment.UID))
+					fmt.Fprintf(out, " (author: %s", sanitizeSearchSingleLine(root.Comment.Author))
+					if root.Comment.Teammate != nil {
+						fmt.Fprintf(out, "; teammate: %s", sanitizeSearchSingleLine(*root.Comment.Teammate))
+					}
+					fmt.Fprintf(out, "; UID: %s)", sanitizeSearchSingleLine(root.Comment.UID))
 				}
 				fmt.Fprintln(out)
 			}

@@ -295,6 +295,21 @@ func TestKataIssueShowsOneIssue(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {ref}}).Code, ref)
 	}
 	assert.Equal(t, http.StatusUnprocessableEntity, kataGet(t, server, "/api/kata/issue", nil).Code, "ref is required")
+	moved := fake.AddIssue(8, "def5", "Moved", "")
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/v1/projects/7/issues/abc4":
+			fake.Reply(w, katagen.ShowIssueResponseBody{Issue: katagen.ShowIssueOut{ProjectID: moved.Out.ProjectID, UID: moved.Out.UID, ShortID: moved.Out.ShortID, Title: moved.Out.Title, Status: moved.Out.Status}})
+		case "/api/v1/projects/8":
+			fake.Reply(w, katagen.ShowProjectResponseBody{Project: fake.Projects[1]})
+		default:
+			return false
+		}
+		return true
+	}
+	w = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"reviews#abc4"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "other#def5", decodeKata[KataIssue](t, w).QualifiedID)
 }
 
 func TestKataWorkspaceAliasCannotBeCombinedWithProjectName(t *testing.T) {
@@ -503,6 +518,14 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 	require.NoError(t, err)
 	assert.Nil(t, after.Marker)
+	require.NoError(t, tc.DB.AuthorizeKataPublication(t.Context(), after, storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "summary"}))
+	issue.Out.Metadata["roborev.version"] = 1
+	for _, comments := range [][]katagen.CommentOut{{{UID: "root-uid", Handle: new("c:root"), Body: marker, Author: "service"}}, nil} {
+		issue.Comments = comments
+		mismatch := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID, Findings: "comments"})
+		assert.Equal(t, http.StatusConflict, mismatch.Code, mismatch.Body.String())
+		assert.Contains(t, mismatch.Body.String(), "saved publication policy cannot be changed")
+	}
 	for _, req := range fake.AllRequests() {
 		assert.NotEqual(t, http.MethodPost, req.Method)
 	}

@@ -138,6 +138,9 @@ func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*Ka
 	if err != nil {
 		return nil, huma.Error409Conflict(err.Error())
 	}
+	if record.Marker != nil && req.Findings != "" && req.Findings != record.Marker.Policy {
+		return nil, huma.Error409Conflict("saved publication policy cannot be changed")
+	}
 	review, err := s.db.GetReviewByJobIDContext(ctx, req.JobID)
 	if err != nil {
 		return nil, huma.Error404NotFound("review not found")
@@ -155,8 +158,6 @@ func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*Ka
 			return nil, huma.Error400BadRequest("findings is required for an unmarked review")
 		}
 		policy = req.Findings
-	} else if req.Findings != "" && req.Findings != record.Marker.Policy {
-		return nil, huma.Error409Conflict("saved publication policy cannot be changed")
 	}
 	status, err := s.hookRunner.publishKataManual(ctx, req.JobID, policy)
 	return s.publicationResult(ctx, req.JobID, status, err)

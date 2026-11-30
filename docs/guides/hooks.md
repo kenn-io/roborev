@@ -74,7 +74,7 @@ type = "kata"
 | `findings` | string | Kata structured publication policy: `"comments"` or `"summary"`; omit for legacy behavior |
 | `project` | string | Kata hook project override. Defaults to the repo's `.kata.toml` binding |
 | `labels` | array | Extra labels for Kata-created issues. `roborev` is always added |
-| `priority` | integer | Kata issue priority (`0`-`4`). Omit to use roborev's defaults |
+| `priority` | integer | Kata issue priority (`0`-`4`). When omitted, legacy hooks use roborev's defaults; structured publications send no priority |
 
 ### Global vs Per-Repo Hooks
 
@@ -271,22 +271,23 @@ review files an issue, so each panel run opens at most one. Its findings already
 combine the members' findings. When every reviewer fails, the panel's failure
 opens one `review-failed` issue instead.
 
-The issue title names the reviewed commit and its subject. For a range, that is
-the newest commit. When the repo's `origin` remote is on GitHub, the body links
-to the commit. It also links to the pull request when the commit subject has the
-form GitHub uses for squash merges (`Title (#123)`) or merge commits
-(`Merge pull request #123 from ...`). The links never include credentials from
-the remote URL.
+The legacy issue title names the reviewed commit and its subject. For a range,
+that is the newest commit. When the repo's `origin` remote is on GitHub, the
+body links to the commit. It also links to the pull request when the commit
+subject has the form GitHub uses for squash merges (`Title (#123)`) or merge
+commits (`Merge pull request #123 from ...`). The links never include
+credentials from the remote URL.
 
 The Kata hook runs in the repo's working directory. It selects the hook's
 `project`, then the repo's binding, then the configured API `default_project`.
-Every issue receives the `roborev` label plus a marker label (`review-failed` or
-`review-finding`) and any extra `labels` you configure. roborev uses an
-idempotency key per job/event so rerunning a job does not create a duplicate
-Kata issue. A review of a commit that landed on the default branch is keyed by
-its repository and commit, so rerunning it or renaming the repository with
-`roborev repo rename` reuses the commit's issue. Rerunning any other review
-panel starts new jobs and can open another issue.
+Legacy issues receive the `roborev` label plus a marker label (`review-failed`
+or `review-finding`) and any extra `labels` you configure. Structured
+publications receive `roborev` and configured labels, and send a priority when
+configured. Legacy hooks use an idempotency key per job/event so rerunning a job
+does not create a duplicate Kata issue. A review of a commit that landed on the
+default branch is keyed by its repository and commit, so rerunning it or
+renaming the repository with `roborev repo rename` reuses the commit's issue.
+Rerunning any other review panel starts new jobs and can open another issue.
 
 By default the hook runs the `kata` CLI, which must be on `PATH`. If it is
 missing, or the repo is not bound to a Kata project, the hook is skipped. If you
