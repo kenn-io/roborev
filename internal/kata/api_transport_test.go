@@ -195,6 +195,8 @@ func TestTransportClassifiesStatuses(t *testing.T) {
 		http.StatusUnauthorized:        ErrAuthenticationRequired,
 		http.StatusForbidden:           ErrAuthenticationRequired,
 		http.StatusNotFound:            ErrNotFound,
+		http.StatusConflict:            ErrConflict,
+		http.StatusPreconditionFailed:  ErrConflict,
 		http.StatusBadRequest:          ErrRequestRejected,
 		http.StatusUnprocessableEntity: ErrRequestRejected,
 		// Kata accepts a write of at most 1 MiB; a larger one is the caller's

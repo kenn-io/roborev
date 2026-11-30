@@ -484,7 +484,19 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	expiredBody := decodeKata[KataPublicationBody](t, expired)
 	assert.True(t, expiredBody.Expired)
 	assert.Equal(t, "complete", expiredBody.State)
-	assert.Contains(t, expiredBody.Message, "expired")
+	assert.Empty(t, expiredBody.Message)
+	issue.Comments = nil
+	partial := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, partial.Code, partial.Body.String())
+	partialBody := decodeKata[KataPublicationBody](t, partial)
+	assert.Equal(t, "partial", partialBody.State)
+	assert.Contains(t, partialBody.Message, "expired")
+	issue.Out.Metadata["roborev.version"] = 2
+	invalid := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
+	invalidBody := decodeKata[KataPublicationBody](t, invalid)
+	assert.NotContains(t, invalidBody.Message, "expired")
+	assert.NotEmpty(t, invalidBody.Message)
 	for _, request := range fake.AllRequests()[before:] {
 		assert.NotEqual(t, http.MethodPost, request.Method)
 	}

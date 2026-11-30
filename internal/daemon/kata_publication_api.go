@@ -144,7 +144,7 @@ func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*Ka
 	}
 	if !time.Now().Add(kata.DefaultRequestTimeout).Before(review.CreatedAt.Add(7 * 24 * time.Hour)) {
 		status, inspectErr := s.hookRunner.publisher.Inspect(ctx, req.JobID)
-		if inspectErr == nil {
+		if inspectErr == nil && (status == nil || status.State != "complete") {
 			inspectErr = errors.New("kata publication window expired")
 		}
 		return s.publicationResult(ctx, req.JobID, status, inspectErr)
