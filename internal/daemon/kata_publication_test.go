@@ -286,6 +286,17 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	assert.Equal(t, "complete", status.State)
 	require.Len(t, status.Roots, 1)
 	assert.Equal(t, "service", status.Roots[0].Comment.Author)
+	reviewAtCompletion, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	publisher.now = func() time.Time { return reviewAtCompletion.CreatedAt.Add(8 * 24 * time.Hour) }
+	beforeExpired := len(fake.AllRequests())
+	status, err = publisher.Publish(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "complete", status.State)
+	for _, req := range fake.AllRequests()[beforeExpired:] {
+		assert.NotEqual(t, http.MethodPost, req.Method)
+	}
+	publisher.now = time.Now
 	var posts int
 	for _, req := range fake.AllRequests() {
 		if req.Method == http.MethodPost {

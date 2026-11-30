@@ -29,6 +29,7 @@ const (
 // states and the hook log lines are built from them.
 var (
 	ErrAuthenticationRequired = errors.New("kata: authentication required")
+	ErrConflict               = errors.New("kata: conflict")
 	ErrIncompatible           = errors.New("kata: server is incompatible")
 	// ErrInsecureEndpoint is the config package's endpoint error, so a bad
 	// endpoint and an insecure socket classify the same way.
@@ -239,6 +240,8 @@ func classifyStatus(status int) error {
 		return ErrAuthenticationRequired
 	case http.StatusNotFound:
 		return ErrNotFound
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		return ErrConflict
 	case http.StatusBadRequest, http.StatusNotAcceptable,
 		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
 		http.StatusRequestEntityTooLarge, http.StatusRequestHeaderFieldsTooLarge:
