@@ -387,13 +387,38 @@ type PublicationEnvelope struct {
 	FindingCount int       `json:"finding_count"`
 }
 
+// ErrUnsupportedPublicationVersion marks a recognized roborev envelope whose
+// version this build cannot read. It is not a legacy or malformed envelope.
+var ErrUnsupportedPublicationVersion = errors.New("unsupported publication envelope version")
+
 // ReadPublicationEnvelope validates every field of a v1 correlation envelope.
+// A newer recognized version returns ErrUnsupportedPublicationVersion.
 func ReadPublicationEnvelope(metadata map[string]any) (PublicationEnvelope, error) {
-	var out PublicationEnvelope
 	raw, err := json.Marshal(metadata)
 	if err != nil {
-		return out, err
+		return PublicationEnvelope{}, err
 	}
+	if err := rejectFuturePublicationVersion(raw); err != nil {
+		return PublicationEnvelope{}, err
+	}
+	return decodePublicationEnvelopeV1(raw)
+}
+
+// rejectFuturePublicationVersion reads only the version discriminator, so a
+// future envelope that changes other field types is still recognized. A
+// missing, non-integer, or non-future version is left to the v1 decoder.
+func rejectFuturePublicationVersion(raw []byte) error {
+	var head struct {
+		Version *int `json:"roborev.version"`
+	}
+	if json.Unmarshal(raw, &head) != nil || head.Version == nil || *head.Version <= 1 {
+		return nil
+	}
+	return fmt.Errorf("%w: %d", ErrUnsupportedPublicationVersion, *head.Version)
+}
+
+func decodePublicationEnvelopeV1(raw []byte) (PublicationEnvelope, error) {
+	var out PublicationEnvelope
 	var wire struct {
 		Version   int    `json:"roborev.version"`
 		Review    string `json:"roborev.review_uuid"`
