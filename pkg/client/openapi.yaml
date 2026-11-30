@@ -2656,10 +2656,6 @@ components:
           type: boolean
         destination_id:
           type: string
-        generation:
-          format: int64
-          minimum: 0
-          type: integer
         labels:
           items:
             type: string
@@ -2698,7 +2694,6 @@ components:
         uid:
           type: string
       required:
-        - generation
         - short_id
         - qualified_id
         - title
@@ -2772,6 +2767,8 @@ components:
         project:
           type: string
         project_uid:
+          type: string
+        reply_teammate:
           type: string
         review_uuid:
           type: string
@@ -2852,10 +2849,6 @@ components:
           type: string
         destination_id:
           type: string
-        generation:
-          format: int64
-          minimum: 0
-          type: integer
         idempotency_key:
           type: string
         issue_uid:
@@ -2871,7 +2864,6 @@ components:
       required:
         - project
         - destination_id
-        - generation
         - issue_uid
         - target_uid
         - kind
@@ -2930,9 +2922,12 @@ components:
         state:
           description: "Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"
           type: string
+        supports_replies:
+          type: boolean
       required:
         - enabled
         - state
+        - supports_replies
         - message
       type: object
     LegacyConversionReport:

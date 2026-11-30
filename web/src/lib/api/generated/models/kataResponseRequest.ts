@@ -7,8 +7,6 @@ export interface KataResponseRequest {
   readonly $schema?: string;
   body: string;
   destination_id: string;
-  /** @minimum 0 */
-  generation: number;
   idempotency_key: string;
   issue_uid: string;
   kind: string;
