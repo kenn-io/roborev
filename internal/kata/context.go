@@ -95,7 +95,15 @@ func resolveCurrent(ctx context.Context, client Client, project string, messages
 				continue
 			}
 			seen[ref] = true
-			issue, err := client.Show(ctx, ref)
+			var issue Issue
+			var err error
+			if scoped, ok := client.(interface {
+				ShowInProject(context.Context, string, string) (Issue, error)
+			}); ok {
+				issue, err = scoped.ShowInProject(ctx, project, ref)
+			} else {
+				issue, err = client.Show(ctx, ref)
+			}
 			if err != nil {
 				if canceled(err) {
 					return ContextResult{}, err
