@@ -46,7 +46,6 @@ func EvaluateWith(ctx context.Context, workdir string, cfg config.KataIntegratio
 	if err != nil {
 		return statusForError(err, project)
 	}
-	defer c.CloseIdleConnections()
 	return c.EvaluateProject(ctx, project)
 }
 
