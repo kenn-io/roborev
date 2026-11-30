@@ -160,7 +160,6 @@ func resolveKataSelection(ctx context.Context, cfg config.KataIntegrationConfig,
 	if err != nil {
 		return "", err
 	}
-	defer client.CloseIdleConnections()
 	project, err := client.ResolvePublicationProject(ctx, name)
 	if err != nil {
 		return "", err
@@ -169,10 +168,10 @@ func resolveKataSelection(ctx context.Context, cfg config.KataIntegrationConfig,
 }
 
 func kataSelectionClient(cfg config.KataIntegrationConfig, seed storage.KataPublicationSeed) (*kata.APIClient, string, error) {
-	opts := []kata.APIOption{kata.WithoutWorkspace()}
+	opts := []kata.APIOption{kata.WithProxyWorkspace(nil)}
 	name := seed.Project
 	if seed.AliasKind != "" {
-		opts = []kata.APIOption{kata.WithWorkspaceAlias(kata.ProjectAlias{Kind: seed.AliasKind, Identity: seed.AliasIdentity})}
+		opts = []kata.APIOption{kata.WithProxyWorkspace(&kata.ProjectAlias{Kind: seed.AliasKind, Identity: seed.AliasIdentity})}
 		name = ""
 	}
 	client, err := kata.NewAPIClient("", cfg, opts...)

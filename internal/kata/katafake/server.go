@@ -238,11 +238,16 @@ func (f *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := r.URL.Query().Get("status")
+	metaKey, metaValue, hasMeta := strings.Cut(r.URL.Query().Get("meta"), "=")
 	var out []gen.IssueOut
 	for _, issue := range f.issues[pid] {
-		if status == "" || issue.Out.Status == status {
-			out = append(out, issue.Out)
+		if status != "" && issue.Out.Status != status {
+			continue
 		}
+		if hasMeta && fmt.Sprint(issue.Out.Metadata[metaKey]) != metaValue {
+			continue
+		}
+		out = append(out, issue.Out)
 	}
 	f.Reply(w, gen.ListIssuesResponseBody{Issues: out, Complete: true})
 }
