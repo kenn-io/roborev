@@ -2790,7 +2790,6 @@ type KataPublicationBody struct {
 	Policy        *string       `json:"policy,omitempty"`
 	Project       *string       `json:"project,omitempty"`
 	ProjectUID    *string       `json:"project_uid,omitempty"`
-	ReplyTeammate *string       `json:"reply_teammate,omitempty"`
 	ReviewUUID    string        `json:"review_uuid" validate:"required"`
 	Roots         []KataRoot    `json:"roots" validate:"required"`
 	State         string        `json:"state" validate:"required"`

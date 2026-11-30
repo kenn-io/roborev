@@ -2768,8 +2768,6 @@ components:
           type: string
         project_uid:
           type: string
-        reply_teammate:
-          type: string
         review_uuid:
           type: string
         roots:
