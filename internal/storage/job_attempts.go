@@ -7,9 +7,10 @@ import (
 	"sync"
 )
 
-// The daemon owns one DB. Pulls and reruns take the write lock; worker
+// The daemon owns one DB. Job pulls and reruns take the write lock; worker
 // transitions hold the read lock through persistence and completion effects.
 // Running agents hold no lock, so a newer pull can cancel them immediately.
+// The separate source gate protects review publication from invalidation.
 type jobAttempts struct {
 	mu     attemptLock
 	active map[int64]*activeJobAttempt
