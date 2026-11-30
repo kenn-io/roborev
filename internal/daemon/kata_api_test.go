@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -505,6 +506,7 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	var requestErr error
 	var requestKey string
 	var rejectValidation, rejectConflict, probeConfig bool
+	var producerLimit int
 	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
 			return false
@@ -514,7 +516,17 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			server.configWatcher.cfgMu.Lock()
 			server.configWatcher.cfgMu.Unlock()
 		}
-		requestErr = json.NewDecoder(r.Body).Decode(&request)
+		raw, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			requestErr = readErr
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if producerLimit > 0 && len(raw) > producerLimit {
+			fake.Fail(w, http.StatusRequestEntityTooLarge, "body_too_large", "synthetic producer limit")
+			return true
+		}
+		requestErr = json.Unmarshal(raw, &request)
 		requestKey = r.Header.Get("Idempotency-Key")
 		if requestErr != nil || request.ReplyTo == nil || request.Kind == nil || request.Teammate == nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -595,6 +607,13 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	assert.Contains(t, conflict.Body.String(), "idempotency_mismatch")
 	assert.Contains(t, conflict.Body.String(), "synthetic conflict")
 	rejectConflict = false
+	lowercase := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: strings.ToLower(prior.UID), Kind: "reply", Body: "lowercase", IdempotencyKey: "lowercase"})
+	require.Equal(t, http.StatusOK, lowercase.Code, lowercase.Body.String())
+	require.NotNil(t, request.ReplyTo)
+	assert.Equal(t, prior.UID, *request.ReplyTo)
+	handle := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: *prior.Handle, Kind: "reply", Body: "handle", IdempotencyKey: "handle"})
+	assert.Equal(t, http.StatusConflict, handle.Code, handle.Body.String())
+	issue.Comments = issue.Comments[:2]
 	body := strings.Repeat("e", 40)
 	probeConfig = true
 	posted := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
@@ -637,18 +656,23 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	assert.Contains(t, *problem.Detail, "idempotency_mismatch")
 	assert.Contains(t, *problem.Detail, "synthetic conflict")
 	rejectConflict = false
+	const boundary = 4096
 	for _, tc := range []struct {
 		name, content, encoding string
 		producerSize            int
 		accepted                bool
 	}{
-		{"producer N-1", strings.Repeat("x", kata.PublicationMaxRequestBytes-1-len(emptyWire)), "direct", kata.PublicationMaxRequestBytes - 1, true},
-		{"producer N", strings.Repeat("x", kata.PublicationMaxRequestBytes-len(emptyWire)), "direct", kata.PublicationMaxRequestBytes, false},
-		{"producer N+1", strings.Repeat("x", kata.PublicationMaxRequestBytes+1-len(emptyWire)), "direct", kata.PublicationMaxRequestBytes + 1, false},
+		{"producer N-1", strings.Repeat("x", boundary-1-len(emptyWire)), "direct", boundary - 1, true},
+		{"producer N", strings.Repeat("x", boundary-len(emptyWire)), "direct", boundary, true},
+		{"producer N+1", strings.Repeat("x", boundary+1-len(emptyWire)), "direct", boundary + 1, false},
 		{"generated HTML escaping", strings.Repeat("<", 360000), "generated", 0, true},
 		{"direct expanded JSON", strings.Repeat("x", 360000), "expanded", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			producerLimit = 0
+			if tc.producerSize != 0 {
+				producerLimit = boundary
+			}
 			wire.Body = tc.content
 			encoded, encodeErr := jsonv2.Marshal(wire, jsonv2.Deterministic(true))
 			require.NoError(t, encodeErr)
@@ -684,14 +708,15 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 				if tc.accepted {
 					reply = decodeKata[KataReplyReceipt](t, w)
 				} else {
-					assert.Contains(t, w.Body.String(), "request limit")
+					assert.Contains(t, w.Body.String(), "body_too_large")
+					assert.Contains(t, w.Body.String(), "synthetic producer limit")
 				}
 			}
 			if tc.encoding == "generated" || tc.encoding == "expanded" {
 				assert.Greater(t, wrapperBytes, int64(2<<20))
 			}
-			if tc.producerSize == kata.PublicationMaxRequestBytes-1 {
-				assert.Greater(t, wrapperBytes, int64(kata.PublicationMaxRequestBytes))
+			if tc.producerSize == boundary-1 {
+				assert.Greater(t, wrapperBytes, int64(boundary))
 			}
 			var posts []katafake.Request
 			for _, sent := range fake.AllRequests()[before:] {
@@ -701,7 +726,8 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			}
 			if !tc.accepted {
 				assert.Equal(t, http.StatusBadRequest, status)
-				assert.Empty(t, posts)
+				require.Len(t, posts, 1)
+				assert.Equal(t, encoded, posts[0].Body)
 				return
 			}
 			require.Equal(t, http.StatusOK, status)

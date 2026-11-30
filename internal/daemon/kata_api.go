@@ -33,7 +33,6 @@ type KataStatusBody struct {
 	DefaultProject   string `json:"default_project,omitempty" doc:"The configured default project"`
 	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
 	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
-	SupportsReplies  bool   `json:"supports_replies"`
 	Message          string `json:"message" doc:"Plain description of the state"`
 	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
 }
@@ -118,7 +117,7 @@ func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*Kata
 		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
 		State: string(status.State), Project: status.Project,
 		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
-		Message: status.Message, SecurityNote: status.SecurityNote, SupportsReplies: status.SupportsReplies(),
+		Message: status.Message, SecurityNote: status.SecurityNote,
 	}}, nil
 }
 

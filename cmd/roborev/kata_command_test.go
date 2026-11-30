@@ -245,7 +245,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 		assert.Contains(t, retry, "[char]9")
 	} else {
 		// Execute only a shell printf function to verify the pasted argument tuple.
-		command := "roborev() { printf '%s\\0' \"$@\"; }; " + retry
+		command := "roborev_arg_0=outer; roborev() { printf '%s\\0' \"$@\"; }; " + strings.TrimSpace(retry) + "; printf '%s\\0' \"$roborev_arg_0\""
 		shells := []string{"/bin/sh"}
 		if dash, err := exec.LookPath("dash"); err == nil {
 			shells = append(shells, dash)
@@ -253,7 +253,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 		for _, shell := range shells {
 			got, err := exec.CommandContext(t.Context(), shell, "-c", command).Output()
 			require.NoError(t, err)
-			assert.Equal(t, []string{"--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body, ""}, strings.Split(string(got), "\x00"), shell)
+			assert.Equal(t, []string{"--server", strings.TrimPrefix(server.URL, "http://"), "kata", "comment", "issue-uid", "--project", "other", "--destination-id", "destination", "--expected-teammate", "roborev", "--reply", rootUID, "--idempotency-key", key, "-m", body, "outer", ""}, strings.Split(string(got), "\x00"), shell)
 		}
 	}
 	payload, ok := posted.Load().(map[string]any)
@@ -320,7 +320,7 @@ func TestKataRetryEscapeShellArguments(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
-	values := []string{"ordinary 'quoted' text", "producer\x1b[2J\rvalue", "trailing\n\n", "first\nsecond\n"}
+	values := []string{"ordinary 'quoted' text", "producer\x1b[2J\rvalue", "trailing\n\n", "first\nsecond\n", "quote ' and \\ with\ncontrol"}
 	var assignments, escaped []string
 	for _, value := range values {
 		escaped = append(escaped, kataRetryEscape(value, &assignments))

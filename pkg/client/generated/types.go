@@ -2927,8 +2927,7 @@ type KataStatusBody struct {
 	ServerVersion *string `json:"server_version,omitempty"`
 
 	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
-	State           string `json:"state" validate:"required"`
-	SupportsReplies bool   `json:"supports_replies"`
+	State string `json:"state" validate:"required"`
 }
 
 func (k KataStatusBody) Validate() error {
