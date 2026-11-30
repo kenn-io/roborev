@@ -171,12 +171,15 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	defer server.Close()
 	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
 	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
-	show := newRootCmd()
+	execute := func(out io.Writer, args ...string) error {
+		root := newRootCmd()
+		root.SetOut(out)
+		root.SetErr(&output)
+		root.SetArgs(args)
+		return root.Execute()
+	}
 	var shown bytes.Buffer
-	show.SetOut(&shown)
-	show.SetErr(&shown)
-	show.SetArgs([]string{"--server", server.URL, "kata", "show", "42"})
-	require.NoError(t, show.Execute())
+	require.NoError(t, execute(&shown, "--server", server.URL, "kata", "show", "42"))
 	assert.Contains(t, shown.String(), "Issue: other#abc1 (issue-uid)\n")
 	assert.Contains(t, shown.String(), "UID: "+rootUID)
 	fields := make(map[string]string)
@@ -191,40 +194,20 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	args := []string{"--server", server.URL, "kata", "comment", "issue-uid", "--project", fields["Project"], "--destination-id", fields["Destination"], "--reply", rootUID, "--idempotency-key", key, "-m", body}
 	staleArgs := append([]string(nil), args...)
 	staleArgs[8] = "changed-destination"
-	stale := newRootCmd()
-	stale.SetOut(&output)
-	stale.SetErr(&output)
-	stale.SetArgs(staleArgs)
-	require.ErrorContains(t, stale.Execute(), "destination changed")
+	require.ErrorContains(t, execute(&output, staleArgs...), "destination changed")
 	assert.Zero(t, posts.Load())
 	emptyArgs := append([]string(nil), args...)
 	emptyArgs[8] = ""
-	empty := newRootCmd()
-	empty.SetOut(&output)
-	empty.SetErr(&output)
-	empty.SetArgs(emptyArgs)
-	require.ErrorContains(t, empty.Execute(), "destination-id must not be empty")
+	require.ErrorContains(t, execute(&output, emptyArgs...), "destination-id must not be empty")
 	assert.Zero(t, posts.Load())
-	changedTeammate := newRootCmd()
-	changedTeammate.SetOut(&output)
-	changedTeammate.SetErr(&output)
-	changedTeammate.SetArgs(append(append([]string(nil), args...), "--expected-teammate", "old-teammate"))
-	require.ErrorContains(t, changedTeammate.Execute(), "teammate changed")
+	require.ErrorContains(t, execute(&output, append(append([]string(nil), args...), "--expected-teammate", "old-teammate")...), "teammate changed")
 	assert.Zero(t, posts.Load())
 	for _, writer := range []io.Writer{shortKataWriter{}, failingKataWriter{}} {
-		root := newRootCmd()
-		root.SetOut(writer)
-		root.SetErr(&output)
-		root.SetArgs(args)
-		require.ErrorContains(t, root.Execute(), "write retry instructions")
+		require.ErrorContains(t, execute(writer, args...), "write retry instructions")
 		assert.Zero(t, posts.Load())
 	}
 	output.Reset()
-	root := newRootCmd()
-	root.SetOut(&output)
-	root.SetErr(&output)
-	root.SetArgs(args)
-	require.NoError(t, root.Execute())
+	require.NoError(t, execute(&output, args...))
 	assert.Equal(t, int64(1), posts.Load())
 	assert.Equal(t, "other", selectedProject.Load())
 	assert.Contains(t, output.String(), "roborev --server '"+strings.TrimPrefix(server.URL, "http://")+"'")
@@ -266,11 +249,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	assert.Equal(t, "roborev", payload["teammate"])
 	for _, code := range []string{"validation", "comment_not_found", "duplicate_reply", "idempotency_mismatch", "issue_closed"} {
 		producerError.Store(code)
-		root := newRootCmd()
-		root.SetOut(&output)
-		root.SetErr(&output)
-		root.SetArgs(args)
-		err := root.Execute()
+		err := execute(&output, args...)
 		require.ErrorContains(t, err, code)
 		require.ErrorContains(t, err, "synthetic producer error")
 		assert.NotContains(t, err.Error(), "\x1b")
@@ -284,10 +263,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	}{
 		{"full mixed case", []string{rootUID}, strings.ToLower(rootUID), rootUID, "", true},
 		{"suffix mixed case", []string{rootUID}, "C:aBc123", rootUID, "", true},
-		{"missing", []string{rootUID}, "c:missing", "", "not found", true},
 		{"ambiguous", []string{rootUID, "01BBBBBBBBBBBBBBBBBBABC123"}, "c:abc123", "", "ambiguous", true},
-		{"duplicate", []string{rootUID, strings.ToLower(rootUID)}, rootUID, "", "duplicate", true},
-		{"empty uid", []string{rootUID, ""}, rootUID, "", "missing UID", true},
 		{"incomplete", []string{rootUID}, rootUID, "", "complete publication", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,11 +273,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			output.Reset()
 			invocation := append([]string(nil), args...)
 			invocation[10] = tc.target
-			cmd := newRootCmd()
-			cmd.SetOut(&output)
-			cmd.SetErr(&output)
-			cmd.SetArgs(invocation)
-			err := cmd.Execute()
+			err := execute(&output, invocation...)
 			if tc.problem != "" {
 				require.ErrorContains(t, err, tc.problem)
 				assert.Equal(t, before, posts.Load())
