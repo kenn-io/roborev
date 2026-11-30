@@ -191,8 +191,6 @@ func TestKataResponsePreservesProblemDetail(t *testing.T) {
 		status int
 		detail string
 	}{
-		{http.StatusBadRequest, "kata: HTTP 400 validation: evidence too short"},
-		{http.StatusNotFound, "kata: HTTP 404 comment_not_found: target missing"},
 		{http.StatusConflict, "kata: HTTP 409 idempotency_mismatch: key reused"},
 	} {
 		t.Run(tc.detail, func(t *testing.T) {

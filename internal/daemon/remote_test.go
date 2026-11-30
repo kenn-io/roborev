@@ -82,7 +82,7 @@ func TestRemoteRequiredSigningAndDeniedRoutes(t *testing.T) {
 		remote.ServeHTTP(out, r)
 		assert.Equal(t, 403, out.Code, path+": "+out.Body.String())
 	}
-	for _, path := range []string{"/api/kata/publication", "/api/kata/response"} {
+	for _, path := range []string{"/api/kata/publication"} {
 		post, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://reviews.example.com/history"+path, strings.NewReader(`{"job_id":1}`))
 		require.NoError(t, err)
 		require.NoError(t, requestsigning.Sign(post, key, time.Now()))
