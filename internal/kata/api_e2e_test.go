@@ -43,7 +43,7 @@ func TestAPIClientE2E(t *testing.T) {
 	defer cancel()
 	k := katatest.StartReal(t, ctx)
 	cfg := config.KataIntegrationConfig{
-		Enabled: true, Endpoint: k.SocketEndpoint(t, ctx), DefaultProject: "e2etest", Teammate: "roborev",
+		Enabled: true, Endpoint: k.SocketEndpoint(t, ctx), DefaultProject: "unselected-project", Teammate: "roborev",
 	}
 	c, err := kata.NewAPIClient(k.Repo, cfg)
 	require.NoError(t, err)
