@@ -15,7 +15,7 @@ import (
 // configured.
 const DefaultKataTeammate = "roborev"
 
-// kataTeammatePattern matches Kata v0.19.0's 1-64 character handle rule
+// kataTeammatePattern matches the 1-64 character handle rule in Kata v0.24.0's internal/teammate package
 // (internal/teammate/teammate.go:10-17).
 var kataTeammatePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 

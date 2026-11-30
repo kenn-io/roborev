@@ -213,7 +213,7 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 		var err error
 		selected, err = discoverWorkspace(c.workdir)
 		if err != nil && !errors.Is(err, ErrNoBinding) {
-			return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrIncompatible, err)
+			return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
 		project = selected.name
 		if errors.Is(err, ErrNoBinding) {
@@ -230,7 +230,7 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 	if selected.name != "" {
 		alias, err := workspaceAlias(ctx, selected)
 		if err != nil {
-			return 0, "", info, fmt.Errorf("%w: %w", ErrIncompatible, err)
+			return 0, "", info, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
 		var resolved gen.ProjectResolveBody
 		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,

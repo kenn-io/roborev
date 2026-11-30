@@ -17,6 +17,8 @@ var (
 	ErrUnavailable = errors.New("kata: binary not found on PATH")
 	// ErrNoBinding means no .kata.toml binding was found for the workdir.
 	ErrNoBinding = errors.New("kata: no .kata.toml binding for workdir")
+	// ErrInvalidBinding means a workspace binding cannot select a project.
+	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
 
 // Issue is the subset of a kata issue roborev consumes. Field names match the
