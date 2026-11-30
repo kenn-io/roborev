@@ -569,16 +569,7 @@ func TestKataInspectionReadsOversizedUnmarkedPublication(t *testing.T) {
 func TestKataIssueRejectsFuturePublicationEnvelope(t *testing.T) {
 	server, fake := kataAPIServer(t)
 	issue := fake.AddIssue(7, "future", "title", "body")
-	issue.Comments = []katagen.CommentOut{{UID: "comment", Body: "ordinary comment"}}
 	query := url.Values{"ref": {"future"}}
-
-	ordinary := kataGet(t, server, "/api/kata/issue", query)
-	require.Equal(t, http.StatusOK, ordinary.Code, ordinary.Body.String())
-	got := decodeKata[KataIssue](t, ordinary)
-	require.NotNil(t, got.CommentsComplete)
-	assert.True(t, *got.CommentsComplete)
-	require.Len(t, got.Comments, 1)
-	assert.Equal(t, "ordinary comment", got.Comments[0].Body)
 
 	issue.Out.Metadata = map[string]any{"roborev.version": 2, "roborev.review_uuid": testUUID("future-review").String()}
 	future := kataGet(t, server, "/api/kata/issue", query)

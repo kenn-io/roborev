@@ -212,6 +212,26 @@ func TestKataPublicationLockIsCancelable(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestKataPublicationInspectDoesNotWaitForPublisherLock(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "inspect-lock", "worker")
+	raw, err := json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictPass})
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictPass}))
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		publisher := newKataPublisher(tc.DB, NewStaticConfig(&config.Config{}))
+		unlock, err := publisher.lock(t.Context(), record.ReviewUUID)
+		require.NoError(t, err)
+		defer unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err = publisher.Inspect(ctx, job.ID)
+		require.ErrorContains(t, err, "kata integration disabled")
+	})
+}
+
 func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
