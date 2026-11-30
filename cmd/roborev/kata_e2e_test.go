@@ -38,7 +38,6 @@ func TestKataThroughTheDaemonE2E(t *testing.T) {
 
 	producer, err := kata.NewAPIClient(k.Repo, producerConfig)
 	require.NoError(t, err)
-	defer producer.CloseIdleConnections()
 	req := kata.CreateReq{Title: "daemon read fixture", Body: "details", Labels: []string{"roborev"}, IdempotencyKey: "e2e:daemon:1"}
 	created, err := producer.Create(ctx, req)
 	require.NoError(t, err)
@@ -66,6 +65,5 @@ func TestKataThroughTheDaemonE2E(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ready", status.State, status.Message)
 	assert.Equal(t, "e2etest", status.Project)
-	assert.True(t, status.SupportsReplies)
 	assert.EqualValues(t, 1, probes.Load())
 }

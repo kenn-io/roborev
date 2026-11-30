@@ -240,11 +240,9 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 				project = c.defaultProject
 			} else {
 				project = selected.name
-				if !selected.local {
-					alias, err = workspaceAlias(ctx, selected)
-					if err != nil {
-						return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrIncompatible, err)
-					}
+				alias, err = workspaceAlias(ctx, selected)
+				if err != nil {
+					return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 				}
 			}
 		}
@@ -407,6 +405,11 @@ func splitRef(ref string) (project, id string, err error) {
 		return "", "", err
 	}
 	return project, id, nil
+}
+
+// ShowInProject keeps the selection used to interpret a reference.
+func (c *APIClient) ShowInProject(ctx context.Context, project, ref string) (Issue, error) {
+	return c.Show(ctx, project+"#"+ref)
 }
 
 // Show returns one issue by short ID, UID, or project#short ID.

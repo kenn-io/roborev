@@ -52,8 +52,8 @@ type ProjectAlias struct {
 }
 
 // Binding identifies the Kata project a workspace is bound to. Alias is set
-// for a committed workspace binding so a remote daemon can resolve the
-// registered project after a rename. Local overrides remain name-based.
+// for a version-1 workspace binding so a remote daemon can resolve the
+// registered project after a rename.
 type Binding struct {
 	Project string
 	Alias   *ProjectAlias

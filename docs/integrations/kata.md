@@ -21,10 +21,9 @@ Roborev reaches Kata in one of two ways:
     `[integrations.kata]`, with its own credential, and needs no `kata` CLI. See
     [Connecting the daemon to Kata's API](#connecting-the-daemon-to-katas-api).
 
-A repo is bound to a Kata project by `.kata.toml` (usually committed) or
-`.kata.local.toml` (a local override that is not committed). When both name a
-project, `.kata.local.toml` wins. Roborev looks for the binding in the
-repository and its parent directories, the way the `kata` CLI does.
+The legacy CLI finds a repo binding in `.kata.local.toml` or `.kata.toml`,
+searching parent directories. The API connection uses a version-1
+`.kata.toml` binding and resolves its workspace alias.
 
 ## Explicit API connection
 
@@ -191,16 +190,15 @@ next Kata call; the daemon needs no restart.
 
 Every write names `roborev` as the actor. A credential that Kata issues for a
 named user or service overrides that name, and a static token uses it. Create a
-credential just for roborev so its issues are not attributed to a person, and
-roborev records the author that Kata returns, not the one it asked for. The hook
-log line for a filed issue ends with that author. Roborev never writes as
-another actor.
+credential just for roborev so its issues are not attributed to a person.
 
 ### How the project is chosen
 
 1. The hook's `project`, when it sets one.
-1. The repo's binding: `.kata.local.toml`, then `.kata.toml`.
+1. The repo's version-1 `.kata.toml` binding, resolved through its workspace alias.
 1. `default_project`.
+
+The legacy CLI uses `.kata.local.toml` before `.kata.toml`.
 
 The project must exist on the server and be active. A binding file that exists
 but cannot be read stops the lookup instead of falling through to
@@ -236,8 +234,7 @@ error.
 ### Check the connection
 
 `roborev doctor` shows the daemon's view under Integrations: the state, the Kata
-server version, and whether the server stores typed replies. It checks the
-project that `roborev review --local` would send: the repo's binding as this
+server version. It checks the project that `roborev review --local` would send: the repo's binding as this
 machine sees it, else the daemon's `default_project`. A binding file that cannot
 be read is reported separately.
 

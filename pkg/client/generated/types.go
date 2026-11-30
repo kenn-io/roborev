@@ -2740,12 +2740,6 @@ type KataStatusBody struct {
 
 	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
 	State string `json:"state" validate:"required"`
-
-	// SupportsReplies Whether the server stores typed comment replies (API schema 0.28.0 or later)
-	SupportsReplies bool `json:"supports_replies"`
-
-	// Teammate Teammate name for roborev's own Kata writes
-	Teammate *string `json:"teammate,omitempty"`
 }
 
 func (k KataStatusBody) Validate() error {

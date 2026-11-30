@@ -16,6 +16,15 @@ import (
 	"go.kenn.io/roborev/internal/kata/katafake"
 )
 
+func namedWorkspace(t *testing.T, project string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if project != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
+	}
+	return dir
+}
+
 func configWithKata(k config.KataIntegrationConfig) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.Integrations.Kata = k
@@ -110,7 +119,7 @@ func TestEnabledConnectionNeverRunsTheKataCLI(t *testing.T) {
 	f := katafake.New(t)
 	f.AddIssue(7, "abc4", "T", "B")
 	cfg := configWithKata(kataConfigFor(f.URL()))
-	work := namedWorkspace(t, "reviews")
+	work := namedWorkspace(t, "")
 	c := NewFromConfig(work, cfg)
 
 	_, err := c.Binding(t.Context())

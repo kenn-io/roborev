@@ -3,9 +3,9 @@ package daemon
 import (
 	"io"
 	"log"
-	"os/exec"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -242,6 +242,8 @@ func TestPanelFailureSummaryReachesOnlyKataHooks(t *testing.T) {
 	require.Len(t, fake.CreateReqs, 1, "Kata hooks skip reviewer failures, so the panel failure is their issue")
 	assert.Contains(t, fake.CreateReqs[0].Body, "all review agents failed")
 	assert.NoFileExists(t, marker, "command hooks already ran for each reviewer's failure")
+}
+
 // kataOnPathMarker puts a kata executable first on PATH that records every
 // run, so a test can prove the daemon never starts it.
 func kataOnPathMarker(t *testing.T) string {
@@ -285,12 +287,17 @@ func TestKataHookFilesThroughTheConfiguredConnection(t *testing.T) {
 	hr.runKataHook(config.HookConfig{Type: "kata"}, event, t.TempDir())
 
 	var posts []katafake.Request
+	projectReads := 0
 	for _, r := range fake.Requests() {
+		if r.Method == http.MethodGet && r.Path == "/api/v1/projects" {
+			projectReads++
+		}
 		if r.Method == http.MethodPost {
 			posts = append(posts, r)
 		}
 	}
 	require.Len(t, posts, 1, "log: %s", buf.String())
+	assert.Equal(t, 1, projectReads, "create resolves the project once")
 	assert.Equal(t, "/api/v1/projects/7/issues", posts[0].Path, "an unbound repository files into default_project")
 	body := posts[0].JSON(t)
 	assert.Equal(t, "roborev", body["actor"])
@@ -298,7 +305,6 @@ func TestKataHookFilesThroughTheConfiguredConnection(t *testing.T) {
 	assert.Equal(t, "Bearer synthetic-kata-credential", posts[0].Header.Get("Authorization"))
 	assert.NotEmpty(t, posts[0].Header.Get("Idempotency-Key"))
 	assert.Contains(t, buf.String(), "created issue")
-	assert.Contains(t, buf.String(), "as kata-service", "the attribution Kata returned is logged")
 	assert.NotContains(t, buf.String(), "synthetic-kata-credential")
 	assert.NoFileExists(t, marker, "the kata CLI must not run when the connection is enabled")
 }

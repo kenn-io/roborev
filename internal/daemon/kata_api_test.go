@@ -70,10 +70,8 @@ func TestKataStatusReportsTheConnection(t *testing.T) {
 	assert.Equal(t, "ready", status.State, status.Message)
 	assert.Equal(t, "other", status.Project, "the requested project is in effect")
 	assert.Equal(t, "reviews", status.DefaultProject)
-	assert.Equal(t, "roborev", status.Teammate)
 	assert.Equal(t, "v0.19.0", status.ServerVersion)
 	assert.Equal(t, "0.28.0", status.APISchemaVersion)
-	assert.True(t, status.SupportsReplies)
 	assert.NotContains(t, w.Body.String(), kataTestCredential)
 	assert.NotContains(t, w.Body.String(), fake.URL(), "the endpoint stays on the daemon")
 
@@ -125,7 +123,6 @@ func TestKataStatusStates(t *testing.T) {
 		fake.APISchema = "0.27.0"
 		status := decodeKata[KataStatusBody](t, kataGet(t, server, "/api/kata/status", nil))
 		assert.Equal(t, "ready", status.State)
-		assert.False(t, status.SupportsReplies)
 		fake.APISchema = "0.20.0"
 		assert.Equal(t, "incompatible", decodeKata[KataStatusBody](t, kataGet(t, server, "/api/kata/status", nil)).State)
 	})
@@ -266,4 +263,13 @@ func TestKataEndpointsMapKataFailures(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
 	assert.NotContains(t, w.Body.String(), kataTestCredential)
 	assert.NotContains(t, w.Body.String(), "another-credential")
+}
+
+func TestKataStatusConnectionOnlyDoesNotContactKata(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	w := kataGet(t, server, "/api/kata/status", url.Values{"connection_only": {"true"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	status := decodeKata[KataStatusBody](t, w)
+	assert.True(t, status.Enabled)
+	assert.Empty(t, fake.AllRequests())
 }

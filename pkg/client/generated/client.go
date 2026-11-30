@@ -2459,6 +2459,7 @@ func (c *Client) KataStatus(ctx context.Context, options *KataStatusRequestOptio
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
+		"connection_only":          {Style: "form", Explode: &[]bool{false}[0]},
 		"project":                  {Style: "form", Explode: &[]bool{false}[0]},
 		"workspace_alias_identity": {Style: "form", Explode: &[]bool{false}[0]},
 		"workspace_alias_kind":     {Style: "form", Explode: &[]bool{false}[0]},

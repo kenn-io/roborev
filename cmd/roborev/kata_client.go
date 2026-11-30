@@ -46,15 +46,11 @@ type lazyKataClient struct {
 	// daemon.
 	statusProbe func(context.Context) (*generated.KataStatusResponse, error)
 
-	once   sync.Once
+	mu     sync.Mutex
 	chosen kata.Client
 }
 
-// The daemon status route makes two serial Kata requests: server info and a
-// project lookup. Each uses Kata v0.19.0's five-second non-streaming budget
-// (cmd/kata/client.go defaultHTTPTimeout, from internal/client/client.go
-// DefaultHTTPTimeout). Bound the one-time probe to both requests, while
-// leaving later API calls under their caller's contexts.
+// Bound the daemon probe; older daemons may still contact Kata for status.
 const kataStatusProbeTimeout = 2 * kata.DefaultRequestTimeout
 
 var _ kata.Client = (*lazyKataClient)(nil)
@@ -64,7 +60,12 @@ var _ kata.Client = (*lazyKataClient)(nil)
 // connection or --server explicitly selects a daemon. An explicit server
 // also falls back when it reports disabled or does not support the route.
 func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
-	c.once.Do(func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.chosen != nil {
+		return c.chosen
+	}
+	func() {
 		localEnabled := c.cfg != nil && c.cfg.Integrations.Kata.Enabled
 		var (
 			api       *roborevclient.Client
@@ -80,7 +81,7 @@ func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
 			if c.statusProbe != nil {
 				status, reachErr = c.statusProbe(probeCtx)
 			} else {
-				status, reachErr = api.KataStatus(probeCtx, &generated.KataStatusRequestOptions{})
+				status, reachErr = api.KataStatus(probeCtx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{ConnectionOnly: new(true)}})
 			}
 			probeTimedOut := errors.Is(probeCtx.Err(), context.DeadlineExceeded)
 			cancel()
@@ -98,16 +99,20 @@ func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
 		}
 		switch {
 		case reachErr == nil && !daemonOff:
-			c.chosen = &daemonKataClient{api: api, workdir: c.workdir, defaultProject: deref(status.DefaultProject)}
+			c.chosen = &daemonKataClient{api: api, workdir: c.workdir}
 		case !localEnabled && (!c.explicitServer || daemonOff || isKataStatusNotFound(reachErr)):
 			c.chosen = kata.NewCLIClient(c.workdir)
 		case reachErr != nil:
-			c.chosen = failedKataClient{err: kataProbeFailure(reachErr)}
+			c.chosen = kata.FailedClient(kataProbeFailure(reachErr))
 		default:
-			c.chosen = failedKataClient{err: errors.New("[integrations.kata] is enabled in this config but disabled on the daemon; enable it there")}
+			c.chosen = kata.FailedClient(errors.New("[integrations.kata] is enabled in this config but disabled on the daemon; enable it there"))
 		}
-	})
-	return c.chosen
+	}()
+	chosen := c.chosen
+	if ctx.Err() != nil {
+		c.chosen = nil
+	}
+	return chosen
 }
 
 func isKataStatusNotFound(err error) bool {
@@ -157,44 +162,37 @@ func (c *lazyKataClient) Show(ctx context.Context, ref string) (kata.Issue, erro
 	return c.resolve(ctx).Show(ctx, ref)
 }
 
+func (c *lazyKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
+	client := c.resolve(ctx)
+	if scoped, ok := client.(interface {
+		ShowInProject(context.Context, string, string) (kata.Issue, error)
+	}); ok {
+		return scoped.ShowInProject(ctx, project, ref)
+	}
+	return client.Show(ctx, ref)
+}
+
 func (c *lazyKataClient) Create(ctx context.Context, req kata.CreateReq) (kata.CreateResult, error) {
 	return c.resolve(ctx).Create(ctx, req)
-}
-
-// failedKataClient reports one error from every call.
-type failedKataClient struct{ err error }
-
-func (c failedKataClient) Binding(context.Context) (kata.Binding, error) {
-	return kata.Binding{}, c.err
-}
-
-func (c failedKataClient) List(context.Context, kata.ListOpts) ([]kata.Issue, error) {
-	return nil, c.err
-}
-
-func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) {
-	return kata.Issue{}, c.err
-}
-
-func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) {
-	return kata.CreateResult{}, c.err
 }
 
 // daemonKataClient implements kata.Client through the daemon's Kata endpoints.
 // The workspace binding is read here, because the daemon may be on another
 // host; the daemon applies its default project when there is none.
 type daemonKataClient struct {
-	api            *roborevclient.Client
-	workdir        string
-	defaultProject string
+	api     *roborevclient.Client
+	workdir string
 }
 
 var _ kata.Client = (*daemonKataClient)(nil)
 
 func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 	b, err := c.selectionBinding(ctx)
-	if err != nil || b.Alias == nil {
+	if err != nil {
 		return b, err
+	}
+	if b.Project != "" && b.Alias == nil {
+		return b, nil
 	}
 	_, aliasIdentity, aliasKind := kataSelectionFields(b)
 	status, err := c.api.KataStatus(ctx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{
@@ -202,6 +200,9 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 	}})
 	if err != nil {
 		return kata.Binding{}, kataDaemonError("resolve the Kata workspace binding through the daemon", err)
+	}
+	if b.Alias == nil && deref(status.DefaultProject) == "" {
+		return kata.Binding{}, kata.ErrNoBinding
 	}
 	if status.State == string(kata.StateProjectNotFound) {
 		return kata.Binding{}, fmt.Errorf("%w: %s", kata.ErrProjectNotFound, status.Message)
@@ -224,8 +225,8 @@ func (c *daemonKataClient) selectionBinding(ctx context.Context) (kata.Binding, 
 	if err == nil {
 		return b, nil
 	}
-	if errors.Is(err, kata.ErrNoBinding) && c.defaultProject != "" {
-		return kata.Binding{Project: c.defaultProject}, nil
+	if errors.Is(err, kata.ErrNoBinding) {
+		return kata.Binding{}, nil
 	}
 	return kata.Binding{}, err
 }
@@ -270,6 +271,10 @@ func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, er
 		return kata.Issue{}, kataDaemonError("show a Kata issue through the daemon", err)
 	}
 	return kataIssueFromDaemon(*resp), nil
+}
+
+func (c *daemonKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
+	return c.Show(ctx, project+"#"+ref)
 }
 
 func (c *daemonKataClient) Create(_ context.Context, _ kata.CreateReq) (kata.CreateResult, error) {

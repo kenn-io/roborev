@@ -378,6 +378,9 @@ type KataListIssuesQuery struct {
 }
 
 type KataStatusQuery struct {
+	// ConnectionOnly Return connection configuration without contacting Kata
+	ConnectionOnly *bool `json:"connection_only,omitempty"`
+
 	// Project Project to check instead of the default project
 	Project *string `json:"project,omitempty"`
 

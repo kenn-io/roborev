@@ -326,8 +326,8 @@ func (d liveDoctorDaemon) KataStatus(ctx context.Context, binding kata.Binding) 
 	}
 	return &daemon.KataStatusBody{
 		Enabled: resp.Enabled, State: resp.State, Project: deref(resp.Project), DefaultProject: deref(resp.DefaultProject),
-		Teammate: deref(resp.Teammate), ServerVersion: deref(resp.ServerVersion), APISchemaVersion: deref(resp.APISchemaVersion),
-		SupportsReplies: resp.SupportsReplies, Message: resp.Message, SecurityNote: deref(resp.SecurityNote),
+		ServerVersion: deref(resp.ServerVersion), APISchemaVersion: deref(resp.APISchemaVersion),
+		Message: resp.Message, SecurityNote: deref(resp.SecurityNote),
 	}, nil
 }
 

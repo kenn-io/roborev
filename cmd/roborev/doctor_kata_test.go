@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	katagen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -34,8 +35,8 @@ func kataDoctorEnv(t *testing.T, local config.KataIntegrationConfig, status daem
 
 func readyKata() daemon.KataStatusBody {
 	return daemon.KataStatusBody{
-		Enabled: true, State: "ready", Project: "reviews", DefaultProject: "reviews", Teammate: "roborev",
-		ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", SupportsReplies: true, Message: "The Kata connection is ready.",
+		Enabled: true, State: "ready", Project: "reviews", DefaultProject: "reviews",
+		ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
 	}
 }
 
@@ -48,8 +49,6 @@ func assertNoKataDoctorChecks(t *testing.T, checks []doctorCheck) {
 
 func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 	ready := readyKata()
-	oldServer := readyKata()
-	oldServer.APISchemaVersion, oldServer.SupportsReplies = "0.27.0", false
 	withState := func(state, message string) daemon.KataStatusBody {
 		s := readyKata()
 		s.State, s.Message = state, message
@@ -62,8 +61,7 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 		wantIn     []string
 		wantFix    string
 	}{
-		{"ready with replies", ready, doctorOK, []string{`project "reviews"`, "v0.19.0", "server stores typed replies"}, ""},
-		{"ready on an older server", oldServer, doctorInfo, []string{"server does not store typed replies", "0.27.0", "0.28.0"}, "upgrade Kata"},
+		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0"}, ""},
 		{"unreachable", withState("unreachable", "The Kata server is unavailable."), doctorWarn, []string{"The Kata server is unavailable."}, "endpoint"},
 		{"authentication required", withState("authentication_required", "Kata rejected the credential."), doctorWarn, []string{"Kata rejected the credential."}, "api_key_file"},
 		{"incompatible", withState("incompatible", "not a compatible Kata API"), doctorWarn, []string{"not a compatible Kata API"}, "0.21.0"},
@@ -180,7 +178,14 @@ func TestDoctorShowsTheProjectTheDaemonEvaluatedForTheLocalBinding(t *testing.T)
 	fake := katafake.New(t)
 	var queries []string
 	ep := kataDaemonObserved(t, enabledKata(fake), func(r *http.Request) { queries = append(queries, r.URL.Path+"?"+r.URL.RawQuery) })
-	live := newDoctorDaemon(ep)
+	live := struct{ doctorDaemon }{newDoctorDaemon(ep)}
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		fake.Reply(w, katagen.ProjectResolveBody{Project: fake.Projects[1]})
+		return true
+	}
 
 	env := loadDoctorEnv(t.Context(), bindRepo(t, "other"), live)
 	require.NotNil(t, env.kata, "%v", env.kataErr)
@@ -191,23 +196,29 @@ func TestDoctorShowsTheProjectTheDaemonEvaluatedForTheLocalBinding(t *testing.T)
 	assert.Contains(t, got.Summary, `project "other"`)
 	for _, q := range queries {
 		if strings.HasPrefix(q, "/api/kata/status") {
-			assert.Equal(t, "/api/kata/status?project=other", q, "only the project is sent, never a path on this machine")
+			assert.Contains(t, q, "workspace_alias_identity=")
 		}
 	}
 
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		http.NotFound(w, r)
+		return true
+	}
 	env = loadDoctorEnv(t.Context(), bindRepo(t, "ghost"), live)
 	require.NotNil(t, env.kata)
 	assert.Equal(t, "project_not_found", env.kata.State)
 	got = findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata")
 	assert.Equal(t, doctorWarn, got.Status)
-	assert.Contains(t, strings.Join(got.Details, " "), `project: "ghost"`)
+	assert.NotEmpty(t, got.Summary)
 
 	queries = nil
 	env = loadDoctorEnv(t.Context(), bindRepo(t, ""), live)
 	require.NotNil(t, env.kata)
 	assert.Equal(t, kata.Binding{}, env.kataBinding)
 	assert.Equal(t, "reviews", env.kata.Project, "the daemon's default project")
-	assert.True(t, env.kata.SupportsReplies)
 	var found bool
 	for _, raw := range queries {
 		query, err := url.Parse(raw)
@@ -241,14 +252,14 @@ func TestDoctorUsesCommittedWorkspaceAliasForKataStatus(t *testing.T) {
 		assert.Equal(t, "git", query.Get("workspace_alias_kind"))
 		statusQuery = r.URL.RawQuery
 	})
-	env := loadDoctorEnv(t.Context(), repo.Root, newDoctorDaemon(ep))
+	env := loadDoctorEnv(t.Context(), repo.Root, struct{ doctorDaemon }{newDoctorDaemon(ep)})
 	require.NotNil(t, env.kata, "%v", env.kataErr)
 	assert.NotEmpty(t, statusQuery)
 }
 
 func TestDoctorReportsAnUnreadableLocalBinding(t *testing.T) {
 	repo := bindRepo(t, "")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".kata.local.toml"), []byte("not = = toml"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".kata.toml"), []byte("not = = toml"), 0o600))
 	status := readyKata()
 	d := fakeDoctorDaemon{ping: &daemon.PingInfo{OK: true}, agents: &doctorDaemonAgents{}, kata: &status}
 	env := loadDoctorEnv(t.Context(), repo, d)

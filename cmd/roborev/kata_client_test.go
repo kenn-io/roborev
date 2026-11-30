@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -75,7 +76,7 @@ func bindRepo(t *testing.T, project string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if project != "" {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"), []byte("version = 1\n[project]\nname = \""+project+"\"\n"), 0o600))
 	}
 	return dir
 }
@@ -100,6 +101,13 @@ func TestKataClientUsesTheDaemonsConnection(t *testing.T) {
 	fake := katafake.New(t)
 	fake.AddIssue(7, "aaa1", "In reviews", "the body", "bug")
 	fake.AddIssue(8, "bbb2", "In other", "")
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		fake.Reply(w, katagen.ProjectResolveBody{Project: fake.Projects[1]})
+		return true
+	}
 	ep := kataDaemon(t, enabledKata(fake))
 	var probes atomic.Int32
 	ctx := t.Context()
@@ -194,10 +202,9 @@ func TestKataClientCommittedBindingUsesRegisteredAliasThroughDaemon(t *testing.T
 		paths = append(paths, request.Method+" "+request.Path)
 	}
 	assert.Equal(t, []string{
-		"GET /api/v1/projects",
 		"POST /api/v1/projects/resolve",
 		"POST /api/v1/projects/resolve",
-		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues/abc4",
+		"GET /api/v1/projects", "GET /api/v1/projects/8/issues/abc4",
 		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues",
 		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues/abc4",
 	}, paths, "committed aliases resolve canonically")
@@ -211,7 +218,7 @@ func TestKataClientProbesOnFirstUse(t *testing.T) {
 	fake := katafake.New(t)
 	ep := kataDaemon(t, enabledKata(fake))
 	var probes atomic.Int32
-	c := newKataClientAt(bindRepo(t, "reviews"), config.DefaultConfig(), fixedEndpoint(ep, &probes))
+	c := newKataClientAt(bindRepo(t, ""), config.DefaultConfig(), fixedEndpoint(ep, &probes))
 	assert.Zero(t, probes.Load(), "building a client contacts nothing; most commands never use Kata")
 	_, err := c.Binding(t.Context())
 	require.NoError(t, err)
@@ -409,10 +416,17 @@ func TestKataClientReportsWhatTheDaemonSaid(t *testing.T) {
 	cfg := enabledKata(fake)
 	var probes atomic.Int32
 	ep := kataDaemon(t, cfg)
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		http.Error(w, `{"code":"project_not_found","message":"ghost"}`, http.StatusNotFound)
+		return true
+	}
 	c := newKataClientAt(bindRepo(t, "ghost"), config.DefaultConfig(), fixedEndpoint(ep, &probes))
 	_, err := c.List(t.Context(), kata.ListOpts{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "ghost")
+	assert.ErrorIs(t, err, kata.ErrNotFound)
 
 	fake.Token = "rotated-credential"
 	c = newKataClientAt(bindRepo(t, "reviews"), config.DefaultConfig(), fixedEndpoint(ep, &probes))
@@ -431,7 +445,7 @@ func TestKataClientWithoutAnyProjectIsUnbound(t *testing.T) {
 	_, err := c.Binding(t.Context())
 	require.ErrorIs(t, err, kata.ErrNoBinding, "so the review is not given Kata context from nowhere")
 	_, err = c.List(t.Context(), kata.ListOpts{})
-	require.ErrorIs(t, err, kata.ErrNoBinding)
+	require.ErrorIs(t, err, kata.ErrNotFound)
 }
 
 // A daemon that is running but answers the status request with an error is not
@@ -481,4 +495,51 @@ func TestKataClientNamesWhyTheDaemonCannotProvideTheConnection(t *testing.T) {
 	_, isCLI := c.(*lazyKataClient).resolve(t.Context()).(*kata.CLIClient)
 	assert.True(t, isCLI)
 	assert.NoFileExists(t, marker)
+}
+
+func TestKataClientDefaultChangesAndReviewPinsProject(t *testing.T) {
+	var current atomic.Value
+	current.Store("reviews")
+	var changeOnStatus atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		project := current.Load().(string)
+		switch r.URL.Path {
+		case "/api/kata/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": true, "state": "ready", "project": project, "default_project": project, "message": "ready"})
+			if changeOnStatus.Swap(false) {
+				current.Store("other")
+			}
+		case "/api/kata/issues":
+			if p := r.URL.Query().Get("project"); p != "" {
+				project = p
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": []any{map[string]any{"short_id": "abc4", "qualified_id": project + "#abc4", "title": project, "body": "", "status": "open", "labels": []string{}}}})
+		case "/api/kata/issue":
+			ref := r.URL.Query().Get("ref")
+			if p, _, ok := strings.Cut(ref, "#"); ok {
+				project = p
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"short_id": "abc4", "qualified_id": project + "#abc4", "title": project, "body": "", "status": "open", "labels": []string{}})
+		}
+	}))
+	t.Cleanup(server.Close)
+	ep, err := daemon.ParseEndpoint(server.URL)
+	require.NoError(t, err)
+	c := newKataClientAt(t.TempDir(), config.DefaultConfig(), func() (daemon.DaemonEndpoint, error) { return ep, nil })
+	issues, err := c.List(t.Context(), kata.ListOpts{})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "reviews", issues[0].Title)
+	current.Store("other")
+	issues, err = c.List(t.Context(), kata.ListOpts{})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "other", issues[0].Title)
+	current.Store("reviews")
+	changeOnStatus.Store(true)
+	result, err := kata.ResolveContext(t.Context(), c, kata.ModeCurrent, []string{"fix reviews#abc4"})
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	assert.Equal(t, "reviews", result.Issues[0].Title)
 }

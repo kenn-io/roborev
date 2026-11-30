@@ -2712,16 +2712,9 @@ components:
         state:
           description: "Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"
           type: string
-        supports_replies:
-          description: Whether the server stores typed comment replies (API schema 0.28.0 or later)
-          type: boolean
-        teammate:
-          description: Teammate name for roborev's own Kata writes
-          type: string
       required:
         - enabled
         - state
-        - supports_replies
         - message
       type: object
     LegacyConversionReport:
@@ -7253,6 +7246,13 @@ paths:
     get:
       operationId: kata-status
       parameters:
+        - description: Return connection configuration without contacting Kata
+          explode: false
+          in: query
+          name: connection_only
+          schema:
+            description: Return connection configuration without contacting Kata
+            type: boolean
         - description: Project to check instead of the default project
           explode: false
           in: query
