@@ -307,7 +307,7 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m -race -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.52.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.60.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
