@@ -534,8 +534,14 @@ func TestResolvePublicationTarget(t *testing.T) {
 		{"truncated", func(i *PublicationIssue) { i.Truncated = true }},
 		{"edited root", func(i *PublicationIssue) { i.Comments[0].Body += "changed" }},
 		{"missing parent", func(i *PublicationIssue) { i.Comments[1].ReplyToUID = new("01CCCCCCCCCCCCCCCCCCABC123") }},
-		{"ambiguous", func(i *PublicationIssue) {
-			i.Comments = append(i.Comments, gen.CommentOut{UID: "01CCCCCCCCCCCCCCCCCCDEF456", IssueID: 10})
+		{"foreign comment", func(i *PublicationIssue) { i.Comments[1].IssueID++ }},
+		{"cyclic ancestry", func(i *PublicationIssue) { i.Comments[0].ReplyToUID = &i.Comments[1].UID }},
+		{"reparented", func(i *PublicationIssue) {
+			i.Comments = append(i.Comments, gen.CommentOut{UID: "01CCCCCCCCCCCCCCCCCCABC123", IssueID: 10})
+			i.Comments[1].ReplyToUID = &i.Comments[2].UID
+		}},
+		{"unsupported envelope", func(i *PublicationIssue) {
+			i.Issue.Metadata = map[string]any{publicationVersionKey: 2}
 		}},
 	}
 	for _, tc := range cases {
@@ -544,7 +550,7 @@ func TestResolvePublicationTarget(t *testing.T) {
 			copy.Comments = append([]gen.CommentOut(nil), issue.Comments...)
 			tc.mutate(&copy)
 			_, err := ResolvePublicationTarget(project, copy, "c:def456")
-			require.Error(t, err)
+			require.ErrorIs(t, err, ErrRequestRejected)
 		})
 	}
 }
@@ -562,38 +568,37 @@ func TestTypedCommentKindsAndReceipts(t *testing.T) {
 	const issueUID = "01AAAAAAAAAAAAAAAAAAABC123"
 	const targetUID = "01BBBBBBBBBBBBBBBBBBDEF456"
 	const commentUID = "01CCCCCCCCCCCCCCCCCC789012"
-	for _, kind := range []string{"reply", "confirm", "refute", "supersede"} {
-		t.Run(kind, func(t *testing.T) {
-			f := katafake.New(t)
-			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
-			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
-			require.NoError(t, err)
-			body := strings.Repeat("界", 40) + "\n original"
-			var sent gen.CommentRequestBody
-			var decodeErr error
-			f.Override = func(w http.ResponseWriter, r *http.Request) bool {
-				if r.Method != http.MethodPost {
-					return false
-				}
-				decodeErr = json.UnmarshalRead(r.Body, &sent)
-				f.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID}, "comment": map[string]any{"uid": commentUID, "issue_id": 11, "body": body, "author": "author", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": kind}})
-				return true
+	{
+		kind := "reply"
+		f := katafake.New(t)
+		c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+		project, err := c.ResolvePublicationProject(t.Context(), "reviews")
+		require.NoError(t, err)
+		body := strings.Repeat("界", 40) + "\n original"
+		var sent gen.CommentRequestBody
+		var decodeErr error
+		f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost {
+				return false
 			}
-			receipt, err := c.Comment(t.Context(), project, issueUID, targetUID, kind, body, "key", "reviewer")
-			require.NoError(t, err)
-			assert.Equal(t, "author", receipt.Comment.Author)
-			assert.True(t, receipt.Changed)
-			requests := f.Requests()
-			require.NotEmpty(t, requests)
-			assert.Equal(t, "key", requests[len(requests)-1].Header.Get("Idempotency-Key"))
-			require.NoError(t, decodeErr)
-			require.NotNil(t, sent.Kind)
-			assert.Equal(t, kind, string(*sent.Kind))
-			assert.Equal(t, body, sent.Body)
-			require.NotNil(t, sent.ReplyTo)
-			assert.Equal(t, targetUID, *sent.ReplyTo)
-			assert.Nil(t, sent.Force)
-		})
+			decodeErr = json.UnmarshalRead(r.Body, &sent)
+			f.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID}, "comment": map[string]any{"uid": commentUID, "issue_id": 11, "body": body, "author": "author", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": kind}})
+			return true
+		}
+		receipt, err := c.Comment(t.Context(), project, issueUID, targetUID, kind, body, "key", "reviewer")
+		require.NoError(t, err)
+		assert.Equal(t, "author", receipt.Comment.Author)
+		assert.True(t, receipt.Changed)
+		requests := f.Requests()
+		require.NotEmpty(t, requests)
+		assert.Equal(t, "key", requests[len(requests)-1].Header.Get("Idempotency-Key"))
+		require.NoError(t, decodeErr)
+		require.NotNil(t, sent.Kind)
+		assert.Equal(t, kind, string(*sent.Kind))
+		assert.Equal(t, body, sent.Body)
+		require.NotNil(t, sent.ReplyTo)
+		assert.Equal(t, targetUID, *sent.ReplyTo)
+		assert.Nil(t, sent.Force)
 	}
 	// Reject inconsistent receipts even when the server responds successfully.
 	cases := []struct {

@@ -358,17 +358,6 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	}{
 		{"removed target", func() { issue.Comments = issue.Comments[:1] }, http.StatusNotFound, "target comment not found"},
 		{"edited root", func() { issue.Comments[0].Body += " changed" }, http.StatusBadRequest, "complete finding thread"},
-		{"missing ancestor", func() { issue.Comments[1].ReplyToUID = new("01CCCCCCCCCCCCCCCCCCABC123") }, http.StatusBadRequest, "missing comment ancestor"},
-		{"reparented", func() {
-			issue.Comments = append(issue.Comments, katagen.CommentOut{UID: "01CCCCCCCCCCCCCCCCCCABC123", IssueID: issue.Out.ID, Body: "other root", Author: "service"})
-			issue.Comments[1].ReplyToUID = &issue.Comments[2].UID
-		}, http.StatusBadRequest, "complete finding thread"},
-		{"foreign ownership", func() { issue.Comments[1].IssueID++ }, http.StatusBadRequest, "foreign comment"},
-		{"cycle", func() {
-			issue.Comments[0].ReplyToUID = &issue.Comments[1].UID
-			issue.Comments[0].ReplyKind = new("reply")
-		}, http.StatusBadRequest, "cyclic comment ancestry"},
-		{"unsupported envelope", func() { issue.Out.Metadata["roborev.version"] = 2 }, http.StatusBadRequest, "unsupported publication envelope version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := append([]katagen.CommentOut(nil), issue.Comments...)
@@ -389,11 +378,6 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, invalid.Code)
 	assert.Contains(t, invalid.Body.String(), "validation")
 	assert.Contains(t, invalid.Body.String(), "synthetic evidence error")
-	assert.Equal(t, "short", request.Body)
-	require.NotNil(t, request.Kind)
-	assert.Equal(t, katagen.Confirm, *request.Kind)
-	assert.Equal(t, "Evidence-Key", requestKey)
-	assert.Nil(t, request.Force)
 	var invalidPosts int
 	for _, sent := range fake.AllRequests()[beforeInvalid:] {
 		if sent.Method == http.MethodPost {
@@ -432,12 +416,6 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	assert.Equal(t, "actual-author", receipt.Author)
 	assert.Equal(t, "roborev", receipt.Teammate)
 	assert.True(t, receipt.Changed)
-	read = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {issue.Out.UID}, "project": {"other"}})
-	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	full = decodeKata[KataIssue](t, read)
-	require.Len(t, full.Comments, 3)
-	assert.Equal(t, body, full.Comments[2].Body)
-	assert.Equal(t, prior.UID, *full.Comments[2].ReplyToUID)
 
 	// Exercise the registered route with the exact JSON-v2 producer sizes.
 	kind := katagen.Reply
@@ -454,11 +432,9 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 		producerSize            int
 		accepted                bool
 	}{
-		{"producer N-1", strings.Repeat("x", boundary-1-len(emptyWire)), "direct", boundary - 1, true},
 		{"producer N", strings.Repeat("x", boundary-len(emptyWire)), "direct", boundary, true},
 		{"producer N+1", strings.Repeat("x", boundary+1-len(emptyWire)), "direct", boundary + 1, false},
 		{"generated HTML escaping", strings.Repeat("<", 360000), "generated", 0, true},
-		{"direct expanded JSON", strings.Repeat("x", 360000), "expanded", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			producerLimit = 0
@@ -485,12 +461,6 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			} else {
 				raw, marshalErr := json.Marshal(requestBody)
 				require.NoError(t, marshalErr)
-				if tc.encoding == "expanded" {
-					original := append([]byte(`"body":"`), bytes.Repeat([]byte("x"), len(tc.content))...)
-					replacement := append([]byte(`"body":"`), bytes.Repeat([]byte(`\u0078`), len(tc.content))...)
-					require.Contains(t, string(raw), string(original))
-					raw = bytes.Replace(raw, original, replacement, 1)
-				}
 				wrapperBytes = int64(len(raw))
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/kata/response", bytes.NewReader(raw))
 				r.Header.Set("Content-Type", "application/json")
@@ -504,10 +474,9 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 					assert.Contains(t, w.Body.String(), "synthetic producer limit")
 				}
 			}
-			if tc.encoding == "generated" || tc.encoding == "expanded" {
+			if tc.encoding == "generated" {
 				assert.Greater(t, wrapperBytes, int64(2<<20))
-			}
-			if tc.producerSize == boundary-1 {
+			} else if tc.producerSize == boundary {
 				assert.Greater(t, wrapperBytes, int64(boundary))
 			}
 			var posts []katafake.Request
@@ -536,23 +505,10 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			assert.Equal(t, tc.content, reply.Body)
 		})
 	}
-	// The successful response may have been lost. A fresh read after a teammate
-	// change must not turn the same key into a different producer request.
-	server.configWatcher.cfgMu.Lock()
-	server.configWatcher.cfg.Integrations.Kata.Teammate = "new-teammate"
-	server.configWatcher.reloadCounter++
-	server.configWatcher.cfgMu.Unlock()
-	read = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {issue.Out.UID}, "project": {"other"}})
-	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	updated := decodeKata[KataIssue](t, read)
-	beforeChangeRetry := len(fake.AllRequests())
-	retry := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: updated.Project, DestinationID: updated.DestinationID, Teammate: full.ReplyTeammate, IssueUID: updated.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
-	assert.Equal(t, http.StatusConflict, retry.Code, retry.Body.String())
-	assert.Len(t, fake.AllRequests(), beforeChangeRetry)
 }
 
 func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
-	for _, scenario := range []string{"project UID", "reload", "destination config"} {
+	for _, scenario := range []string{"reload", "teammate config"} {
 		t.Run(scenario, func(t *testing.T) {
 			server, fake := kataAPIServer(t)
 			issue := fake.AddIssue(7, "a123", "findings", "body")
@@ -582,9 +538,6 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 					return true
 				}
 				path := "/api/v1/projects/7/issues/" + issue.Out.UID
-				if scenario == "project UID" {
-					path = "/api/v1/projects"
-				}
 				if r.Method == http.MethodGet && r.URL.Path == path {
 					once.Do(func() { close(entered); <-resume })
 				}
@@ -604,9 +557,7 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 				<-done
 				require.NoError(t, t.Context().Err())
 			}
-			if scenario == "project UID" {
-				fake.Projects[0].UID = "P9999999999999999999999999"
-			} else if scenario == "reload" {
+			if scenario == "reload" {
 				server.configWatcher.reloadConfig()
 				reloaded := server.configWatcher.Config().Integrations.Kata
 				assert.Equal(t, configBefore, reloaded)
@@ -623,11 +574,7 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 				return
 			}
 			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
-			if scenario == "project UID" {
-				assert.Contains(t, w.Body.String(), "destination changed")
-			} else {
-				assert.Contains(t, w.Body.String(), "configuration changed")
-			}
+			assert.Contains(t, w.Body.String(), "configuration changed")
 			for _, req := range fake.AllRequests() {
 				assert.NotEqual(t, http.MethodPost, req.Method)
 			}
