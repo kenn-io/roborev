@@ -116,11 +116,6 @@ func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicat
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := p.lock(ctx, record.ReviewUUID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	return p.inspectPublication(ctx, record)
 }
 

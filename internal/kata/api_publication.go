@@ -60,7 +60,6 @@ type Publication struct {
 	issue        gen.CreateIssueRequestBody
 	roots        []gen.CommentRequestBody
 	digests      []string
-	reviewID     uuid.UUID
 	fingerprint  string
 }
 
@@ -255,7 +254,7 @@ func PublicationFromSource(id uuid.UUID, hash string, completed time.Time, doc s
 	if id == uuid.Nil() || len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" || completed.IsZero() || doc.Legacy != nil || (policy != "comments" && policy != "summary") {
 		return nil, fmt.Errorf("%w: invalid publication identity or policy", ErrRequestRejected)
 	}
-	p := &Publication{ReviewUUID: id, reviewID: id, DocumentHash: hash, Policy: policy, CompletedAt: completed.UTC()}
+	p := &Publication{ReviewUUID: id, DocumentHash: hash, Policy: policy, CompletedAt: completed.UTC()}
 	body := "A roborev review reported findings. Each finding has a separate comment."
 	p.issue = gen.CreateIssueRequestBody{Title: "Roborev review findings", Body: &body, Labels: []string{RoborevLabel}, ForceNew: new(true), Metadata: map[string]any{
 		publicationVersionKey: 1, publicationReviewKey: id.String(), publicationHashKey: hash,
@@ -285,7 +284,7 @@ func (p *Publication) RootKey(position int) (string, error) {
 }
 
 func (p *Publication) ready() bool {
-	return p != nil && p.fingerprint != "" && p.Fingerprint == p.fingerprint && p.ReviewUUID == p.reviewID &&
+	return p != nil && p.fingerprint != "" && p.Fingerprint == p.fingerprint &&
 		p.issue.Metadata[publicationReviewKey] == p.ReviewUUID.String() &&
 		p.issue.Metadata[publicationHashKey] == p.DocumentHash &&
 		p.issue.Metadata[publicationPolicyKey] == p.Policy &&
