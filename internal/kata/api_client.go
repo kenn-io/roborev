@@ -64,19 +64,15 @@ func WithTimeout(d time.Duration) APIOption { return func(s *apiSettings) { s.ti
 // Its timeout and redirect policy are overridden.
 func WithHTTPClient(c *http.Client) APIOption { return func(s *apiSettings) { s.httpClient = c } }
 
-// WithoutWorkspace makes the client ignore binding files and the working
-// directory: the project is the one a call names, else the default project. The
-// daemon's proxy endpoints use it, because the daemon's own directory says
-// nothing about the caller's repository.
-func WithoutWorkspace() APIOption { return func(s *apiSettings) { s.noWorkspace = true } }
-
-// WithWorkspaceAlias selects the caller's registered workspace project when a
-// request does not name a project. It is used by daemon proxy requests because
-// the daemon cannot discover the caller's checkout itself.
-func WithWorkspaceAlias(alias ProjectAlias) APIOption {
+// WithProxyWorkspace ignores the daemon's working directory and selects the
+// caller's registered workspace alias, if any, before the configured default.
+func WithProxyWorkspace(alias *ProjectAlias) APIOption {
 	return func(s *apiSettings) {
-		selection := alias
-		s.workspaceAlias = &selection
+		s.noWorkspace = true
+		if alias != nil {
+			selection := *alias
+			s.workspaceAlias = &selection
+		}
 	}
 }
 
@@ -229,7 +225,7 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 		case c.noWorkspace:
 			// The daemon's proxy endpoints use this: the daemon's own
 			// directory says nothing about the caller's repository. The caller
-			// may provide its registered alias with WithWorkspaceAlias.
+			// may provide its registered alias with WithProxyWorkspace.
 			project = c.defaultProject
 		default:
 			binding, err := WorkspaceBinding(ctx, c.workdir)
