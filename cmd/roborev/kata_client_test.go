@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/testutil"
@@ -448,6 +449,46 @@ func TestKataClientWithoutAnyProjectIsUnbound(t *testing.T) {
 	require.ErrorIs(t, err, kata.ErrNotFound)
 }
 
+func TestKataClientUnboundReportsConnectionFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*katafake.Server, *config.KataIntegrationConfig)
+		message   string
+	}{
+		{"credential", func(fake *katafake.Server, _ *config.KataIntegrationConfig) { fake.Token = "different" }, "credential"},
+		{"schema", func(fake *katafake.Server, _ *config.KataIntegrationConfig) { fake.APISchema = "99.0.0" }, "compatible"},
+		{"unreachable", func(fake *katafake.Server, _ *config.KataIntegrationConfig) {
+			fake.Override = func(w http.ResponseWriter, _ *http.Request) bool {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return true
+			}
+		}, "unavailable"},
+		{"configuration", func(_ *katafake.Server, cfg *config.KataIntegrationConfig) { cfg.Endpoint = "://invalid" }, "endpoint"},
+		{"key file", func(_ *katafake.Server, cfg *config.KataIntegrationConfig) {
+			cfg.APIKey = ""
+			cfg.APIKeyFile = filepath.Join(t.TempDir(), "missing")
+		}, "credential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := katafake.New(t)
+			cfg := enabledKata(fake)
+			cfg.DefaultProject = ""
+			tc.configure(fake, &cfg)
+			var probes atomic.Int32
+			root := bindRepo(t, "")
+			client := newKataClientAt(root, config.DefaultConfig(), fixedEndpoint(kataDaemon(t, cfg), &probes))
+			result, err := kata.ResolveContext(t.Context(), client, kata.ModeOpen, nil)
+			require.NoError(t, err)
+			require.Len(t, result.Errs, 1)
+			assert.Contains(t, result.Errs[0].Error(), tc.message)
+			require.NoError(t, os.WriteFile(filepath.Join(root, "spec.md"), []byte("# Spec\n"), 0o600))
+			_, err = goalreview.Capture(t.Context(), root, goalreview.Selection{SpecFile: "spec.md"}, client)
+			require.ErrorContains(t, err, tc.message)
+			require.NotErrorIs(t, err, kata.ErrNoBinding)
+		})
+	}
+}
+
 // A daemon that is running but answers the status request with an error is not
 // unreachable. One that predates the endpoint answers 404 and needs a restart.
 func TestKataClientNamesWhyTheDaemonCannotProvideTheConnection(t *testing.T) {
@@ -542,4 +583,19 @@ func TestKataClientDefaultChangesAndReviewPinsProject(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Issues, 1)
 	assert.Equal(t, "reviews", result.Issues[0].Title)
+	current.Store("reviews")
+	changeOnStatus.Store(true)
+	result, err = kata.ResolveContext(t.Context(), c, kata.ModeOpen, nil)
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	assert.Equal(t, "reviews", result.Issues[0].Title)
+	current.Store("reviews")
+	changeOnStatus.Store(true)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "spec.md"), []byte("# Spec\n"), 0o600))
+	snapshot, err := goalreview.Capture(t.Context(), root, goalreview.Selection{SpecFile: "spec.md"}, c)
+	require.NoError(t, err)
+	assert.Equal(t, "reviews", snapshot.Project)
+	require.Len(t, snapshot.Issues, 1)
+	assert.Equal(t, "reviews#abc4", snapshot.Issues[0].QualifiedID)
 }

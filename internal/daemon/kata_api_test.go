@@ -206,6 +206,12 @@ func TestKataIssueShowsOneIssue(t *testing.T) {
 
 	issue = decodeKata[KataIssue](t, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}}))
 	assert.Equal(t, "other#bbb2", issue.QualifiedID, "a qualified ref selects its own project")
+	issue = decodeKata[KataIssue](t, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}, "project": {"other"}}))
+	assert.Equal(t, "other#bbb2", issue.QualifiedID)
+	before := len(fake.AllRequests())
+	w = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}, "project": {"reviews"}})
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Len(t, fake.AllRequests(), before)
 
 	assert.Equal(t, http.StatusNotFound, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"zzzz"}}).Code)
 	for _, ref := range []string{"a/b", "../x", "other#", "#abc4"} {

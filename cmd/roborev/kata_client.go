@@ -158,6 +158,10 @@ func (c *lazyKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata.I
 	return c.resolve(ctx).List(ctx, opts)
 }
 
+func (c *lazyKataClient) ListProject(ctx context.Context, project string, opts kata.ListOpts) ([]kata.Issue, error) {
+	return kata.ListBoundProject(ctx, c.resolve(ctx), project, opts)
+}
+
 func (c *lazyKataClient) Show(ctx context.Context, ref string) (kata.Issue, error) {
 	return c.resolve(ctx).Show(ctx, ref)
 }
@@ -189,9 +193,6 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 	if err != nil {
 		return b, err
 	}
-	if b.Project != "" && b.Alias == nil {
-		return b, nil
-	}
 	_, aliasIdentity, aliasKind := kataSelectionFields(b)
 	status, err := c.api.KataStatus(ctx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{
 		WorkspaceAliasIdentity: aliasIdentity, WorkspaceAliasKind: aliasKind,
@@ -199,10 +200,10 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 	if err != nil {
 		return kata.Binding{}, kataDaemonError("resolve the Kata workspace binding through the daemon", err)
 	}
-	if b.Alias == nil && deref(status.DefaultProject) == "" {
-		return kata.Binding{}, kata.ErrNoBinding
-	}
 	if status.State == string(kata.StateProjectNotFound) {
+		if b.Alias == nil && strings.TrimSpace(deref(status.DefaultProject)) == "" {
+			return kata.Binding{}, kata.ErrNoBinding
+		}
 		return kata.Binding{}, fmt.Errorf("%w: %s", kata.ErrProjectNotFound, status.Message)
 	}
 	if status.State != string(kata.StateReady) {
@@ -235,6 +236,17 @@ func (c *daemonKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata
 		return nil, err
 	}
 	project, aliasIdentity, aliasKind := kataSelectionFields(b)
+	return c.list(ctx, project, aliasIdentity, aliasKind, opts)
+}
+
+func (c *daemonKataClient) ListProject(ctx context.Context, project string, opts kata.ListOpts) ([]kata.Issue, error) {
+	if project == "" {
+		return c.List(ctx, opts)
+	}
+	return c.list(ctx, &project, nil, nil, opts)
+}
+
+func (c *daemonKataClient) list(ctx context.Context, project, aliasIdentity, aliasKind *string, opts kata.ListOpts) ([]kata.Issue, error) {
 	query := &generated.KataListIssuesQuery{
 		Project: project, WorkspaceAliasIdentity: aliasIdentity, WorkspaceAliasKind: aliasKind,
 	}

@@ -232,6 +232,9 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if alias != nil && strings.Contains(ref, "#") {
 		return nil, huma.Error400BadRequest("a qualified issue ref and workspace alias cannot be provided together")
 	}
+	if refProject, _, qualified := strings.Cut(ref, "#"); qualified && project != "" && refProject != project {
+		return nil, huma.Error400BadRequest("qualified issue ref and project disagree")
+	}
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
 	}
