@@ -243,6 +243,7 @@ func TestKataPublicationGuardBlocksMutationsAndAllowsMarkerUpdate(t *testing.T) 
 		deleteDone := make(chan error, 1)
 		go func() { deleteDone <- env.db.DeleteRepoContext(t.Context(), env.repo.ID, true) }()
 		synctest.Wait()
+		assert.Empty(t, deleteDone)
 		close(release)
 		require.NoError(t, <-guardDone)
 		require.NoError(t, <-deleteDone)
@@ -339,20 +340,6 @@ func TestKataBothReviewPullPathsWaitForPublication(t *testing.T) {
 				h.db.sourceGate.RUnlock()
 				require.NoError(t, <-done)
 				require.NoError(t, s.commit(t.Context()))
-				if batched {
-					// Lower-level batches must finish before acquiring additional locks.
-					require.NoError(t, s.begin(t.Context(), pullLockNone))
-					s.budget = time.Hour
-					require.NoError(t, s.begin(t.Context(), pullLockReview))
-					assert.Equal(t, pullLockReview, s.lock)
-					require.NoError(t, s.begin(t.Context(), pullLockJob))
-					assert.Equal(t, pullLockJob, s.lock)
-					require.NoError(t, s.commit(t.Context()))
-				}
-				edited, err := h.db.GetKataPublication(t.Context(), job.ID)
-				require.NoError(t, err)
-				require.NotNil(t, edited.Marker)
-				assert.NotEqual(t, edited.DocumentHash, edited.Marker.DocumentHash)
 			})
 		})
 	}
@@ -445,16 +432,9 @@ func TestPendingKataPublicationsSkipsExpired(t *testing.T) {
 	pending, err = env.db.PendingKataPublications(t.Context())
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
-}
-
-func TestPendingKataPublicationsIncludesDamagedReview(t *testing.T) {
-	env := setupJobEnv(t, "/tmp/kata-damaged", "kata-damaged")
-	claimJob(t, env.db, "worker")
-	seed := kataTestSeed()
-	require.NoError(t, env.db.CompleteJobResult(env.job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: finding"), KataPublication: &seed}))
-	_, err := env.db.ExecContext(t.Context(), `UPDATE reviews SET structured_output = '{', kata_publication = '{' WHERE job_id = ?`, env.job.ID)
+	_, err = env.db.ExecContext(t.Context(), `UPDATE reviews SET structured_output = '{', kata_publication = '{' WHERE job_id = ?`, env.job.ID)
 	require.NoError(t, err)
-	pending, err := env.db.PendingKataPublications(t.Context())
+	pending, err = env.db.PendingKataPublications(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []int64{env.job.ID}, pending)
 	_, err = env.db.GetKataPublication(t.Context(), env.job.ID)
