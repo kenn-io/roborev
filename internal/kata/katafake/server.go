@@ -1,7 +1,7 @@
 // Package katafake is an in-memory Kata server for tests. It answers with the
-// generated response types from Kata v0.19.0, so a reply that stops matching
-// Kata's OpenAPI shapes fails to compile instead of passing against a
-// hand-written JSON string. It imports nothing from roborev, so tests in any
+// response types generated from the pinned Kata dependency, so fixtures that
+// stop matching Kata's OpenAPI shapes fail to compile. It imports nothing
+// from roborev, so tests in any
 // package can use it. It captures requests and supplies wire/fault responses;
 // retry semantics are tested against the real daemon, not modeled here.
 package katafake
