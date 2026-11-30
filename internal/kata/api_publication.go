@@ -23,8 +23,10 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-// PublicationMaxRequestBytes is the pinned Kata v0.19.0 Huma v2.37.3
-// default request-body limit. Huma rejects a body of this size or larger.
+// PublicationMaxRequestBytes is the default request-body limit in Kata
+// v0.19.0 (Huma v2.37.3) and v0.24.0 (Huma v2.41.0). The older
+// Huma readBody rejects bodies at the limit; the newer version accepts them.
+// Keep requests below the limit for compatibility with both.
 const (
 	PublicationMaxRequestBytes  = 1 << 20
 	PublicationAPISchemaVersion = "0.28.0"
