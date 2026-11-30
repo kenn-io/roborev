@@ -234,7 +234,7 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
 	}
-	cfg := s.configWatcher.kataSnapshot()
+	cfg := s.configWatcher.Config().Integrations.Kata
 	client, err := kataProxyClientFor(cfg, alias)
 	if err != nil {
 		return nil, err

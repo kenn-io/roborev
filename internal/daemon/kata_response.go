@@ -44,7 +44,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	if err := kata.ValidateReplyKey(req.IdempotencyKey); err != nil {
 		return nil, kataProxyError(err)
 	}
-	cfg := s.configWatcher.kataSnapshot()
+	cfg := s.configWatcher.Config().Integrations.Kata
 	if req.Teammate != cfg.ResolvedTeammate() {
 		return nil, huma.Error409Conflict("Kata teammate changed; inspect the thread before retrying")
 	}
@@ -74,7 +74,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 		return nil, huma.Error409Conflict("target UID changed")
 	}
 	// Compare the connection immediately before writing. The client retains the snapshot.
-	if s.configWatcher.kataSnapshot() != cfg {
+	if s.configWatcher.Config().Integrations.Kata != cfg {
 		return nil, huma.Error409Conflict("Kata configuration changed; read the destination again")
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, kata.DefaultRequestTimeout)
