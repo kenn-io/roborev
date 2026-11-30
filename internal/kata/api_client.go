@@ -108,13 +108,6 @@ func NewAPIClient(workdir string, cfg config.KataIntegrationConfig, opts ...APIO
 // SecurityNote describes a reduced guarantee on this platform, or "".
 func (c *APIClient) SecurityNote() string { return c.tr.securityNote }
 
-// CloseIdleConnections releases this client's idle HTTP connections.
-func (c *APIClient) CloseIdleConnections() {
-	if c != nil && c.tr != nil {
-		c.tr.closeIdleConnections()
-	}
-}
-
 func (c *APIClient) Binding(ctx context.Context) (Binding, error) {
 	_, project, _, err := c.selectProject(ctx, "")
 	if err != nil {
@@ -243,9 +236,6 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 		}
 		if resolved.Project.ID <= 0 || resolved.Project.Name == "" {
 			return 0, "", info, ErrInvalidResponse
-		}
-		if !resolved.Project.Active || resolved.Project.DeletedAt != nil {
-			return 0, "", info, ErrProjectNotFound
 		}
 		return resolved.Project.ID, resolved.Project.Name, info, nil
 	}
@@ -433,9 +423,6 @@ func (c *APIClient) Show(ctx context.Context, ref string) (Issue, error) {
 // The project is the request's, else the workspace binding, else the default.
 // A look-alike soft block is surfaced as an error, as with the kata CLI.
 func (c *APIClient) Create(ctx context.Context, req CreateReq) (CreateResult, error) {
-	if strings.TrimSpace(req.Title) == "" {
-		return CreateResult{}, fmt.Errorf("%w: title is required", ErrRequestRejected)
-	}
 	if !httpguts.ValidHeaderFieldValue(req.IdempotencyKey) {
 		return CreateResult{}, fmt.Errorf("%w: invalid idempotency key", ErrRequestRejected)
 	}

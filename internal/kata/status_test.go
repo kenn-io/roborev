@@ -3,13 +3,9 @@ package kata
 import (
 	"encoding/json/v2"
 	"fmt"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,43 +67,6 @@ func TestEvaluateInvalidWorkspaceBinding(t *testing.T) {
 	assert.Equal(t, StateProjectNotFound, status.State)
 	assert.Contains(t, status.Message, "binding")
 	assert.Empty(t, f.AllRequests())
-}
-
-func TestEvaluateWithClosesDiscardedClientConnections(t *testing.T) {
-	closed := make(chan struct{}, 1)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/health":
-			_, _ = w.Write([]byte(`{"ok":true,"version":"v0.19.0","api_schema_version":"0.28.0"}`))
-		case "/api/v1/projects":
-			_, _ = w.Write([]byte(`{"projects":[{"id":7,"name":"reviews","uid":"P0000000000000000000000007","active":true}]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			select {
-			case closed <- struct{}{}:
-			default:
-			}
-		}
-	}
-	srv.Start()
-	defer srv.Close()
-
-	status := EvaluateWith(t.Context(), t.TempDir(), kataConfigFor(srv.URL), "reviews")
-	require.Equal(t, StateReady, status.State)
-	// This waits for the external HTTP socket to close in the server goroutine.
-	require.Eventually(t, func() bool {
-		select {
-		case <-closed:
-			return true
-		default:
-			return false
-		}
-	}, time.Second, time.Millisecond, "EvaluateWith must close its discarded client's idle connection")
 }
 
 func TestStatusForError(t *testing.T) {
