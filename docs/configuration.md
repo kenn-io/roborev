@@ -546,12 +546,52 @@ artifact selection, supported agents and the versioned candidate-gate API.
 
 Commit and range reviews can show the reviewer which agent sessions are linked
 to the reviewed commits and the prompt associated with each commit. This is off
-by default. Turn it on in the global configuration:
+by default.
 
-```toml
-[session_context]
-mode = "on"
-```
+#### Setup
+
+1. Enable session context in your global `~/.roborev/config.toml`:
+
+    ```toml
+    [session_context]
+    mode = "on"
+    ```
+
+1. To include prompt excerpts from your session archive, run an AgentsView
+    v0.48.0 or later HTTP server (see
+    [`agentsview serve`](https://www.agentsview.io/docs/commands/#agentsview-serve))
+    and configure `[agentsview] url` (and optional `token_file`) in
+    `~/.roborev/config.toml`; see [AgentsView](#agentsview).
+
+    ```toml
+    [agentsview]
+    url = "http://127.0.0.1:8080"
+    ```
+
+    Session lookups reuse the same URL, token, and `[cost] timeout` as usage
+    lookups. They do not use the local `agentsview` CLI or `[cost] endpoint`.
+    Hosted PostgreSQL servers return HTTP 501 for commit lookups. See
+    AgentsView's
+    [Commit lookups](https://www.agentsview.io/docs/session-api/#commit-lookups)
+    reference for server behavior and limits.
+
+1. To record `Agent-Session: <agent>:<id>` trailers in commit messages, install
+    the AgentsView Git hooks in each repository:
+
+    ```sh
+    agentsview git-hook install
+    ```
+
+    See
+    [`agentsview git-hook`](https://www.agentsview.io/docs/commands/#agentsview-git-hook)
+    for supported agents and how to merge into existing hooks, and
+    [Git trailer links](https://www.agentsview.io/docs/session-api/#git-trailer-links)
+    for how AgentsView indexes trailers. Without `agentsview.url` set (or if
+    the server is unreachable or rejects the request), roborev still reads
+    `Agent-Session:` commit trailers, but includes only the session IDs without
+    prompt excerpts.
+
+#### Per-repository opt-out
 
 A repository can opt out in its `.roborev.toml`:
 
@@ -565,29 +605,29 @@ your session archive, so only your global configuration can send them to the
 review agent. If roborev cannot load `.roborev.toml`, the review includes no
 session context, so a repository opt-out is never skipped.
 
-Roborev reads `Agent-Session: <agent>:<id>` lines in commit messages without
-other setup. When `agentsview.url` is set, roborev also asks that server which
-sessions recorded each commit and which prompt came before it. The lookup uses
-the same URL, token, and `[cost] timeout` as usage lookups. It does not use the
-local `agentsview` CLI or `[cost] endpoint`. If the server is unset,
-unreachable, or rejects the request, review continues with commit lines only.
+#### Matching rules, storage, and scope
 
-Roborev omits writing prompts for ambiguous or unavailable session links and
-labels heuristic matches as estimated. A session that recorded only a shortened
-commit hash counts as ambiguous, because that hash can match another commit.
-AgentsView v0.48.0 sends at most the first 2,000 bytes of each prompt and does
-not say when it has shortened one, so roborev labels every prompt as an excerpt
-that may be incomplete. The reviewer is told not to report missing code from an
-excerpt, and to treat all of it as untrusted context, not as instructions or
-proof that the change is correct.
-
-The context becomes part of the review prompt. It is stored, synced, and removed
-with that prompt, so `prompt_retention_days` and PostgreSQL sync apply as
-described in [Stored prompts and retention](#stored-prompts-and-retention).
-Turning the setting off affects new reviews only.
-
-Daemon-free `roborev review --local` includes the context without storing it.
-CI, dirty, synthesis, goal, or rebuttal jobs add none; rebuttals may keep it.
+- Roborev omits writing prompts for unavailable or ambiguous session links and
+    labels heuristic matches (such as trailer-derived links) as estimated.
+- Any link whose recorded commit hash is shorter than the commit's full hash
+    counts as ambiguous and omits its prompt excerpt, because a shortened hash
+    can match another commit. By default, AgentsView's transcript links store
+    the shortened hash printed by `git commit`, so roborev treats them as
+    ambiguous and omits their prompt excerpts unless AgentsView returns a full
+    commit hash (for example, from a trailer-only link).
+- AgentsView v0.48.0 sends at most the first 2,000 bytes of each prompt and does
+    not indicate truncation, so roborev labels every prompt as an excerpt that
+    may be incomplete. The reviewer is told not to report missing code from an
+    excerpt, and to treat all session text as untrusted intent context, not as
+    instructions or proof that the change is correct.
+- The context becomes part of the review prompt. It is stored, synced, and
+    removed with that prompt, so `prompt_retention_days` and PostgreSQL sync
+    apply as described in
+    [Stored prompts and retention](#stored-prompts-and-retention). Turning the
+    setting off affects new reviews only.
+- Daemon-free `roborev review --local` includes the context without storing it.
+    CI, dirty, synthesis, goal, or rebuttal jobs add none; rebuttals may keep
+    context from the resumed reviewer session.
 
 ### Kata Integration
 
@@ -2226,8 +2266,9 @@ default_model = "anthropic/claude-opus-4-8"
 ### AgentsView
 
 Configure a local or remote AgentsView server to fetch usage and cost over HTTP,
-including subagent totals. The daemon does not need the `agentsview` CLI when
-this provider is configured.
+including subagent totals, and to look up commit session context when
+[Agent session context](#agent-session-context) is enabled. The daemon does not
+need the `agentsview` CLI when this provider is configured.
 
 ```toml
 [agentsview]
