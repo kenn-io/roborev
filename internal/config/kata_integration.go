@@ -141,8 +141,14 @@ func (k KataIntegrationConfig) Validate() error {
 	if k.APIKey != "" && k.APIKeyFile != "" {
 		return errors.New("api_key and api_key_file are mutually exclusive")
 	}
-	if endpoint.Kind == KataEndpointLoopbackHTTP && k.APIKey == "" && k.APIKeyFile == "" {
-		return errors.New("a loopback HTTP endpoint requires api_key or api_key_file")
+	if k.APIKeyFile == "" {
+		key, err := k.ResolveAPIKey()
+		if err != nil {
+			return err
+		}
+		if endpoint.Kind == KataEndpointLoopbackHTTP && key == "" {
+			return errors.New("a loopback HTTP endpoint requires api_key or api_key_file")
+		}
 	}
 	if err := ValidateKataTeammate(k.ResolvedTeammate()); err != nil {
 		return err
