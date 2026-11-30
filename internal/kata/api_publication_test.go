@@ -167,6 +167,13 @@ func TestPublicationRootStates(t *testing.T) {
 func TestPublicationSchemaAndProjectResolution(t *testing.T) {
 	t.Parallel()
 	f := katafake.New(t)
+	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		f.Reply(w, gen.ProjectResolveBody{Project: f.Projects[0]})
+		return true
+	}
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 	project, err := c.ResolvePublicationProject(t.Context(), "")
 	require.NoError(t, err)
@@ -190,7 +197,7 @@ func TestPublicationSearchPaginationAndCompleteShow(t *testing.T) {
 	t.Parallel()
 	f := katafake.New(t)
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
-	project, err := c.ResolvePublicationProject(t.Context(), "")
+	project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 	require.NoError(t, err)
 	p := publicationFixture(t, "comments")
 	cursor := "next"
@@ -240,7 +247,7 @@ func TestPublicationWriteFailuresReachTargetAndPreserveServerErrors(t *testing.T
 			f := katafake.New(t)
 			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 			p := publicationFixture(t, "comments")
-			project, err := c.ResolvePublicationProject(t.Context(), "")
+			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 			require.NoError(t, err)
 			target := "/api/v1/projects/7/issues"
 			if root {
@@ -287,7 +294,7 @@ func TestPublicationPostsUsePreflightedBodiesAndServerAttribution(t *testing.T) 
 	f := katafake.New(t)
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 	p := publicationFixture(t, "comments")
-	project, err := c.ResolvePublicationProject(t.Context(), "")
+	project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 	require.NoError(t, err)
 	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
@@ -450,13 +457,12 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 				return true
 			}
 			cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: f.URL(), APIKey: testAPIKey, DefaultProject: "reviews"}
-			opts := []APIOption{WithoutWorkspace()}
+			opts := []APIOption{WithProxyWorkspace(nil)}
 			if alias {
-				opts = append(opts, WithWorkspaceAlias(ProjectAlias{Kind: "local", Identity: "synthetic"}))
+				opts = []APIOption{WithProxyWorkspace(&ProjectAlias{Kind: "local", Identity: "synthetic"})}
 			}
 			c, err := NewAPIClient("", cfg, opts...)
 			require.NoError(t, err)
-			t.Cleanup(c.CloseIdleConnections)
 			first, err := c.ResolvePublicationProject(t.Context(), "")
 			require.NoError(t, err)
 			assert.Equal(t, f.Projects[0].UID, first.UID)

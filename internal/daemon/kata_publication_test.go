@@ -543,12 +543,10 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	attempt := &kataPreparedAttempt{}
-	record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+	record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
-	_, _, _, client, _, again, err := p.current(t.Context(), job.ID, attempt)
+	_, _, _, _, _, again, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
 	assert.Same(t, prepared, again)
 	originalTime := review.CreatedAt.UTC().Format(time.RFC3339Nano)
 	changedDoc := doc
@@ -663,9 +661,8 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 		}
 		p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 		attempt := &kataPreparedAttempt{}
-		record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+		record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 		require.NoError(t, err)
-		client.CloseIdleConnections()
 		other, err := tc.DB.GetOrCreateRepo(t.TempDir())
 		require.NoError(t, err)
 		block.Store(true)
@@ -746,9 +743,8 @@ func TestKataPublicationPostDeadlineBoundary(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	attempt := &kataPreparedAttempt{}
-	record, review, _, client, project, publication, err := p.current(t.Context(), job.ID, attempt)
+	record, review, _, _, project, publication, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
 	boundary := review.CreatedAt.Add(7*24*time.Hour - kata.DefaultRequestTimeout)
 	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
 		p.now = func() time.Time { return boundary.Add(delta) }
@@ -948,9 +944,8 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 			attempt := &kataPreparedAttempt{}
 			writeHint("renamed")
-			record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+			record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 			require.NoError(t, err)
-			client.CloseIdleConnections()
 			calls := 0
 			p.cfg = kataConfigFunc(func() *config.Config {
 				calls++

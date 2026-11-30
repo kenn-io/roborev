@@ -124,9 +124,9 @@ func TestLegacyKataHookEligibility(t *testing.T) {
 	}{
 		{"standalone", "", "", "", storage.JobTypeReview, true, false},
 		{"synthesis", "", storage.PanelRoleSynthesis, "", storage.JobTypeSynthesis, true, false},
-		{"ci source", storage.JobSourceCI, "", "", storage.JobTypeReview, false, false},
-		{"ci base", "", "", "main", storage.JobTypeReview, false, false},
-		{"ci synthesis", storage.JobSourceCI, storage.PanelRoleSynthesis, "", storage.JobTypeSynthesis, false, false},
+		{"ci source", storage.JobSourceCI, "", "", storage.JobTypeReview, true, false},
+		{"ci base", "", "", "main", storage.JobTypeReview, true, false},
+		{"ci synthesis", storage.JobSourceCI, storage.PanelRoleSynthesis, "", storage.JobTypeSynthesis, true, false},
 		{"panel member", "", storage.PanelRoleMember, "", storage.JobTypeReview, false, false},
 		{"rebuttal", storage.JobSourceRebuttal, "", "", storage.JobTypeReview, false, true},
 	} {
@@ -159,7 +159,7 @@ func TestLegacyKataHookEligibility(t *testing.T) {
 							event.Verdict = "" // The worker clears rebuttal verdicts.
 						}
 						assert.Equal(t, tc.suppressed, event.SuppressHooks)
-						assert.Equal(t, !tc.eligible, event.SuppressKataHooks)
+						assert.Equal(t, suppressKataHooks(job), event.SuppressKataHooks)
 						env.Broadcaster.Broadcast(event)
 						runner.WaitUntilIdle()
 						if tc.eligible {

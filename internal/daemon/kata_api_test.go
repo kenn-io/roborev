@@ -414,6 +414,17 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	digest := sha256.Sum256([]byte(text))
 	marker := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, record.ReviewUUID, digest)
 	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: marker, Author: "service"}}
+	// Other complete publications in the same project must not make this
+	// review ambiguous when the server applies the metadata selector.
+	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+		other := fake.AddIssue(7, id, "findings", "body", "roborev")
+		other.Out.Metadata = make(map[string]any, len(issue.Out.Metadata))
+		for key, value := range issue.Out.Metadata {
+			other.Out.Metadata[key] = value
+		}
+		other.Out.Metadata["roborev.review_uuid"] = id
+		other.Comments = []katagen.CommentOut{{UID: id, Handle: new("c:other"), Body: fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, id, digest), Author: "service"}}
+	}
 	cfg := kataConnectionConfig(fake)
 	// A synced machine has no local publication hook or marker.
 	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
