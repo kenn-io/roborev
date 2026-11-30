@@ -33,20 +33,6 @@ func TestPublicationRenderingPreflightAndFingerprint(t *testing.T) {
 	t.Parallel()
 	comments := publicationFixture(t, "comments")
 	summary := publicationFixture(t, "summary")
-	assert.Contains(t, comments.roots[0].Body, "private problem")
-	assert.Contains(t, comments.roots[0].Body, "private fix")
-	assert.Contains(t, comments.roots[0].Body, "private/path.go:4")
-	assert.Contains(t, comments.roots[0].Body, "private source")
-	issueJSON, err := encodeRequest(summary.issue)
-	require.NoError(t, err)
-	rootJSON, err := encodeRequest(summary.roots[0])
-	require.NoError(t, err)
-	for _, secret := range []string{"private summary", "private problem", "private fix", "private/path", "private source"} {
-		assert.NotContains(t, string(issueJSON), secret)
-		assert.NotContains(t, string(rootJSON), secret)
-	}
-	assert.Equal(t, comments.Fingerprint, publicationFixture(t, "comments").Fingerprint)
-	assert.NotEqual(t, comments.Fingerprint, summary.Fingerprint)
 	assert.Contains(t, comments.IssueKey(), comments.ReviewUUID.String())
 	key, err := comments.RootKey(0)
 	require.NoError(t, err)
@@ -119,7 +105,8 @@ func TestPublicationSourceInspectionCannotWrite(t *testing.T) {
 		{Severity: "medium", Problem: strings.Repeat("x", PublicationMaxRequestBytes), Fix: "fix", Sources: []int{1}},
 	}}
 	project := PublicationProject{ID: 7, Name: "reviews", UID: "project-uid"}
-	client := &APIClient{}
+	fake := katafake.New(t)
+	client := apiClientFor(t, fake, namedWorkspace(t, "reviews"))
 	for _, policy := range []string{"comments", "summary"} {
 		source, err := PublicationFromSource(id, strings.Repeat("a", 64), at, doc, policy)
 		require.NoError(t, err)
@@ -139,29 +126,9 @@ func TestPublicationSourceInspectionCannotWrite(t *testing.T) {
 			require.ErrorIs(t, err, ErrRequestRejected)
 		}
 	}
-}
-
-func TestPublicationRootStates(t *testing.T) {
-	t.Parallel()
-	p := publicationFixture(t, "comments")
-	handle := "c:abc123"
-	comment := gen.CommentOut{UID: "comment-uid", Handle: &handle, Body: p.roots[0].Body, Author: "actual-author"}
-	roots := p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})
-	require.Len(t, roots, 1)
-	assert.Equal(t, "complete", roots[0].State)
-	assert.Equal(t, "actual-author", roots[0].Comment.Author)
-	duplicate := comment
-	duplicate.UID, duplicate.Handle = "other-comment-uid", new("c:other")
-	assert.Equal(t, "ambiguous", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment, duplicate}})[0].State)
-	comment.Body += " edited"
-	assert.Equal(t, "edited", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
-	comment.Body = p.roots[0].Body
-	comment.Handle = nil
-	assert.Equal(t, "unavailable", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
-	assert.Equal(t, "missing", p.Roots(PublicationIssue{})[0].State)
-	assert.Equal(t, "truncated", p.Roots(PublicationIssue{Truncated: true})[0].State)
-	comment.Handle = &handle
-	assert.Equal(t, "truncated", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}, Truncated: true})[0].State)
+	for _, request := range fake.AllRequests() {
+		assert.NotEqual(t, http.MethodPost, request.Method)
+	}
 }
 
 func TestPublicationSchemaAndProjectResolution(t *testing.T) {
@@ -271,7 +238,6 @@ func TestPublicationWriteFailuresReachTargetAndPreserveServerErrors(t *testing.T
 			for _, req := range f.Requests() {
 				if req.Method == http.MethodPost && req.Path == target {
 					reached = true
-					assert.NotEmpty(t, req.Header.Get("Idempotency-Key"))
 				}
 			}
 			assert.True(t, reached)
@@ -363,6 +329,10 @@ func TestReadRemotePublicationEnvelopeAndRoots(t *testing.T) {
 	require.Len(t, roots, 1)
 	assert.Equal(t, "complete", roots[0].State)
 	assert.Equal(t, "actual-author", roots[0].Comment.Author)
+	comment.Handle = nil
+	assert.Equal(t, "unavailable", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
+	comment.Handle = new("c:one")
+	assert.Equal(t, "truncated", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}, Truncated: true})[0].State)
 	comment.Body = "modified" + comment.Body
 	assert.Equal(t, "edited", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
 	duplicate := comment

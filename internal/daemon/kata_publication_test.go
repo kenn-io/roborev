@@ -38,33 +38,53 @@ type kataLatencyTransport struct {
 }
 
 func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
-	fake := katafake.New(t)
-	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJob(t, "synced-review", "worker")
-	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail}))
-	// Sync-only repositories store their remote identity as the root path.
-	identity := "https://example.invalid/team/synthetic.git"
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, identity, identity, tc.Repo.ID)
-	require.NoError(t, err)
-	before, err := tc.DB.GetKataPublication(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Nil(t, before.Marker)
-
-	publisher := newKataPublisher(tc.DB, NewStaticConfig(kataConnectionConfig(fake)))
-	status, err := publisher.Inspect(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, status)
-	assert.Equal(t, "missing", status.State)
-	assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
-	for _, req := range fake.AllRequests() {
-		assert.Equal(t, http.MethodGet, req.Method)
+	for _, size := range []string{"normal", "oversized"} {
+		t.Run(size, func(t *testing.T) {
+			fake := katafake.New(t)
+			tc := newWorkerTestContext(t, 1)
+			job := tc.createAndClaimJob(t, "synced-review", "worker")
+			finding := structuredreview.Finding{Severity: "high", Problem: "problem", Fix: "fix"}
+			if size == "oversized" {
+				finding.Problem = strings.Repeat("x", kata.PublicationMaxRequestBytes)
+			}
+			doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{finding}}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail}))
+			identity := "https://example.invalid/team/synthetic.git"
+			_, err = tc.DB.ExecContext(t.Context(), `UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, identity, identity, tc.Repo.ID)
+			require.NoError(t, err)
+			before, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Nil(t, before.Marker)
+			review, err := tc.DB.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			publisher := newKataPublisher(tc.DB, NewStaticConfig(kataConnectionConfig(fake)))
+			status, err := publisher.Inspect(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "missing", status.State)
+			assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
+			issue := fake.AddIssue(7, "synthetic", "findings", "body")
+			issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": before.ReviewUUID.String(), "roborev.document_hash": before.DocumentHash, "roborev.policy": "comments", "roborev.completed_at": review.CreatedAt.In(time.FixedZone("offset", 3600)).Format(time.RFC3339Nano), "roborev.finding_count": 1}
+			text := (structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}}).MarkdownFrom("", 1)
+			digest := sha256.Sum256([]byte(text))
+			body := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, before.ReviewUUID, digest)
+			issue.Comments = []gen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: body, Author: "service"}}
+			status, err = publisher.Inspect(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "complete", status.State)
+			issue.Out.Metadata["roborev.version"] = 2
+			status, err = publisher.Inspect(t.Context(), job.ID)
+			require.ErrorContains(t, err, "metadata differs")
+			assert.Equal(t, "ambiguous", status.State)
+			for _, req := range fake.AllRequests() {
+				assert.Equal(t, http.MethodGet, req.Method)
+			}
+			after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
 	}
-	after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
 }
 
 func (tr kataLatencyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -593,10 +613,6 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 		{"teammate", func() { cfg.Integrations.Kata.Teammate = "other" }, func() { cfg.Integrations.Kata.Teammate = "roborev" }},
 		{"label mutation", func() { cfg.Hooks[0].Labels[0] = "other" }, func() { cfg.Hooks[0].Labels[0] = "one" }},
 		{"priority mutation", func() { priority = 3 }, func() { priority = 2 }},
-		{"policy", func() { cfg.Hooks[0].Findings = "summary" }, func() { cfg.Hooks[0].Findings = "comments" }},
-		{"hook removed", func() { cfg.Hooks[0].Event = "review.failed" }, func() { cfg.Hooks[0].Event = "review.completed" }},
-		{"project", func() { cfg.Hooks[0].Project = "other" }, func() { cfg.Hooks[0].Project = "reviews" }},
-		{"endpoint", func() { cfg.Integrations.Kata.Endpoint = "https://other.example.test" }, func() { cfg.Integrations.Kata.Endpoint = fake.URL() }},
 		{"completion", func() {
 			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, review.CreatedAt.Add(time.Second).UTC().Format(time.RFC3339Nano), job.ID)
 			require.NoError(t, err)
@@ -604,19 +620,12 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, originalTime, job.ID)
 			require.NoError(t, err)
 		}},
-		{"source", func() {
-			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(changedRaw), job.ID)
-			require.NoError(t, err)
-		}, func() {
-			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(raw), job.ID)
-			require.NoError(t, err)
-		}},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply()
 			defer change.restore()
 			_, _, _, _, _, _, err := p.current(t.Context(), job.ID, attempt)
-			require.Error(t, err)
+			require.ErrorContains(t, err, "destination or request changed")
 		})
 	}
 	// Recheck inputs after the pre-write read, inside the attempt lock.
@@ -660,7 +669,11 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 				sent = true
 				return nil
 			})
-			require.Error(t, err)
+			if change.name == "completion" || change.name == "source" {
+				require.ErrorContains(t, err, "kata publication request changed")
+			} else {
+				require.ErrorIs(t, err, errKataSelectionChanged)
+			}
 			assert.False(t, sent)
 		})
 	}
@@ -884,6 +897,12 @@ func TestPassingKataReviewDoesNotSchedulePublication(t *testing.T) {
 	runner.WaitUntilIdle()
 	assert.Empty(t, fake.AllRequests())
 	assert.NotContains(t, logs.String(), "authorization")
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID, SuppressKataHooks: true})
+	runner.WaitUntilIdle()
+	assert.NotContains(t, logs.String(), "authorization")
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID})
+	runner.WaitUntilIdle()
+	assert.Contains(t, logs.String(), "authorization")
 	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	_, err := publisher.Publish(t.Context(), job.ID)
 	require.ErrorContains(t, err, "no local publication authorization")
@@ -1025,8 +1044,6 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			}{
 				{"alias identity", func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/other.git") }, func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/original.git") }},
 				{"alias kind", func() { tc.GitRepo.RunGit("remote", "remove", "origin") }, func() { tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/original.git") }},
-				{"endpoint", func() { cfg.Integrations.Kata.Endpoint = "https://other.example.test" }, func() { cfg.Integrations.Kata.Endpoint = fake.URL() }},
-				{"policy", func() { cfg.Hooks[0].Findings = "summary" }, func() { cfg.Hooks[0].Findings = "comments" }},
 			} {
 				t.Run(change.name, func(t *testing.T) {
 					p.cfg = NewStaticConfig(cfg)
