@@ -1800,6 +1800,8 @@ func (db *DB) ReenqueueJob(jobID int64, opts ReenqueueOpts) error {
 func (db *DB) ReenqueueJobWithRequest(
 	jobID int64, opts ReenqueueOpts, requestID uuid.UUID,
 ) (resultJobID int64, replayed bool, err error) {
+	db.sourceGate.Lock()
+	defer db.sourceGate.Unlock()
 	db.attempts.mu.Lock()
 	defer db.attempts.mu.Unlock()
 	machineID, err := db.GetMachineID()

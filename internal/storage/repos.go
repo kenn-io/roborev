@@ -740,6 +740,10 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 
 // DeleteRepoContext prevents review publication while a repository is deleted.
 func (db *DB) DeleteRepoContext(ctx context.Context, repoID int64, cascade bool) error {
+	if err := db.sourceGate.LockContext(ctx); err != nil {
+		return err
+	}
+	defer db.sourceGate.Unlock()
 	if err := db.attempts.mu.LockContext(ctx); err != nil {
 		return err
 	}

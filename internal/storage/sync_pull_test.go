@@ -71,7 +71,7 @@ func TestPullSessionYieldsToQueuedWriter(t *testing.T) {
 		defer s.close()
 		_, err = h.db.ExecContext(t.Context(), `CREATE TABLE pull_order (id INTEGER PRIMARY KEY, writer TEXT)`)
 		require.NoError(t, err)
-		require.NoError(t, s.begin(t.Context(), false))
+		require.NoError(t, s.begin(t.Context(), pullLockNone))
 		_, err = s.exec(t.Context(), `INSERT INTO pull_order (writer) VALUES (?)`, "pull-first")
 		require.NoError(t, err)
 		require.NoError(t, s.finishRow(t.Context(), true, nil))
@@ -86,7 +86,7 @@ func TestPullSessionYieldsToQueuedWriter(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(pullTxBudget)
 		require.NoError(t, s.finishRow(t.Context(), true, nil))
-		require.NoError(t, s.begin(t.Context(), false))
+		require.NoError(t, s.begin(t.Context(), pullLockNone))
 		_, err = s.exec(t.Context(), `INSERT INTO pull_order (writer) VALUES (?)`, "pull-second")
 		require.NoError(t, err)
 		time.Sleep(pullTxBudget)
@@ -104,7 +104,7 @@ func TestPullSessionRollbackReleasesLocks(t *testing.T) {
 	s, err := h.db.newPullSession(t.Context())
 	require.NoError(t, err)
 	defer s.close()
-	require.NoError(t, s.begin(t.Context(), true))
+	require.NoError(t, s.begin(t.Context(), pullLockJob))
 	_, err = s.exec(t.Context(), `INSERT INTO sync_state (key, value) VALUES (?, 'value')`, "canceled")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -114,7 +114,7 @@ func TestPullSessionRollbackReleasesLocks(t *testing.T) {
 		UUID: testUUID("after-cancel"), GitRef: "main", Agent: "test", JobType: JobTypeReview,
 		Status: "done", EnqueuedAt: time.Now(), UpdatedAt: time.Now(),
 	}, h.repo.ID, nil))
-	require.NoError(t, s.begin(t.Context(), true))
+	require.NoError(t, s.begin(t.Context(), pullLockJob))
 	_, err = s.exec(t.Context(), `INSERT INTO sync_state (key, value) VALUES (?, 'value')`, "abandoned")
 	require.NoError(t, err)
 	s.close()
@@ -149,14 +149,14 @@ func TestPullSessionCancelsAttemptOnlyAfterCommit(t *testing.T) {
 		Status: "done", EnqueuedAt: job.EnqueuedAt, UpdatedAt: time.Now().UTC(),
 		SourceMachineID: *job.SourceMachineID,
 	}
-	require.NoError(t, s.begin(t.Context(), true))
+	require.NoError(t, s.begin(t.Context(), pullLockJob))
 	changed, err := s.upsertPulledJob(t.Context(), incoming, h.repo.ID, nil)
 	require.NoError(t, err)
 	assert.True(t, changed)
 	require.NoError(t, ctx.Err())
 	s.rollback()
 	require.NoError(t, ctx.Err(), "a rolled-back pull must keep the attempt running")
-	require.NoError(t, s.begin(t.Context(), true))
+	require.NoError(t, s.begin(t.Context(), pullLockJob))
 	changed, err = s.upsertPulledJob(t.Context(), incoming, h.repo.ID, nil)
 	require.NoError(t, err)
 	assert.True(t, changed)
@@ -185,14 +185,14 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 			defer db.Close()
 			s, err := db.newPullSession(t.Context())
 			require.NoError(t, err)
-			require.NoError(t, s.begin(t.Context(), true))
+			require.NoError(t, s.begin(t.Context(), pullLockJob))
 			_, err = s.exec(t.Context(), `INSERT INTO sync_state (key, value) VALUES ('discard', 'value')`)
 			require.NoError(t, err)
 			if failure == "begin" {
 				require.NoError(t, s.commit(t.Context()))
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				require.ErrorIs(t, s.begin(ctx, true), context.Canceled)
+				require.ErrorIs(t, s.begin(ctx, pullLockJob), context.Canceled)
 			} else {
 				// Simulate a transaction already ended by SQLite before cleanup.
 				_, err = s.conn.ExecContext(t.Context(), "ROLLBACK")
@@ -217,7 +217,7 @@ func TestPullSessionKeepsCommitEffectsAfterCancellation(t *testing.T) {
 	s, err := (&DB{DB: pool}).newPullSession(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NotPanics(t, s.close) })
-	require.NoError(t, s.begin(ctx, true))
+	require.NoError(t, s.begin(ctx, pullLockJob))
 	_, err = s.exec(ctx, `INSERT INTO sync_state (key, value) VALUES ('commit-effects', 'saved')`)
 	require.NoError(t, err)
 	attemptCtx, cancelAttempt := context.WithCancel(t.Context())
