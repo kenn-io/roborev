@@ -1312,7 +1312,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Skip immediately if the agent is in quota cooldown.
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.agentLimitActive(ctx, canonicalAgent) {
+	limit := wp.agentLimitSnapshot(ctx, canonicalAgent)
+	if limit.active() {
 		// A review with nothing to review needs no agent, so it is skipped
 		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
@@ -1321,7 +1322,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		log.Printf("[%s] Agent %s in cooldown, skipping job %d",
 			workerID, canonicalAgent, job.ID)
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
-			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
+			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent), limit)
 		return
 	}
 
@@ -2955,20 +2956,45 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 	return expiry
 }
 
-func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerID string, job *storage.ReviewJob, agentName, errorMsg string) {
+type agentLimitSnapshot struct {
+	checkedAt   time.Time
+	resetAt     time.Time
+	coolingDown bool
+}
+
+func (limit agentLimitSnapshot) active() bool {
+	return limit.coolingDown || limit.resetAt.After(limit.checkedAt)
+}
+
+func (wp *WorkerPool) agentLimitSnapshot(ctx context.Context, name string) agentLimitSnapshot {
+	checkedAt := time.Now()
+	coolingDown := wp.isAgentCoolingDown(name)
+	resetAt, err := wp.db.LimitWaitUntil(ctx, name)
+	if err != nil {
+		log.Printf("Error loading quota deadline for %s: %v", name, err)
+		resetAt = time.Time{}
+	}
+	return agentLimitSnapshot{checkedAt: checkedAt, resetAt: resetAt, coolingDown: coolingDown}
+}
+
+func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerID string, job *storage.ReviewJob, agentName, errorMsg string, limit agentLimitSnapshot) {
 	// Preserve a reset that was future when this check began. If it expires
 	// during the lookup or transition, defer once to that deadline; stale resets
 	// would otherwise make the job spin while the in-memory cooldown remains active.
 	checkedAt := time.Now()
-	until, err := wp.db.LimitWaitUntil(context.WithoutCancel(ctx), agentName)
-	if err != nil {
-		log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
-	}
-	if !until.After(checkedAt) {
-		until = time.Time{}
-	}
-	if wp.testHookAfterLimitRead != nil {
-		wp.testHookAfterLimitRead()
+	until := limit.resetAt
+	if !until.After(limit.checkedAt) {
+		var err error
+		until, err = wp.db.LimitWaitUntil(context.WithoutCancel(ctx), agentName)
+		if err != nil {
+			log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
+		}
+		if !until.After(checkedAt) {
+			until = time.Time{}
+		}
+		if wp.testHookAfterLimitRead != nil {
+			wp.testHookAfterLimitRead()
+		}
 	}
 	wp.runAttemptTransition(workerID, job, func() {
 		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false, false)

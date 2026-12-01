@@ -4839,7 +4839,7 @@ func TestFailCooldownOrFailover_ExpiredKnownResetFailsInsteadOfRequeueing(t *tes
 	expired := time.Now().Add(-time.Minute).UTC()
 	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", expired))
 
-	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed")
+	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed", agentLimitSnapshot{})
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Zero(t, updated.RetryCount)
 	assert.Contains(t, updated.Error, review.QuotaErrorPrefix)
@@ -4855,7 +4855,26 @@ func TestFailCooldownOrFailover_ResetExpiringAfterReadDefersWithoutRetry(t *test
 			time.Sleep(2 * time.Second)
 		}
 
-		tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed")
+		tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed", agentLimitSnapshot{})
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Zero(t, updated.RetryCount)
+		require.NotNil(t, updated.RetryNotBefore)
+		assert.False(t, updated.RetryNotBefore.After(time.Now()))
+	})
+}
+
+func TestFailCooldownOrFailover_ResetExpiringAfterInitialCheckStillRequeues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "reset-expires-after-initial-check", testWorkerID, "codex")
+		reset := time.Now().Add(time.Second)
+		require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
+
+		limit := tc.Pool.agentLimitSnapshot(t.Context(), "codex")
+		assert.True(t, limit.active())
+		time.Sleep(2 * time.Second)
+
+		tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed", limit)
 		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 		assert.Zero(t, updated.RetryCount)
 		require.NotNil(t, updated.RetryNotBefore)
@@ -4937,7 +4956,7 @@ func TestSessionLimitHoldsFollowersWithoutSpendingRetries(t *testing.T) {
 	follower := tc.createAndClaimJobWithAgent(t, "session-follower", testWorkerID, "claude-code")
 	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, follower.ID)
 	require.NoError(t, err)
-	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, follower, "claude-code", "agent is cooling down")
+	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, follower, "claude-code", "agent is cooling down", agentLimitSnapshot{})
 	waiting = tc.assertJobStatus(t, follower.ID, storage.JobStatusQueued)
 	assert.Equal(t, maxRetries, waiting.RetryCount)
 	require.NotNil(t, waiting.RetryNotBefore)

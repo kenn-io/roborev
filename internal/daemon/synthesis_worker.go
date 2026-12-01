@@ -157,9 +157,10 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 	// over instead of burning another quota-exhausted call. The no-agent
 	// branches skip this check because they never invoke an agent.
 	canonicalAgent := agent.CanonicalName(job.Agent)
-	if wp.agentLimitActive(ctx, canonicalAgent) {
+	limit := wp.agentLimitSnapshot(ctx, canonicalAgent)
+	if limit.active() {
 		wp.failCooldownOrFailoverContext(ctx, workerID, job, canonicalAgent,
-			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent))
+			fmt.Sprintf("agent %s quota cooldown active", canonicalAgent), limit)
 		return
 	}
 	prompt := reviewpkg.BuildSynthesisPrompt(succeeded, neutral, instructions)
