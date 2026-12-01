@@ -793,7 +793,7 @@ const getOrCreateCommitSQL = `INSERT INTO commits (repo_id, sha, author, subject
 // GetOrCreateCommit finds or creates a commit, returns the PostgreSQL ID
 func (p *PgPool) GetOrCreateCommit(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
 	var id int64
-	err := p.pool.QueryRow(ctx, getOrCreateCommitSQL, repoID, sha, author, subject, timestamp).Scan(&id)
+	err := p.pool.QueryRow(ctx, getOrCreateCommitSQL, repoID, sha, sanitizePostgresText(author), sanitizePostgresText(subject), timestamp).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("get or create commit: %w", err)
 	}
@@ -814,7 +814,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	}
 	batch := &pgx.Batch{}
 	for _, c := range commits {
-		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, c.author, c.subject, c.timestamp)
+		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, sanitizePostgresText(c.author), sanitizePostgresText(c.subject), c.timestamp)
 	}
 	ids := make([]int64, len(commits))
 	success := make([]bool, len(commits))
