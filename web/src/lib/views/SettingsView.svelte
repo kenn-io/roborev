@@ -336,7 +336,8 @@
               bind:value={draft.review_guidelines}
             ></textarea>
             <span class="hint" id="settings-guidelines-hint"
-              >Added to every review prompt.</span
+              >Added to every review prompt unless a repository's own
+              instructions replace them.</span
             >
           </div>
           <div class="field">
