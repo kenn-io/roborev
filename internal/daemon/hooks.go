@@ -134,6 +134,7 @@ func (hr *HookRunner) Stop() {
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
 	hr.wg.Wait()
+	hr.cancelShell()
 }
 
 // Shutdown drains queued hooks, giving shell hooks a grace period to finish.

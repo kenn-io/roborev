@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,7 @@ func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
 	hr.shutdownGrace = 2 * time.Second
 	b.Broadcast(Event{Type: "review.completed"})
 	hr.Shutdown()
+	assert.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 	assert.FileExists(t, marker)
 	assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
 }
@@ -1145,6 +1147,7 @@ func TestHookRunnerStopUnsubscribes(t *testing.T) {
 		assert.Equal(t, before+1, afterSub, "subscriber count after NewHookRunner")
 
 		hr.Stop()
+		assert.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 		synctest.Wait()
 
 		afterStop := broadcaster.SubscriberCount()
