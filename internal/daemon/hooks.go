@@ -38,7 +38,6 @@ type HookRunner struct {
 	logger        *log.Logger
 	subID         int
 	stopCh        chan struct{}
-	doneCh        chan struct{}
 	idleCh        chan chan struct{}
 	wg            sync.WaitGroup
 	newKataClient func(workdir string) kata.Client
@@ -57,7 +56,6 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		logger:        logger,
 		subID:         subID,
 		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
 		idleCh:        make(chan chan struct{}),
 		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
@@ -69,7 +67,6 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 
 // listen processes events from the broadcaster and fires matching hooks.
 func (hr *HookRunner) listen(queue *EventQueue) {
-	defer close(hr.doneCh)
 	drain := func() bool {
 		for _, event := range queue.Take() {
 			select {
@@ -119,12 +116,12 @@ func (hr *HookRunner) WaitUntilIdle() {
 }
 
 // Stop shuts down the hook runner, waits for in-flight hooks to finish,
-// and unsubscribes from the broadcaster. The listener exits before the final
-// wait so it cannot start another hook while that wait is in progress.
+// and unsubscribes from the broadcaster. Unsubscribe runs before Wait to
+// prevent the broadcaster from blocking on a full channel after the
+// event loop exits.
 func (hr *HookRunner) Stop() {
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
-	<-hr.doneCh
 	hr.wg.Wait()
 }
 
