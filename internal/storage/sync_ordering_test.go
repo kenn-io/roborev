@@ -970,6 +970,9 @@ func TestHeldJobClearedOnRerun(t *testing.T) {
 	for _, job := range jobs {
 		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(job), "refused"))
 	}
+	for range maxJobSyncRefusals - 1 {
+		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+	}
 	require.NoError(t, h.db.ReenqueueJob(first.ID, ReenqueueOpts{}))
 	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
@@ -980,6 +983,21 @@ func TestHeldJobClearedOnRerun(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, second.ID, items[0].ID)
+	claimed, err := h.db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, first.ID, claimed.ID)
+	require.NoError(t, h.db.CompleteJobResult(first.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("output"), Output: "output", Verdict: VerdictFail}))
+	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "new refusal"))
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.Equal(t, 1, items[0].Attempts)
+	assert.False(t, items[0].Exhausted)
+	assert.Equal(t, "new refusal", items[0].Reason)
 }
 
 func TestHeldJobsClearedOnRepoDelete(t *testing.T) {

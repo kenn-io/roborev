@@ -74,7 +74,8 @@ rest.
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
 read after a quiet period shows the previous ping. The command also lists jobs
-PostgreSQL rejected, the reason, and when each first failed.
+PostgreSQL rejected, the reason, and when each first failed. After three
+refusals, sync stops retrying the job until it is rerun or the sync target changes.
 
 ## What Gets Synced
 

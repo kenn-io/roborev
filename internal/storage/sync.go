@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -65,19 +66,24 @@ func setSyncState(ctx context.Context, store experimentStore, key, value string)
 
 // HeldSyncItem describes an item PostgreSQL rejected during sync.
 type HeldSyncItem struct {
-	Kind   string    `json:"kind"`
-	ID     int64     `json:"id"`
-	Label  string    `json:"label"`
-	Reason string    `json:"reason"`
-	Since  time.Time `json:"since"`
+	Attempts  int       `json:"attempts"`
+	Exhausted bool      `json:"exhausted"`
+	Kind      string    `json:"kind"`
+	ID        int64     `json:"id"`
+	Label     string    `json:"label"`
+	Reason    string    `json:"reason"`
+	Since     time.Time `json:"since"`
 }
+
+// maxJobSyncRefusals limits attempts to upload one refused job.
+const maxJobSyncRefusals = 3
 
 // HoldJob records a PostgreSQL refusal for the uploaded snapshot.
 func (db *DB) HoldJob(ctx context.Context, mark JobSyncMark, reason string) error {
-	args := append([]any{time.Now().UTC().Format(time.RFC3339Nano) + " " + reason}, mark.args()...)
+	args := append([]any{"1 " + time.Now().UTC().Format(time.RFC3339Nano) + " " + reason}, mark.args()...)
 	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value)
 		SELECT 'held:job:' || uuid, ? FROM review_jobs WHERE `+jobSyncGuard+`
-		ON CONFLICT(key) DO UPDATE SET value = substr(sync_state.value, 1, instr(sync_state.value, ' ')) || substr(excluded.value, instr(excluded.value, ' ') + 1)`, args...)
+		ON CONFLICT(key) DO UPDATE SET value = (CAST(substr(sync_state.value, 1, 1) AS INTEGER) + 1) || substr(sync_state.value, 2, instr(substr(sync_state.value, 3), ' ') + 1) || substr(excluded.value, instr(substr(excluded.value, 3), ' ') + 3)`, args...)
 	return err
 }
 
@@ -97,7 +103,13 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 		if err := rows.Scan(&item.ID, &sha, &value); err != nil {
 			return nil, err
 		}
-		stamp, reason, _ := strings.Cut(value, " ")
+		attempt, rest, _ := strings.Cut(value, " ")
+		item.Attempts, err = strconv.Atoi(attempt)
+		if err != nil {
+			return nil, err
+		}
+		item.Exhausted = item.Attempts >= maxJobSyncRefusals
+		stamp, reason, _ := strings.Cut(rest, " ")
 		item.Since, err = time.Parse(time.RFC3339Nano, stamp)
 		if err != nil {
 			return nil, err
@@ -650,7 +662,16 @@ func (db *DB) GetJobsToSync(machineID uuid.UUID, limit int) ([]SyncableJob, erro
 }
 
 func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
-	rows, err := db.Query(jobsToSyncQuery, machineID, afterID, limit)
+	return db.queryJobsToSync(machineID, afterID, limit, jobsToSyncQuery)
+}
+
+func (db *DB) uploadableJobs(machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
+	query := strings.Replace(jobsToSyncQuery, "ORDER BY j.id", `AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:job:' || j.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= `+strconv.Itoa(maxJobSyncRefusals)+`) ORDER BY j.id`, 1)
+	return db.queryJobsToSync(machineID, afterID, limit, query)
+}
+
+func (db *DB) queryJobsToSync(machineID uuid.UUID, afterID int64, limit int, query string) ([]SyncableJob, error) {
+	rows, err := db.Query(query, machineID, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query jobs to sync: %w", err)
 	}

@@ -2473,11 +2473,13 @@ func (h HealthStatus) Validate() error {
 }
 
 type HeldSyncItem struct {
-	ID     int64     `json:"id"`
-	Kind   string    `json:"kind" validate:"required"`
-	Label  string    `json:"label" validate:"required"`
-	Reason string    `json:"reason" validate:"required"`
-	Since  time.Time `json:"since" validate:"required"`
+	Attempts  int64     `json:"attempts"`
+	Exhausted bool      `json:"exhausted"`
+	ID        int64     `json:"id"`
+	Kind      string    `json:"kind" validate:"required"`
+	Label     string    `json:"label" validate:"required"`
+	Reason    string    `json:"reason" validate:"required"`
+	Since     time.Time `json:"since" validate:"required"`
 }
 
 func (h HeldSyncItem) Validate() error {

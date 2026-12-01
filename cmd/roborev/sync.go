@@ -76,7 +76,15 @@ func syncStatusCmd() *cobra.Command {
 				if item.Label != "" {
 					detail = item.Label + ": " + detail
 				}
-				cmd.Printf("Held back: %s %d (%s), failing since %s\n", item.Kind, item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
+				state := "retry pending"
+				noun := "failures"
+				if item.Attempts == 1 {
+					noun = "failure"
+				}
+				if item.Exhausted {
+					state = "retry stopped"
+				}
+				cmd.Printf("Held back: %s %d (%s), failing since %s, %d %s, %s\n", item.Kind, item.ID, detail, item.Since.Local().Format("Jan 2 15:04"), item.Attempts, noun, state)
 			}
 			cmd.Println()
 

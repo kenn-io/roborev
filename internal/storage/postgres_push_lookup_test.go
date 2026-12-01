@@ -411,3 +411,64 @@ func TestIntegration_HeldJobWriteFailure(t *testing.T) { //nolint:paralleltest /
 		})
 	}
 }
+
+func TestIntegration_HeldJobsStopRetrying(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("retry-limit.db")
+	repo, err := db.GetOrCreateRepo("/test/repo", "retry-limit-repo")
+	require.NoError(t, err)
+	for i := range syncBatchSize + 1 {
+		createCompletedReview(t, db, repo.ID, fmt.Sprintf("bad-%d", i), string([]byte{0xff}), "subject", "prompt", "output")
+	}
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	for pass := 1; pass <= maxJobSyncRefusals; pass++ {
+		cur := &pushCursor{}
+		for range 2 {
+			_, err = worker.pushChangesWithStats(t.Context(), env.Pool, cur)
+			require.NoError(t, err)
+		}
+		held, err := db.HeldSyncItems(t.Context(), machineID)
+		require.NoError(t, err)
+		require.Len(t, held, syncBatchSize+1)
+		for _, item := range held {
+			assert.Equal(t, pass, item.Attempts)
+			assert.Equal(t, pass == maxJobSyncRefusals, item.Exhausted)
+		}
+	}
+	reopened, err := Open(filepath.Join(env.TmpDir, "retry-limit.db"))
+	require.NoError(t, err)
+	defer reopened.Close()
+	heldAfterRestart, err := reopened.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, heldAfterRestart, syncBatchSize+1)
+	assert.Equal(t, maxJobSyncRefusals, heldAfterRestart[0].Attempts)
+	assert.True(t, heldAfterRestart[0].Exhausted)
+	assert.Contains(t, heldAfterRestart[0].Reason, "UTF8")
+	good, _ := createCompletedReview(t, db, repo.ID, "good-after-exhausted", "author", "subject", "prompt", "output")
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	pending, err := db.GetJobsToSync(machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, pending, syncBatchSize+1)
+	for _, item := range pending {
+		assert.NotEqual(t, good.ID, item.ID)
+	}
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, syncBatchSize+1)
+	assert.Equal(t, maxJobSyncRefusals, held[0].Attempts)
+	require.NoError(t, db.ReenqueueJob(pending[0].ID, ReenqueueOpts{}))
+	held, err = db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Len(t, held, syncBatchSize)
+	require.NoError(t, db.ClearAllSyncedAt())
+	available, err := db.uploadableJobs(machineID, 0, 100)
+	require.NoError(t, err)
+	assert.Len(t, available, syncBatchSize+1)
+	held, err = db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+}

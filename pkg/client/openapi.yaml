@@ -2433,6 +2433,11 @@ components:
     HeldSyncItem:
       additionalProperties: false
       properties:
+        attempts:
+          format: int64
+          type: integer
+        exhausted:
+          type: boolean
         id:
           format: int64
           type: integer
@@ -2446,6 +2451,8 @@ components:
           format: date-time
           type: string
       required:
+        - attempts
+        - exhausted
         - kind
         - id
         - label

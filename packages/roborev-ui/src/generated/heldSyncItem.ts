@@ -3,6 +3,8 @@
  */
 
 export interface HeldSyncItem {
+  attempts: number;
+  exhausted: boolean;
   id: number;
   kind: string;
   label: string;

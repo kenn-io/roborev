@@ -967,7 +967,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
-	jobs, err := w.db.jobsToSync(machineID, cur.job, syncBatchSize)
+	jobs, err := w.db.uploadableJobs(machineID, cur.job, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get jobs to sync: %w", err)
 	}
