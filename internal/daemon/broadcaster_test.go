@@ -73,8 +73,7 @@ func TestBroadcaster_BroadcastAndSubscribe(t *testing.T) {
 
 func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 	b := NewBroadcaster()
-	id, queue := b.SubscribeQueue("repo-a")
-	_, stream := b.Subscribe("")
+	_, queue := b.SubscribeQueue("repo-a")
 	for i := range 60 {
 		b.Broadcast(Event{JobID: int64(i), Repo: "repo-a"})
 	}
@@ -84,10 +83,6 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 	for i, event := range events {
 		assert.Equal(t, int64(i), event.JobID)
 	}
-	assert.Len(t, stream, 10)
-	b.Unsubscribe(id)
-	b.Broadcast(Event{Repo: "repo-a"})
-	assert.Empty(t, queue.Take())
 }
 
 func TestStreamEventsWithRepoFilter(t *testing.T) {

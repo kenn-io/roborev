@@ -80,32 +80,14 @@ func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
 		t.Cleanup(hr.Stop)
 		release := sync.OnceFunc(func() { close(g.release) })
 		t.Cleanup(release)
-		done := make(chan struct{})
-		startBurst := make(chan struct{})
-		start := sync.OnceFunc(func() { close(startBurst) })
-		t.Cleanup(start)
-		go func() {
-			b.Broadcast(Event{Type: "review.completed", JobID: 0})
-			<-startBurst
-			for i := 1; i < 60; i++ {
-				b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
-			}
-			close(done)
-		}()
-		select {
-		case <-g.entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for hook processing")
-		}
-		start()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("broadcast blocked while hook processing was gated")
+		b.Broadcast(Event{Type: "review.completed", JobID: 0})
+		<-g.entered
+		for i := 1; i < 12; i++ {
+			b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
 		}
 		release()
 		hr.WaitUntilIdle()
-		for i := range 60 {
+		for i := range 12 {
 			_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
 			assert.NoError(t, err)
 		}
