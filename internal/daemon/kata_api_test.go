@@ -477,8 +477,9 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	invalid := decodeKata[KataPublicationBody](t, w)
 	assert.Equal(t, "ambiguous", invalid.State)
-	require.NotNil(t, invalid.Issue)
-	assert.Equal(t, marker, invalid.Comments[0].Body)
+	assert.Nil(t, invalid.Issue)
+	assert.Empty(t, invalid.Comments)
+	assert.NotContains(t, w.Body.String(), marker)
 	issue.Out.Metadata["roborev.version"] = 1
 	// An explicit hook project wins over the default for an unmarked reader.
 	other := fake.AddIssue(8, "other-issue", "findings", "body", "roborev")
@@ -603,11 +604,22 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	assert.Equal(t, "partial", partialBody.State)
 	assert.Contains(t, partialBody.Message, "expired")
 	issue.Out.Metadata["roborev.version"] = 2
+	issue.Comments = []katagen.CommentOut{{UID: "future-comment", IssueID: issue.Out.ID, Author: "service", Body: "future hidden evidence"}}
+	invalidRead := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, invalidRead.Code, invalidRead.Body.String())
+	invalidReadBody := decodeKata[KataPublicationBody](t, invalidRead)
+	assert.Equal(t, "ambiguous", invalidReadBody.State)
+	assert.Nil(t, invalidReadBody.Issue)
+	assert.Empty(t, invalidReadBody.Comments)
+	assert.NotContains(t, invalidRead.Body.String(), "future hidden evidence")
 	invalidPost := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, invalidPost.Code, invalidPost.Body.String())
 	invalidBody := decodeKata[KataPublicationBody](t, invalidPost)
 	assert.NotContains(t, invalidBody.Message, "expired")
 	assert.NotEmpty(t, invalidBody.Message)
+	assert.Equal(t, "ambiguous", invalidBody.State)
+	assert.Nil(t, invalidBody.Issue)
+	assert.NotContains(t, invalidPost.Body.String(), "future hidden evidence")
 	for _, request := range fake.AllRequests()[before:] {
 		assert.NotEqual(t, http.MethodPost, request.Method)
 	}
@@ -632,6 +644,14 @@ func TestKataIssueRejectsFuturePublicationEnvelope(t *testing.T) {
 	issue.Out.Metadata = map[string]any{"roborev.version": 2, "roborev.review_uuid": testUUID("future-review").String()}
 	future := kataGet(t, server, "/api/kata/issue", query)
 	assert.Equal(t, http.StatusBadGateway, future.Code, future.Body.String())
+	for _, query := range []url.Values{{"issue": {"future"}, "project": {"reviews"}}, {"review_uuid": {testUUID("future-review").String()}, "project": {"reviews"}}} {
+		response := kataGet(t, server, "/api/kata/publication", query)
+		assert.Equal(t, http.StatusBadGateway, response.Code, response.Body.String())
+	}
+	issue.Out.Metadata = map[string]any{"roborev.version": "invalid"}
+	response := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {"future"}, "project": {"reviews"}})
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "unverified", decodeKata[KataPublicationBody](t, response).State)
 }
 
 func kataResponseRejectsInvalidRequestsBeforeWriting(t *testing.T) {
@@ -1207,4 +1227,7 @@ func TestKataOptionalProducerFailureKeepsFixRunning(t *testing.T) {
 	w := kataPost(t, fixture.server, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true})
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.NotEmpty(t, fake.AllRequests())
+	queued := decodeKata[storage.ReviewJob](t, w)
+	assert.Contains(t, queued.Prompt, "Kata discussion unavailable")
+	assert.NotContains(t, queued.Prompt, "synthetic producer failure")
 }

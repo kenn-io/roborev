@@ -70,7 +70,7 @@ func (c *KataContextCache) Decorate(ctx context.Context, review *storage.Review)
 			result.err = err
 		} else {
 			if err != nil {
-				data = map[string]string{"message": "Kata discussion unavailable: " + err.Error()}
+				data = map[string]string{"message": "Kata discussion unavailable"}
 			}
 			if data != nil {
 				encoded, marshalErr := kataPromptEvidence(data)
@@ -127,6 +127,13 @@ func kataPromptEvidence(data any) ([]byte, error) {
 	var body map[string]any
 	if err := decoder.Decode(&body); err != nil || body == nil {
 		return json.MarshalIndent(data, "", "  ")
+	}
+	if body["state"] == "unavailable" || body["state"] == nil {
+		if _, hasMessage := body["message"]; hasMessage || body["state"] == "unavailable" {
+			body["message"] = "Kata discussion unavailable"
+		}
+	} else {
+		delete(body, "message")
 	}
 	delete(body, "source_output")
 	delete(body, "source_document")

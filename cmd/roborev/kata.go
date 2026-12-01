@@ -108,6 +108,7 @@ func kataCmd() *cobra.Command {
 			if response.Issue != nil {
 				fmt.Fprintf(out, "\nIssue: %s\n%s\n", sanitizeSearchSingleLine(response.Issue.Title), sanitizeSearchExcerpt(response.Issue.Body))
 			}
+			displayedRoots := make(map[string]bool)
 			for _, root := range response.Roots {
 				handle := ""
 				if root.Comment != nil {
@@ -129,8 +130,14 @@ func kataCmd() *cobra.Command {
 					fmt.Fprintf(out, "; UID: %s)", sanitizeSearchSingleLine(root.Comment.UID))
 				}
 				fmt.Fprintln(out)
+				if (response.SourceOutput == nil || *response.SourceOutput == "") && root.Comment != nil && (root.Comment.UID == "" || !displayedRoots[root.Comment.UID]) {
+					fmt.Fprintln(out, sanitizeSearchExcerpt(root.Comment.Body))
+					if root.Comment.UID != "" {
+						displayedRoots[root.Comment.UID] = true
+					}
+				}
 			}
-			showKataDiscussion(out, response.Comments)
+			showKataDiscussion(out, response.Comments, displayedRoots)
 			if response.Message != nil && strings.TrimSpace(*response.Message) != "" {
 				return fmt.Errorf("publication incomplete: %s", sanitizeSearchSingleLine(*response.Message))
 			}

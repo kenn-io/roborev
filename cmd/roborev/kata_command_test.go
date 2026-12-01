@@ -142,7 +142,7 @@ func TestKataShowSelectorQueries(t *testing.T) {
 			fmt.Fprint(w, `{"status":401,"detail":"authentication\u001b[2J required"}`)
 			return
 		}
-		fmt.Fprint(w, `{"review_uuid":"","document_hash":"","state":"unverified","expired":false,"roots":[],"comments":[{"uid":"c1","body":"evidence","author":"actual","lineage":"orphan","history":"unknown"}]}`)
+		fmt.Fprint(w, `{"review_uuid":"","document_hash":"","state":"unverified","expired":false,"roots":[{"position":0,"state":"complete","comment":{"uid":"r1","body":"first finding\u001b[2J","author":"alice"}},{"position":1,"state":"complete","comment":{"uid":"r2","body":"second finding","author":"alice"}}],"comments":[{"uid":"r1","body":"first finding\u001b[2J","author":"alice","lineage":"incomplete"},{"uid":"r2","body":"second finding","author":"alice","lineage":"complete"},{"uid":"c1","body":"evidence","author":"actual","reply_to_uid":"r1","lineage":"orphan","history":"unknown"},{"uid":"c2","body":"second reply","author":"actual","reply_to_uid":"r2"}]}`)
 	}))
 	defer server.Close()
 	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
@@ -176,6 +176,10 @@ func TestKataShowSelectorQueries(t *testing.T) {
 		assert.Equal(t, "reviews", values.Get("project"))
 		assert.Contains(t, out.String(), "evidence")
 		assert.Contains(t, out.String(), "lineage: orphan")
+		assert.Equal(t, 1, strings.Count(out.String(), "first finding"))
+		assert.Equal(t, 1, strings.Count(out.String(), "second finding"))
+		assert.Contains(t, out.String(), "second reply")
+		assert.NotContains(t, out.String(), "\x1b")
 	}
 	authenticationFailure = true
 	root := newRootCmd()

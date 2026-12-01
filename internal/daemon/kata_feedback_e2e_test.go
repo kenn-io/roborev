@@ -118,7 +118,7 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 	const member, synth = "feedback-member", "feedback-synthesis"
 	registerPassingAgent(t, member)
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: synth, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		return fmt.Sprintf(`{"schema_version":%d,"summary":"Review failed","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Original missing check","fix":"Add the check","file":"main.go","start_line":1,"end_line":1,"sources":[1]},{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Original second finding","fix":"Handle the error","file":"main.go","start_line":2,"end_line":2,"sources":[1]}]}`, structuredreview.SchemaVersion), nil
+		return fmt.Sprintf(`{"schema_version":%d,"summary":"Review failed","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Original missing check","fix":"Add the check","file":"test.txt","start_line":1,"end_line":1,"sources":[1]},{"severity":"medium","kind":"defect","confidence":0.8,"problem":"Original second finding","fix":"Handle the error","file":"test.txt","start_line":1,"end_line":1,"sources":[1]}]}`, structuredreview.SchemaVersion), nil
 	}})
 	run, members, _ := enqueuePanelRun(t, a, "feedback-panel", []memberSpec{{name: "one", agent: member}, {name: "two", agent: member}})
 	setSynthesisAgent(t, a, run, synth)
