@@ -375,3 +375,39 @@ func TestIntegration_HeldJobsRejectedRepo(t *testing.T) { //nolint:paralleltest 
 	assert.Contains(t, held[0].Reason, "invalid repo")
 	assert.Contains(t, held[1].Reason, "invalid repo")
 }
+
+func TestIntegration_HeldJobWriteFailure(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	for _, location := range []string{"commit", "job"} {
+		t.Run(location, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			db := env.openDB("hold-write.db")
+			repo, err := db.GetOrCreateRepo("/test/repo", "hold-write-repo")
+			require.NoError(t, err)
+			author := "author"
+			if location == "commit" {
+				author = string([]byte{0xff})
+			}
+			job, _ := createCompletedReview(t, db, repo.ID, "held-write", author, "subject", "prompt", "output")
+			machineID, err := db.GetMachineID()
+			require.NoError(t, err)
+			require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+			if location == "job" {
+				_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_job_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'invalid job' USING ERRCODE = '23514'; END $$; CREATE TRIGGER reject_job_write BEFORE INSERT ON roborev.review_jobs FOR EACH ROW EXECUTE FUNCTION roborev.reject_job_write()`)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, cleanupErr := env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS reject_job_write ON roborev.review_jobs`)
+					require.NoError(t, cleanupErr)
+				})
+			}
+			_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_hold BEFORE INSERT ON sync_state WHEN NEW.key LIKE 'held:job:%' BEGIN SELECT RAISE(FAIL, 'hold write failed'); END`)
+			require.NoError(t, err)
+			worker := NewSyncWorker(db, config.SyncConfig{})
+			_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+			require.ErrorContains(t, err, "hold write failed")
+			pending, err := db.GetJobsToSync(machineID, 10)
+			require.NoError(t, err)
+			require.Len(t, pending, 1)
+			assert.Equal(t, job.ID, pending[0].ID)
+		})
+	}
+}

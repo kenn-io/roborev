@@ -974,7 +974,10 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
+		preparedJobs, err := w.prepareJobs(ctx, pool, cur, jobs)
+		if err != nil {
+			return stats, err
+		}
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
@@ -996,7 +999,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
 					stats.Jobs++
 				} else if syncDataError(rowErr) {
-					w.holdJob(ctx, preparedJobs[i].Job, rowErr)
+					if err := w.holdJob(ctx, preparedJobs[i].Job, rowErr); err != nil {
+						return stats, err
+					}
 				}
 			}
 			if len(syncedMarks) > 0 {
@@ -1091,15 +1096,16 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	return stats, nil
 }
 
-func (w *SyncWorker) holdJob(ctx context.Context, job SyncableJob, reason error) {
+func (w *SyncWorker) holdJob(ctx context.Context, job SyncableJob, reason error) error {
 	if err := w.db.HoldJob(ctx, NewJobSyncMark(job), reason.Error()); err != nil {
-		log.Printf("Sync: failed to record held job %d: %v", job.ID, err)
+		return fmt.Errorf("record held job %d: %w", job.ID, err)
 	}
+	return nil
 }
 
 // prepareJobs resolves PostgreSQL repo and commit IDs. The cursor remembers each
 // result, so a replayed batch skips lookups that already answered.
-func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) []JobWithPgIDs {
+func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) ([]JobWithPgIDs, error) {
 	if cur.repoIDs == nil {
 		cur.repoIDs = make(map[string]pushLookup)
 		cur.commitIDs = make(map[pgCommitKey]pushLookup)
@@ -1154,7 +1160,9 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		repo := cur.repoIDs[j.RepoIdentity]
 		if repo.id == 0 {
 			if err := repo.err; err != nil {
-				w.holdJob(ctx, j, err)
+				if err := w.holdJob(ctx, j, err); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
@@ -1163,7 +1171,9 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 			commit, ok := cur.commitIDs[pgCommitKey{repo.id, j.CommitSHA}]
 			if !ok || commit.err != nil {
 				if err := commit.err; err != nil {
-					w.holdJob(ctx, j, err)
+					if err := w.holdJob(ctx, j, err); err != nil {
+						return nil, err
+					}
 				}
 				log.Printf("Sync: failed to get/create commit for job %s", j.UUID)
 				continue
@@ -1172,7 +1182,7 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 		}
 		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repo.id, PgCommitID: commitID})
 	}
-	return prepared
+	return prepared, nil
 }
 
 // pullChanges pulls remote changes from PostgreSQL

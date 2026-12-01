@@ -958,3 +958,44 @@ func TestHeldJobsAreScopedToMachine(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, local.ID, items[0].ID)
 }
+
+func TestHeldJobClearedOnRerun(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	first := h.createCompletedJob("held-rerun")
+	second := h.createCompletedJob("held-other")
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	for _, job := range jobs {
+		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(job), "refused"))
+	}
+	require.NoError(t, h.db.ReenqueueJob(first.ID, ReenqueueOpts{}))
+	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, second.ID, items[0].ID)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "stale refusal"))
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, second.ID, items[0].ID)
+}
+
+func TestHeldJobsClearedOnRepoDelete(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	job := h.createCompletedJob("held-deleted-repo")
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+	key := "held:job:" + job.UUID.String()
+	value, err := h.db.GetSyncState(key)
+	require.NoError(t, err)
+	require.NotEmpty(t, value)
+	require.NoError(t, h.db.DeleteRepo(h.repo.ID, true))
+	value, err = h.db.GetSyncState(key)
+	require.NoError(t, err)
+	assert.Empty(t, value)
+}

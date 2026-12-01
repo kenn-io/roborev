@@ -1855,6 +1855,9 @@ func (db *DB) ReenqueueJobWithRequest(
 	if rows == 0 {
 		return 0, false, sql.ErrNoRows
 	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sync_state WHERE key = (SELECT 'held:job:' || uuid FROM review_jobs WHERE id = ?)`, jobID); err != nil {
+		return 0, false, err
+	}
 	if opts.ScheduleRetry != nil {
 		var repoID int64
 		if err := conn.QueryRowContext(ctx, `SELECT repo_id FROM review_jobs WHERE id = ?`, jobID).Scan(&repoID); err != nil {
