@@ -100,23 +100,7 @@ func kataCmd() *cobra.Command {
 				}
 				fmt.Fprintln(out)
 			}
-			for _, comment := range response.Comments {
-				if comment.ReplyToUID == nil {
-					continue
-				}
-				kind := sanitizeSearchSingleLine(deref(comment.ReplyKind))
-				if kind != "" {
-					kind = "; " + kind
-				}
-				fmt.Fprintf(out, "Reply %s (%s%s) by %s to %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), kind, sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.ReplyToUID))
-				if comment.Teammate != nil {
-					fmt.Fprintf(out, " (%s)", sanitizeSearchSingleLine(*comment.Teammate))
-				}
-				if comment.EditedAt != nil {
-					fmt.Fprint(out, " [edited]")
-				}
-				fmt.Fprintf(out, ":\n%s\n", sanitizeSearchExcerpt(comment.Body))
-			}
+			showKataDiscussion(out, response.Comments)
 			if response.Message != nil && strings.TrimSpace(*response.Message) != "" {
 				return fmt.Errorf("publication incomplete: %s", sanitizeSearchSingleLine(*response.Message))
 			}
