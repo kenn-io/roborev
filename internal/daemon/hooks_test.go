@@ -1173,7 +1173,8 @@ func TestHandleEventLogsWhenHooksFired(t *testing.T) {
 		},
 	}
 
-	hr := &HookRunner{cfgGetter: NewStaticConfig(cfg), logger: logger}
+	hr := NewHookRunner(NewStaticConfig(cfg), NewBroadcaster(), logger)
+	t.Cleanup(hr.Shutdown)
 	hr.handleEvent(Event{
 		Type:    "review.completed",
 		JobID:   42,
