@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/tokens"
@@ -1042,10 +1043,7 @@ func (m model) jobCells(job storage.ReviewJob) []string {
 		repo += " [R]"
 	}
 
-	agentName := job.Agent
-	if agentName == "claude-code" {
-		agentName = "claude"
-	}
+	agentName := job.AgentLabel()
 	reviewType := displayReviewType(job.ReviewType, job.PanelRole)
 	if job.PanelRole == storage.PanelRoleMember {
 		if name := panelMemberLabel(job); name != "" {
@@ -1227,6 +1225,9 @@ func (m model) jobCostCell(job storage.ReviewJob) string {
 func statusLabel(job storage.ReviewJob) string {
 	switch job.Status {
 	case storage.JobStatusQueued:
+		if label := review.LimitWaitLabel(job, time.Now()); label != "" {
+			return label
+		}
 		return "Queued"
 	case storage.JobStatusRunning:
 		return "Running"

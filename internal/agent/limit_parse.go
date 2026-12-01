@@ -53,6 +53,8 @@ var resetDateTimePattern = regexp.MustCompile(
 	`^([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) (\d{1,2}:\d{2} [ap]m)`,
 )
 
+var resetTimePattern = regexp.MustCompile(`(?i)(?:resets(?: at)?|try again at)\s+((?:[a-z]{3}\s+\d{1,2},\s*)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s*\(([^)]+)\))?`)
+
 // ParseResetTime extracts an absolute reset time from messages like
 // "resets at 5:42 PM", "resets 5:42pm", "try again at 17:42", or
 // "try again at Oct 14th, 2026 3:31 AM". Interprets the parsed time in
@@ -91,42 +93,52 @@ func parseResetTimeAt(errMsg string, now time.Time) time.Time {
 	if m := resetDateTimePattern.FindStringSubmatch(rest); m != nil {
 		return parseResetDateTime(m[1]+" "+m[2]+" "+m[3]+" "+m[4], now)
 	}
-	end := len(rest)
-	for i, r := range rest {
-		// Stop at sentence-ending punctuation or newline.
-		if r == '.' || r == ',' || r == ';' || r == '\n' || r == '(' || r == ')' {
-			end = i
+	// Match against the original text so named time zones keep their case.
+	m := resetTimePattern.FindStringSubmatch(errMsg)
+	if m == nil {
+		return time.Time{}
+	}
+	end := resetTimePattern.FindStringIndex(errMsg)[1]
+	if suffix := strings.TrimSpace(errMsg[end:]); suffix != "" && ((suffix[0] >= 'a' && suffix[0] <= 'z') || (suffix[0] >= 'A' && suffix[0] <= 'Z')) {
+		return time.Time{}
+	}
+	loc := now.Location()
+	if m[2] != "" {
+		if zone, err := time.LoadLocation(m[2]); err == nil {
+			loc = zone
+		}
+	}
+	now = now.In(loc)
+	token := strings.ToLower(strings.TrimSpace(m[1]))
+	month, day := now.Month(), now.Day()
+	dated := false
+	if parts := strings.SplitN(token, ",", 2); len(parts) == 2 {
+		d, err := time.Parse("Jan 2", strings.TrimSpace(parts[0]))
+		if err != nil {
+			return time.Time{}
+		}
+		month, day, token, dated = d.Month(), d.Day(), strings.TrimSpace(parts[1]), true
+	}
+	var clock time.Time
+	var err error
+	for _, format := range []string{"3pm", "3 pm", "3:04pm", "3:04 pm", "15:04"} {
+		clock, err = time.Parse(format, token)
+		if err == nil {
 			break
 		}
 	}
-	token := strings.TrimSpace(rest[:end])
-
-	formats := []string{
-		"3:04 pm",
-		"3:04pm",
-		"15:04",
+	if err != nil {
+		return time.Time{}
 	}
-	for _, f := range formats {
-		if t, err := time.Parse(f, token); err == nil {
-			candidate := time.Date(
-				now.Year(), now.Month(), now.Day(),
-				t.Hour(), t.Minute(), 0, 0, now.Location(),
-			)
-			// Roll forward when the parsed wall-clock time is at-or-before
-			// now. Using time.Date with Day()+1 (instead of Add(24h)) is
-			// DST-safe: Go normalizes lost/gained hours so the returned
-			// time always means "same wall-clock time tomorrow" in
-			// now.Location().
-			if !candidate.After(now) {
-				candidate = time.Date(
-					now.Year(), now.Month(), now.Day()+1,
-					t.Hour(), t.Minute(), 0, 0, now.Location(),
-				)
-			}
-			return candidate
+	candidate := time.Date(now.Year(), month, day, clock.Hour(), clock.Minute(), 0, 0, loc)
+	if !candidate.After(now) {
+		if dated {
+			candidate = time.Date(now.Year()+1, month, day, clock.Hour(), clock.Minute(), 0, 0, loc)
+		} else {
+			candidate = time.Date(now.Year(), month, day+1, clock.Hour(), clock.Minute(), 0, 0, loc)
 		}
 	}
-	return time.Time{}
+	return candidate
 }
 
 // parseResetDateTime parses a lowercased "oct 14 2026 3:31 am" value in

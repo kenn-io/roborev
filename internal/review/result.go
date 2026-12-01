@@ -4,8 +4,10 @@ package review
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"go.kenn.io/roborev/internal/config"
@@ -316,3 +318,16 @@ func IsNoVerdictFailure(r ReviewResult) bool {
 // is canceled because the batch exceeded its timeout and results were
 // posted with the available reviews.
 const TimeoutErrorPrefix = "timeout: "
+
+// LimitWaitLabel describes a queued quota wait.
+func LimitWaitLabel(job storage.ReviewJob, now time.Time) string {
+	if job.Status != storage.JobStatusQueued || job.RetryNotBefore == nil || !job.RetryNotBefore.After(now) || !strings.HasPrefix(job.Error, QuotaErrorPrefix) {
+		return ""
+	}
+	until := job.RetryNotBefore.In(now.Location())
+	format := "3:04 PM"
+	if until.Year() != now.Year() || until.YearDay() != now.YearDay() {
+		format = "Jan 2 3:04 PM"
+	}
+	return fmt.Sprintf("waiting: %s quota until %s", job.AgentLabel(), until.Format(format))
+}

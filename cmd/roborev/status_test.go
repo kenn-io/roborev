@@ -591,3 +591,32 @@ func TestStatusManagedRecoveryFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusCmdShowsLimitWait(t *testing.T) {
+	until := time.Now().Add(time.Minute)
+	since := time.Now().Add(-2 * time.Hour)
+	timeFormat := "3:04 PM"
+	if until.Day() != time.Now().Day() {
+		timeFormat = "Jan 2 3:04 PM"
+	}
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
+			return true
+		},
+		OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			jobs := make([]storage.ReviewJob, 13)
+			if r.URL.Query().Get("status") == "queued" {
+				jobs = []storage.ReviewJob{{ID: 42, Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}, {Status: storage.JobStatusQueued, Agent: "test", Error: "unknown", RetryNotBefore: &until}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+			return true
+		},
+	})
+	defer md.Close()
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "waiting: claude quota until "+until.Format(timeFormat))
+	assert.Contains(t, output, "waiting 2h0m0s")
+	assert.Contains(t, output, "42")
+	assert.NotContains(t, output, "waiting: test")
+}

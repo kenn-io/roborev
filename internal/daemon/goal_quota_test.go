@@ -40,7 +40,8 @@ func TestGoalQuotaFailureCoolsAgent(t *testing.T) {
 	after, err := c.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.True(t, c.Pool.isAgentCoolingDown("pi"), "provider quota failure must put goal-review agent into cooldown")
-	assert.Equal(t, storage.JobStatusFailed, after.Status, "quota failures should skip pointless retries when no backup is available")
+	assert.Equal(t, storage.JobStatusQueued, after.Status)
+	assert.NotNil(t, after.RetryNotBefore)
 }
 
 func TestGoalQuotaFailureSkipsUnsupportedBackup(t *testing.T) {
@@ -66,6 +67,6 @@ func TestGoalQuotaFailureSkipsUnsupportedBackup(t *testing.T) {
 
 	after, err := c.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, after.Status)
+	assert.Equal(t, storage.JobStatusQueued, after.Status)
 	assert.Equal(t, "pi", after.Agent, "goal review must not fail over to an agent outside its allowlist")
 }

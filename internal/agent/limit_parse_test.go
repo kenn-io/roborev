@@ -57,7 +57,7 @@ func TestParseResetTime(t *testing.T) {
 		{
 			name: "resets without at and utc suffix",
 			msg:  "You've hit your session limit · resets 5:50am (UTC)",
-			want: time.Date(2026, 5, 6, 5, 50, 0, 0, loc),
+			want: time.Date(2026, 5, 6, 5, 50, 0, 0, time.UTC),
 		},
 		{
 			name: "resets at earlier today rolls to next day",
@@ -196,5 +196,20 @@ func TestParseResetTimeAcrossDST(t *testing.T) {
 			assert.Equal(t, tc.want, got,
 				"DST-safe rollover should preserve wall-clock time")
 		})
+	}
+}
+
+func TestParseResetTimeProviderFormats(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.FixedZone("local", -6*60*60))
+	for _, tc := range []struct {
+		message string
+		want    time.Time
+	}{
+		{"resets 4pm (UTC)", time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)},
+		{"resets 6:50pm (America/Sao_Paulo)", time.Date(2026, 12, 31, 21, 50, 0, 0, time.UTC)},
+		{"resets Jul 31, 2am (UTC)", time.Date(2027, 7, 31, 2, 0, 0, 0, time.UTC)},
+		{"resets 7pm (Unknown/Zone)", time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.message, func(t *testing.T) { assert.True(t, tc.want.Equal(parseResetTimeAt(tc.message, now))) })
 	}
 }

@@ -31,6 +31,7 @@ export interface PanelEnqueueResponse {
   git_ref: string;
   id: number;
   job_type: string;
+  limit_wait_since?: string;
   member_job_ids: number[];
   min_severity?: string;
   model?: string;
@@ -58,6 +59,7 @@ export interface PanelEnqueueResponse {
   requested_provider?: string;
   resume_source_job_uuid?: string;
   retry_count: number;
+  retry_not_before?: string;
   review_type?: string;
   session_id?: string;
   skip_reason?: string;

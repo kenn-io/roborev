@@ -103,6 +103,8 @@ type ReviewJob struct {
 	WorkerID            string     `json:"worker_id,omitempty"`
 	Error               string     `json:"error,omitempty"`
 	Prompt              string     `json:"prompt,omitempty"`
+	LimitWaitSince      *time.Time `json:"limit_wait_since,omitempty"`
+	RetryNotBefore      *time.Time `json:"retry_not_before,omitempty"`
 	RetryCount          int        `json:"retry_count"`
 	DiffContent         *string    `json:"diff_content,omitempty"`  // For dirty reviews (uncommitted changes)
 	DirtyFiles          []string   `json:"dirty_files,omitempty"`   // Unfiltered dirty file names for prompt metadata
@@ -562,4 +564,12 @@ type ErrorEntry struct {
 	Component string    `json:"component"`
 	Message   string    `json:"message"`
 	JobID     int64     `json:"job_id,omitempty"`
+}
+
+// AgentLabel returns the short name used in job lists.
+func (j ReviewJob) AgentLabel() string {
+	if j.Agent == "claude-code" {
+		return "claude"
+	}
+	return j.Agent
 }

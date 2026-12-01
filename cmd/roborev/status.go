@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -292,6 +293,38 @@ func statusCmd() *cobra.Command {
 				fmt.Println()
 			}
 
+			queued := "queued"
+			waitResp, waitErr := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{Status: &queued, Limit: new(int64(50)), OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
+			if waitErr == nil {
+				defer waitResp.Body.Close()
+				var waiting struct {
+					Jobs []storage.ReviewJob `json:"jobs"`
+				}
+				if json.UnmarshalRead(waitResp.Body, &waiting) == nil {
+					var shown bool
+					w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+					for _, j := range waiting.Jobs {
+						label := review.LimitWaitLabel(j, time.Now())
+						if label == "" {
+							continue
+						}
+						if !shown {
+							fmt.Println("Waiting:")
+							shown = true
+						}
+						elapsed := ""
+						if j.LimitWaitSince != nil {
+							elapsed = "waiting " + time.Since(*j.LimitWaitSince).Round(time.Minute).String()
+						}
+						fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n", j.ID, shortRef(j.GitRef), j.RepoName, j.AgentLabel(), label, elapsed)
+					}
+					w.Flush()
+					if shown {
+						fmt.Println()
+					}
+				}
+			}
+
 			if len(jobs) > 0 {
 				fmt.Println("Recent Jobs:")
 				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -310,8 +343,12 @@ func statusCmd() *cobra.Command {
 					if status.MachineID != nil && j.SourceMachineID != nil && *j.SourceMachineID != *status.MachineID {
 						repoDisplay += " [remote]"
 					}
+					jobStatus := string(j.Status)
+					if label := review.LimitWaitLabel(j, time.Now()); label != "" {
+						jobStatus = label
+					}
 					fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, j.Status, elapsed)
+						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, jobStatus, elapsed)
 				}
 				w.Flush()
 			}

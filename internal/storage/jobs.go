@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -747,7 +748,7 @@ func (db *DB) claimJobAttempt(
 	args := claimUpdateArgs(workerID, nowStr, now)
 	var claimedID int64
 	err = conn.QueryRowContext(ctx, `UPDATE review_jobs
-	 SET status = 'running', worker_id = ?, started_at = ?, updated_at = ?, session_isolated = 0
+	 SET status = 'running', worker_id = ?, started_at = ?, updated_at = ?, session_isolated = 0, error = NULL
 	 WHERE id = (SELECT candidate.id FROM review_jobs candidate WHERE `+claimCandidate+`
 	 ORDER BY `+claimPriority+`, `+sqliteNormalizedTimestampExpr("enqueued_at")+`, id LIMIT 1)
 	 RETURNING id`, args...).Scan(&claimedID)
@@ -1828,7 +1829,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		    backup_model = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_model ELSE backup_model END,
 		    budget_original_agent = '', budget_original_backup_agent = '', budget_original_backup_model = '',
 		    prompt_prebuilt = CASE WHEN source = ? THEN 1 ELSE 0 END,
-		    skip_reason = NULL,
+		    skip_reason = NULL, retry_not_before = NULL,
 		    updated_at = ?
 		WHERE id = ?
 		  AND (
@@ -1854,6 +1855,9 @@ func (db *DB) ReenqueueJobWithRequest(
 	}
 	if rows == 0 {
 		return 0, false, sql.ErrNoRows
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sync_state WHERE key = (SELECT 'limit_wait_since:' || uuid FROM review_jobs WHERE id = ?)`, jobID); err != nil {
+		return 0, false, err
 	}
 	if opts.ScheduleRetry != nil {
 		var repoID int64
@@ -2023,36 +2027,73 @@ func (db *DB) getJobByIDTx(
 // now + retryBackoff. This avoids rapid concurrent agent startups racing on
 // shared agent state (notably opencode's sqlite WAL).
 func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackoff time.Duration) (bool, error) {
-	var notBefore any
+	var until time.Time
 	if retryBackoff > 0 {
-		notBefore = preciseTimestampAt(time.Now().Add(retryBackoff))
+		until = time.Now().Add(retryBackoff)
 	}
+	return db.RetryJobUntil(context.Background(), jobID, workerID, maxRetries, until, "")
+}
 
-	var result sql.Result
-	var err error
+// RetryJobUntil requeues a running job and records its first quota wait.
+func (db *DB) RetryJobUntil(ctx context.Context, jobID int64, workerID string, maxRetries int, until time.Time, errMsg string) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var deadline, failure any
+	if !until.IsZero() {
+		deadline = preciseTimestampAt(until)
+	}
+	if errMsg != "" {
+		failure = errMsg
+	}
+	query := `UPDATE review_jobs SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = ?, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL, retry_not_before = ? WHERE id = ? AND retry_count < ? AND status = 'running'`
+	args := []any{failure, deadline, jobID, maxRetries}
 	if workerID != "" {
-		result, err = db.Exec(`
-			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL, retry_not_before = ?
-			WHERE id = ? AND retry_count < ? AND status = 'running' AND worker_id = ?
-		`, notBefore, jobID, maxRetries, workerID)
-	} else {
-		result, err = db.Exec(`
-			UPDATE review_jobs
-			SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL, retry_not_before = ?
-			WHERE id = ? AND retry_count < ? AND status = 'running'
-		`, notBefore, jobID, maxRetries)
+		query += ` AND worker_id = ?`
+		args = append(args, workerID)
 	}
+	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
-
 	rows, err := result.RowsAffected()
-	if err != nil {
+	if err != nil || rows == 0 {
 		return false, err
 	}
+	if errMsg != "" {
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO sync_state (key, value) SELECT 'limit_wait_since:' || uuid, ? FROM review_jobs WHERE id = ?`, preciseTimestampAt(time.Now()), jobID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
-	return rows > 0, nil
+// LimitWaitUntil returns the latest quota deadline for the same agent.
+func (db *DB) LimitWaitUntil(ctx context.Context, name, prefix string) (time.Time, error) {
+	rows, err := db.QueryContext(ctx, `SELECT agent, retry_not_before FROM review_jobs WHERE status = 'queued' AND substr(error, 1, length(?)) = ? AND retry_not_before > ?`, prefix, prefix, preciseTimestampAt(time.Now()))
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	var latest time.Time
+	for rows.Next() {
+		var agentName, deadline string
+		if err := rows.Scan(&agentName, &deadline); err != nil {
+			return time.Time{}, err
+		}
+		if agentname.Canonical(agentName) == agentname.Canonical(name) {
+			if until := parseSQLiteTime(deadline); until.After(latest) {
+				latest = until
+			}
+		}
+	}
+	return latest, rows.Err()
 }
 
 // FailoverJob atomically switches a running job to the given backup agent

@@ -1394,6 +1394,9 @@ components:
           type: integer
         job_type:
           type: string
+        limit_wait_since:
+          format: date-time
+          type: string
         min_severity:
           type: string
         model:
@@ -1453,6 +1456,9 @@ components:
         retry_count:
           format: int64
           type: integer
+        retry_not_before:
+          format: date-time
+          type: string
         review_type:
           type: string
         session_id:
@@ -3030,6 +3036,9 @@ components:
           type: integer
         job_type:
           type: string
+        limit_wait_since:
+          format: date-time
+          type: string
         member_job_ids:
           items:
             format: int64
@@ -3094,6 +3103,9 @@ components:
         retry_count:
           format: int64
           type: integer
+        retry_not_before:
+          format: date-time
+          type: string
         review_type:
           type: string
         session_id:
@@ -4020,6 +4032,9 @@ components:
           type: integer
         job_type:
           type: string
+        limit_wait_since:
+          format: date-time
+          type: string
         min_severity:
           type: string
         model:
@@ -4081,6 +4096,9 @@ components:
         retry_count:
           format: int64
           type: integer
+        retry_not_before:
+          format: date-time
+          type: string
         review_type:
           type: string
         session_id:

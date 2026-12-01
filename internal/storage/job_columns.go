@@ -46,7 +46,7 @@ var (
 const jobSelectColumnsBase = `
 		       j.id, j.uuid, j.repo_id, j.commit_id, j.git_ref, j.branch, j.ci_base_branch, COALESCE(j.check_log_label, ''), j.session_id, COALESCE(j.session_cli, ''), j.resume_source_job_uuid,
 		       j.agent, j.model, j.provider, j.requested_model, j.requested_provider, j.reasoning, j.status,
-		       j.enqueued_at, j.started_at, j.finished_at, j.worker_id, j.error, j.retry_count,
+		       j.enqueued_at, j.started_at, j.finished_at, j.worker_id, j.error, j.retry_count, j.retry_not_before, (SELECT value FROM sync_state WHERE key = 'limit_wait_since:' || j.uuid),
 		       COALESCE(j.agentic, 0), COALESCE(j.prompt_prebuilt, 0), j.job_type, j.review_type, j.patch_id,
 		       COALESCE(j.output_prefix, ''), j.parent_job_id, j.token_usage, COALESCE(j.worktree_path, ''), j.command_line,
 		       COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
@@ -80,7 +80,7 @@ func jobScanDestinations(j *ReviewJob, f *reviewJobScanFields) []any {
 	return []any{
 		&j.ID, &f.UUID, &j.RepoID, &f.CommitID, &j.GitRef, &f.Branch, &f.CIBaseBranch, &j.CheckLogLabel, &f.SessionID, &j.SessionCLI, &f.ResumeSourceUUID,
 		&j.Agent, &f.Model, &f.Provider, &f.RequestedModel, &f.RequestedProvider, &j.Reasoning, &j.Status,
-		&f.EnqueuedAt, &f.StartedAt, &f.FinishedAt, &f.WorkerID, &f.Error, &j.RetryCount,
+		&f.EnqueuedAt, &f.StartedAt, &f.FinishedAt, &f.WorkerID, &f.Error, &j.RetryCount, &f.RetryNotBefore, &f.LimitWaitSince,
 		&f.Agentic, &f.PromptPrebuilt, &f.JobType, &f.ReviewType, &f.PatchID,
 		&f.OutputPrefix, &f.ParentJobID, &f.TokenUsage, &f.WorktreePath, &f.CommandLine,
 		&f.MinSeverity, &f.BackupAgent, &f.BackupModel,

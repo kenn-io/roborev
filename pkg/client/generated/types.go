@@ -1195,6 +1195,7 @@ type EnqueueCreatedResponse struct {
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
+	LimitWaitSince        *time.Time             `json:"limit_wait_since,omitempty"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
 	NonVoting             *bool                  `json:"non_voting,omitempty"`
@@ -1221,6 +1222,7 @@ type EnqueueCreatedResponse struct {
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
+	RetryNotBefore        *time.Time             `json:"retry_not_before,omitempty"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
@@ -2964,6 +2966,7 @@ type PanelEnqueueResponse struct {
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
+	LimitWaitSince        *time.Time             `json:"limit_wait_since,omitempty"`
 	MemberJobIds          []int64                `json:"member_job_ids" validate:"required"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
@@ -2991,6 +2994,7 @@ type PanelEnqueueResponse struct {
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
+	RetryNotBefore        *time.Time             `json:"retry_not_before,omitempty"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`
@@ -3774,6 +3778,7 @@ type ReviewJob struct {
 	GitRef                string                 `json:"git_ref" validate:"required"`
 	ID                    int64                  `json:"id"`
 	JobType               string                 `json:"job_type" validate:"required"`
+	LimitWaitSince        *time.Time             `json:"limit_wait_since,omitempty"`
 	MinSeverity           *string                `json:"min_severity,omitempty"`
 	Model                 *string                `json:"model,omitempty"`
 	NonVoting             *bool                  `json:"non_voting,omitempty"`
@@ -3801,6 +3806,7 @@ type ReviewJob struct {
 	RequestedProvider     *string                `json:"requested_provider,omitempty"`
 	ResumeSourceJobUUID   *uuid.UUID             `json:"resume_source_job_uuid,omitempty"`
 	RetryCount            int64                  `json:"retry_count"`
+	RetryNotBefore        *time.Time             `json:"retry_not_before,omitempty"`
 	ReviewType            *string                `json:"review_type,omitempty"`
 	SessionID             *string                `json:"session_id,omitempty"`
 	SkipReason            *string                `json:"skip_reason,omitempty"`

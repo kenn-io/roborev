@@ -2797,7 +2797,10 @@ func TestProcessJob_CooldownResolvesAlias(t *testing.T) {
 	// processJob should detect cooldown via alias resolution
 	tc.Pool.processJob(testWorkerID, claimed)
 
-	tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, time.Now().Add(tc.Pool.agentQuotaCooldown()), *updated.RetryNotBefore, time.Second)
+	assert.Equal(t, 0, updated.RetryCount)
 }
 
 func TestProcessJob_CIReviewCooldownFailsOverToBackup(t *testing.T) {
@@ -3192,62 +3195,28 @@ func TestCIMemberFailoverUsesSnapshottedACPBackup(t *testing.T) {
 	assert.Equal(t, frozenCommand, configuredACP.CommandName())
 }
 
-func TestFailOrRetryInner_QuotaSkipsRetries(t *testing.T) {
+func TestFailOrRetryInner_QuotaWaitsWithoutFailureEvent(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	job := tc.createAndClaimJob(t, sha, testWorkerID)
-
-	// Subscribe to events to verify broadcast
-	_, eventCh := tc.Broadcaster.Subscribe("")
-
-	quotaErr := "resource exhausted: reset after 1h"
-	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", quotaErr, true)
-
-	// Job should be failed (not retried) with quota prefix
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	if !strings.HasPrefix(updated.Error, review.QuotaErrorPrefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
-	}
-
-	// Retry count should be 0 — no retries attempted
-	retryCount, err := tc.DB.GetJobRetryCount(job.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetJobRetryCount: %v", err)
-	}
-	if retryCount != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "retry_count=%d, want 0 (quota should skip retries)", retryCount)
-	}
-
-	// Agent should be in cooldown
-	if !tc.Pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini in cooldown after quota error")
-	}
-
-	// Broadcast should have fired
+	_, events := tc.Broadcaster.Subscribe("")
+	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "resource exhausted: reset after 1h", true)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
+	assert.Equal(t, 1, updated.RetryCount)
+	assert.True(t, tc.Pool.isAgentCoolingDown("gemini"))
+	var received Event
 	select {
-	case ev := <-eventCh:
-		if ev.Type != "review.failed" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "event type=%q, want review.failed", ev.Type)
-		}
-		if !strings.HasPrefix(ev.Error, review.QuotaErrorPrefix) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "event error=%q, want prefix %q", ev.Error, review.QuotaErrorPrefix)
-		}
-	case <-time.After(time.Second):
-		assert.Condition(t, func() bool {
-			return false
-		}, "no broadcast event received")
+	case received = <-events:
+	default:
+	}
+	assert.Equal(t, "job.enqueued", received.Type)
+	assert.Equal(t, job.ID, received.JobID)
+	assert.Equal(t, updated.Error, received.Error)
+	select {
+	case event := <-events:
+		assert.Empty(t, event.Type)
+	default:
 	}
 }
 
@@ -3351,6 +3320,9 @@ func TestFailOrRetryInner_QuotaCooldownForHonorsConfiguredCap(t *testing.T) {
 			tc.Pool.agentCooldownsMu.RUnlock()
 			require.True(t, ok, "expected codex cooldown entry")
 			assert.WithinDuration(t, start.Add(tt.want), expiry, time.Minute)
+			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+			require.NotNil(t, updated.RetryNotBefore)
+			assert.WithinDuration(t, start.Add(tt.cooldownFor), *updated.RetryNotBefore, time.Second)
 		})
 	}
 }
@@ -3363,18 +3335,9 @@ func TestFailOrRetryInner_QuotaExhaustedVariant(t *testing.T) {
 	// "quota exhausted" (not "quota exceeded") must also trigger quota-skip
 	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "quota exhausted, reset after 2h", true)
 
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	if !strings.HasPrefix(updated.Error, review.QuotaErrorPrefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
-	}
-	retryCount, _ := tc.DB.GetJobRetryCount(job.ID)
-	if retryCount != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "retry_count=%d, want 0", retryCount)
-	}
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
+	assert.Equal(t, 1, updated.RetryCount)
 }
 
 func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
@@ -3433,11 +3396,10 @@ func TestFailOrRetryInner_SessionLimitCoolsDownAndSkipsRetries(t *testing.T) {
 	assert := assert.New(t)
 	assert.True(tc.Pool.isAgentCoolingDown("test"), "agent should be in cooldown")
 
-	// retry_count must NOT have advanced — quota/session errors skip
-	// retries entirely (matches the original isQuotaError semantics).
+	// A session limit does not consume a retry.
 	got, err := tc.DB.GetJobRetryCount(job.ID)
 	require.NoError(t, err)
-	assert.Equal(0, got, "session-limit error must not consume a retry slot")
+	assert.Equal(0, got)
 }
 
 func TestFailOrRetryInner_RebuttalLimitErrorsCoolDownWithoutRetryOrFailover(t *testing.T) {
@@ -3624,7 +3586,7 @@ func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
 	assert.True(t, strings.HasPrefix(updated.Error, review.UnavailableErrorPrefix))
 }
 
-func TestFailOrRetryInner_TypographicApostropheLimitSkipsRetries(t *testing.T) {
+func TestFailOrRetryInner_TypographicApostropheLimitWaits(t *testing.T) {
 	tests := []struct {
 		name       string
 		agentName  string
@@ -3663,11 +3625,15 @@ func TestFailOrRetryInner_TypographicApostropheLimitSkipsRetries(t *testing.T) {
 
 			tc.Pool.failOrRetryInner(testWorkerID, job, tt.agentName, tt.errorText, true)
 
-			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+			wantStatus, wantRetry := storage.JobStatusQueued, 1
+			if tt.wantPrefix == review.OutageErrorPrefix {
+				wantStatus, wantRetry = storage.JobStatusFailed, 0
+			}
+			updated := tc.assertJobStatus(t, job.ID, wantStatus)
 			assert.True(t, strings.HasPrefix(updated.Error, tt.wantPrefix), updated.Error)
 			retryCount, err := tc.DB.GetJobRetryCount(job.ID)
 			require.NoError(t, err)
-			assert.Zero(t, retryCount)
+			assert.Equal(t, wantRetry, retryCount)
 			assert.True(t, tc.Pool.isAgentCoolingDown(tt.agentName))
 		})
 	}
@@ -3694,7 +3660,8 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			name:       "quota",
 			agentName:  "codex",
 			errorText:  "you've hit your usage limit",
-			wantStatus: storage.JobStatusFailed,
+			wantStatus: storage.JobStatusQueued,
+			wantRetry:  1,
 			wantPrefix: review.QuotaErrorPrefix,
 			wantCool:   true,
 		},
@@ -3745,7 +3712,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 		)),
 	)
 
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 }
@@ -4675,4 +4642,88 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 
 	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Equal(t, 1, retried.RetryCount)
+}
+
+func TestFailOrRetryInner_QuotaWaitsForReset(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
+	reset := time.Now().Add(time.Hour).UTC()
+	tc.Pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
+	}
+	tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+	assert.Equal(t, 1, updated.RetryCount)
+	assert.Contains(t, updated.Error, "quota:")
+	claimed, err := tc.DB.ClaimJob("another-worker")
+	require.NoError(t, err)
+	assert.Nil(t, claimed)
+}
+
+func TestQuotaWaitExclusionsAndLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*storage.ReviewJob)
+	}{
+		{"ci", func(j *storage.ReviewJob) { j.Source = storage.JobSourceCI }},
+		{"rebuttal", func(j *storage.ReviewJob) { j.Source = storage.JobSourceRebuttal }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := newWorkerTestContext(t, 1)
+			job := worker.createAndClaimJobWithAgent(t, "limit-exclusion", testWorkerID, "codex")
+			tc.configure(job)
+			worker.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+			worker.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+		})
+	}
+	t.Run("exhausted", func(t *testing.T) {
+		worker := newWorkerTestContext(t, 1)
+		job := worker.createAndClaimJobWithAgent(t, "limit-exhausted", testWorkerID, "codex")
+		_, err := worker.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, job.ID)
+		require.NoError(t, err)
+		worker.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+		worker.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	})
+}
+
+func TestQuotaWaitSharesProviderDeadline(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	first := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
+	reset := time.Now().Add(time.Hour)
+	tc.Pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
+	}
+	tc.Pool.failOrRetryInner(testWorkerID, first, "codex", "quota exhausted", true)
+	tc.Pool.agentCooldownsMu.Lock()
+	tc.Pool.agentCooldowns["codex"] = time.Now().Add(5 * time.Minute)
+	tc.Pool.agentCooldownsMu.Unlock()
+	second := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
+	tc.Pool.processJob(testWorkerID, second)
+	updated := tc.assertJobStatus(t, second.ID, storage.JobStatusQueued)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+	assert.Equal(t, 1, updated.RetryCount)
+}
+
+func TestQuotaWaitHonorsLongRelativeReset(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, "long-reset", testWorkerID, "gemini")
+	start := time.Now()
+	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "quota exhausted: reset after 100h", true)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, start.Add(24*time.Hour), *updated.RetryNotBefore, time.Second)
 }

@@ -17,6 +17,8 @@ type sqlScanner interface {
 type reviewJobScanFields struct {
 	EnqueuedAt        string
 	StartedAt         sql.NullString
+	RetryNotBefore    sql.NullString
+	LimitWaitSince    sql.NullString
 	FinishedAt        sql.NullString
 	WorkerID          sql.NullString
 	Error             sql.NullString
@@ -154,6 +156,14 @@ func applyReviewJobScan(job *ReviewJob, fields reviewJobScanFields) {
 	job.PromptPrebuilt = fields.PromptPrebuilt != 0
 	if fields.EnqueuedAt != "" {
 		job.EnqueuedAt = parseSQLiteTime(fields.EnqueuedAt)
+	}
+	if fields.LimitWaitSince.Valid {
+		t := parseSQLiteTime(fields.LimitWaitSince.String)
+		job.LimitWaitSince = &t
+	}
+	if fields.RetryNotBefore.Valid {
+		t := parseSQLiteTime(fields.RetryNotBefore.String)
+		job.RetryNotBefore = &t
 	}
 	if fields.StartedAt.Valid {
 		t := parseSQLiteTime(fields.StartedAt.String)
