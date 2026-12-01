@@ -223,3 +223,18 @@ func TestParseResetTimeProviderFormats(t *testing.T) {
 		t.Run(tc.message, func(t *testing.T) { assert.True(t, tc.want.Equal(parseResetTimeAt(tc.message, now))) })
 	}
 }
+
+func TestParseResetTimeYearlessDateRollover(t *testing.T) {
+	loc := time.UTC
+	assert.Equal(t,
+		time.Date(2027, time.January, 1, 1, 0, 0, 0, loc),
+		parseResetTimeAt("resets Jan 1, 1am (UTC)", time.Date(2026, time.December, 31, 23, 0, 0, 0, loc)),
+	)
+	assert.Equal(t,
+		time.Date(2027, time.December, 31, 12, 0, 0, 0, loc),
+		parseResetTimeAt("resets Dec 31, 12pm (UTC)", time.Date(2027, time.January, 1, 12, 0, 0, 0, loc)),
+	)
+	assert.True(t, parseResetTimeAt(
+		"resets Dec 1, 2am (UTC)", time.Date(2026, time.December, 1, 2, 1, 0, 0, loc),
+	).IsZero())
+}

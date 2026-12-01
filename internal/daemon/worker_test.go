@@ -4859,6 +4859,17 @@ func TestFailOrRetryInner_QuotaResetSaveFailureKeepsMemoryCooldown(t *testing.T)
 	require.NotNil(t, updated.RetryNotBefore)
 	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
+
+	secondQueued := tc.createJobWithAgent(t, "next-review", "codex")
+	second, err := tc.DB.ClaimJob("worker-second")
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	assert.Equal(t, secondQueued.ID, second.ID)
+	tc.Pool.processJob("worker-second", second)
+	deferred := tc.assertJobStatus(t, second.ID, storage.JobStatusQueued)
+	assert.Zero(t, deferred.RetryCount)
+	require.NotNil(t, deferred.RetryNotBefore)
+	assert.WithinDuration(t, reset, *deferred.RetryNotBefore, time.Second)
 }
 
 func TestFailOrRetryInner_QuotaPreservesLongResetDeadline(t *testing.T) {

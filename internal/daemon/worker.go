@@ -2951,12 +2951,33 @@ func (wp *WorkerPool) agentLimitActive(ctx context.Context, name string) bool {
 	if wp.isAgentCoolingDown(name) {
 		return true
 	}
-	until, err := wp.db.LimitWaitUntil(ctx, name)
+	until, err := wp.agentLimitResetUntil(ctx, name)
 	if err != nil {
 		log.Printf("Error loading quota deadline for %s: %v", name, err)
-		return false
 	}
 	return until.After(time.Now())
+}
+
+func (wp *WorkerPool) agentLimitResetUntil(ctx context.Context, name string) (time.Time, error) {
+	name = agent.CanonicalName(name)
+	now := time.Now()
+	wp.agentCooldownsMu.RLock()
+	until := wp.agentLimitResets[name]
+	wp.agentCooldownsMu.RUnlock()
+	if !until.After(now) {
+		until = time.Time{}
+	}
+	stored, err := wp.db.LimitWaitUntil(ctx, name)
+	if err != nil {
+		return until, err
+	}
+	if stored.After(until) {
+		until = stored
+	}
+	if !until.After(time.Now()) {
+		until = time.Time{}
+	}
+	return until, nil
 }
 
 // clampActiveCooldownLocked rechecks and clamps a cooldown under the write lock.
@@ -2999,10 +3020,9 @@ func (limit agentLimitSnapshot) active() bool {
 func (wp *WorkerPool) agentLimitSnapshot(ctx context.Context, name string) agentLimitSnapshot {
 	checkedAt := time.Now()
 	coolingDown := wp.isAgentCoolingDown(name)
-	resetAt, err := wp.db.LimitWaitUntil(ctx, name)
+	resetAt, err := wp.agentLimitResetUntil(ctx, name)
 	if err != nil {
 		log.Printf("Error loading quota deadline for %s: %v", name, err)
-		resetAt = time.Time{}
 	}
 	return agentLimitSnapshot{checkedAt: checkedAt, resetAt: resetAt, coolingDown: coolingDown}
 }
@@ -3015,7 +3035,7 @@ func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerI
 	until := limit.resetAt
 	if !until.After(limit.checkedAt) {
 		var err error
-		until, err = wp.db.LimitWaitUntil(context.WithoutCancel(ctx), agentName)
+		until, err = wp.agentLimitResetUntil(context.WithoutCancel(ctx), agentName)
 		if err != nil {
 			log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
 		}

@@ -131,6 +131,9 @@ func parseResetTimeAt(errMsg string, now time.Time) time.Time {
 	candidate := time.Date(now.Year(), month, day, clock.Hour(), clock.Minute(), 0, 0, loc)
 	if !candidate.After(now) {
 		if dated {
+			if month == now.Month() && day == now.Day() {
+				return time.Time{}
+			}
 			candidate = time.Date(now.Year()+1, month, day, clock.Hour(), clock.Minute(), 0, 0, loc)
 		} else {
 			candidate = time.Date(now.Year(), month, day+1, clock.Hour(), clock.Minute(), 0, 0, loc)
