@@ -53,6 +53,43 @@ func touchCmd(path string) string {
 	return "touch " + path
 }
 
+type gatedHookConfig struct {
+	cfg     *config.Config
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedHookConfig) Config() *config.Config {
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	return g.cfg
+}
+
+func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
+	dir := t.TempDir()
+	g := &gatedHookConfig{
+		cfg:     &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: touchCmd(filepath.Join(dir, "job-{job_id}"))}}},
+		entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	b := NewBroadcaster()
+	hr := NewHookRunner(g, b, log.Default())
+	t.Cleanup(hr.Stop)
+	b.Broadcast(Event{Type: "review.completed", JobID: 0})
+	<-g.entered
+	for i := 1; i < 60; i++ {
+		b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
+	}
+	close(g.release)
+	hr.WaitUntilIdle()
+	for i := range 60 {
+		_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
+		assert.NoError(t, err)
+	}
+}
+
 // pwdCmd returns a platform-appropriate shell command to write the cwd to a file.
 func pwdCmd(path string) string {
 	if runtime.GOOS == "windows" {
