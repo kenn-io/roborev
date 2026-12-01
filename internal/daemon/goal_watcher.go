@@ -189,7 +189,7 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 			var err error
 			out, err = runner.Output(ctx, "", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
 			if err != nil {
-				return fmt.Errorf("list goal review checkouts: %w", err)
+				return fmt.Errorf("list goal review checkouts in %s: %w", repo.RootPath, err)
 			}
 			return nil
 		})

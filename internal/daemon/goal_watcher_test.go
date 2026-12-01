@@ -486,11 +486,18 @@ func TestGoalWatchDiscoversWorktreesDespiteInvalidRepo(t *testing.T) {
 		canonicalGoalCheckoutPaths(t, []string{repo.Path(), linked}),
 		canonicalGoalCheckoutPaths(t, discovered),
 	)
+	subscriberID, events := server.broadcaster.Subscribe("")
+	defer server.broadcaster.Unsubscribe(subscriberID)
 	watcher := server.newGoalWatcher()
 	watcher.poll(t.Context())
 	watcher.poll(t.Context())
 	require.Len(t, server.errorLog.Recent(), 1, "a persistent git discovery error should be reported once")
-	assert.Contains(t, server.errorLog.Recent()[0].Message, "list goal review checkouts")
+	assert.Contains(t, server.errorLog.Recent()[0].Message, "list goal review checkouts in "+invalid)
+	require.NotEmpty(t, events)
+	event := <-events
+	assert.Equal(t, "goal_review.watch_error", event.Type)
+	assert.Equal(t, invalid, event.Repo)
+	assert.Contains(t, event.Error, "list goal review checkouts in "+invalid)
 }
 
 func TestGoalWatchUsesRegisteredCheckoutConfig(t *testing.T) {
