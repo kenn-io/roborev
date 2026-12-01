@@ -114,6 +114,64 @@ func TestKataEvidenceProjectsEachBodyOnce(t *testing.T) {
 	var projected map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &projected))
 	assert.Equal(t, evidence["comments"], projected["comments"])
+	assertKataLinkBodiesProjectedOnce(t)
+}
+
+func assertKataLinkBodiesProjectedOnce(t *testing.T) {
+	t.Helper()
+	link := func(uid any, body string, extra map[string]any) map[string]any {
+		l := map[string]any{"kind": "reply", "author": "reviewer", "status": "open", "issue_uid": "issue-1", "project_id": 7, "target_edited": true, "edited_at": "2026-01-02T03:04:05Z", "body": body}
+		if uid != nil {
+			l["uid"] = uid
+		}
+		for k, v := range extra {
+			l[k] = v
+		}
+		return l
+	}
+	withoutBody := func(l map[string]any) map[string]any {
+		c := map[string]any{}
+		for k, v := range l {
+			if k != "body" {
+				c[k] = v
+			}
+		}
+		return c
+	}
+	targetLink := link("target", "target body", map[string]any{"kind": "reply_target"})
+	dup, crossIssue := link("reply", "reply body", nil), link("reply", "reply body", map[string]any{"issue_uid": "issue-2"})
+	noUID, emptyUID := link(nil, "reply body", nil), link("", "reply body", nil)
+	edited, absent := link("reply", "reply body (edited)", nil), link("absent", "reply body", nil)
+	ambiguous := link("twin", "twin body", nil)
+	comments := []any{
+		map[string]any{"uid": "target", "body": "target body", "backlinks": []any{dup, crossIssue, noUID, emptyUID, edited, absent, ambiguous}},
+		map[string]any{"uid": "reply", "body": "reply body", "reply_to_uid": "target", "reply": targetLink},
+		map[string]any{"uid": "twin", "body": "twin body"}, map[string]any{"uid": "twin", "body": "twin body"},
+	}
+	encoded, err := kataPromptEvidence(map[string]any{"state": "ok", "issue_uid": "issue-1", "comments": comments})
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &got))
+	projected := got["comments"].([]any)
+	require.Len(t, projected, 4)
+	target, reply := projected[0].(map[string]any), projected[1].(map[string]any)
+	assert.Equal(t, "target body", target["body"])
+	assert.Equal(t, "reply body", reply["body"])
+	wantTarget := withoutBody(targetLink)
+	var want []any
+	for _, l := range []map[string]any{withoutBody(dup), crossIssue, noUID, emptyUID, edited, absent, ambiguous} {
+		want = append(want, l)
+	}
+	roundTrip := func(v any) any {
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		var out any
+		require.NoError(t, json.Unmarshal(raw, &out))
+		return out
+	}
+	assert.Equal(t, roundTrip(want), target["backlinks"])
+	assert.Equal(t, roundTrip(wantTarget), reply["reply"])
+	assert.NotContains(t, reply["reply"], "body")
 }
 
 func TestKataContextCacheReadsIndependentReviewsConcurrently(t *testing.T) {
