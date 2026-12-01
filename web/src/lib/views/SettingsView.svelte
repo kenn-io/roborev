@@ -315,17 +315,23 @@
                   }
                 }}
               />
-              <TextInput
-                class="agent-grid__model"
-                ariaLabel="Backup model"
-                value={draft.backup.model}
-                placeholder="Agent default"
-                disabled={locked}
-                block
-                oninput={(model) => {
-                  if (draft !== null) draft.backup.model = model;
-                }}
-              />
+              <div class="agent-grid__backup-model">
+                <label
+                  class="agent-grid__field-label"
+                  for="settings-backup-model">Model</label
+                >
+                <TextInput
+                  id="settings-backup-model"
+                  ariaLabel="Backup model"
+                  value={draft.backup.model}
+                  placeholder="Agent default"
+                  disabled={locked}
+                  block
+                  oninput={(model) => {
+                    if (draft !== null) draft.backup.model = model;
+                  }}
+                />
+              </div>
             </div>
           </div>
           {#if draft.overrides.length > 0}
@@ -512,6 +518,20 @@
 
   .agent-grid__row--backup .agent-grid__label + :global(*) {
     grid-column: 2;
+    align-self: end;
+  }
+
+  .agent-grid__backup-model {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .agent-grid__field-label {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
   }
 
   .agent-grid :global(.agent-grid__control) {
@@ -591,9 +611,10 @@
     width: 100%;
     min-height: 5rem;
     padding: var(--space-3) var(--space-4);
-    border: var(--border-width) solid var(--border-default);
-    border-radius: var(--radius-sm);
-    background: var(--bg-inset);
+    border: var(--border-width) solid var(--border-control);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sunken, none);
     color: var(--text-primary);
     font-family: inherit;
     font-size: var(--font-size-sm);
@@ -693,7 +714,8 @@
       grid-area: reasoning;
     }
 
-    .agent-grid__row :global(.agent-grid__model) {
+    .agent-grid__row :global(.agent-grid__model),
+    .agent-grid__backup-model {
       grid-area: model;
     }
 
