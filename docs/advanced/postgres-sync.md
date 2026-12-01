@@ -49,10 +49,10 @@ machine_name = "laptop"   # Friendly name for this machine
     ensure PostgreSQL stores only one copy of each item.
 - **Local-first**: SQLite remains the source of truth. CLI commands use the
     generated daemon API; the daemon owns SQLite access.
-- **Text compatibility**: Invalid UTF-8 and NUL bytes in review text,
-    including strings nested in structured review JSON, and in commit authors
-    and subjects are replaced in the PostgreSQL copy. Pushing reviews and
-    commits leaves the source SQLite data unchanged.
+- **Text compatibility**: Invalid UTF-8 and NUL bytes in review text, including
+    strings nested in structured review JSON, and in commit authors and subjects
+    are replaced in the PostgreSQL copy. Pushing reviews and commits leaves the
+    source SQLite data unchanged.
 - **Graceful degradation**: If PostgreSQL is unreachable, everything continues
     to work. Sync resumes when connectivity returns.
 - **Schema isolation**: Tables are created in a dedicated `roborev` schema,
