@@ -99,6 +99,7 @@ type WorkerPool struct {
 
 	// Agent cooldowns for quota exhaustion
 	agentCooldowns   map[string]time.Time // agent name -> expiry
+	agentLimitResets map[string]time.Time // agent name -> latest provider reset
 	agentCooldownsMu sync.RWMutex
 
 	// classify is the rate-limit/quota classifier. Defaults to
@@ -140,11 +141,12 @@ type WorkerPool struct {
 	retryBackoff time.Duration
 
 	// Test hooks for deterministic synchronization (nil in production)
-	testHookAfterSecondCheck    func()           // Called after second runningJobs check, before second DB lookup
-	testHookCooldownLockUpgrade func()           // Called between RUnlock and Lock in isAgentCoolingDown
-	testHookAfterLimitRead      func()           // Called after reading and classifying the saved reset deadline
-	testHookAfterLimitPersist   func()           // Called after persisting a limit deadline, before publishing the cooldown
-	goalReviewRunner            goalReviewRunner // Test-only schema adapter; nil in production.
+	testHookAfterSecondCheck           func()           // Called after second runningJobs check, before second DB lookup
+	testHookCooldownLockUpgrade        func()           // Called between RUnlock and Lock in isAgentCoolingDown
+	testHookAfterLimitRead             func()           // Called after reading and classifying the saved reset deadline
+	testHookAfterLimitPersist          func()           // Called after persisting a limit deadline, before publishing the cooldown
+	testHookBeforeLimitCooldownPublish func()           // Called before publishing a quota cooldown
+	goalReviewRunner                   goalReviewRunner // Test-only schema adapter; nil in production.
 }
 
 // NewWorkerPool creates a new worker pool
@@ -169,6 +171,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		updateInterruptTargets:       make(map[int64]struct{}),
 		failedUpdateRequeues:         make(map[int64]string),
 		agentCooldowns:               make(map[string]time.Time),
+		agentLimitResets:             make(map[string]time.Time),
 		outputBuffers:                NewOutputBuffer(512*1024, 4*1024*1024), // 512KB/job, 4MB total
 		classify:                     agent.ClassifyLimit,
 		retryBackoff:                 2 * time.Second,
@@ -2309,8 +2312,35 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 			wp.testHookAfterLimitPersist()
 		}
 	}
-	wp.cooldownAgent(agentName, expiry)
+	if wp.testHookBeforeLimitCooldownPublish != nil {
+		wp.testHookBeforeLimitCooldownPublish()
+	}
+	wp.publishAgentLimitCooldown(agentName, expiry, resumeAt)
 	return resumeAt, usableReset
+}
+
+// publishAgentLimitCooldown keeps a concurrent quota failure without a reset
+// from replacing a shorter provider reset in the shared in-memory cooldown.
+func (wp *WorkerPool) publishAgentLimitCooldown(name string, expiry, resetAt time.Time) {
+	name = agent.CanonicalName(name)
+	now := time.Now()
+	expiry = wp.clampAgentCooldownExpiry(expiry, now)
+	wp.agentCooldownsMu.Lock()
+	defer wp.agentCooldownsMu.Unlock()
+	if wp.agentLimitResets == nil {
+		wp.agentLimitResets = make(map[string]time.Time)
+	}
+	if resetAt.After(now) {
+		if previous := wp.agentLimitResets[name]; !previous.After(now) || resetAt.After(previous) {
+			wp.agentLimitResets[name] = resetAt
+		}
+	} else if !wp.agentLimitResets[name].After(now) {
+		delete(wp.agentLimitResets, name)
+	}
+	if reset := wp.agentLimitResets[name]; reset.After(now) && reset.Before(expiry) {
+		expiry = reset
+	}
+	wp.agentCooldowns[name] = expiry
 }
 
 func (wp *WorkerPool) failOrRetryInnerLocked(

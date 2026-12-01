@@ -4754,6 +4754,56 @@ func TestSavedLimitResetAlignsMemoryCooldown(t *testing.T) {
 	assert.WithinDuration(t, reset, expiry, time.Second)
 }
 
+func TestConcurrentQuotaFailureKeepsShorterSavedResetCooldown(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "10m"
+	tc.reconfigurePool(cfg)
+	const agentName = "concurrent-reset-cooldown"
+	reset := time.Now().Add(time.Minute).UTC()
+	noResetAtPublish := make(chan struct{})
+	releaseNoReset := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseNoReset) })
+	var publishes atomic.Int32
+	tc.Pool.testHookBeforeLimitCooldownPublish = func() {
+		if publishes.Add(1) == 1 {
+			close(noResetAtPublish)
+			<-releaseNoReset
+		}
+	}
+	noResetResult := make(chan struct {
+		resumeAt time.Time
+		usable   bool
+	}, 1)
+	go func() {
+		resumeAt, usable := tc.Pool.cooldownAgentForLimit(t.Context(), "worker-no-reset", agentName, agent.LimitClassification{
+			Kind: agent.LimitKindQuota, Agent: agentName,
+		})
+		noResetResult <- struct {
+			resumeAt time.Time
+			usable   bool
+		}{resumeAt: resumeAt, usable: usable}
+	}()
+	<-noResetAtPublish
+
+	resumeAt, usable := tc.Pool.cooldownAgentForLimit(t.Context(), "worker-with-reset", agentName, agent.LimitClassification{
+		Kind: agent.LimitKindQuota, Agent: agentName, ResetAt: reset,
+	})
+	assert := assert.New(t)
+	assert.True(usable)
+	assert.WithinDuration(reset, resumeAt, time.Second)
+
+	releaseOnce.Do(func() { close(releaseNoReset) })
+	noReset := <-noResetResult
+	assert.False(noReset.usable, "the failure without a usable reset stays non-retryable")
+	assert.True(noReset.resumeAt.IsZero())
+	tc.Pool.agentCooldownsMu.RLock()
+	expiry := tc.Pool.agentCooldowns[agentName]
+	tc.Pool.agentCooldownsMu.RUnlock()
+	assert.WithinDuration(reset, expiry, time.Second)
+}
+
 func TestFailOrRetryInner_QuotaResetExpiringDuringPersistenceStillRetries(t *testing.T) {
 	for _, test := range []struct {
 		name      string
