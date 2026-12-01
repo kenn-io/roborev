@@ -434,70 +434,64 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	job, _ := createCompletedReview(t, nodeA.DB, nodeA.Repo.ID, "abc1234567", "author", "subject", "prompt", "output")
 	_, err := nodeA.Worker.SyncNow()
 	require.NoError(t, err)
-	var badID int64
-	for i := range 25 {
-		body := fmt.Sprintf("comment %d", i)
-		if i == 4 {
-			body = "bad\x00comment"
+	_, err = env.Pool.pool.Exec(t.Context(), `ALTER TABLE roborev.responses ADD CONSTRAINT reject_bad CHECK (response <> 'bad')`)
+	require.NoError(t, err)
+	for i := range syncBatchSize + 2 {
+		body, responder := "bad", "user"
+		if i >= syncBatchSize {
+			body, responder = "good\x00body", "user\x00name"
 		}
-		comment, err := nodeA.DB.AddCommentToJob(job.ID, "user", body)
+		_, err := nodeA.DB.AddCommentToJob(job.ID, responder, body)
 		require.NoError(t, err)
-		if i == 4 {
-			badID = comment.ID
-		}
 	}
-	worker := NewSyncWorker(nodeA.DB, config.SyncConfig{})
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	_, err = nodeA.Worker.SyncNow()
 	require.NoError(t, err)
 	machineID, err := nodeA.DB.GetMachineID()
 	require.NoError(t, err)
 	pending, err := nodeA.DB.GetCommentsToSync(machineID, 100)
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	assert.Equal(t, badID, pending[0].ID)
-	env.assertPgCount("responses", 24)
+	require.Len(t, pending, syncBatchSize)
 	held, err := nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
-	require.Len(t, held, 1)
-	assert.Equal(t, "comment", held[0].Kind)
-	assert.Equal(t, badID, held[0].ID)
-	assert.Equal(t, "commit abc1234", held[0].Label)
-	assert.Equal(t, 1, held[0].Attempts)
-	assert.NotEmpty(t, held[0].Reason)
+	require.Len(t, held, syncBatchSize)
+	for _, item := range held {
+		assert.Equal(t, "comment", item.Kind)
+		assert.Equal(t, "commit abc1234", item.Label)
+		assert.Equal(t, 1, item.Attempts)
+		assert.NotEmpty(t, item.Reason)
+	}
 	since := held[0].Since
+	env.assertPgCount("responses", 2)
 	_, err = nodeB.Worker.SyncNow()
 	require.NoError(t, err)
 	var count int
-	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses`).Scan(&count))
-	assert.Equal(t, 24, count)
+	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE responder = ? AND response = ?`, "user\uFFFDname", "good\uFFFDbody").Scan(&count))
+	assert.Equal(t, 2, count)
 	for range 2 {
-		_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+		err = nodeA.Worker.syncPass(syncPassTimeout, &pushCursor{})
 		require.NoError(t, err)
 	}
 	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
-	require.Len(t, held, 1)
+	require.Len(t, held, syncBatchSize)
 	assert.True(t, held[0].Exhausted)
 	assert.Equal(t, 3, held[0].Attempts)
-	uploadable, err := nodeA.DB.uploadableComments(machineID, 100)
+	uploadable, err := nodeA.DB.uploadableComments(machineID, 0, 100)
 	require.NoError(t, err)
 	assert.Empty(t, uploadable)
-	pending, err = nodeA.DB.GetCommentsToSync(machineID, 100)
-	require.NoError(t, err)
-	assert.Len(t, pending, 1)
-	require.NoError(t, nodeA.DB.ResetExhaustedJobHolds(t.Context()))
+	require.NoError(t, nodeA.DB.ResetExhaustedHolds(t.Context()))
 	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
-	require.Len(t, held, 1)
+	require.Len(t, held, syncBatchSize)
 	assert.Equal(t, since, held[0].Since)
-	_, err = nodeA.DB.ExecContext(t.Context(), `UPDATE responses SET response = 'fixed' WHERE id = ?`, badID)
+	_, err = env.Pool.pool.Exec(t.Context(), `ALTER TABLE roborev.responses DROP CONSTRAINT reject_bad`)
 	require.NoError(t, err)
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	_, err = nodeA.Worker.SyncNow()
 	require.NoError(t, err)
 	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
 	assert.Empty(t, held)
-	env.assertPgCount("responses", 25)
+	env.assertPgCount("responses", syncBatchSize+2)
 }
 
 func TestIntegration_HeldCommentsIgnoreOutage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema

@@ -1251,7 +1251,7 @@ func (p *PgPool) InsertResponse(ctx context.Context, r SyncableResponse) error {
 			uuid, job_uuid, responder, response, source, source_machine_id, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (uuid) DO NOTHING
-	`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+	`, r.UUID, r.JobUUID, sanitizePostgresText(r.Responder), sanitizePostgresText(r.Response), normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	return err
 }
 
@@ -1764,7 +1764,7 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		batch.Queue(`INSERT INTO responses (
 			uuid, job_uuid, responder, response, source, source_machine_id, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (uuid) DO NOTHING`,
-			r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+			r.UUID, r.JobUUID, sanitizePostgresText(r.Responder), sanitizePostgresText(r.Response), normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
 	br := p.pool.SendBatch(ctx, batch)
 	var batchErr error
@@ -1780,8 +1780,10 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 	if batchErr == nil {
 		return rowErrors, nil
 	}
-	if len(responses) == 1 {
-		rowErrors[0] = batchErr
+	if !syncDataError(batchErr) {
+		for i := range rowErrors {
+			rowErrors[i] = batchErr
+		}
 		return rowErrors, batchErr
 	}
 	var firstErr error

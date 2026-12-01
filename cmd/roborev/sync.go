@@ -82,7 +82,7 @@ func syncStatusCmd() *cobra.Command {
 					noun = "upload attempt"
 				}
 				if item.Exhausted {
-					state = "retry stopped; run 'roborev sync now' after fixing"
+					state = "retry stopped after repeated refusals"
 				}
 				cmd.Printf("Held back: %s %d (%s), failing since %s, %d %s, %s\n", item.Kind, item.ID, detail, item.Since.Local().Format("Jan 2 15:04"), item.Attempts, noun, state)
 			}

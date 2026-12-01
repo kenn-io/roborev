@@ -1123,8 +1123,8 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 			{
 				UUID:            uuid.New(),
 				JobUUID:         jobUUID, // Valid FK
-				Responder:       "user",
-				Response:        "valid response",
+				Responder:       "user\x00name",
+				Response:        "valid\x00response",
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
@@ -1145,7 +1145,7 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		assert.NoError(t, success[0])
 		assert.Error(t, success[1])
 		var count int
-		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid = $1`, responses[0].UUID).Scan(&count))
+		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid = $1 AND responder = $2 AND response = $3`, responses[0].UUID, "user\uFFFDname", "valid\uFFFDresponse").Scan(&count))
 		assert.Equal(t, 1, count)
 	})
 }

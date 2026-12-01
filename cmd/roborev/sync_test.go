@@ -94,7 +94,7 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			command.SetOut(&out)
 			require.NoError(t, command.Execute())
 			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04, 1 upload attempt, retry pending")
-			assert.Contains(t, out.String(), "Held back: job 2 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped; run 'roborev sync now' after fixing")
+			assert.Contains(t, out.String(), "Held back: job 2 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped after repeated refusals")
 			if connected {
 				assert.Contains(t, out.String(), "PostgreSQL: connected (2 held back)")
 			} else {

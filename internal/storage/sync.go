@@ -97,18 +97,18 @@ func (db *DB) HoldComment(ctx context.Context, id int64, reason string) error {
 }
 
 const heldJobsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
- FROM sync_state s JOIN review_jobs j ON j.uuid = substr(s.key, 10)
+ FROM sync_state s CROSS JOIN review_jobs j ON j.uuid = substr(s.key, 10)
  LEFT JOIN commits c ON c.id = j.commit_id
  WHERE s.key >= 'held:job:' AND s.key < 'held:job;' AND j.source_machine_id = ?
  UNION ALL
  SELECT 'comment', r.id, COALESCE(c.sha, ''), s.value
- FROM sync_state s JOIN responses r ON r.uuid = substr(s.key, 14)
+ FROM sync_state s CROSS JOIN responses r ON r.uuid = substr(s.key, 14)
  JOIN review_jobs j ON j.id = r.job_id LEFT JOIN commits c ON c.id = j.commit_id
- WHERE s.key >= 'held:comment:' AND s.key < 'held:comment;' AND r.source_machine_id = ? AND r.synced_at IS NULL
+ WHERE s.key >= 'held:comment:' AND s.key < 'held:comment;' AND r.source_machine_id = ?
  ORDER BY 2`
 
-// ResetExhaustedJobHolds lets a manual sync retry items without losing their failure history.
-func (db *DB) ResetExhaustedJobHolds(ctx context.Context) error {
+// ResetExhaustedHolds lets a manual sync retry items without losing their failure history.
+func (db *DB) ResetExhaustedHolds(ctx context.Context) error {
 	_, err := db.ExecContext(ctx, `UPDATE sync_state SET value = '0' || substr(value, 2)
 		WHERE ((key >= 'held:job:' AND key < 'held:job;')
 		    OR (key >= 'held:comment:' AND key < 'held:comment;'))
@@ -1056,13 +1056,13 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 	return db.commentsToSync(commentsToSyncQuery, machineID, limit)
 }
 
-func (db *DB) uploadableComments(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
-	query := strings.Replace(commentsToSyncQuery, "ORDER BY r.id", `AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= `+strconv.Itoa(maxJobSyncRefusals)+`) ORDER BY r.id`, 1)
-	return db.commentsToSync(query, machineID, limit)
+func (db *DB) uploadableComments(machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
+	query := strings.Replace(commentsToSyncQuery, "ORDER BY r.id", `AND r.id > ? AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= `+strconv.Itoa(maxJobSyncRefusals)+`) ORDER BY r.id`, 1)
+	return db.commentsToSync(query, machineID, afterID, limit)
 }
 
-func (db *DB) commentsToSync(query string, machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(query, machineID, limit)
+func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
