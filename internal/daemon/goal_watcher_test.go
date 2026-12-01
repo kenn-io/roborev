@@ -824,9 +824,35 @@ func TestGoalWatchReportsExhaustedRetries(t *testing.T) {
 	var root string
 	var reported error
 	w.deps.report = func(r string, err error) { root, reported = r, err }
-	_, err := w.retryAttempt("checkout", nil, "")
+	_, err := w.retryAttempt("checkout", "")
 	require.NoError(t, err)
 	assert.Equal(t, "checkout", root)
 	require.Error(t, reported)
 	assert.Contains(t, reported.Error(), "3")
+}
+
+func TestGoalWatchSuccessMatchesSnapshotAndCheckout(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	registered, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "pi", claimed.Prompt, "No issues found."))
+	for _, tc := range []struct {
+		root, ref string
+		want      bool
+	}{
+		{repo.Path(), snapshot.ID(), true},
+		{repo.Path(), "other-snapshot", false},
+		{filepath.Join(t.TempDir(), "other"), snapshot.ID(), false},
+	} {
+		got, err := server.goalSucceeded(tc.root, tc.ref)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
 }

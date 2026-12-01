@@ -39,7 +39,7 @@ type goalWatchDeps struct {
 	inspect   func(context.Context, goalCheckout) (goalWatchInput, error)
 	pending   func(string, []string) ([]pendingGoal, error)
 	latest    func(string, string) (*storage.ReviewJob, error)
-	succeeded func(string, []string, string) (bool, error)
+	succeeded func(string, string) (bool, error)
 	completed func(string, []string) (string, error)
 	enqueue   func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error)
 	report    func(string, error)
@@ -109,7 +109,7 @@ func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout) e
 	hash := input.snapshot.WatchID(input.watch)
 	attempt := 1
 	if hash == w.fingerprints[root] {
-		attempt, err = w.retryAttempt(root, input.watch, hash)
+		attempt, err = w.retryAttempt(root, input.snapshot.ID())
 		if err != nil || attempt == 0 {
 			return err
 		}
@@ -145,7 +145,7 @@ func (w *goalWatcher) track(root string, item pendingGoal, attempt int) {
 	}
 }
 
-func (w *goalWatcher) retryAttempt(root string, watch []string, hash string) (int, error) {
+func (w *goalWatcher) retryAttempt(root, currentRef string) (int, error) {
 	retry, ok := w.retries[root]
 	if !ok {
 		return 0, nil
@@ -169,7 +169,7 @@ func (w *goalWatcher) retryAttempt(root string, watch []string, hash string) (in
 		return 0, nil
 	}
 	if w.deps.succeeded != nil {
-		succeeded, err := w.deps.succeeded(root, watch, hash)
+		succeeded, err := w.deps.succeeded(root, currentRef)
 		if err != nil {
 			return 0, err
 		}
@@ -282,23 +282,13 @@ func (s *Server) goalLatest(root, ref string) (*storage.ReviewJob, error) {
 	return latest, nil
 }
 
-func (s *Server) goalSucceeded(root string, watch []string, hash string) (bool, error) {
-	jobs, err := s.db.ListJobs("done", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+func (s *Server) goalSucceeded(root, ref string) (bool, error) {
+	jobs, err := s.db.ListJobs("done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 	if err != nil {
 		return false, err
 	}
 	for _, job := range jobs {
-		if !goalJobMatches(job, root) {
-			continue
-		}
-		snapshot, err := goalreview.ParseSnapshot(job.Prompt)
-		if err != nil {
-			return false, fmt.Errorf("parse completed goal review %d snapshot: %w", job.ID, err)
-		}
-		if snapshot.ID() != job.GitRef {
-			return false, fmt.Errorf("completed goal review %d snapshot digest mismatch", job.ID)
-		}
-		if snapshot.WatchID(watch) == hash {
+		if goalJobMatches(job, root) {
 			return true, nil
 		}
 	}
