@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -28,6 +29,7 @@ type KataPublicationStatus struct {
 	Issue         *kata.PublicationIssue
 	Roots         []kata.PublicationRoot
 	State         string
+	Source        *storage.Review
 }
 
 type kataPublisher struct {
@@ -112,11 +114,37 @@ func (p *kataPublisher) Publish(ctx context.Context, jobID int64) (*KataPublicat
 }
 
 func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
+	return p.inspectSelected(ctx, jobID, "", uuid.Nil())
+}
+
+var errKataPinnedProject = errors.New("project cannot override a saved publication destination")
+
+func (p *kataPublisher) inspectSelected(ctx context.Context, jobID int64, project string, expected uuid.UUID) (*KataPublicationStatus, error) {
 	record, err := p.db.GetKataPublication(ctx, jobID)
+	if record != nil && expected != uuid.Nil() && record.ReviewUUID != expected {
+		return nil, storage.ErrReviewChanged
+	}
 	if err != nil {
 		return nil, err
 	}
-	return p.inspectPublication(ctx, record)
+	if record.Marker != nil && strings.TrimSpace(project) != "" {
+		return nil, errKataPinnedProject
+	}
+	status, err := p.inspectPublication(ctx, record, strings.TrimSpace(project))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if fatalKataRead(ctx, err) {
+		return status, err
+	}
+	current, readErr := p.db.GetKataPublication(ctx, jobID)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if readErr != nil || current.ReviewUUID != record.ReviewUUID || current.DocumentHash != record.DocumentHash {
+		return nil, storage.ErrReviewChanged
+	}
+	return status, err
 }
 
 func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataPreparedAttempt) (*storage.KataPublicationRecord, *storage.Review, *kataSelection, *kata.APIClient, kata.PublicationProject, *kata.Publication, error) {
@@ -208,7 +236,7 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64, id uuid.UUID) (*Ka
 	if err != nil {
 		return nil, err
 	}
-	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
+	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing", Source: review}
 	if record.Marker == nil {
 		return status, errors.New("review has no local publication authorization")
 	}
@@ -435,7 +463,7 @@ func (p *kataPublisher) Authorize(ctx context.Context, jobID int64, policy strin
 
 // inspectPublication reads only the selected destination. It does not require
 // the authorization or request fingerprint that govern subsequent writes.
-func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.KataPublicationRecord) (*KataPublicationStatus, error) {
+func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.KataPublicationRecord, projectOverride string) (*KataPublicationStatus, error) {
 	if record.Marker != nil && record.Marker.Version != 1 {
 		return nil, fmt.Errorf("unsupported kata publication marker version %d", record.Marker.Version)
 	}
@@ -486,9 +514,12 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		if missingCheckout {
 			checkout = ""
 		}
-		name, err := kataInspectionProject(cfg, review.Job, checkout)
-		if err != nil {
-			return nil, err
+		name := projectOverride
+		if name == "" {
+			name, err = kataInspectionProject(cfg, review.Job, checkout)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if name != "" {
 			seed = &storage.KataPublicationSeed{Project: name}
@@ -508,20 +539,20 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	}
 	project, err := client.ResolvePublicationProject(ctx, name)
 	if err != nil {
-		return nil, err
+		return kataNoDestination(record, review, seed == nil, err)
 	}
 	if record.Marker != nil && record.Marker.ProjectUID != "" && record.Marker.ProjectUID != project.UID {
 		return nil, errors.New("kata publication destination changed")
 	}
-	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
-	candidates, err := client.SearchPublicationIssues(ctx, project, record.ReviewUUID)
-	if err != nil || len(candidates) == 0 {
+	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing", Source: review}
+	issue, searchMetadata, err := client.ReadPublicationIssue(ctx, project, record.ReviewUUID, "")
+	if errors.Is(err, kata.ErrConflict) {
+		status.State = "ambiguous"
+	}
+	if err != nil || issue == nil {
 		return status, err
 	}
-	if len(candidates) != 1 {
-		status.State = "ambiguous"
-		return status, errors.New("multiple Kata publication issues")
-	}
+	status.Issue = issue
 	raw, err := json.Marshal(review.StructuredOutput)
 	if err != nil {
 		return status, err
@@ -534,13 +565,9 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		envelope, err := kata.ReadPublicationEnvelope(metadata)
 		return err == nil && envelope.ReviewUUID == record.ReviewUUID && envelope.DocumentHash == record.DocumentHash && envelope.CompletedAt.Equal(review.CreatedAt) && envelope.FindingCount == len(doc.Findings) && (record.Marker == nil || envelope.Policy == record.Marker.Policy)
 	}
-	if !matches(candidates[0].Metadata) {
+	if !matches(searchMetadata) {
 		status.State = "ambiguous"
 		return status, errors.New("kata issue metadata differs")
-	}
-	issue, err := client.ShowPublicationIssue(ctx, project, candidates[0].UID)
-	if err != nil {
-		return status, err
 	}
 	if !matches(issue.Issue.Metadata) {
 		status.State = "ambiguous"
@@ -551,7 +578,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if err != nil {
 		return status, err
 	}
-	status.Issue, status.Roots = &issue, expected.Roots(issue)
+	status.Roots = expected.Roots(*issue)
 	status.State = "complete"
 	if issue.Truncated {
 		status.State = "truncated"
@@ -564,6 +591,17 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		}
 	}
 	return status, nil
+}
+
+// kataNoDestination reports a review with no marker, no explicit project and
+// no binding or default as having no discussion. Every other failure to resolve
+// the destination stays an error. The status carries the source so readers can
+// still verify it.
+func kataNoDestination(record *storage.KataPublicationRecord, review *storage.Review, implicit bool, err error) (*KataPublicationStatus, error) {
+	if implicit && errors.Is(err, kata.ErrNoBinding) {
+		return &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, State: "missing", Source: review}, nil
+	}
+	return nil, err
 }
 
 // kataDestinationID identifies the configured service and project without exposing the endpoint.

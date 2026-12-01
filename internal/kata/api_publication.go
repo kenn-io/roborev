@@ -155,6 +155,33 @@ func (c *APIClient) SearchPublicationIssues(ctx context.Context, project Publica
 // ErrPublicationIdentityMismatch signals a resolved reference outside the pinned identity.
 var ErrPublicationIdentityMismatch = errors.New("publication issue identity mismatch")
 
+// ReadPublicationIssue selects one issue in the resolved project, then reads
+// its complete current contents. A UUID search never chooses between matches.
+// Metadata remains untrusted and must be compared with any local expectations.
+func (c *APIClient) ReadPublicationIssue(ctx context.Context, project PublicationProject, id uuid.UUID, ref string) (*PublicationIssue, map[string]any, error) {
+	var searchMetadata map[string]any
+	if ref == "" {
+		matches, err := c.SearchPublicationIssues(ctx, project, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch len(matches) {
+		case 0:
+			return nil, nil, nil
+		case 1:
+			ref = matches[0].UID
+			searchMetadata = matches[0].Metadata
+		default:
+			return nil, nil, fmt.Errorf("%w: multiple Kata publication issues", ErrConflict)
+		}
+	}
+	issue, err := c.ShowPublicationIssue(ctx, project, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &issue, searchMetadata, nil
+}
+
 // ShowPublicationIssue reads the unfiltered issue and every comment. Truncated
 // or absent comment arrays remain visible but never establish completeness.
 func (c *APIClient) ShowPublicationIssue(ctx context.Context, project PublicationProject, ref string) (PublicationIssue, error) {
@@ -579,31 +606,112 @@ func ResolvePublicationTarget(project PublicationProject, issue PublicationIssue
 	if err != nil {
 		return "", err
 	}
+	_, state := newPublicationAncestry(project, issue, roots, byUID).resolve(byUID[strings.ToLower(selected)])
+	switch state {
+	case "complete":
+		return selected, nil
+	case "cycle":
+		return "", fmt.Errorf("%w: cyclic comment ancestry", ErrRequestRejected)
+	case "foreign":
+		return "", fmt.Errorf("%w: foreign comment", ErrRequestRejected)
+	case "orphan":
+		return "", fmt.Errorf("%w: missing comment ancestor", ErrRequestRejected)
+	default:
+		return "", fmt.Errorf("%w: target is not in a complete finding thread", ErrRequestRejected)
+	}
+}
+
+// publicationAncestry shares memoized results for one immutable issue read.
+// Root correlation never establishes author trust.
+type publicationAncestry struct {
+	project  PublicationProject
+	issue    PublicationIssue
+	comments map[string]gen.CommentOut
+	roots    map[string]bool
+	memo     map[string]struct{ RootUID, State string }
+}
+
+func newPublicationAncestry(project PublicationProject, issue PublicationIssue, roots []PublicationRoot, comments map[string]gen.CommentOut) *publicationAncestry {
+	a := &publicationAncestry{project: project, issue: issue, comments: comments, roots: make(map[string]bool), memo: make(map[string]struct{ RootUID, State string })}
+	for _, root := range roots {
+		if root.State == "complete" && root.Comment != nil {
+			a.roots[strings.ToLower(root.Comment.UID)] = true
+		}
+	}
+	return a
+}
+
+func (a *publicationAncestry) resolve(current gen.CommentOut) (string, string) {
+	var path []string
 	seen := make(map[string]bool)
-	current := byUID[strings.ToLower(selected)]
+	var root, state string
 	for {
 		key := strings.ToLower(current.UID)
+		if result, ok := a.memo[key]; ok {
+			root, state = result.RootUID, result.State
+			break
+		}
 		if seen[key] {
-			return "", fmt.Errorf("%w: cyclic comment ancestry", ErrRequestRejected)
+			state = "cycle"
+			break
 		}
 		seen[key] = true
-		if current.IssueID != issue.Issue.ID || (current.IssueUID != nil && !strings.EqualFold(*current.IssueUID, issue.Issue.UID)) || (current.ProjectID != nil && *current.ProjectID != project.ID) || (current.ProjectUID != nil && *current.ProjectUID != project.UID) || (current.ProjectName != nil && *current.ProjectName != project.Name) {
-			return "", fmt.Errorf("%w: foreign comment", ErrRequestRejected)
+		path = append(path, key)
+		if current.IssueID != a.issue.Issue.ID || (current.IssueUID != nil && !strings.EqualFold(*current.IssueUID, a.issue.Issue.UID)) || (current.ProjectID != nil && *current.ProjectID != a.project.ID) || (current.ProjectUID != nil && *current.ProjectUID != a.project.UID) || (current.ProjectName != nil && *current.ProjectName != a.project.Name) {
+			state = "foreign"
+			break
 		}
 		if current.ReplyToUID == nil {
-			for _, root := range roots {
-				if root.State == "complete" && root.Comment != nil && strings.EqualFold(root.Comment.UID, current.UID) {
-					return selected, nil
-				}
+			if a.roots[key] {
+				root, state = current.UID, "complete"
+			} else {
+				state = "unmapped"
 			}
-			return "", fmt.Errorf("%w: target is not in a complete finding thread", ErrRequestRejected)
+			break
 		}
-		parent, ok := byUID[strings.ToLower(*current.ReplyToUID)]
+		parent, ok := a.comments[strings.ToLower(*current.ReplyToUID)]
 		if !ok {
-			return "", fmt.Errorf("%w: missing comment ancestor", ErrRequestRejected)
+			state = "orphan"
+			break
 		}
 		current = parent
 	}
+	for _, key := range path {
+		a.memo[key] = struct{ RootUID, State string }{root, state}
+	}
+	return root, state
+}
+
+// PublicationLineage reports one state for every returned comment in order.
+// Duplicate identities and truncated sets never establish a complete thread.
+func PublicationLineage(project PublicationProject, issue PublicationIssue, roots []PublicationRoot) []struct{ RootUID, State string } {
+	byUID, duplicates := publicationCommentIndex(issue.Comments)
+	ancestry := newPublicationAncestry(project, issue, roots, byUID)
+	out := make([]struct{ RootUID, State string }, len(issue.Comments))
+	for i, c := range issue.Comments {
+		switch {
+		case c.UID == "" || len(duplicates) != 0:
+			out[i].State = "ambiguous"
+		case issue.Truncated:
+			out[i].State = "truncated"
+		default:
+			out[i].RootUID, out[i].State = ancestry.resolve(c)
+		}
+	}
+	return out
+}
+
+func publicationCommentIndex(comments []gen.CommentOut) (map[string]gen.CommentOut, map[string]bool) {
+	byUID := make(map[string]gen.CommentOut, len(comments))
+	duplicates := make(map[string]bool)
+	for _, c := range comments {
+		key := strings.ToLower(c.UID)
+		if _, ok := byUID[key]; ok {
+			duplicates[key] = true
+		}
+		byUID[key] = c
+	}
+	return byUID, duplicates
 }
 
 // ValidateReplyKey checks the opaque key before it is used as an HTTP header.

@@ -38,12 +38,14 @@ type KataPublication struct {
 // KataPublicationRecord identifies the current review and its local marker.
 // Marker is nil when no publication was authorized on this machine.
 type KataPublicationRecord struct {
-	JobID        int64
-	ReviewUUID   uuid.UUID
-	DocumentHash string
-	Marker       *KataPublication
-	document     string
-	markerJSON   sql.NullString
+	JobID           int64
+	ReviewUUID      uuid.UUID
+	DocumentHash    string
+	SourceOutput    string
+	DocumentMissing bool
+	Marker          *KataPublication
+	document        string
+	markerJSON      sql.NullString
 }
 
 // KataDocumentHash hashes the canonical structured review, independently of
@@ -74,13 +76,8 @@ func newKataPublication(seed KataPublicationSeed, raw []byte) (string, error) {
 
 func scanKataPublication(scanner interface{ Scan(...any) error }) (*KataPublicationRecord, error) {
 	var record KataPublicationRecord
-	if err := scanner.Scan(&record.JobID, &record.ReviewUUID, &record.document, &record.markerJSON); err != nil {
+	if err := scanner.Scan(&record.JobID, &record.ReviewUUID, &record.document, &record.markerJSON, &record.SourceOutput); err != nil {
 		return nil, err
-	}
-	var err error
-	record.DocumentHash, err = KataDocumentHash([]byte(record.document))
-	if err != nil {
-		return nil, fmt.Errorf("hash review document: %w", err)
 	}
 	if record.markerJSON.Valid {
 		var marker KataPublication
@@ -89,17 +86,23 @@ func scanKataPublication(scanner interface{ Scan(...any) error }) (*KataPublicat
 		}
 		record.Marker = &marker
 	}
+	record.DocumentMissing = record.document == "" || record.document == "null"
+	var err error
+	record.DocumentHash, err = KataDocumentHash([]byte(record.document))
+	if err != nil {
+		return &record, fmt.Errorf("hash review document: %w", err)
+	}
 	return &record, nil
 }
 
 // GetKataPublication returns the current review for a job, even without a marker.
 func (db *DB) GetKataPublication(ctx context.Context, jobID int64) (*KataPublicationRecord, error) {
-	return scanKataPublication(db.QueryRowContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication FROM reviews WHERE job_id = ?`, jobID))
+	return scanKataPublication(db.QueryRowContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication, output FROM reviews WHERE job_id = ?`, jobID))
 }
 
 // GetKataPublicationByUUID returns the current review bearing this UUID.
 func (db *DB) GetKataPublicationByUUID(ctx context.Context, id uuid.UUID) (*KataPublicationRecord, error) {
-	return scanKataPublication(db.QueryRowContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication FROM reviews WHERE uuid = ?`, id))
+	return scanKataPublication(db.QueryRowContext(ctx, `SELECT job_id, uuid, COALESCE(structured_output, ''), kata_publication, output FROM reviews WHERE uuid = ?`, id))
 }
 
 // PendingKataPublications lists job IDs to consider at startup. Each job is
