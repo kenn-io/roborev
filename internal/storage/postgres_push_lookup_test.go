@@ -157,12 +157,18 @@ func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest //
 	id, err := env.Pool.GetOrCreateCommit(t.Context(), c.repoID, c.sha, c.author, c.subject, c.timestamp)
 	require.NoError(t, err)
 	assert.Equal(t, ids[0], id)
-	id, err = env.Pool.GetOrCreateCommit(t.Context(), repoID, "invalid-text", "Ren\xe9\x00", "caf\xe9\x00 fix", time.Now())
+	id, err = env.Pool.GetOrCreateCommit(t.Context(), repoID, "invalid-single", "Ren\xe9", "caf\xe9 fix", time.Now())
 	require.NoError(t, err)
-	var author, subject string
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT author, subject FROM roborev.commits WHERE id = $1`, id).Scan(&author, &subject))
-	assert.Equal(t, "Ren��", author)
-	assert.Equal(t, "caf�� fix", subject)
+	ids, success, err = env.Pool.GetOrCreateCommits(t.Context(), []commitLookup{{repoID, "invalid-batch", "Ren\xe9", "caf\xe9 fix", time.Now()}})
+	require.NoError(t, err)
+	require.Equal(t, []bool{true}, success)
+	require.Len(t, ids, 1)
+	for _, commitID := range []int64{id, ids[0]} {
+		var author, subject string
+		require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT author, subject FROM roborev.commits WHERE id = $1`, commitID).Scan(&author, &subject))
+		assert.Equal(t, "Ren�", author)
+		assert.Equal(t, "caf� fix", subject)
+	}
 	ids, success, err = env.Pool.GetOrCreateCommits(t.Context(), nil)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
