@@ -35,10 +35,11 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 	hookShutdownGrace = 200 * time.Millisecond
 	t.Cleanup(func() { hookShutdownGrace = oldGrace })
 	for _, tc := range []struct {
-		name, suffix string
+		name, suffix   string
+		exitsNaturally bool
 	}{
-		{"shell running", "; wait"},
-		{"child holds output", ""},
+		{"shell running", "; wait", false},
+		{"child holds output", "; echo hook-output; exit 7", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "child")
@@ -58,6 +59,16 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			child, err := os.FindProcess(pid)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = child.Kill() })
+			shellPID, err := os.ReadFile(shellFile)
+			require.NoError(t, err)
+			// kill -0 checks the external shell without sending it a signal.
+			shellAlive := func() bool {
+				return exec.Command("sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
+			}
+			if tc.exitsNaturally {
+				// Wait for the external shell to exit while its child holds the pipe.
+				require.Eventually(t, func() bool { return !shellAlive() }, 3*time.Second, 10*time.Millisecond)
+			}
 			done := make(chan struct{})
 			go func() { hr.Shutdown(); close(done) }()
 			select {
@@ -67,12 +78,15 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 				<-done
 				t.Fatal("shutdown waited for the hung hook")
 			}
-			assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+			if tc.exitsNaturally {
+				assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
+				assert.Contains(t, logs.String(), "Hook error")
+				assert.Contains(t, logs.String(), "hook-output")
+			} else {
+				assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+			}
 			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
-			shellPID, err := os.ReadFile(shellFile)
-			require.NoError(t, err)
-			// kill -0 checks the external shell without sending it a signal.
-			assert.Error(t, exec.Command("sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run())
+			assert.False(t, shellAlive())
 		})
 	}
 }

@@ -440,9 +440,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 			default:
 				<-processDone
 				_ = reader.Close()
-				<-done
-				hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
-				return
+				res = <-done
 			}
 		}
 	}
