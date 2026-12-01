@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -384,35 +386,76 @@ func (hr *HookRunner) runHook(command, workDir string) {
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
+	var killed atomic.Bool
+	cmd.Cancel = func() error {
+		err := cmd.Process.Kill()
+		if err == nil {
+			killed.Store(true)
+		}
+		return err
+	}
 
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		return
+	}
+	defer reader.Close()
+	cmd.Stdout, cmd.Stderr = writer, writer
+	err = cmd.Start()
+	_ = writer.Close()
+	if err != nil {
+		if hr.shellCtx.Err() != nil {
+			hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+		} else {
+			hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		}
+		return
+	}
 	type result struct {
 		output []byte
 		err    error
 	}
+	outputDone := make(chan []byte, 1)
+	go func() {
+		output, _ := io.ReadAll(reader)
+		outputDone <- output
+	}()
+	processDone := make(chan struct{})
 	done := make(chan result, 1)
 	go func() {
-		output, err := cmd.CombinedOutput()
-		done <- result{output, err}
+		err := cmd.Wait()
+		close(processDone)
+		done <- result{<-outputDone, err}
 	}()
-	var output []byte
-	var err error
+	var res result
 	select {
-	case res := <-done:
-		output, err = res.output, res.err
-	case <-hr.shellCtx.Done():
+	case res = <-done:
+	default:
+		select {
+		case res = <-done:
+		case <-hr.shellCtx.Done():
+			select {
+			case res = <-done:
+			default:
+				<-processDone
+				_ = reader.Close()
+				<-done
+				hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+				return
+			}
+		}
+	}
+	if killed.Load() {
 		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
 		return
 	}
-	if hr.shellCtx.Err() != nil {
-		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+	if res.err != nil {
+		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, res.err, res.output)
 		return
 	}
-	if err != nil {
-		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, err, output)
-		return
-	}
-	if len(output) > 0 {
-		hr.logger.Printf("Hook output (cmd=%q): %s", command, output)
+	if len(res.output) > 0 {
+		hr.logger.Printf("Hook output (cmd=%q): %s", command, res.output)
 	}
 }
 

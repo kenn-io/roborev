@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,9 +32,12 @@ func TestStopReturnsWithHungShellHook(t *testing.T) {
 	hookShutdownGrace = 200 * time.Millisecond
 	t.Cleanup(func() { hookShutdownGrace = oldGrace })
 	server := setupTestServer(t)
+	var logs bytes.Buffer
+	server.hookRunner.logger = log.New(&logs, "", 0)
 	pidFile := filepath.Join(t.TempDir(), "child")
+	command := fmt.Sprintf("sleep 3600 & echo $! > %s; wait", ShellEscape(pidFile))
 	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
-		Event: "review.completed", Command: fmt.Sprintf("sleep 3600 & echo $! > %s; wait", ShellEscape(pidFile)),
+		Event: "review.completed", Command: command,
 	}}})
 	server.broadcaster.Broadcast(Event{Type: "review.completed"})
 	// The shell is an external process and must write its PID before shutdown.
@@ -49,6 +54,7 @@ func TestStopReturnsWithHungShellHook(t *testing.T) {
 	select {
 	case err := <-done:
 		require.NoError(t, err)
+		assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
 	case <-time.After(3 * time.Second):
 		_ = child.Kill()
 		<-done

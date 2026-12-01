@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	neturl "net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -41,7 +42,8 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "child")
-			command := fmt.Sprintf("sleep 3600 & echo $! > %s%s", ShellEscape(pidFile), tc.suffix)
+			shellFile := filepath.Join(t.TempDir(), "shell")
+			command := fmt.Sprintf("echo $$ > %s; sleep 3600 & echo $! > %s%s", ShellEscape(shellFile), ShellEscape(pidFile), tc.suffix)
 			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 			var logs bytes.Buffer
 			b := NewBroadcaster()
@@ -67,6 +69,10 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			}
 			assert.Contains(t, logs.String(), "Hook stopped at shutdown")
 			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
+			shellPID, err := os.ReadFile(shellFile)
+			require.NoError(t, err)
+			// kill -0 checks the external shell without sending it a signal.
+			assert.Error(t, exec.Command("sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run())
 		})
 	}
 }
