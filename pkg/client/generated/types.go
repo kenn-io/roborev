@@ -4978,6 +4978,7 @@ type WebSettings struct {
 	Review                  WebWorkflowSettings `json:"review"`
 	ReviewGuidelines        string              `json:"review_guidelines" validate:"required"`
 	ReviewMinSeverity       string              `json:"review_min_severity" validate:"required"`
+	Revision                string              `json:"revision" validate:"required"`
 }
 
 func (w WebSettings) Validate() error {
@@ -5027,6 +5028,9 @@ func (w WebSettings) Validate() error {
 	if err := typesValidator.Var(w.ReviewMinSeverity, "required"); err != nil {
 		errors = errors.Append("ReviewMinSeverity", err)
 	}
+	if err := typesValidator.Var(w.Revision, "required"); err != nil {
+		errors = errors.Append("Revision", err)
+	}
 	if len(errors) == 0 {
 		return nil
 	}
@@ -5053,6 +5057,7 @@ type WebSettingsUpdate struct {
 	Review                  WebWorkflowSettings `json:"review"`
 	ReviewGuidelines        string              `json:"review_guidelines" validate:"required"`
 	ReviewMinSeverity       string              `json:"review_min_severity" validate:"required"`
+	Revision                string              `json:"revision" validate:"required"`
 }
 
 func (w WebSettingsUpdate) Validate() error {
@@ -5085,6 +5090,9 @@ func (w WebSettingsUpdate) Validate() error {
 	}
 	if err := typesValidator.Var(w.ReviewMinSeverity, "required"); err != nil {
 		errors = errors.Append("ReviewMinSeverity", err)
+	}
+	if err := typesValidator.Var(w.Revision, "required"); err != nil {
+		errors = errors.Append("Revision", err)
 	}
 	if len(errors) == 0 {
 		return nil

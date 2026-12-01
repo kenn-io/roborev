@@ -15,4 +15,5 @@ export interface WebSettingsUpdate {
   review: WebWorkflowSettings;
   review_guidelines: string;
   review_min_severity: string;
+  revision: string;
 }

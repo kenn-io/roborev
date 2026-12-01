@@ -49,6 +49,10 @@
   ];
   let actionError = $state<string | null>(null);
   let releaseNotesOpen = $state(false);
+  let settingsVisited = $state(false);
+  $effect(() => {
+    if (page === "settings") settingsVisited = true;
+  });
   let releaseNotes = $state<ReadonlyArray<ReleaseNote>>([]);
   let releaseNotesLoading = $state(false);
   let releaseNotesStale = $state(false);
@@ -178,10 +182,13 @@
   <div class="app-content">
     {#if route.page === "analytics"}
       <AnalyticsView />
-    {:else if route.page === "settings"}
-      <SettingsView editable={capabilities.editSettings} />
-    {:else}
+    {:else if route.page === "reviews"}
       <ReviewsView jobId={route.jobId} />
+    {/if}
+    {#if settingsVisited}
+      <div hidden={route.page !== "settings"}>
+        <SettingsView editable={capabilities.editSettings} />
+      </div>
     {/if}
   </div>
   {#if actionError}

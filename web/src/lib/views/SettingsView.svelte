@@ -34,6 +34,7 @@
   type WorkflowKey = "review" | "fix" | "analysis";
 
   interface Draft {
+    revision: string;
     review: WebWorkflowSettings;
     fix: WebWorkflowSettings;
     analysis: WebWorkflowSettings;
@@ -76,6 +77,7 @@
   let loadError = $state(false);
   let saving = $state(false);
   let saveError = $state<string | null>(null);
+  let conflict = $state(false);
   let saved = $state(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   let request: ReturnType<typeof runtime.runCommand> | undefined;
@@ -106,6 +108,7 @@
 
   function toDraft(value: WebSettings): Draft {
     return {
+      revision: value.revision,
       review: { ...value.review },
       fix: { ...value.fix },
       analysis: { ...value.analysis },
@@ -119,6 +122,7 @@
 
   function toUpdate(value: Draft): WebSettingsUpdate {
     return {
+      revision: value.revision,
       review: { ...value.review },
       fix: { ...value.fix },
       analysis: { ...value.analysis },
@@ -168,6 +172,8 @@
           Effect.sync(() => {
             settings = result;
             draft = toDraft(result);
+            conflict = false;
+            saveError = null;
           }),
         ),
       ),
@@ -210,6 +216,7 @@
         operation: "save Roborev settings",
         safeContext: {},
         onFailure: (error) => {
+          conflict = error instanceof RoborevHTTPError && error.status === 409;
           saveError =
             error instanceof RoborevHTTPError && error.detail
               ? error.detail
@@ -239,7 +246,7 @@
       {#if draft !== null && id === "agents"}
         <SettingsSection
           title="Agents"
-          description="Used for every repository unless its .roborev.toml chooses otherwise."
+          description="Repository settings and review-level agents in config.toml can override these choices."
         >
           <div class="agent-grid">
             <div class="agent-grid__head" aria-hidden="true">
@@ -380,7 +387,13 @@
       <div class="footer">
         <div class="footer__status">
           {#if saveError}
-            <Notice tone="error" variant="inline" message={saveError} />
+            <Notice
+              tone="error"
+              variant="inline"
+              message={saveError}
+              actionLabel={conflict ? "Reload settings" : undefined}
+              onaction={load}
+            />
           {:else if saved}
             <span class="saved" role="status">Saved</span>
           {/if}

@@ -32,6 +32,11 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 
 func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate) *httptest.ResponseRecorder {
 	t.Helper()
+	if update.Revision == "" {
+		var err error
+		update.Revision, err = settingsRevision(server.configWatcher.configPath)
+		require.NoError(t, err)
+	}
 	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
 	credentials, err := sessions.NewLocalSession()
 	require.NoError(t, err)
@@ -42,6 +47,45 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestWebSettingsRejectStaleDraft(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var first WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &first))
+	second := first.WebSettingsUpdate
+	first.Review.Agent = "claude-code"
+	require.Equal(t, http.StatusOK, putLocalWebSettings(t, server, first.WebSettingsUpdate).Code)
+	second.ReviewGuidelines = "new instructions"
+	response = putLocalWebSettings(t, server, second)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", cfg.ReviewAgent)
+	assert.Equal(t, "initial", cfg.ReviewGuidelines)
+}
+
+func TestWebSettingsReloadFailure(t *testing.T) {
+	server, path := settingsTestServer(t)
+	require.NoError(t, os.WriteFile(path, []byte("invalid = ["), 0600))
+	require.Error(t, server.configWatcher.reloadConfig())
+	assert.Equal(t, "codex", server.configWatcher.Config().ReviewAgent)
+}
+
+func TestWebSettingsRejectExternalEdit(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString("\n# edited externally\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	settings.ReviewGuidelines = "draft"
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 }
 
 func TestWebSettingsSaveAndReload(t *testing.T) {

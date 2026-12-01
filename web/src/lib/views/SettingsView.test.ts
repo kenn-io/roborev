@@ -26,6 +26,7 @@ vi.mock("../runtime/context", () => ({
 
 function makeSettings(): WebSettings {
   return {
+    revision: "test-revision",
     review: { agent: "codex", model: "", reasoning: "" },
     fix: { agent: "", model: "", reasoning: "" },
     analysis: { agent: "", model: "", reasoning: "" },
@@ -117,6 +118,33 @@ describe("SettingsView", () => {
     ).toBeInTheDocument();
     expect(guidelines).toHaveValue("Be strict.");
     await waitFor(() => expect(save).toBeEnabled());
+  });
+
+  it("keeps a stale draft until the user reloads", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    const guidelines = screen.getByLabelText("Review instructions");
+    await fireEvent.input(guidelines, { target: { value: "My draft" } });
+    api.putWebSettings.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "Settings changed." }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await fireEvent.click(save);
+    expect(await screen.findByText("Settings changed.")).toBeInTheDocument();
+    expect(guidelines).toHaveValue("My draft");
+    const updated = makeSettings();
+    updated.review_guidelines = "Latest settings";
+    api.getWebSettings.mockResolvedValue(updated);
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Reload settings" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Review instructions")).toHaveValue(
+        "Latest settings",
+      ),
+    );
   });
 
   it("disables every control for a remote session", async () => {

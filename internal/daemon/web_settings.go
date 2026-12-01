@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -23,6 +25,7 @@ type WebBackupSettings struct {
 }
 
 type WebSettingsUpdate struct {
+	Revision                string              `json:"revision"`
 	Review                  WebWorkflowSettings `json:"review"`
 	Fix                     WebWorkflowSettings `json:"fix"`
 	Analysis                WebWorkflowSettings `json:"analysis"`
@@ -71,14 +74,43 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	return settings
 }
 
+func settingsRevision(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
 func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
-	return &WebSettingsOutput{Body: webSettingsFromConfig(s.configWatcher.Config())}, nil
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	revision, err := settingsRevision(s.configWatcher.configPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	settings := webSettingsFromConfig(cfg)
+	settings.Revision = revision
+	return &WebSettingsOutput{Body: settings}, nil
 }
 
 func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput) (*WebSettingsOutput, error) {
 	principal, found := BrowserPrincipalFromContext(ctx)
 	if !found || !principal.Local {
 		return nil, huma.Error403Forbidden("settings can only be changed from this computer")
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	revision, err := settingsRevision(s.configWatcher.configPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	if input.Body.Revision != revision {
+		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
 	}
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
 	if err != nil {
@@ -103,6 +135,13 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err := config.SaveGlobalTo(s.configWatcher.configPath, cfg); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("save settings: %v", err))
 	}
-	s.configWatcher.reloadConfig()
-	return &WebSettingsOutput{Body: webSettingsFromConfig(s.configWatcher.Config())}, nil
+	if err := s.configWatcher.reloadConfig(); err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("settings saved but could not be applied: %v", err))
+	}
+	settings := webSettingsFromConfig(s.configWatcher.Config())
+	settings.Revision, err = settingsRevision(s.configWatcher.configPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	return &WebSettingsOutput{Body: settings}, nil
 }
