@@ -35,6 +35,7 @@ function makeSettings(): WebSettings {
     exclude_patterns: ["*.lock"],
     review_min_severity: "",
     auto_close_passing_reviews: false,
+    overrides: [],
     agents: [
       { name: "codex", available: true },
       { name: "claude-code", available: true },
@@ -95,6 +96,73 @@ describe("SettingsView", () => {
     expect(body.review_guidelines).toBe("Prefer small functions.");
     expect(await screen.findByText("Saved")).toBeInTheDocument();
     expect(patterns).toHaveValue("*.lock\ngenerated/**");
+    expect(save).toBeDisabled();
+  });
+
+  it("clears one override, restores it on discard, and saves the rest", async () => {
+    const initial = makeSettings();
+    initial.overrides = [
+      {
+        key: "review_agent_high",
+        label: "Reviews · High reasoning agent",
+        value: "codex",
+      },
+      {
+        key: "fix_model_low",
+        label: "Fixes · Low reasoning model",
+        value: "gpt-mini",
+      },
+    ];
+    api.getWebSettings.mockResolvedValue(initial);
+    const save = await renderLoaded();
+    const discard = screen.getByRole("button", { name: "Discard" });
+
+    expect(
+      screen.getByText("Reviews · High reasoning agent"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("codex", { selector: "li *" })).toBeInTheDocument();
+    expect(screen.getByText("Fixes · Low reasoning model")).toBeInTheDocument();
+    expect(screen.getByText("gpt-mini")).toBeInTheDocument();
+
+    await fireEvent.click(
+      screen.getByRole("button", {
+        name: "Clear Reviews · High reasoning agent",
+      }),
+    );
+    expect(
+      screen.queryByText("Reviews · High reasoning agent"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Fixes · Low reasoning model")).toBeInTheDocument();
+    expect(save).toBeEnabled();
+
+    await fireEvent.click(discard);
+    expect(
+      screen.getByText("Reviews · High reasoning agent"),
+    ).toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    await fireEvent.click(
+      screen.getByRole("button", {
+        name: "Clear Reviews · High reasoning agent",
+      }),
+    );
+    const saved = makeSettings();
+    saved.overrides = [initial.overrides[1]!];
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings).toHaveBeenCalledTimes(1);
+    expect(api.putWebSettings.mock.calls[0]?.[0].overrides).toEqual([
+      {
+        key: "fix_model_low",
+        label: "Fixes · Low reasoning model",
+        value: "gpt-mini",
+      },
+    ]);
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Reviews · High reasoning agent"),
+    ).not.toBeInTheDocument();
     expect(save).toBeDisabled();
   });
 

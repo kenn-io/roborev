@@ -17,6 +17,7 @@
   import type {
     WebBackupSettings,
     WebSettings,
+    WebSettingsOverride,
     WebSettingsUpdate,
     WebWorkflowSettings,
   } from "../api/generated/models";
@@ -39,6 +40,7 @@
     fix: WebWorkflowSettings;
     analysis: WebWorkflowSettings;
     backup: WebBackupSettings;
+    overrides: WebSettingsOverride[];
     review_guidelines: string;
     exclude_patterns: string;
     review_min_severity: string;
@@ -110,6 +112,7 @@
       fix: { ...value.fix },
       analysis: { ...value.analysis },
       backup: { ...value.backup },
+      overrides: value.overrides.map((override) => ({ ...override })),
       review_guidelines: value.review_guidelines,
       exclude_patterns: value.exclude_patterns.join("\n"),
       review_min_severity: value.review_min_severity,
@@ -124,6 +127,7 @@
       fix: { ...value.fix },
       analysis: { ...value.analysis },
       backup: { ...value.backup },
+      overrides: value.overrides.map((override) => ({ ...override })),
       review_guidelines: value.review_guidelines,
       exclude_patterns: value.exclude_patterns.split("\n"),
       review_min_severity: value.review_min_severity,
@@ -225,6 +229,13 @@
     draft = toDraft(settings);
     saveError = null;
   }
+
+  function clearOverride(key: string): void {
+    if (draft === null) return;
+    draft.overrides = draft.overrides.filter(
+      (override) => override.key !== key,
+    );
+  }
 </script>
 
 {#if draft !== null && settings !== null}
@@ -240,7 +251,7 @@
       {#if draft !== null && id === "agents"}
         <SettingsSection
           title="Agents"
-          description="Repository settings and reasoning-level agents and models in config.toml can override these defaults."
+          description="Repository settings can override these defaults."
         >
           <div class="agent-grid">
             <div class="agent-grid__head" aria-hidden="true">
@@ -317,6 +328,27 @@
               />
             </div>
           </div>
+          {#if draft.overrides.length > 0}
+            <div class="overrides">
+              <span class="field__label" id="settings-overrides">Overrides</span
+              >
+              <ul class="overrides__list" aria-labelledby="settings-overrides">
+                {#each draft.overrides as override (override.key)}
+                  <li class="overrides__item">
+                    <span class="overrides__label">{override.label}</span>
+                    <span class="overrides__value">{override.value}</span>
+                    <Button
+                      label="Clear"
+                      ariaLabel={`Clear ${override.label}`}
+                      size="sm"
+                      disabled={locked}
+                      onclick={() => clearOverride(override.key)}
+                    />
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
         </SettingsSection>
       {:else if draft !== null}
         <SettingsSection title="Reviews">
@@ -489,6 +521,45 @@
 
   .agent-grid :global(.agent-grid__control button) {
     width: 100%;
+  }
+
+  .overrides {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--border-muted);
+  }
+
+  .overrides__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .overrides__item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: var(--space-4);
+    align-items: center;
+    font-size: var(--font-size-sm);
+  }
+
+  .overrides__label {
+    min-width: 0;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .overrides__value {
+    min-width: 0;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
   }
 
   .field {

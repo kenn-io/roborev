@@ -243,7 +243,9 @@ file (`~/.roborev/config.toml`, or the file passed to
 
 - **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
     analysis, and one backup agent used when the main agent fails or runs out of
-    quota. Choosing **Default** clears that setting.
+    quota. Choosing **Default** clears that setting. Review and fix agents or
+    models set for one reasoning level, and review and fix backup agents or
+    models, are listed under **Overrides**, where **Clear** removes one.
 - **Reviews** sets the review instructions, the files to skip, the lowest
     severity that fails a review, and whether passing reviews close by
     themselves.
@@ -252,10 +254,9 @@ file (`~/.roborev/config.toml`, or the file passed to
 review uses the new values. A repository's `.roborev.toml` still wins for the
 single-value settings it sets; its skip patterns are added to the global ones.
 Its review instructions are also added unless it sets
-`review_guidelines_supersede_global`. A value the daemon rejects, such as an unknown
-reasoning level, leaves the file unchanged and shows the daemon's message.
-Like `roborev config set`, a save rewrites the whole file, so comments and keys
-this version doesn't know are not kept.
+`review_guidelines_supersede_global`. A value the daemon rejects, such as an
+unknown reasoning level, leaves the file unchanged and shows the daemon's
+message.
 
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
