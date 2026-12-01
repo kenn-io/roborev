@@ -2800,6 +2800,56 @@ func TestProcessJob_CooldownResolvesAlias(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 }
 
+func TestPersistedLimitResetDefersConcurrentReviewWithoutRetry(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	const agentName = "persisted-limit-gate"
+	var calls atomic.Int32
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			calls.Add(1)
+			return "unexpected invocation", nil
+		},
+	})
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	secondQueued := tc.createJobWithAgent(t, sha, agentName)
+	reset := time.Now().Add(time.Hour)
+	persisted := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	tc.Pool.testHookAfterLimitPersist = func() {
+		close(persisted)
+		<-release
+	}
+	resume := make(chan time.Time, 1)
+	go func() {
+		resume <- tc.Pool.cooldownAgentForLimit("worker-first", agentName, agent.LimitClassification{
+			Kind: agent.LimitKindQuota, Agent: agentName, ResetAt: reset,
+		})
+	}()
+	<-persisted
+
+	stored, err := tc.DB.LimitWaitUntil(t.Context(), agentName)
+	require.NoError(t, err)
+	assert.WithinDuration(t, reset, stored, time.Second)
+	assert.False(t, tc.Pool.isAgentCoolingDown(agentName), "the deadline is stored before the cooldown is visible")
+	second, err := tc.DB.ClaimJob("worker-second")
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	assert.Equal(t, secondQueued.ID, second.ID)
+	tc.Pool.processJob("worker-second", second)
+	updated := tc.assertJobStatus(t, second.ID, storage.JobStatusQueued)
+	assert.Equal(t, 0, updated.RetryCount)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+	assert.Zero(t, calls.Load())
+
+	releaseOnce.Do(func() { close(release) })
+	assert.WithinDuration(t, reset, <-resume, time.Second)
+	assert.True(t, tc.Pool.isAgentCoolingDown(agentName))
+}
+
 func TestProcessJob_CIReviewCooldownFailsOverToBackup(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3416,10 +3466,11 @@ func TestFailOrRetryInner_RebuttalLimitErrorsCoolDownWithoutRetryOrFailover(t *t
 			require.NoError(t, err)
 			require.NotNil(t, job)
 			assert.Equal(t, queued.ID, job.ID)
+			reset := time.Now().Add(90 * time.Minute)
 
 			tc.Pool.classify = func(agentName, msg string) agent.LimitClassification {
 				return agent.LimitClassification{
-					Kind: limit.kind, Agent: agentName, CooldownFor: time.Hour, Message: msg,
+					Kind: limit.kind, Agent: agentName, CooldownFor: time.Hour, ResetAt: reset, Message: msg,
 				}
 			}
 
@@ -3431,6 +3482,9 @@ func TestFailOrRetryInner_RebuttalLimitErrorsCoolDownWithoutRetryOrFailover(t *t
 			retryCount, err := tc.DB.GetJobRetryCount(job.ID)
 			require.NoError(t, err)
 			assert.Zero(t, retryCount)
+			storedReset, err := tc.DB.LimitWaitUntil(t.Context(), "test")
+			require.NoError(t, err)
+			assert.WithinDuration(t, reset, storedReset, time.Second)
 		})
 	}
 }

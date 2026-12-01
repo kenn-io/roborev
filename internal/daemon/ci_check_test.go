@@ -178,6 +178,37 @@ func readCICheckCompletionReview(t *testing.T, tc *workerTestContext, job *stora
 	return stored, checked
 }
 
+func TestSynthesisQuotaWaitsForReset(t *testing.T) {
+	tc, job, _, _ := setupCICheckCompletion(t, "high", "combine findings", nil)
+	reset := time.Now().Add(time.Hour)
+	tc.Pool.classify = func(agentName, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: agentName, ResetAt: reset, Message: message}
+	}
+	tc.Pool.failOrRetryInner(testWorkerID, job, "checker-agent", "provider quota", true)
+
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	assert.Equal(t, 1, updated.RetryCount)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+}
+
+func TestSynthesisWithoutAgentCompletesDuringPersistedLimitWait(t *testing.T) {
+	tc, job, _, _ := setupCICheckCompletion(t, "high", "", nil)
+	setSynthesisInstructions(t, tc, *job.PanelRunUUID, "")
+	job.PanelMemberConfigJSON = ""
+	instance, err := agent.Get("checker-agent")
+	require.NoError(t, err)
+	synthAgent, ok := instance.(*synthesisEntrypointTestAgent)
+	require.True(t, ok)
+	reset := time.Now().Add(time.Hour)
+	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "checker-agent", reset))
+
+	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, job)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	assert.Equal(t, 0, updated.RetryCount)
+	assert.False(t, synthAgent.reviewCalled)
+}
+
 func TestCICheckCompletionFailure(t *testing.T) {
 	tc, job, doc, original := setupCICheckCompletion(t, "high", "", nil)
 	tc.Pool.ciCheck = tc.Pool.runCICheck
