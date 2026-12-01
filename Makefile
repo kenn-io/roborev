@@ -356,8 +356,6 @@ print-golangci-lint-version:
 
 # golangci-lint with kit's kennlint plugin; rebuilt when .custom-gcl.yml changes.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
-# golangci-lint uses a lock file in its temp directory. Keep it per checkout so
-# other checkouts run in parallel and runs here do not overlap.
 
 $(CUSTOM_GCL): .custom-gcl.yml
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
