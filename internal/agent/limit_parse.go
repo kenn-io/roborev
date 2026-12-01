@@ -6,18 +6,13 @@ import (
 	"time"
 )
 
-// minCooldown / maxCooldown clamp parsed durations to a sane range so a
-// pathological message ("reset after 1ms" or "reset after 100h") does not
-// produce a useless cooldown.
-const (
-	minCooldown = 1 * time.Minute
-	maxCooldown = 24 * time.Hour
-)
+// minCooldown keeps a tiny parsed duration from producing a busy retry loop.
+const minCooldown = 1 * time.Minute
 
 // ParseResetDuration extracts a Go-format duration from a "reset after
 // <dur>" substring in errMsg (case-insensitive). Returns 0 if no such
-// substring is present or the duration is unparseable. Clamps positive
-// values to [minCooldown, maxCooldown].
+// substring is present or the duration is unparseable. Positive values below
+// minCooldown are raised to minCooldown; longer values are preserved.
 func ParseResetDuration(errMsg string) time.Duration {
 	lower := strings.ToLower(errMsg)
 	_, after, ok := strings.Cut(lower, "reset after ")
@@ -40,9 +35,6 @@ func ParseResetDuration(errMsg string) time.Duration {
 	}
 	if d < minCooldown {
 		return minCooldown
-	}
-	if d > maxCooldown {
-		return maxCooldown
 	}
 	return d
 }
@@ -99,7 +91,11 @@ func parseResetTimeAt(errMsg string, now time.Time) time.Time {
 		return time.Time{}
 	}
 	end := resetTimePattern.FindStringIndex(errMsg)[1]
-	if suffix := strings.TrimSpace(errMsg[end:]); suffix != "" && ((suffix[0] >= 'a' && suffix[0] <= 'z') || (suffix[0] >= 'A' && suffix[0] <= 'Z')) {
+	suffix := errMsg[end:]
+	if lineEnd := strings.IndexAny(suffix, "\r\n"); lineEnd >= 0 {
+		suffix = suffix[:lineEnd]
+	}
+	if suffix := strings.TrimSpace(suffix); suffix != "" && ((suffix[0] >= 'a' && suffix[0] <= 'z') || (suffix[0] >= 'A' && suffix[0] <= 'Z')) {
 		return time.Time{}
 	}
 	loc := now.Location()

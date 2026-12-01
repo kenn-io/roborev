@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"cmp"
+	"context"
 	"log"
 	"maps"
 	"slices"
@@ -22,7 +23,7 @@ type budgetSpendSource interface {
 // Config is supplied per decision so policy reloads never wait for cache expiry.
 type BudgetRouter struct {
 	source      budgetSpendSource
-	coolingDown func(string) bool
+	coolingDown func(context.Context, string) bool
 	now         func() time.Time
 	mu          sync.Mutex
 	spend       storage.CostAggregate
@@ -30,7 +31,7 @@ type BudgetRouter struct {
 	expires     time.Time
 }
 
-func NewBudgetRouter(source budgetSpendSource, coolingDown func(string) bool) *BudgetRouter {
+func NewBudgetRouter(source budgetSpendSource, coolingDown func(context.Context, string) bool) *BudgetRouter {
 	return &BudgetRouter{source: source, coolingDown: coolingDown, now: time.Now}
 }
 
@@ -64,7 +65,7 @@ func (r *BudgetRouter) dailySpend() (storage.CostAggregate, error) {
 // The caller resolves the configured choice, which gets twice the quality
 // weight of alternatives. The worker may filter candidates using their effective
 // execution settings before the router scores them.
-func (r *BudgetRouter) ResolveAgent(configuredAgent string, repoCfg *config.RepoConfig, cfg *config.Config, reviewType string, eligible func(agent.Agent) bool) (agent.Agent, error) {
+func (r *BudgetRouter) ResolveAgent(ctx context.Context, configuredAgent string, repoCfg *config.RepoConfig, cfg *config.Config, reviewType string, eligible func(agent.Agent) bool) (agent.Agent, error) {
 	preferred := func() (agent.Agent, error) {
 		return agent.GetAvailableExactWithConfigFromConfig(repoCfg, configuredAgent, cfg)
 	}
@@ -106,7 +107,7 @@ func (r *BudgetRouter) ResolveAgent(configuredAgent string, repoCfg *config.Repo
 			(eligible != nil && !eligible(candidate)) {
 			continue
 		}
-		if r.coolingDown != nil && r.coolingDown(candidate.Name()) {
+		if r.coolingDown != nil && r.coolingDown(ctx, candidate.Name()) {
 			continue
 		}
 		cost := budget.AgentCosts[name]

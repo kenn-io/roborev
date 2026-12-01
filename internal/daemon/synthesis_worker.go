@@ -99,7 +99,7 @@ func (wp *WorkerPool) processSynthesisJob(
 		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
-			wp.completeSynthesisDocument(workerID, job, structuredreview.Document{
+			wp.completeSynthesisDocument(ctx, workerID, job, structuredreview.Document{
 				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
 			})
@@ -368,23 +368,24 @@ type synthesisResult struct {
 // cancel race, and broadcasts review.completed. The done-path mirrors
 // processJob's tail.
 func (wp *WorkerPool) completeSynthesisContext(
-	workerID string, job *storage.ReviewJob, res synthesisResult,
+	ctx context.Context, workerID string, job *storage.ReviewJob, res synthesisResult,
 ) {
 	var tokenUsage *sessionTokenUsage
 	if res.captureUsage || res.checkerUsage != nil {
 		collected := res.tokenUsage
 		if !collected.allowSessionless {
-			collected = wp.collectTokenUsageForSession(context.Background(), workerID, job, collected.capturedSession)
+			collected = wp.collectTokenUsageForSession(context.WithoutCancel(ctx), workerID, job, collected.capturedSession)
 		}
 		collected.withUnpricedPhase(res.captureUsage, res.checkerUsage)
 		tokenUsage = &collected
 	}
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.completeSynthesisLocked(workerID, job, res, tokenUsage)
+		wp.completeSynthesisLocked(ctx, workerID, job, res, tokenUsage)
 	})
 }
 
 func (wp *WorkerPool) completeSynthesisLocked(
+	ctx context.Context,
 	workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage,
 ) {
 	agentName, output := res.review.Agent, res.review.Output
@@ -396,7 +397,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 		// Route the storage failure through the ordinary retry/fail path.
 		log.Printf("[%s] Error storing synthesis review for job %d: %v", workerID, job.ID, completeErr)
 		wp.failOrRetryInnerLocked(
-			workerID, job, agentName,
+			ctx, workerID, job, agentName,
 			fmt.Sprintf("store synthesis review: %v", completeErr), false, nil,
 		)
 		return
@@ -724,13 +725,13 @@ func synthesisAgentNameMatches(selectedAgent, configuredAgent string) bool {
 	return agent.CanonicalName(selectedAgent) == agent.CanonicalName(resolvedConfigured.Name())
 }
 
-func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.ReviewJob, doc structuredreview.Document) {
+func (wp *WorkerPool) completeSynthesisDocument(ctx context.Context, workerID string, job *storage.ReviewJob, doc structuredreview.Document) {
 	result, err := synthesisDocumentResult(job, doc)
 	if err != nil {
-		wp.failSynthesisWithoutReviewContext(context.Background(), workerID, job, err.Error())
+		wp.failSynthesisWithoutReviewContext(ctx, workerID, job, err.Error())
 		return
 	}
-	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result})
+	wp.completeSynthesisContext(ctx, workerID, job, synthesisResult{review: result})
 }
 
 func synthesisDocumentResult(job *storage.ReviewJob, doc structuredreview.Document) (reviewpkg.ReviewResult, error) {

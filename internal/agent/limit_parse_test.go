@@ -23,7 +23,7 @@ func TestParseResetDuration(t *testing.T) {
 		{"reset after with trailing punct", "reset after 1h.. retrying", 1 * time.Hour},
 		{"reset after invalid", "reset after notaduration", 0},
 		{"reset after negative", "reset after -5m", 0},
-		{"reset after huge clamped to max", "reset after 100h", 24 * time.Hour},
+		{"reset after long duration is preserved", "reset after 100h", 100 * time.Hour},
 		{"case insensitive", "RESET AFTER 30m", 30 * time.Minute},
 	}
 	for _, tc := range cases {
@@ -96,6 +96,11 @@ func TestParseResetTime(t *testing.T) {
 			msg:     "limit resets at 5:42 PM today",
 			wantErr: true,
 			want:    time.Time{},
+		},
+		{
+			name: "diagnostic on next line is not a time suffix",
+			msg:  "limit resets at 5:42 PM\nUsage was limited because a request exceeded the provider quota.",
+			want: time.Date(2026, 5, 5, 17, 42, 0, 0, loc),
 		},
 		{
 			// 24h with a timezone abbreviation: same conservative miss.

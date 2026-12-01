@@ -2895,5 +2895,5 @@ func TestAgentLimitUntilKeepsLatestAcrossAliases(t *testing.T) {
 	require.NoError(t, env.db.RecordAgentLimitUntil(t.Context(), "test", time.Now().Add(-time.Hour)))
 	got, err = env.db.LimitWaitUntil(t.Context(), "test")
 	require.NoError(t, err)
-	assert.True(t, got.IsZero())
+	assert.WithinDuration(t, time.Now().Add(-time.Hour), got, time.Second)
 }

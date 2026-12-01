@@ -2113,16 +2113,14 @@ func (db *DB) RecordAgentLimitUntil(ctx context.Context, name string, until time
 	return err
 }
 
-// LimitWaitUntil returns the latest recorded reset for the agent.
+// LimitWaitUntil returns the latest recorded reset for the agent, including
+// expired deadlines so callers can distinguish an elapsed reset from no hint.
 func (db *DB) LimitWaitUntil(ctx context.Context, name string) (time.Time, error) {
 	stored, err := getSyncState(ctx, db, "agent_limit_until:"+agentname.Canonical(name))
 	if err != nil {
 		return time.Time{}, err
 	}
-	if until := parseSQLiteTime(stored); until.After(time.Now()) {
-		return until, nil
-	}
-	return time.Time{}, nil
+	return parseSQLiteTime(stored), nil
 }
 
 // FailoverJob atomically switches a running job to the given backup agent

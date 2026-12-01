@@ -69,7 +69,7 @@ func configureUnpricedBudgetRouting(t *testing.T, tc *workerTestContext) (*confi
 	tc.reconfigurePool(cfg)
 	now := time.Now().UTC()
 	tc.Pool.budgetRouter.now = func() time.Time { return now }
-	selected, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	selected, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "gemini", selected.Name())
 	return cfg, now
@@ -365,7 +365,7 @@ func TestBudgetReconciliationInvalidatesCachedSpend(t *testing.T) {
 	job := seedTokenCostCandidate(t, tc, "budget-session", `{"total_output_tokens":1}`)
 	now := time.Now()
 	tc.Pool.budgetRouter.now = func() time.Time { return now }
-	before, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	before, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", before.Name())
 	tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
@@ -374,9 +374,32 @@ func TestBudgetReconciliationInvalidatesCachedSpend(t *testing.T) {
 	updated, err := tc.Pool.reconcileTokenCostJob(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.True(t, updated)
-	after, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	after, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "gemini", after.Name())
+}
+
+func TestBudgetRoutingSkipsAgentWithSavedReset(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	cfg.GeminiCmd = "go"
+	cfg.Budget = config.BudgetConfig{
+		Enabled: true, DailyLimitCents: 500,
+		AgentCosts: config.BudgetAgentCosts{"codex": 15, "gemini": 5},
+	}
+	tc.reconfigurePool(cfg)
+	prior, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status='done',started_at=?,finished_at=?,agent_invoked=1,token_usage='{"has_cost":true,"cost_usd":5}' WHERE id=?`, now, now, prior.ID)
+	require.NoError(t, err)
+	reset := time.Now().Add(time.Hour)
+	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "gemini", reset))
+
+	selected, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", selected.Name())
 }
 
 func TestBudgetRoutingSkipsUnsupportedCustomReviewCandidates(t *testing.T) {
@@ -548,7 +571,7 @@ func TestBudgetRoutingInvalidatesSpendAfterUnpricedAgentFailure(t *testing.T) {
 	// Let the candidate back into selection so this assertion isolates spend
 	// cache freshness from the quota cooldown applied by the failed attempt.
 	tc.Pool.cooldownAgent("gemini", time.Now().Add(-time.Second))
-	selected, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	selected, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", selected.Name())
 }
@@ -574,7 +597,7 @@ func TestBudgetRoutingInvalidatesSpendAfterUnpricedAgentCancellation(t *testing.
 
 	job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, "codex")
 	require.NoError(t, tc.DB.MarkJobAgentInvoked(job.ID, testWorkerID, "budget-test-agent"))
-	before, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	before, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "gemini", before.Name())
 
@@ -586,7 +609,7 @@ func TestBudgetRoutingInvalidatesSpendAfterUnpricedAgentCancellation(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 1, spend.JobsTotal)
 	assert.Zero(t, spend.JobsWithCost)
-	selected, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	selected, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", selected.Name())
 }
@@ -622,7 +645,7 @@ func TestBudgetRoutingInvalidatesSpendAfterClassifierSkip(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, spend.JobsTotal)
 			assert.Zero(t, spend.JobsWithCost)
-			selected, err := ctx.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+			selected, err := ctx.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
 			assert.Equal(t, "codex", selected.Name())
 		})
@@ -644,7 +667,7 @@ func TestBudgetRoutingInvalidatesSpendAfterSynthesisCompletionWithoutUsage(t *te
 	assert.Equal(t, queued.ID, job.ID)
 	require.NoError(t, tc.DB.MarkJobAgentInvoked(job.ID, testWorkerID, "budget synthesis"))
 
-	tc.Pool.completeSynthesisContext(testWorkerID, job, synthesisResult{
+	tc.Pool.completeSynthesisContext(t.Context(), testWorkerID, job, synthesisResult{
 		review: reviewpkg.ReviewResult{
 			Agent: "codex", Verdict: storage.VerdictPass,
 			StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
@@ -656,7 +679,7 @@ func TestBudgetRoutingInvalidatesSpendAfterSynthesisCompletionWithoutUsage(t *te
 	require.NoError(t, err)
 	assert.Equal(t, 1, spend.JobsTotal)
 	assert.Zero(t, spend.JobsWithCost)
-	selected, err := tc.Pool.budgetRouter.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+	selected, err := tc.Pool.budgetRouter.ResolveAgent(t.Context(), "codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", selected.Name())
 }

@@ -72,7 +72,7 @@ func (wp *WorkerPool) selectBudgetJobAgent(ctx context.Context, workerID string,
 			return true
 		}
 	}
-	selected, err := wp.budgetRouter.ResolveAgent(job.Agent, repoCfg, cfg, reviewType, eligible)
+	selected, err := wp.budgetRouter.ResolveAgent(ctx, job.Agent, repoCfg, cfg, reviewType, eligible)
 	if err != nil {
 		return nil, true
 	} // Existing resolution reports agent errors.
