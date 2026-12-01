@@ -356,21 +356,18 @@ print-golangci-lint-version:
 
 # golangci-lint with kit's kennlint plugin; rebuilt when .custom-gcl.yml changes.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
-# golangci-lint locks its temporary directory. Keep that lock per checkout so
-# a fix and a read-only run in the same checkout cannot overlap.
-GOLANGCI_LINT_TMP := $(CURDIR)/.cache/golangci-lint/tmp
+# golangci-lint uses a lock file in its temp directory. Keep it per checkout so
+# other checkouts run in parallel and runs here do not overlap.
 
 $(CUSTOM_GCL): .custom-gcl.yml
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
 
 lint: check-golangci-lint $(CUSTOM_GCL)
-	@mkdir -p "$(GOLANGCI_LINT_TMP)"
-	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
+	TMPDIR="$(dir $(CUSTOM_GCL))" TMP="$(dir $(CUSTOM_GCL))" "$(CUSTOM_GCL)" run --fix ./...
 
 # Lint Go code without fixing (for CI)
 lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
-	@mkdir -p "$(GOLANGCI_LINT_TMP)"
-	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
+	TMPDIR="$(dir $(CUSTOM_GCL))" TMP="$(dir $(CUSTOM_GCL))" "$(CUSTOM_GCL)" run ./...
 
 # Validate Renovate config.
 check-renovate-config:
