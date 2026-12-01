@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -116,7 +117,10 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 		t.Skip("requires PowerShell on Windows")
 	}
 	marker := filepath.Join(t.TempDir(), "started")
-	command := "Write-Output $([int]20 + 22); Set-Content -Path " + ShellEscape(marker) + " -Value started; Start-Sleep -Seconds 30"
+	script := filepath.Join(t.TempDir(), "child.ps1")
+	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 5"
+	require.NoError(t, os.WriteFile(script, []byte(childScript), 0600))
+	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
@@ -124,7 +128,15 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	hr.shutdownGrace = 200 * time.Millisecond
 	b.Broadcast(Event{Type: "review.completed"})
 	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	child, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
 	done := make(chan struct{})
+	started := time.Now()
 	go func() { hr.Shutdown(); close(done) }()
 	require.Eventually(t, func() bool {
 		select {
@@ -134,8 +146,10 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 			return false
 		}
 	}, 5*time.Second, 10*time.Millisecond)
-	assert.Contains(t, logs.String(), "Hook stopped at shutdown")
-	assert.Contains(t, logs.String(), "42")
+	assert.GreaterOrEqual(t, time.Since(started), hookOutputWaitDelay)
+	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
+	assert.Contains(t, logs.String(), "child-ready")
+	assert.NoError(t, child.Kill())
 }
 
 // setupRunner initializes a HookRunner and Broadcaster for testing.
