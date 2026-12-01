@@ -141,17 +141,61 @@ func kataPromptEvidence(data any) ([]byte, error) {
 		delete(issue, "comments")
 		delete(issue, "roots")
 	}
-	if roots, ok := body["roots"].([]any); ok {
-		for _, value := range roots {
-			root, ok := value.(map[string]any)
-			if !ok {
-				continue
-			}
-			if comment, ok := root["comment"].(map[string]any); ok {
-				root["comment_uid"] = comment["uid"]
-				delete(root, "comment")
+	kataProjectRoots(body)
+	kataDropDuplicateLinkBodies(body)
+	return json.MarshalIndent(body, "", "  ")
+}
+
+func kataProjectRoots(body map[string]any) {
+	roots, _ := body["roots"].([]any)
+	for _, value := range roots {
+		root, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		if comment, ok := root["comment"].(map[string]any); ok {
+			root["comment_uid"] = comment["uid"]
+			delete(root, "comment")
+		}
+	}
+}
+
+// kataDropDuplicateLinkBodies omits only a reply or backlink body that repeats,
+// exactly, the unique displayed primary comment named by the link's UID in the
+// same issue. The link, its attribution and its metadata remain.
+func kataDropDuplicateLinkBodies(body map[string]any) {
+	comments, _ := body["comments"].([]any)
+	displayed := make(map[string]any, len(comments))
+	counts := make(map[string]int, len(comments))
+	for _, value := range comments {
+		if comment, ok := value.(map[string]any); ok {
+			if uid, _ := comment["uid"].(string); uid != "" {
+				displayed[uid], counts[uid] = comment["body"], counts[uid]+1
 			}
 		}
 	}
-	return json.MarshalIndent(body, "", "  ")
+	issueUID, _ := body["issue_uid"].(string)
+	if issue, ok := body["issue"].(map[string]any); ok && issueUID == "" {
+		issueUID, _ = issue["uid"].(string)
+	}
+	drop := func(link map[string]any) {
+		uid, _ := link["uid"].(string)
+		text, isText := link["body"].(string)
+		linkIssue, _ := link["issue_uid"].(string)
+		if shown, ok := displayed[uid].(string); ok && isText && uid != "" && counts[uid] == 1 && shown == text && (linkIssue == "" || linkIssue == issueUID) {
+			delete(link, "body")
+		}
+	}
+	for _, value := range comments {
+		comment, _ := value.(map[string]any)
+		if reply, ok := comment["reply"].(map[string]any); ok {
+			drop(reply)
+		}
+		backlinks, _ := comment["backlinks"].([]any)
+		for _, value := range backlinks {
+			if link, ok := value.(map[string]any); ok {
+				drop(link)
+			}
+		}
+	}
 }
