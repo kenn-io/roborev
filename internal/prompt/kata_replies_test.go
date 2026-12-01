@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -124,18 +125,12 @@ func assertKataLinkBodiesProjectedOnce(t *testing.T) {
 		if uid != nil {
 			l["uid"] = uid
 		}
-		for k, v := range extra {
-			l[k] = v
-		}
+		maps.Copy(l, extra)
 		return l
 	}
 	withoutBody := func(l map[string]any) map[string]any {
-		c := map[string]any{}
-		for k, v := range l {
-			if k != "body" {
-				c[k] = v
-			}
-		}
+		c := maps.Clone(l)
+		delete(c, "body")
 		return c
 	}
 	targetLink := link("target", "target body", map[string]any{"kind": "reply_target"})
@@ -146,7 +141,8 @@ func assertKataLinkBodiesProjectedOnce(t *testing.T) {
 	comments := []any{
 		map[string]any{"uid": "target", "body": "target body", "backlinks": []any{dup, crossIssue, noUID, emptyUID, edited, absent, ambiguous}},
 		map[string]any{"uid": "reply", "body": "reply body", "reply_to_uid": "target", "reply": targetLink},
-		map[string]any{"uid": "twin", "body": "twin body"}, map[string]any{"uid": "twin", "body": "twin body"},
+		map[string]any{"uid": "twin", "body": "twin body"},
+		map[string]any{"uid": "twin", "body": "twin body"},
 	}
 	encoded, err := kataPromptEvidence(map[string]any{"state": "ok", "issue_uid": "issue-1", "comments": comments})
 	require.NoError(t, err)
