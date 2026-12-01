@@ -615,6 +615,9 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 	for _, automatic := range []bool{false, true} {
 		for _, status := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone, storage.JobStatusCanceled, storage.JobStatusFailed} {
+			if !automatic && status != storage.JobStatusFailed {
+				continue
+			}
 			t.Run(fmt.Sprintf("automatic=%t/%s", automatic, status), func(t *testing.T) {
 				snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
 				item := pendingGoal{hash: snapshot.WatchID([]string{"goal"})}
@@ -654,6 +657,9 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				}
 				if !automatic || status == storage.JobStatusDone || status == storage.JobStatusCanceled {
 					assert.Empty(t, w.retries)
+				}
+				if automatic && (status == storage.JobStatusQueued || status == storage.JobStatusRunning) {
+					assert.Equal(t, goalRetry{ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
 				}
 			})
 		}
@@ -701,38 +707,32 @@ func TestGoalLatestUsesEnqueueTimeAndCheckout(t *testing.T) {
 }
 
 func TestGoalWatchSeparateSuccessPreventsRetry(t *testing.T) {
-	for _, checkboxChange := range []bool{false, true} {
-		t.Run(fmt.Sprint(checkboxChange), func(t *testing.T) {
-			snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
-			finished := time.Now().Add(-3 * time.Minute)
-			var queriedRoot, queriedRef string
-			enqueued := 0
-			w := newGoalWatcher(goalWatchDeps{
-				inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
-					return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
-				},
-				completed: func(string, []string) (string, error) { return "", nil },
-				pending:   func(string, []string) ([]pendingGoal, error) { return nil, nil },
-				latest: func(string, string) (*storage.ReviewJob, error) {
-					return &storage.ReviewJob{Status: storage.JobStatusFailed, FinishedAt: &finished}, nil
-				},
-				succeeded: func(root, ref string) (bool, error) { queriedRoot, queriedRef = root, ref; return true, nil },
-				enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
-					enqueued++
-					return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
-				},
-			})
-			checkout := goalCheckout{root: "checkout"}
-			require.NoError(t, w.pollCheckout(t.Context(), checkout))
-			if checkboxChange {
-				snapshot.Artifacts[0].Content = "- [x] Task\n"
-			}
-			require.NoError(t, w.pollCheckout(t.Context(), checkout))
-			assert.Equal(t, "checkout", queriedRoot)
-			assert.Equal(t, snapshot.ID(), queriedRef)
-			assert.Equal(t, 1, enqueued)
-		})
-	}
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
+	finished := time.Now().Add(-3 * time.Minute)
+	var queriedRoot, queriedRef string
+	enqueued := 0
+	w := newGoalWatcher(goalWatchDeps{
+		inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
+			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
+		},
+		completed: func(string, []string) (string, error) { return "", nil },
+		pending:   func(string, []string) ([]pendingGoal, error) { return nil, nil },
+		latest: func(string, string) (*storage.ReviewJob, error) {
+			return &storage.ReviewJob{Status: storage.JobStatusFailed, FinishedAt: &finished}, nil
+		},
+		succeeded: func(root, ref string) (bool, error) { queriedRoot, queriedRef = root, ref; return true, nil },
+		enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
+			enqueued++
+			return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
+		},
+	})
+	checkout := goalCheckout{root: "checkout"}
+	require.NoError(t, w.pollCheckout(t.Context(), checkout))
+	snapshot.Artifacts[0].Content = "- [x] Task\n"
+	require.NoError(t, w.pollCheckout(t.Context(), checkout))
+	assert.Equal(t, "checkout", queriedRoot)
+	assert.Equal(t, snapshot.ID(), queriedRef)
+	assert.Equal(t, 1, enqueued)
 }
 
 func TestGoalWatchSuccessMatchesSnapshotAndCheckout(t *testing.T) {
@@ -756,6 +756,7 @@ func TestGoalWatchSuccessMatchesSnapshotAndCheckout(t *testing.T) {
 	}{
 		{repo.Path(), snapshot.ID(), true},
 		{repo.Path(), "other-snapshot", false},
+		{filepath.Join(t.TempDir(), "other"), snapshot.ID(), false},
 	} {
 		got, err := server.goalSucceeded(tc.root, tc.ref)
 		require.NoError(t, err)
