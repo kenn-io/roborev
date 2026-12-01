@@ -91,8 +91,7 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at)
  SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END,
  job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
- verdict_bool, ?, uuid, ?, datetime('now') FROM legacy_reviews l WHERE archive_id = ?
- AND NOT EXISTS(SELECT 1 FROM reviews WHERE job_id = l.job_id OR uuid = l.uuid)`, string(raw), machineID, record.ID)
+ verdict_bool, ?, uuid, ?, datetime('now') FROM legacy_reviews l WHERE archive_id = ?`, string(raw), machineID, record.ID)
 			if err != nil {
 				return restored, unstructured, err
 			}
