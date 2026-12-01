@@ -197,7 +197,8 @@ func TestClassifyLimitWeeklyWordingIsAgentScoped(t *testing.T) {
 	assert.Equal(LimitKindQuota, claude.Kind)
 	assert.Equal("claude-code", claude.Agent)
 	assert.Equal(message, claude.Message)
-	assert.True(claude.ResetAt.IsZero())
+	assert.Equal(16, claude.ResetAt.UTC().Hour())
+	assert.Zero(claude.ResetAt.Minute())
 	assert.Zero(claude.CooldownFor)
 	assert.Equal(LimitKindNone, ClassifyLimit("codex", message).Kind)
 }
