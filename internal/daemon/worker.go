@@ -142,6 +142,7 @@ type WorkerPool struct {
 	// Test hooks for deterministic synchronization (nil in production)
 	testHookAfterSecondCheck    func()           // Called after second runningJobs check, before second DB lookup
 	testHookCooldownLockUpgrade func()           // Called between RUnlock and Lock in isAgentCoolingDown
+	testHookAfterLimitRead      func()           // Called after reading and classifying the saved reset deadline
 	testHookAfterLimitPersist   func()           // Called after persisting a limit deadline, before publishing the cooldown
 	goalReviewRunner            goalReviewRunner // Test-only schema adapter; nil in production.
 }
@@ -2268,7 +2269,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	ctx context.Context,
 	workerID, agentName string,
 	classification agent.LimitClassification,
-) time.Time {
+) (time.Time, bool) {
 	now := time.Now()
 	dur := wp.agentQuotaCooldown()
 	if classification.CooldownFor > 0 && classification.CooldownFor < dur {
@@ -2295,6 +2296,8 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	} else if storedReset.After(resumeAt) {
 		resumeAt = storedReset
 	}
+	// Snapshot a known future reset before persistence can let it elapse.
+	usableReset := resumeAt.After(now)
 	if resumeAt.After(now) && resumeAt.Before(expiry) {
 		expiry = resumeAt
 	}
@@ -2306,7 +2309,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 		}
 	}
 	wp.cooldownAgent(agentName, expiry)
-	return resumeAt
+	return resumeAt, usableReset
 }
 
 func (wp *WorkerPool) failOrRetryInnerLocked(
@@ -2326,7 +2329,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 				cls = *classificationOverride
 			}
 			if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
-				wp.cooldownAgentForLimit(ctx, workerID, agentName, cls)
+				_, _ = wp.cooldownAgentForLimit(ctx, workerID, agentName, cls)
 			}
 		}
 		wp.failoverOrFailNonRetryableAgentLocked(ctx, workerID, job, agentName, errorMsg)
@@ -2343,8 +2346,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			wp.failoverOrFailNonRetryableAgentLocked(ctx, workerID, job, agentName, errorMsg)
 			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			usableReset := cls.ResetAt.After(time.Now()) || cls.CooldownFor > 0
-			resumeAt := wp.cooldownAgentForLimit(ctx, workerID, agentName, cls)
+			resumeAt, usableReset := wp.cooldownAgentForLimit(ctx, workerID, agentName, cls)
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
 			if cls.Kind == agent.LimitKindSession {
@@ -2954,11 +2956,19 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 }
 
 func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerID string, job *storage.ReviewJob, agentName, errorMsg string) {
-	// Preserve the known deadline while this attempt is being deferred, even
-	// when cancellation raced with the worker's limit check.
+	// Preserve a reset that was future when this check began. If it expires
+	// during the lookup or transition, defer once to that deadline; stale resets
+	// would otherwise make the job spin while the in-memory cooldown remains active.
+	checkedAt := time.Now()
 	until, err := wp.db.LimitWaitUntil(context.WithoutCancel(ctx), agentName)
 	if err != nil {
 		log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
+	}
+	if !until.After(checkedAt) {
+		until = time.Time{}
+	}
+	if wp.testHookAfterLimitRead != nil {
+		wp.testHookAfterLimitRead()
 	}
 	wp.runAttemptTransition(workerID, job, func() {
 		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false, false)

@@ -2824,9 +2824,10 @@ func TestPersistedLimitResetDefersConcurrentReviewWithoutRetry(t *testing.T) {
 	}
 	resume := make(chan time.Time, 1)
 	go func() {
-		resume <- tc.Pool.cooldownAgentForLimit(t.Context(), "worker-first", agentName, agent.LimitClassification{
+		resumeAt, _ := tc.Pool.cooldownAgentForLimit(t.Context(), "worker-first", agentName, agent.LimitClassification{
 			Kind: agent.LimitKindQuota, Agent: agentName, ResetAt: reset,
 		})
+		resume <- resumeAt
 	}()
 	<-persisted
 
@@ -4743,7 +4744,7 @@ func TestSavedLimitResetAlignsMemoryCooldown(t *testing.T) {
 	reset := time.Now().Add(time.Minute).UTC()
 	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
 
-	got := tc.Pool.cooldownAgentForLimit(t.Context(), testWorkerID, "codex", agent.LimitClassification{
+	got, _ := tc.Pool.cooldownAgentForLimit(t.Context(), testWorkerID, "codex", agent.LimitClassification{
 		Kind: agent.LimitKindQuota, Agent: "codex",
 	})
 	assert.WithinDuration(t, reset, got, time.Second)
@@ -4754,23 +4755,37 @@ func TestSavedLimitResetAlignsMemoryCooldown(t *testing.T) {
 }
 
 func TestFailOrRetryInner_QuotaResetExpiringDuringPersistenceStillRetries(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tc := newWorkerTestContext(t, 1)
-		job := tc.createAndClaimJobWithAgent(t, "expiring-reset", testWorkerID, "codex")
-		reset := time.Now().Add(time.Second)
-		tc.Pool.classify = func(name, message string) agent.LimitClassification {
-			return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
-		}
-		tc.Pool.testHookAfterLimitPersist = func() {
-			time.Sleep(2 * time.Second)
-		}
+	for _, test := range []struct {
+		name      string
+		savedHint bool
+	}{{"current response", false}, {"saved deadline", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc := newWorkerTestContext(t, 1)
+				job := tc.createAndClaimJobWithAgent(t, "expiring-reset", testWorkerID, "codex")
+				reset := time.Now().Add(time.Second)
+				if test.savedHint {
+					require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
+				}
+				tc.Pool.classify = func(name, message string) agent.LimitClassification {
+					classification := agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, Message: message}
+					if !test.savedHint {
+						classification.ResetAt = reset
+					}
+					return classification
+				}
+				tc.Pool.testHookAfterLimitPersist = func() {
+					time.Sleep(2 * time.Second)
+				}
 
-		tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
-		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-		assert.Equal(t, 1, updated.RetryCount)
-		require.NotNil(t, updated.RetryNotBefore)
-		assert.False(t, updated.RetryNotBefore.After(time.Now()))
-	})
+				tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+				assert.Equal(t, 1, updated.RetryCount)
+				require.NotNil(t, updated.RetryNotBefore)
+				assert.False(t, updated.RetryNotBefore.After(time.Now()))
+			})
+		})
+	}
 }
 
 func TestFailOrRetryInner_QuotaResetSaveFailureKeepsMemoryCooldown(t *testing.T) {
@@ -4818,17 +4833,34 @@ func TestFailOrRetryInner_QuotaPreservesLongResetDeadline(t *testing.T) {
 	assert.WithinDuration(t, reset, storedReset, time.Second)
 }
 
-func TestFailCooldownOrFailover_ExpiredKnownResetDoesNotSpendRetry(t *testing.T) {
+func TestFailCooldownOrFailover_ExpiredKnownResetFailsInsteadOfRequeueing(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJobWithAgent(t, "expired-reset", testWorkerID, "codex")
 	expired := time.Now().Add(-time.Minute).UTC()
 	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", expired))
 
 	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed")
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Zero(t, updated.RetryCount)
-	require.NotNil(t, updated.RetryNotBefore)
-	assert.False(t, updated.RetryNotBefore.After(time.Now()))
+	assert.Contains(t, updated.Error, review.QuotaErrorPrefix)
+}
+
+func TestFailCooldownOrFailover_ResetExpiringAfterReadDefersWithoutRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "reset-expires-after-read", testWorkerID, "codex")
+		reset := time.Now().Add(time.Second)
+		require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
+		tc.Pool.testHookAfterLimitRead = func() {
+			time.Sleep(2 * time.Second)
+		}
+
+		tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed")
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Zero(t, updated.RetryCount)
+		require.NotNil(t, updated.RetryNotBefore)
+		assert.False(t, updated.RetryNotBefore.After(time.Now()))
+	})
 }
 
 func TestQuotaWaitSkipsBackupWithSavedReset(t *testing.T) {
