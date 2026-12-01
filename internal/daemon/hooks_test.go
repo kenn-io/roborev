@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,60 +30,48 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires sh")
 	}
-	oldGrace := hookShutdownGrace
-	hookShutdownGrace = 200 * time.Millisecond
-	t.Cleanup(func() { hookShutdownGrace = oldGrace })
 	for _, tc := range []struct {
 		name, suffix   string
 		exitsNaturally bool
 	}{
-		{"shell running", "; wait", false},
-		{"child holds output", "; echo hook-output; exit 7", true},
+		{"shell running", " wait", false},
+		{"child holds output", " exit 7", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pidFile := filepath.Join(t.TempDir(), "child")
 			shellFile := filepath.Join(t.TempDir(), "shell")
-			command := fmt.Sprintf("echo $$ > %s; sleep 3600 & echo $! > %s%s", ShellEscape(shellFile), ShellEscape(pidFile), tc.suffix)
+			command := fmt.Sprintf("echo $$ > %s; echo $((20+22)); sleep 5 &%s", ShellEscape(shellFile), tc.suffix)
 			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 			var logs bytes.Buffer
 			b := NewBroadcaster()
 			hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+			hr.shutdownGrace = 200 * time.Millisecond
 			b.Broadcast(Event{Type: "review.completed"})
-			// Wait for the external shell to record its child before shutdown.
-			require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
-			data, err := os.ReadFile(pidFile)
-			require.NoError(t, err)
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			require.NoError(t, err)
-			child, err := os.FindProcess(pid)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = child.Kill() })
+			require.Eventually(t, func() bool { _, err := os.Stat(shellFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
 			shellPID, err := os.ReadFile(shellFile)
 			require.NoError(t, err)
-			// kill -0 checks the external shell without sending it a signal.
 			shellAlive := func() bool {
 				return exec.Command("sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
 			}
 			if tc.exitsNaturally {
-				// Wait for the external shell to exit while its child holds the pipe.
 				require.Eventually(t, func() bool { return !shellAlive() }, 3*time.Second, 10*time.Millisecond)
 			}
 			done := make(chan struct{})
 			go func() { hr.Shutdown(); close(done) }()
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-				_ = child.Kill()
-				<-done
-				t.Fatal("shutdown waited for the hung hook")
-			}
+			require.Eventually(t, func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}, 3*time.Second, 10*time.Millisecond)
 			if tc.exitsNaturally {
 				assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
 				assert.Contains(t, logs.String(), "Hook error")
-				assert.Contains(t, logs.String(), "hook-output")
 			} else {
 				assert.Contains(t, logs.String(), "Hook stopped at shutdown")
 			}
+			assert.Contains(t, logs.String(), "\n42\n")
 			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
 			assert.False(t, shellAlive())
 		})
@@ -95,14 +82,12 @@ func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires sh")
 	}
-	oldGrace := hookShutdownGrace
-	hookShutdownGrace = 2 * time.Second
-	t.Cleanup(func() { hookShutdownGrace = oldGrace })
 	marker := filepath.Join(t.TempDir(), "finished")
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: "sleep 0.05; touch " + ShellEscape(marker)}}}
 	var logs bytes.Buffer
 	b := NewBroadcaster()
 	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	hr.shutdownGrace = 2 * time.Second
 	b.Broadcast(Event{Type: "review.completed"})
 	hr.Shutdown()
 	assert.FileExists(t, marker)

@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	neturl "net/url"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -33,7 +32,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-var hookShutdownGrace = 5 * time.Second
+const hookOutputWaitDelay = time.Second
 
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
@@ -46,6 +45,7 @@ type HookRunner struct {
 	wg            sync.WaitGroup
 	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
 	cancelShell   context.CancelFunc
+	shutdownGrace time.Duration
 	newKataClient func(workdir string) kata.Client
 }
 
@@ -66,6 +66,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		idleCh:        make(chan chan struct{}),
 		shellCtx:      shellCtx,
 		cancelShell:   cancelShell,
+		shutdownGrace: 5 * time.Second,
 		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
 
@@ -132,13 +133,13 @@ func (hr *HookRunner) Stop() {
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
 	hr.wg.Wait()
-	hr.cancelShell()
 }
 
 // Shutdown drains queued hooks, giving shell hooks a grace period to finish.
 func (hr *HookRunner) Shutdown() {
-	timer := time.AfterFunc(hookShutdownGrace, hr.cancelShell)
+	timer := time.AfterFunc(hr.shutdownGrace, hr.cancelShell)
 	defer timer.Stop()
+	defer hr.cancelShell()
 	hr.WaitUntilIdle()
 	hr.Stop()
 }
@@ -370,6 +371,7 @@ func ShellEscape(s string) string {
 }
 
 // runHook executes a shell command in the given working directory.
+// Hooks outlive the event that fired them and are canceled only during shutdown.
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
@@ -387,6 +389,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		cmd.Dir = workDir
 	}
 	var killed atomic.Bool
+	cmd.WaitDelay = hookOutputWaitDelay
 	cmd.Cancel = func() error {
 		err := cmd.Process.Kill()
 		if err == nil {
@@ -395,65 +398,17 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		return err
 	}
 
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+	output, err := cmd.CombinedOutput()
+	if killed.Load() || errors.Is(err, context.Canceled) {
+		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)\n%s", command, workDir, output)
 		return
 	}
-	defer reader.Close()
-	cmd.Stdout, cmd.Stderr = writer, writer
-	err = cmd.Start()
-	_ = writer.Close()
-	if err != nil {
-		if hr.shellCtx.Err() != nil {
-			hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
-		} else {
-			hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
-		}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, err, output)
 		return
 	}
-	type result struct {
-		output []byte
-		err    error
-	}
-	outputDone := make(chan []byte, 1)
-	go func() {
-		output, _ := io.ReadAll(reader)
-		outputDone <- output
-	}()
-	processDone := make(chan struct{})
-	done := make(chan result, 1)
-	go func() {
-		err := cmd.Wait()
-		close(processDone)
-		done <- result{<-outputDone, err}
-	}()
-	var res result
-	select {
-	case res = <-done:
-	default:
-		select {
-		case res = <-done:
-		case <-hr.shellCtx.Done():
-			select {
-			case res = <-done:
-			default:
-				<-processDone
-				_ = reader.Close()
-				res = <-done
-			}
-		}
-	}
-	if killed.Load() {
-		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
-		return
-	}
-	if res.err != nil {
-		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, res.err, res.output)
-		return
-	}
-	if len(res.output) > 0 {
-		hr.logger.Printf("Hook output (cmd=%q): %s", command, res.output)
+	if len(output) > 0 {
+		hr.logger.Printf("Hook output (cmd=%q): %s", command, output)
 	}
 }
 

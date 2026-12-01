@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,38 +26,30 @@ func TestStopReturnsWithHungShellHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires sh")
 	}
-	oldGrace := hookShutdownGrace
-	hookShutdownGrace = 200 * time.Millisecond
-	t.Cleanup(func() { hookShutdownGrace = oldGrace })
 	server := setupTestServer(t)
 	var logs bytes.Buffer
 	server.hookRunner.logger = log.New(&logs, "", 0)
-	pidFile := filepath.Join(t.TempDir(), "child")
-	command := fmt.Sprintf("sleep 3600 & echo $! > %s; wait", ShellEscape(pidFile))
+	server.hookRunner.shutdownGrace = 200 * time.Millisecond
+	marker := filepath.Join(t.TempDir(), "started")
+	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", ShellEscape(marker))
 	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
 		Event: "review.completed", Command: command,
 	}}})
 	server.broadcaster.Broadcast(Event{Type: "review.completed"})
-	// The shell is an external process and must write its PID before shutdown.
-	require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
-	data, err := os.ReadFile(pidFile)
-	require.NoError(t, err)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	require.NoError(t, err)
-	child, err := os.FindProcess(pid)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = child.Kill() })
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 3*time.Second, 10*time.Millisecond)
 	done := make(chan error, 1)
 	go func() { done <- server.Stop() }()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-		assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
-	case <-time.After(3 * time.Second):
-		_ = child.Kill()
-		<-done
-		t.Fatal("shutdown waited for the hung hook")
-	}
+	var stopErr error
+	require.Eventually(t, func() bool {
+		select {
+		case stopErr = <-done:
+			return true
+		default:
+			return false
+		}
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, stopErr)
+	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
 }
 
 func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
