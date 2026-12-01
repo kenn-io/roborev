@@ -22,7 +22,7 @@ func TestIntegration_SyncCommitWithInvalidUTF8(t *testing.T) { //nolint:parallel
 			if batch {
 				createCompletedReview(t, a.DB, a.Repo.ID, "valid-sha", "Author", "Subject", "prompt", "review")
 			}
-			author, subject := "Ren\xe9", "caf\xe9 fix"
+			author, subject := "Ren\xe9\x00", "caf\xe9\x00 fix"
 			job, _ := createCompletedReview(t, a.DB, a.Repo.ID, "latin1-sha", author, subject, "prompt", "review")
 			_, err := a.DB.AddCommentToJob(job.ID, "reviewer", "comment")
 			require.NoError(t, err)
@@ -46,8 +46,8 @@ func TestIntegration_SyncCommitWithInvalidUTF8(t *testing.T) { //nolint:parallel
 			var peerAuthor, peerSubject, localAuthor, localSubject string
 			query := `SELECT c.author, c.subject FROM review_jobs j JOIN commits c ON c.id = j.commit_id WHERE j.id = ?`
 			require.NoError(t, b.DB.QueryRowContext(t.Context(), query, peerID).Scan(&peerAuthor, &peerSubject))
-			assert.Equal(t, "Ren�", peerAuthor)
-			assert.Equal(t, "caf� fix", peerSubject)
+			assert.Equal(t, "Ren��", peerAuthor)
+			assert.Equal(t, "caf�� fix", peerSubject)
 			require.NoError(t, a.DB.QueryRowContext(t.Context(), query, job.ID).Scan(&localAuthor, &localSubject))
 			assert.Equal(t, []byte(author), []byte(localAuthor))
 			assert.Equal(t, []byte(subject), []byte(localSubject))
