@@ -1,13 +1,12 @@
 # roborev
 
-> roborev is local, continuous code review for the agentic loop: an
-> open-source review daemon for teams that ship with coding agents. A git
-> hook reviews every commit in the background using the agents you already
-> run (Codex, Claude Code, Gemini, Copilot, and more), keeps findings in a
-> ledger until they are addressed, and feeds them back into the agent session
-> so fixes happen while context is fresh. It also reviews GitHub and GitLab
-> pull requests with multi-agent panels and syncs review history across
-> machines.
+> roborev provides continuous local code review for coding agents. It is an
+> open-source review daemon that runs on your machine, reviews every commit in
+> the background using the agents you already run (Codex, Claude Code, Gemini,
+> Copilot, and more), tracks open findings until they are resolved, and sends
+> them back into the active agent session while context is fresh. It also
+> reviews GitHub and GitLab pull requests with multi-agent panels and syncs
+> review history across machines.
 
 The product and guide pages have exact Markdown twins; documentation pages are
 served as HTML with Markdown twins alongside. Markdown versions are canonical
@@ -17,8 +16,8 @@ as raw Markdown at /docs/<page>.md.
 ## Product
 
 - [Product overview](https://roborev.io/index.md): what roborev is; the
-  review loop, the ledger, agents, panels, CI, team visibility, ownership
-- [The guide](https://roborev.io/guide.md): a ten-stop tour from `roborev
+  review loop, the queue, agents, panels, CI, team visibility, ownership
+- [The guide](https://roborev.io/guide.md): a ten-step tour from `roborev
   init` to CI panels and team-wide review history
 
 ## Docs
