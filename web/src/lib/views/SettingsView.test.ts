@@ -91,9 +91,10 @@ describe("SettingsView", () => {
       model: "",
       reasoning: "",
     });
-    expect(body.exclude_patterns).toEqual(["*.lock", "generated/**"]);
+    expect(body.exclude_patterns).toEqual(["*.lock", " generated/** ", "", ""]);
     expect(body.review_guidelines).toBe("Prefer small functions.");
     expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(patterns).toHaveValue("*.lock\ngenerated/**");
     expect(save).toBeDisabled();
   });
 

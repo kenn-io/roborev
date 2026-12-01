@@ -125,10 +125,7 @@
       analysis: { ...value.analysis },
       backup: { ...value.backup },
       review_guidelines: value.review_guidelines,
-      exclude_patterns: value.exclude_patterns
-        .split("\n")
-        .map((pattern) => pattern.trim())
-        .filter((pattern) => pattern !== ""),
+      exclude_patterns: value.exclude_patterns.split("\n"),
       review_min_severity: value.review_min_severity,
       auto_close_passing_reviews: value.auto_close_passing_reviews,
     };
