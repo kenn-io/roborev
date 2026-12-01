@@ -11,11 +11,22 @@ import (
 // showKataDiscussion prints stored replies and the backlinks of every
 // comment, including finding roots that have no reply header of their own.
 func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
+	// Kata reports in-issue replies both as comments and as backlinks; show
+	// each reply once, but keep any backlink whose source is not displayed.
+	displayed := make(map[string]bool, len(comments))
+	for _, comment := range comments {
+		if comment.ReplyToUID != nil && comment.UID != "" {
+			displayed[comment.UID] = true
+		}
+	}
 	for _, comment := range comments {
 		if comment.ReplyToUID != nil {
 			showKataReply(out, comment)
 		}
 		for _, link := range comment.Backlinks {
+			if link.UID != nil && displayed[*link.UID] {
+				continue
+			}
 			showKataLink(out, comment.UID, link)
 		}
 		if comment.BacklinksTruncated != nil && *comment.BacklinksTruncated {

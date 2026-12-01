@@ -23,6 +23,16 @@ import (
 
 func TestKataCommandsThroughRoot(t *testing.T) {
 	var method, query, body, mode string
+	// Kata v0.24.0's commentref.Project retains 50 backlinks per kind when truncating.
+	backlinks := []string{
+		`{"kind":"confirm","uid":"reply-uid","handle":"c:reply","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"bob","body":"full reply"}`,
+		`{"kind":"refute","uid":"reply-2","handle":"c:two","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"eve","body":"disagree"}`,
+		`{"kind":"reply","uid":"reply-3","handle":"c:three","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"sam","body":"plain"}`,
+	}
+	for i := range 48 {
+		backlinks = append(backlinks, fmt.Sprintf(`{"kind":"reply","uid":"01AAAAAAAAAAAAAAAAAA%06d","handle":"rem1:%06d","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-02T00:00:00Z","author":"native-reviewer","body":"Earlier evidence"}`, i, i))
+	}
+	backlinks = append(backlinks, `{"kind":"reply","uid":"elsewhere","handle":"rem1:remote","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-03T00:00:00Z","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/ping" {
@@ -37,7 +47,9 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		}
 		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root","author":"alice\u001b]0;owned\u0007"}}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
 		if r.Method == http.MethodGet && mode == "" {
-			response = strings.Replace(response, `"comments":[`, `"comments":[{"uid":"root-uid","body":"root","author":"alice","backlinks":[{"kind":"reply","uid":"elsewhere","handle":"c:remote","issue_uid":"other-issue","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}],"backlinks_truncated":true},`, 1)
+			response = strings.Replace(response, `"uid":"reply-3","handle":`, `"uid":"reply-3","reply_kind":"reply","handle":`, 1)
+			root := `{"uid":"root-uid","body":"root","author":"alice","backlinks":[` + strings.Join(backlinks, ",") + `],"backlinks_truncated":true}`
+			response = strings.Replace(response, `"comments":[`, `"comments":[`+root+",", 1)
 		}
 		if mode == "teammate" {
 			response = strings.Replace(response, `"body":"root","author":`, `"body":"root","teammate":"team\u001b[2J","author":`, 1)
@@ -93,9 +105,14 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		}
 		assert.Contains(t, output.String(), "Reply c:reply (reply-uid; confirm) by bob to root-uid (reviewer) [edited]:\nfull reply\n\tsecond line")
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
-		assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
 		if tc.method == http.MethodGet && tc.mode == "" {
-			assert.Contains(t, output.String(), "Backlink for root-uid: c:remote (elsewhere; reply); author: native-reviewer; issue UID: other-issue:\noutside evidence\nBacklinks truncated for root-uid\n")
+			assert.Contains(t, output.String(), "Reply c:three (reply-3; reply) by sam to root-uid:\nplain")
+			assert.Contains(t, output.String(), "Backlink for root-uid: rem1:remote (elsewhere; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-03T00:00:00Z:\noutside evidence\nBacklinks truncated for root-uid\n")
+			assert.NotContains(t, output.String(), "Backlink for root-uid: c:reply")
+			assert.NotContains(t, output.String(), "Backlink for root-uid: c:two")
+			assert.NotContains(t, output.String(), "Backlink for root-uid: c:three")
+		} else {
+			assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
 		}
 		assert.NotContains(t, output.String(), "\x1b")
 		assert.NotContains(t, output.String(), "\r")
