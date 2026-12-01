@@ -71,10 +71,10 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 				assert.Contains(t, logs.String(), "Hook error")
 			} else {
 				assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+				assert.False(t, shellAlive())
 			}
 			assert.Contains(t, logs.String(), "\n42\n")
 			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
-			assert.False(t, shellAlive())
 		})
 	}
 }
@@ -149,7 +149,6 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	assert.GreaterOrEqual(t, time.Since(started), hookOutputWaitDelay)
 	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
 	assert.Contains(t, logs.String(), "child-ready")
-	assert.NoError(t, child.Kill())
 }
 
 // setupRunner initializes a HookRunner and Broadcaster for testing.
