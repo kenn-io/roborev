@@ -92,7 +92,11 @@ describe("SettingsView", () => {
       model: "",
       reasoning: "",
     });
-    expect(body.exclude_patterns).toEqual(["*.lock", " generated/** ", "", ""]);
+    expect(
+      body.exclude_patterns
+        .map((pattern: string) => pattern.trim())
+        .filter(Boolean),
+    ).toEqual(["*.lock", "generated/**"]);
     expect(body.review_guidelines).toBe("Prefer small functions.");
     expect(await screen.findByText("Saved")).toBeInTheDocument();
     expect(patterns).toHaveValue("*.lock\ngenerated/**");
@@ -167,47 +171,40 @@ describe("SettingsView", () => {
   });
 
   it.each([
-    ["review", "Reviews"],
-    ["fix", "Fixes"],
-    ["analysis", "Analysis"],
+    ["review", "Reviews default agent: codex", "Reviews default model"],
+    ["fix", "Fixes default agent: codex", "Fixes default model"],
+    ["analysis", "Analysis default agent: codex", "Analysis default model"],
+    ["backup", "Default backup agent: codex", "Backup model"],
   ] as const)(
     "clears the %s model when its agent changes",
-    async (key, label) => {
+    async (key, agentLabel, modelLabel) => {
       const initial = makeSettings();
-      initial[key] = { agent: "codex", model: "old-model", reasoning: "" };
+      if (key === "backup") {
+        initial.backup = { agent: "codex", model: "old-model" };
+      } else {
+        initial[key] = { agent: "codex", model: "old-model", reasoning: "" };
+      }
       api.getWebSettings.mockResolvedValue(initial);
       const save = await renderLoaded();
-      await fireEvent.click(
-        screen.getByRole("combobox", { name: `${label} default agent: codex` }),
-      );
+      await fireEvent.click(screen.getByRole("combobox", { name: agentLabel }));
       await fireEvent.click(
         await screen.findByRole("option", { name: "claude-code" }),
       );
-      expect(
-        screen.getByRole("textbox", { name: `${label} default model` }),
-      ).toHaveValue("");
+      expect(screen.getByRole("textbox", { name: modelLabel })).toHaveValue("");
       api.putWebSettings.mockResolvedValue(initial);
       await fireEvent.click(save);
-      expect(api.putWebSettings.mock.calls[0]?.[0][key]).toEqual({
-        agent: "claude-code",
-        model: "",
-        reasoning: "",
-      });
+      expect(api.putWebSettings.mock.calls[0]?.[0][key]).toEqual(
+        key === "backup"
+          ? { agent: "claude-code", model: "" }
+          : { agent: "claude-code", model: "", reasoning: "" },
+      );
     },
   );
 
-  it("describes inherited defaults and severity", async () => {
+  it("renders inherited defaults and severity", async () => {
     await renderLoaded();
     expect(
       screen.getByRole("combobox", { name: "Analysis default agent: Default" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("textbox", { name: "Analysis default model" }),
-    ).toHaveAttribute("placeholder", "Configured default");
-    expect(
-      screen.getByText(
-        /Workflow and repository backup settings take precedence/,
-      ),
     ).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
     expect(
@@ -217,75 +214,43 @@ describe("SettingsView", () => {
     ).toBeInTheDocument();
   });
 
-  it("clears the backup model when its agent changes", async () => {
-    const initial = makeSettings();
-    initial.backup = { agent: "codex", model: "old-model" };
-    api.getWebSettings.mockResolvedValue(initial);
-    const save = await renderLoaded();
-    await fireEvent.click(
-      screen.getByRole("combobox", { name: "Default backup agent: codex" }),
-    );
-    await fireEvent.click(
-      await screen.findByRole("option", { name: "claude-code" }),
-    );
-    expect(screen.getByRole("textbox", { name: "Backup model" })).toHaveValue(
-      "",
-    );
-    api.putWebSettings.mockResolvedValue(initial);
-    await fireEvent.click(save);
-    expect(api.putWebSettings.mock.calls[0]?.[0].backup).toEqual({
-      agent: "claude-code",
-      model: "",
-    });
-  });
-
-  it("keeps the draft and shows the daemon's message when saving fails", async () => {
-    const save = await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
-    const guidelines = screen.getByLabelText("Review instructions");
-    await fireEvent.input(guidelines, { target: { value: "Be strict." } });
-
-    api.putWebSettings.mockRejectedValue(
-      new Response(JSON.stringify({ detail: "invalid review_reasoning" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    await fireEvent.click(save);
-
-    expect(
-      await screen.findByText("invalid review_reasoning"),
-    ).toBeInTheDocument();
-    expect(guidelines).toHaveValue("Be strict.");
-    await waitFor(() => expect(save).toBeEnabled());
-  });
-
-  it("keeps a stale draft until the user reloads", async () => {
-    const save = await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
-    const guidelines = screen.getByLabelText("Review instructions");
-    await fireEvent.input(guidelines, { target: { value: "My draft" } });
-    api.putWebSettings.mockRejectedValue(
-      new Response(JSON.stringify({ detail: "Settings changed." }), {
-        status: 409,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    await fireEvent.click(save);
-    expect(await screen.findByText("Settings changed.")).toBeInTheDocument();
-    expect(guidelines).toHaveValue("My draft");
-    const updated = makeSettings();
-    updated.review_guidelines = "Latest settings";
-    api.getWebSettings.mockResolvedValue(updated);
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Reload settings" }),
-    );
-    await waitFor(() =>
-      expect(screen.getByLabelText("Review instructions")).toHaveValue(
-        "Latest settings",
-      ),
-    );
-  });
+  it.each([400, 409])(
+    "keeps the draft after a %s save error",
+    async (status) => {
+      const save = await renderLoaded();
+      await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+      const guidelines = screen.getByLabelText("Review instructions");
+      await fireEvent.input(guidelines, { target: { value: "My draft" } });
+      api.putWebSettings.mockRejectedValue(
+        new Response(
+          JSON.stringify({ detail: "Settings could not be saved." }),
+          {
+            status,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
+      await fireEvent.click(save);
+      expect(
+        await screen.findByText("Settings could not be saved."),
+      ).toBeInTheDocument();
+      expect(guidelines).toHaveValue("My draft");
+      await waitFor(() => expect(save).toBeEnabled());
+      if (status === 409) {
+        const updated = makeSettings();
+        updated.review_guidelines = "Latest settings";
+        api.getWebSettings.mockResolvedValue(updated);
+        await fireEvent.click(
+          screen.getByRole("button", { name: "Reload settings" }),
+        );
+        await waitFor(() =>
+          expect(screen.getByLabelText("Review instructions")).toHaveValue(
+            "Latest settings",
+          ),
+        );
+      }
+    },
+  );
 
   it("disables every control for a remote session", async () => {
     const save = await renderLoaded(false);

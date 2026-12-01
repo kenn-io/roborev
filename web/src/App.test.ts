@@ -125,6 +125,7 @@ describe("App", () => {
         exclude_patterns: [],
         review_min_severity: "",
         auto_close_passing_reviews: false,
+        overrides: [],
         agents: [],
       });
     });
