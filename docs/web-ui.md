@@ -165,6 +165,10 @@ Open **Analytics** in the application shell, or navigate directly to
 URL, so a time range and project, source, agent, model, bucket, or breakdown
 selection can be bookmarked and shared with another user of the same daemon.
 
+<figure class="screenshot" data-lightbox>
+  <img src="/docs/assets/generated/web-analytics.png" alt="Roborev Analytics workspace showing review volume, failure rate, latency, and estimated cost" loading="lazy">
+</figure>
+
 Use **Break down by** to compare review volume, cost, failure rate, and latency
 by agent, model, project, or source. Volume and cost become stacked bars, and
 failure rate and latency show one line per value. The first eight values have

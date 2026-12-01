@@ -647,6 +647,10 @@ button.button:hover {
   margin: 0;
 }
 
+.capture + .proof-grid {
+  margin-top: clamp(2rem, 5vw, 3rem);
+}
+
 .capture > a {
   display: block;
   border: 1px solid var(--rule);
