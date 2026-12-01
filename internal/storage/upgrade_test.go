@@ -76,6 +76,34 @@ func TestUpgradeFingerprintDetectsSourceChanges(t *testing.T) {
 	assert.False(t, first.Equal(changed))
 }
 
+func TestUpgradeSourceListJobsPages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	db, err := OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+
+	for _, column := range []JobSortColumn{JobSortID, JobSortEnqueuedAt, JobSortRepo, JobSortVerdict, JobSortClosed, JobSortFindings} {
+		for _, ascending := range []bool{false, true} {
+			sort := WithSort(JobSort{Column: column, Ascending: ascending})
+			all, err := db.ListJobs("", "", 0, 0, sort, WithFindingCounts())
+			require.NoError(t, err)
+			require.Len(t, all, 2)
+			first, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts())
+			require.NoError(t, err)
+			require.Len(t, first, 1)
+			last := first[0]
+			second, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts(), WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID}))
+			require.NoError(t, err)
+			require.Len(t, second, 1)
+			assert.Equal(t, all, append(first, second...), "sort %s ascending %t", column, ascending)
+			offset, err := db.ListJobs("", "", 1, 1, sort, WithFindingCounts())
+			require.NoError(t, err)
+			assert.Equal(t, second, offset)
+		}
+	}
+}
+
 func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

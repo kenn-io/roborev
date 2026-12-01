@@ -2575,10 +2575,15 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	// Stored verdicts avoid loading a result body in queue listings. Review
 	// verdicts come from JSON at write time; only free-form job types may
 	// still need their output here. Keep the large text expressions lazy.
-	query := `
-		SELECT ` + jobWithReviewSelectColumns(
+	projection := jobWithReviewSelectColumns(
 		jobTextColumns{Prompt: promptExpr, Diff: diffContentExpr, Patch: "NULL"}, structuredOutputExpr,
-	) + sortKeyColumns.String() + `
+	)
+	selectColumns := projection
+	if options.upgradeSource && limit > 0 {
+		selectColumns = "j.id"
+	}
+	query := `
+		SELECT ` + selectColumns + sortKeyColumns.String() + `
 		FROM ` + jobsTable + `
 		JOIN repos r ON r.id = j.repo_id
 		LEFT JOIN commits c ON c.id = j.commit_id
@@ -2621,6 +2626,27 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 		}
 	}
 
+	if options.upgradeSource && limit > 0 {
+		// Legacy views synthesize review documents from large output fields.
+		// Limit the IDs before evaluating those fields for the selected page.
+		pageKeys := make([]string, len(sortKeys))
+		for i := range sortKeys {
+			pageKeys[i] = fmt.Sprintf("page.sort_key_%d", i)
+		}
+		pageProjection := projection
+		if len(pageKeys) > 0 {
+			pageProjection += ", " + strings.Join(pageKeys, ", ")
+		}
+		query = `WITH page AS MATERIALIZED (` + query + `)
+			SELECT ` + pageProjection + `
+			FROM page
+			JOIN review_jobs j ON j.id = page.id
+			JOIN repos r ON r.id = j.repo_id
+			LEFT JOIN commits c ON c.id = j.commit_id
+			LEFT JOIN job_content jc ON jc.job_id = j.id
+			LEFT JOIN reviews rv ON rv.job_id = j.id
+			ORDER BY ` + strings.Join(append(orderBy, "j.id"+direction), ", ")
+	}
 	return query, args, len(sortKeys), nil
 }
 
