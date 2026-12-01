@@ -2,9 +2,10 @@ package daemon
 
 import (
 	"context"
+	"uuid"
+
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/storage"
-	"uuid"
 )
 
 type upgradeMCPBackend struct{ mcpBackend }
@@ -12,8 +13,12 @@ type upgradeMCPBackend struct{ mcpBackend }
 func upgradeUnavailable() error {
 	return mcpserver.NewError(mcpserver.ErrorCodeUnavailable, "Database upgrade in progress. Try again shortly.")
 }
-func (upgradeMCPBackend) Status(context.Context) (*storage.DaemonStatus, error) {
-	return nil, upgradeUnavailable()
+func (b upgradeMCPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
+	out, err := b.server.humaUpgradeStatus(ctx, &GetStatusInput{})
+	if err != nil {
+		return nil, mcpError(err)
+	}
+	return &out.Body, nil
 }
 func (upgradeMCPBackend) Search(context.Context, mcpserver.SearchQuery) (storage.SearchResponse, error) {
 	return storage.SearchResponse{}, upgradeUnavailable()

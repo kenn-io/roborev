@@ -17,6 +17,7 @@ export interface DaemonStatus {
   /** @minimum 0 */
   config_reload_counter?: number;
   config_reloaded_at?: string;
+  database_upgrading?: boolean;
   failed_jobs: number;
   machine_id?: string;
   max_workers: number;

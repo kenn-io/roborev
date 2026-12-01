@@ -1651,12 +1651,14 @@ gigabytes can take several minutes. During conversion:
 - The CLI, TUI, browser, and MCP can read the queue, panel members, reviews,
     comments, and job output and logs saved before the upgrade. The TUI and
     browser show that the database is upgrading and actions are paused.
-- `roborev daemon status` reports the upgrade in place of queue details.
+- `roborev daemon status` reports the upgrade and saved queue counts.
 - Writes, workers, sync, and CI wait until the converted copy replaces the
     original. API writes return HTTP 503 with `Retry-After` and
     `Database upgrade in progress. Try again shortly.`
-- Search, analytics, summary, cost, status counts, and live events wait until
+- Search, analytics, summary, cost, and live events wait until
     conversion finishes. Prompts and patches are unavailable until then.
+- As the daemon replaces the database, reads return HTTP 503 with `Retry-After`.
+    Retry after the handoff; the browser session stays signed in.
 
 The conversion keeps the original database alongside the staged copy, and writes
 compressed rows and a write-ahead log. SQLite documents that

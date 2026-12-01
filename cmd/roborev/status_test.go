@@ -612,3 +612,16 @@ func TestStatusManagedRecoveryFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusCmdShowsSavedQueueDuringUpgrade(t *testing.T) {
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{DatabaseUpgrading: true, QueuePaused: true, CompletedJobs: 3})
+			return true
+		},
+	})
+	defer md.Close()
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, "Database upgrade in progress. Showing saved reviews; actions paused.")
+	assert.Contains(t, output, "3 completed")
+}

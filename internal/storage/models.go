@@ -480,6 +480,7 @@ type AutoDesignStatus struct {
 }
 
 type DaemonStatus struct {
+	DatabaseUpgrading    bool              `json:"database_upgrading,omitempty"`
 	ActiveSnoozes        []AgentHookSnooze `json:"active_snoozes"`
 	Version              string            `json:"version"`
 	QueuedJobs           int               `json:"queued_jobs"`

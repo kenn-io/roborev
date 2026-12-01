@@ -190,6 +190,9 @@ func statusCmd() *cobra.Command {
 			}
 			fmt.Println(daemonLine)
 			fmt.Printf("Web UI: %s\n", displayWebUI(webStatus))
+			if status.DatabaseUpgrading {
+				fmt.Println("Database upgrade in progress. Showing saved reviews; actions paused.")
+			}
 			workersLine := fmt.Sprintf("Workers: %d/%d active", status.ActiveWorkers, status.MaxWorkers)
 			if status.QueuePaused {
 				workersLine += " (paused)"

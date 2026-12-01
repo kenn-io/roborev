@@ -1106,6 +1106,8 @@ components:
           type: integer
         config_reloaded_at:
           type: string
+        database_upgrading:
+          type: boolean
         failed_jobs:
           format: int64
           type: integer

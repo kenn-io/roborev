@@ -91,7 +91,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     const recovered = !available;
     yield* Effect.sync(() => {
       available = true;
-      upgrading = false;
+      upgrading = result.success.database_upgrading ?? false;
       wasEverAvailable = true;
       endpoint = globalThis.location.origin;
       applyStatus(result.success);

@@ -442,7 +442,7 @@ func (m model) handleStatusMsg(msg statusMsg) (tea.Model, tea.Cmd) {
 	}
 	m.loadingStatus = false
 	m.status = msg.status
-	m.daemonUpgrading = false
+	m.daemonUpgrading = msg.status.DatabaseUpgrading
 	m.consecutiveErrors = 0
 	if m.status.Version != "" {
 		m.daemonVersion = m.status.Version

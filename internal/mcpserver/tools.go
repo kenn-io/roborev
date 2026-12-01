@@ -32,20 +32,21 @@ type statusInput struct{}
 // agent. It avoids types (UUIDs, nested snooze rows) whose generated JSON
 // schema does not match their JSON encoding.
 type statusOutput struct {
-	Version        string `json:"version"`
-	QueuedJobs     int    `json:"queued_jobs"`
-	RunningJobs    int    `json:"running_jobs"`
-	CompletedJobs  int    `json:"completed_jobs"`
-	FailedJobs     int    `json:"failed_jobs"`
-	CanceledJobs   int    `json:"canceled_jobs"`
-	AppliedJobs    int    `json:"applied_jobs"`
-	RebasedJobs    int    `json:"rebased_jobs"`
-	SkippedJobs    int    `json:"skipped_jobs"`
-	ActiveWorkers  int    `json:"active_workers"`
-	MaxWorkers     int    `json:"max_workers"`
-	QueuePaused    bool   `json:"queue_paused"`
-	UpdateDraining bool   `json:"update_draining"`
-	MachineID      string `json:"machine_id,omitempty"`
+	DatabaseUpgrading bool   `json:"database_upgrading,omitempty"`
+	Version           string `json:"version"`
+	QueuedJobs        int    `json:"queued_jobs"`
+	RunningJobs       int    `json:"running_jobs"`
+	CompletedJobs     int    `json:"completed_jobs"`
+	FailedJobs        int    `json:"failed_jobs"`
+	CanceledJobs      int    `json:"canceled_jobs"`
+	AppliedJobs       int    `json:"applied_jobs"`
+	RebasedJobs       int    `json:"rebased_jobs"`
+	SkippedJobs       int    `json:"skipped_jobs"`
+	ActiveWorkers     int    `json:"active_workers"`
+	MaxWorkers        int    `json:"max_workers"`
+	QueuePaused       bool   `json:"queue_paused"`
+	UpdateDraining    bool   `json:"update_draining"`
+	MachineID         string `json:"machine_id,omitempty"`
 }
 
 type listReposInput struct {
@@ -333,19 +334,20 @@ func (s *Server) status(ctx context.Context, _ statusInput) (statusOutput, error
 		return statusOutput{}, err
 	}
 	out := statusOutput{
-		Version:        status.Version,
-		QueuedJobs:     status.QueuedJobs,
-		RunningJobs:    status.RunningJobs,
-		CompletedJobs:  status.CompletedJobs,
-		FailedJobs:     status.FailedJobs,
-		CanceledJobs:   status.CanceledJobs,
-		AppliedJobs:    status.AppliedJobs,
-		RebasedJobs:    status.RebasedJobs,
-		SkippedJobs:    status.SkippedJobs,
-		ActiveWorkers:  status.ActiveWorkers,
-		MaxWorkers:     status.MaxWorkers,
-		QueuePaused:    status.QueuePaused,
-		UpdateDraining: status.UpdateDraining,
+		DatabaseUpgrading: status.DatabaseUpgrading,
+		Version:           status.Version,
+		QueuedJobs:        status.QueuedJobs,
+		RunningJobs:       status.RunningJobs,
+		CompletedJobs:     status.CompletedJobs,
+		FailedJobs:        status.FailedJobs,
+		CanceledJobs:      status.CanceledJobs,
+		AppliedJobs:       status.AppliedJobs,
+		RebasedJobs:       status.RebasedJobs,
+		SkippedJobs:       status.SkippedJobs,
+		ActiveWorkers:     status.ActiveWorkers,
+		MaxWorkers:        status.MaxWorkers,
+		QueuePaused:       status.QueuePaused,
+		UpdateDraining:    status.UpdateDraining,
 	}
 	if status.MachineID != nil {
 		out.MachineID = status.MachineID.String()

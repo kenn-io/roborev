@@ -1660,35 +1660,6 @@ func renderFixPlanPrompts(jobs []storage.ReviewJob) {
 	}
 }
 
-func jobListPaths(input *ListJobsInput) ([]string, string) {
-	var paths []string
-	for _, path := range input.Repo {
-		if path != "" {
-			paths = append(paths, filepath.ToSlash(filepath.Clean(path)))
-		}
-	}
-	prefix := input.RepoPrefix
-	if prefix != "" {
-		prefix = filepath.ToSlash(filepath.Clean(prefix))
-	}
-	return paths, prefix
-}
-
-func jobListPage(input *ListJobsInput) (int, int) {
-	limit := input.Limit
-	if limit == limitNotProvided {
-		limit = 50
-	} else if limit < 0 {
-		limit = 0
-	}
-	limit = min(limit, 10000)
-	offset := max(input.Offset, 0)
-	if limit == 0 {
-		offset = 0
-	}
-	return limit, offset
-}
-
 func (s *Server) humaListJobs(
 	ctx context.Context, input *ListJobsInput,
 ) (*ListJobsOutput, error) {
@@ -1747,22 +1718,51 @@ func (s *Server) humaListJobs(
 	// ?repo= per path. A single path uses the positional equality filter
 	// (fast path); multiple paths use an IN clause via WithRepoPaths so the
 	// daemon scopes server-side instead of returning every job.
-	repoPaths, repoPrefix := jobListPaths(input)
+	var repoPaths []string
+	for _, p := range input.Repo {
+		if p != "" {
+			repoPaths = append(repoPaths, filepath.ToSlash(filepath.Clean(p)))
+		}
+	}
 	var repo string
 	var repoPathsFilter []string
 	switch len(repoPaths) {
+	case 0:
+		// no repo filter
 	case 1:
 		repo = repoPaths[0]
 	default:
 		repoPathsFilter = repoPaths
 	}
-	limit, offset := jobListPage(input)
+	repoPrefix := input.RepoPrefix
+	if repoPrefix != "" {
+		repoPrefix = filepath.ToSlash(filepath.Clean(repoPrefix))
+	}
+
+	const maxLimit = 10000
+	limit := 50
+	switch {
+	case input.Limit == limitNotProvided:
+		// Not provided — use default
+	case input.Limit < 0:
+		limit = 0 // any negative → unlimited (legacy behavior)
+	default:
+		limit = input.Limit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
 
 	// A panel_run expansion returns the full run (members + synthesis). Without
 	// an explicit caller limit, default to unlimited so a run with >=50 rows is
 	// not silently truncated. An explicit limit is still honored.
 	if input.PanelRun != uuid.Nil() && input.Limit == limitNotProvided {
-		limit, offset = 0, 0
+		limit = 0
+	}
+
+	offset := max(input.Offset, 0)
+	if limit == 0 {
+		offset = 0
 	}
 
 	fetchLimit := limit
@@ -2446,7 +2446,9 @@ func (s *Server) humaListRepos(
 		)
 	}
 
-	repos, totalCount, err := s.db.ListReposWithReviewCounts(repoOpts...)
+	repos, totalCount, err := s.db.ListReposWithReviewCounts(
+		repoOpts...,
+	)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list repos: %v", err),

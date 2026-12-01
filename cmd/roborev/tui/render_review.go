@@ -75,7 +75,6 @@ func (m model) reviewContentString(review *storage.Review) string {
 			content.WriteString(r.Response)
 			content.WriteString("\n")
 		}
-
 	}
 	return content.String()
 }
@@ -406,7 +405,7 @@ func (m model) renderReviewView() string {
 	} else {
 		var parts []string
 		if m.daemonUpgrading {
-			parts = append(parts, "Upgrading database")
+			parts = append(parts, "Upgrading: old data; actions paused")
 		}
 		if len(lines) > visibleLines {
 			parts = append(parts, fmt.Sprintf("[%d-%d of %d lines]", start+1, end, len(lines)))

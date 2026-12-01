@@ -160,6 +160,16 @@ describe("database upgrade", () => {
     runtime = makeTestAppRuntime();
     const get = vi
       .fn()
+      .mockResolvedValueOnce({
+        database_upgrading: true,
+        queued_jobs: 0,
+        running_jobs: 0,
+        completed_jobs: 1,
+        failed_jobs: 0,
+        canceled_jobs: 0,
+        active_workers: 0,
+        max_workers: 0,
+      })
       .mockRejectedValueOnce(
         new Response(null, { status: 503, headers: { "Retry-After": "5" } }),
       )
@@ -177,6 +187,9 @@ describe("database upgrade", () => {
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(true));
     expect(store.isAvailable()).toBe(true);
+    store.checkHealth();
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(store.isUpgrading()).toBe(true);
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(false));
     expect(store.getCompletedJobs()).toBe(1);

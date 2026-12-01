@@ -343,7 +343,7 @@ func (m model) fetchStatus() tea.Cmd {
 			return statusErrMsg{
 				err:       apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
 				gen:       gen,
-				upgrading: resp.StatusCode == http.StatusServiceUnavailable,
+				upgrading: resp.StatusCode == http.StatusServiceUnavailable && resp.HTTPResponse != nil && resp.HTTPResponse.Header.Get("Retry-After") != "",
 			}
 		}
 		var status storage.DaemonStatus

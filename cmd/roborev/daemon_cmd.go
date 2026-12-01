@@ -163,9 +163,6 @@ func runDaemonWithSearch(
 	ctx context.Context, server daemonLifecycle, search searchCloser,
 ) error {
 	startErr := server.Start(ctx)
-	if startErr == errUpgradeStopped { //nolint:errorlint // Preserve any joined cleanup error.
-		startErr = nil
-	}
 	stopErr := server.Stop()
 	closeErr := search.Close()
 	return errors.Join(startErr, stopErr, closeErr)
@@ -415,7 +412,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			var upgrade *daemon.UpgradeServer
 			var upgradeShutdown <-chan struct{}
-			if prepared != nil && prepared.upgrade != nil {
+			if prepared != nil {
 				upgrade = prepared.upgrade
 				upgradeShutdown = upgrade.ShutdownRequested()
 				defer func() {
@@ -491,27 +488,15 @@ func daemonRunCmd() *cobra.Command {
 			}
 			server := daemon.NewServer(db, cfg, configPath, serverOptions...)
 			if prepared != nil {
-				var handoff func() error
-				if upgrade != nil {
-					handoff = func() error {
-						upgrade = nil
-						select {
-						case <-upgradeShutdown:
-							return errUpgradeStopped
-						case <-cmd.Context().Done():
-							return errUpgradeStopped
-						default:
-							return nil
-						}
-					}
+				browserEndpoint, sessions := prepared.upgrade.BrowserHandoff()
+				if sessions != nil {
+					server.UsePreparedBrowser(browserEndpoint, sessions)
 				}
-				if upgrade != nil {
-					browserEndpoint, sessions := upgrade.BrowserHandoff()
-					if sessions != nil {
-						server.UsePreparedBrowser(browserEndpoint, sessions)
-					}
-				}
-				server.UsePreparedListener(prepared.listener, prepared.endpoint, prepared.activated, handoff)
+				server.UsePreparedListener(prepared.listener, prepared.endpoint, prepared.activated, func() error {
+					u := upgrade
+					upgrade = nil
+					return u.Drain(ctx)
+				})
 				server.RecordZombieCleanup(prepared.cleaned)
 			}
 			server.SetTelemetry(telemetryReporter)
@@ -554,8 +539,6 @@ func daemonRunCmd() *cobra.Command {
 					log.Printf("Shutdown requested during database upgrade, shutting down...")
 				case <-cmd.Context().Done():
 					log.Printf("Context cancelled, shutting down...")
-				case <-ctx.Done():
-					return
 				}
 
 				cancel() // Cancel context to stop config watcher

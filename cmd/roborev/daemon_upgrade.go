@@ -108,7 +108,10 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 			}
 		}()
 	}
-	drainErr := server.Drain(context.WithoutCancel(ctx))
+	sourceReadErr := server.CloseSource(ctx)
+	if sourceReadErr != nil {
+		return nil, sourceReadErr
+	}
 	closeErr := source.Close()
 	source = nil
 	if !stopped {
@@ -128,7 +131,7 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 		}
 		return nil, errUpgradeStopped
 	}
-	if err := errors.Join(staged.err, stageCtx.Err(), closeErr, drainErr); err != nil {
+	if err := errors.Join(staged.err, stageCtx.Err(), closeErr); err != nil {
 		return nil, err
 	}
 	if err := daemon.RefuseRunningDaemon(ctx, ep, config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}, os.Getpid(), onCleanup); err != nil {

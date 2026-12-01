@@ -382,14 +382,17 @@ func serveBrowserReview(w http.ResponseWriter, request *http.Request, core http.
 }
 
 type browserResponseCapture struct {
+	writer http.ResponseWriter
 	header http.Header
 	body   bytes.Buffer
 	status int
 }
 
-func newBrowserResponseCapture() *browserResponseCapture {
-	return &browserResponseCapture{header: make(http.Header)}
+func newBrowserResponseCapture(w http.ResponseWriter) *browserResponseCapture {
+	return &browserResponseCapture{header: make(http.Header), writer: w}
 }
+
+func (capture *browserResponseCapture) Unwrap() http.ResponseWriter { return capture.writer }
 
 func (capture *browserResponseCapture) Header() http.Header { return capture.header }
 
@@ -412,7 +415,7 @@ func serveProjectedBrowserJSON(
 	core http.Handler,
 	project func([]byte) (any, error),
 ) {
-	capture := newBrowserResponseCapture()
+	capture := newBrowserResponseCapture(w)
 	core.ServeHTTP(capture, request)
 	status := capture.status
 	if status == 0 {

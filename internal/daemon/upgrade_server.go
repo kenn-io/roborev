@@ -120,10 +120,10 @@ func (s *Server) RecordZombieCleanup(count int) {
 
 // UsePreparedListener transfers the already-bound listener to normal startup.
 func (s *Server) UsePreparedListener(listener net.Listener, ep DaemonEndpoint, activated bool, beforeServe func() error) {
+	s.beforeServe = beforeServe
 	s.preparedListener = listener
 	s.preparedEndpoint = ep
 	s.socketActivated = activated
-	s.beforeServe = beforeServe
 	s.httpServer.Addr = ep.Address
 }
 
@@ -159,6 +159,10 @@ type UpgradeServer struct {
 	browser        *Server
 	browserRuntime *BrowserRuntimeInfo
 	drained        bool
+	sourceMu       sync.Mutex
+	sourceClosed   bool
+	sourceReads    sync.WaitGroup
+	activeReads    map[*upgradeRead]struct{}
 }
 
 func (u *UpgradeServer) ShutdownRequested() <-chan struct{} { return u.shutdown }
@@ -179,8 +183,9 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 	hc := humaConfig("roborev upgrade")
 	hc.DocsPath, hc.OpenAPIPath, hc.SchemasPath = "", "", ""
 	api := humago.New(mux, hc)
-	u := &UpgradeServer{shutdown: make(chan struct{}), browser: s}
+	u := &UpgradeServer{shutdown: make(chan struct{}), browser: s, activeReads: make(map[*upgradeRead]struct{})}
 	huma.Get(api, "/api/ping", s.humaPing)
+	huma.Get(api, "/api/status", s.humaUpgradeStatus)
 	huma.Get(api, "/api/jobs", s.humaListJobs)
 	huma.Get(api, "/api/review", s.humaGetReview)
 	huma.Get(api, "/api/ui/review-projection", s.humaGetReviewProjection)
@@ -202,28 +207,44 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 		m := mcpserver.New(upgradeMCPBackend{mcpBackend{server: s}}, version.Version, func(context.Context) {})
 		mux.Handle(mcpserver.HTTPPath, m.HTTPHandler())
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "5")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":"Database upgrade in progress. Try again shortly.","detail":"Database upgrade in progress. Try again shortly."}`)
-	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { upgradeRetry(w) })
 	// ServeMux otherwise responds 405 on a known path instead of the retry response.
 	allowed := map[routeKey]bool{}
-	for _, path := range []string{"/api/ping", "/api/jobs", "/api/review", "/api/ui/review-projection", "/api/comments", "/api/repos", "/api/branches", "/api/job/output", "/api/job/log"} {
+	for _, path := range []string{"/api/ping", "/api/status", "/api/jobs", "/api/review", "/api/ui/review-projection", "/api/comments", "/api/repos", "/api/branches", "/api/job/output", "/api/job/log"} {
 		allowed[routeKey{http.MethodGet, path}] = true
 	}
 	allowed[routeKey{http.MethodPost, "/api/shutdown"}] = true
 	allowed[routeKey{http.MethodPost, "/api/shutdown/interrupt"}] = true
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		passthrough := r.URL.Path == "/api/ping" || r.URL.Path == "/api/shutdown" || r.URL.Path == "/api/shutdown/interrupt"
 		if (!allowed[routeKey{r.Method, r.URL.Path}] && !(cfg.MCP.Enabled && r.URL.Path == mcpserver.HTTPPath)) || (r.URL.Path == "/api/jobs" && r.URL.Query().Get("search") != "") {
-			w.Header().Set("Retry-After", "5")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, `{"error":"Database upgrade in progress. Try again shortly.","detail":"Database upgrade in progress. Try again shortly."}`)
+			upgradeRetry(w)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		if passthrough {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		read := &upgradeRead{cancel: cancel, writer: w}
+		u.sourceMu.Lock()
+		if u.sourceClosed {
+			u.sourceMu.Unlock()
+			cancel()
+			upgradeRetry(w)
+			return
+		}
+		u.sourceReads.Add(1)
+		u.activeReads[read] = struct{}{}
+		u.sourceMu.Unlock()
+		defer func() {
+			u.sourceMu.Lock()
+			delete(u.activeReads, read)
+			u.sourceMu.Unlock()
+			cancel()
+			u.sourceReads.Done()
+		}()
+		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 	wrapped := &handoffListener{Listener: listener}
 	var serveListener net.Listener = wrapped
@@ -285,4 +306,47 @@ func (u *UpgradeServer) Drain(ctx context.Context) error {
 		browserErr = nil
 	}
 	return errors.Join(err, browserErr, serveErr, deadlineErr)
+}
+
+func (s *Server) humaUpgradeStatus(_ context.Context, _ *GetStatusInput) (*GetStatusOutput, error) {
+	queued, running, done, failed, canceled, applied, rebased, skipped, err := s.db.GetJobCounts()
+	if err != nil {
+		return nil, huma.Error500InternalServerError("get counts", err)
+	}
+	out := &GetStatusOutput{}
+	out.Body = storage.DaemonStatus{DatabaseUpgrading: true, QueuePaused: true, Version: version.Version, QueuedJobs: queued, RunningJobs: running, CompletedJobs: done, FailedJobs: failed, CanceledJobs: canceled, AppliedJobs: applied, RebasedJobs: rebased, SkippedJobs: skipped, Network: s.endpoint.Network, Address: s.endpoint.Address, Port: s.endpoint.Port(), ActiveSnoozes: []storage.AgentHookSnooze{}, WebCapabilities: []string{"review-projection-v1"}}
+	return out, nil
+}
+
+type upgradeRead struct {
+	cancel context.CancelFunc
+	writer http.ResponseWriter
+}
+
+func upgradeRetry(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, `{"error":"Database upgrade in progress. Try again shortly.","detail":"Database upgrade in progress. Try again shortly."}`)
+}
+
+// CloseSource stops new reads and interrupts responses before the source closes.
+func (u *UpgradeServer) CloseSource(ctx context.Context) error {
+	u.sourceMu.Lock()
+	u.sourceClosed = true
+	for read := range u.activeReads {
+		read.cancel()
+		_ = http.NewResponseController(read.writer).SetWriteDeadline(time.Now())
+	}
+	u.sourceMu.Unlock()
+	done := make(chan struct{})
+	go func() { u.sourceReads.Wait(); close(done) }()
+	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownCleanupTimeout)
+	defer cancel()
+	select {
+	case <-done:
+		return nil
+	case <-wait.Done():
+		return fmt.Errorf("close upgrade source reads: %w", wait.Err())
+	}
 }

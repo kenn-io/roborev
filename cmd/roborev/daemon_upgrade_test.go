@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,6 +151,7 @@ func TestUpgradeKeepsRuntimeServingUntilHandoff(t *testing.T) {
 	runtime, err := daemon.ReadRuntime()
 	require.NoError(t, err)
 	assert.Equal(t, prepared.endpoint.Address, runtime.Address)
+	require.NoError(t, prepared.upgrade.Drain(t.Context()))
 	handoff := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })}
 	done := make(chan error, 1)
 	go func() { done <- handoff.Serve(prepared.listener) }()
@@ -168,4 +170,63 @@ func TestNoStagedUpgradeDoesNotPrepareListener(t *testing.T) {
 	prepared, err := upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "invalid address"}, "")
 	require.NoError(t, err)
 	assert.Nil(t, prepared)
+}
+
+func TestUpgradeServesPingDuringPublication(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dir)
+	path := filepath.Join(dir, "reviews.db")
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `CREATE TABLE review_jobs (id INTEGER PRIMARY KEY)`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	previousStage, previousCommit := stageDatabaseUpgrade, commitDatabaseUpgrade
+	entered, release := make(chan struct{}), make(chan struct{})
+	stageDatabaseUpgrade = func(_ context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		stage, err := atomicfile.Create(path)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = stage.Write(data); err != nil {
+			_ = stage.Abort()
+			return nil, err
+		}
+		return stage, nil
+	}
+	commitDatabaseUpgrade = func(file *atomicfile.File) error { close(entered); <-release; return file.Commit() }
+	done := make(chan error, 1)
+	go func() {
+		prepared, err := upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
+		if prepared != nil {
+			_ = prepared.upgrade.Drain(context.WithoutCancel(t.Context()))
+			_ = prepared.listener.Close()
+		}
+		done <- err
+	}()
+	<-entered
+	runtime, err := daemon.ReadRuntime()
+	require.NoError(t, err)
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/ping", nil)
+	require.NoError(t, err)
+	resp, requestErr := client.Do(req)
+	statusReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/status", nil)
+	require.NoError(t, err)
+	statusResp, statusErr := client.Do(statusReq)
+	close(release)
+	require.NoError(t, <-done)
+	stageDatabaseUpgrade, commitDatabaseUpgrade = previousStage, previousCommit
+	daemon.RemoveRuntimeForPID(os.Getpid())
+	require.NoError(t, requestErr)
+	require.NoError(t, statusErr)
+	defer statusResp.Body.Close()
+	assert.Equal(t, http.StatusServiceUnavailable, statusResp.StatusCode)
+	assert.Equal(t, "5", statusResp.Header.Get("Retry-After"))
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }

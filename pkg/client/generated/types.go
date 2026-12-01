@@ -926,6 +926,7 @@ type DaemonStatus struct {
 	CompletedJobs        int64             `json:"completed_jobs"`
 	ConfigReloadCounter  *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
 	ConfigReloadedAt     *string           `json:"config_reloaded_at,omitempty"`
+	DatabaseUpgrading    *bool             `json:"database_upgrading,omitempty"`
 	FailedJobs           int64             `json:"failed_jobs"`
 	MachineID            *uuid.UUID        `json:"machine_id,omitempty"`
 	MaxWorkers           int64             `json:"max_workers"`

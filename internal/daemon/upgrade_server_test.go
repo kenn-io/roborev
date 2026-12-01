@@ -114,8 +114,7 @@ INSERT INTO review_jobs (id, repo_id, git_ref, agent, reasoning, status, enqueue
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
 	require.NoError(t, response.Body.Close())
 	response = get("/api/status")
-	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
-	assert.NotEmpty(t, response.Header.Get("Retry-After"))
+	assert.Equal(t, http.StatusOK, response.StatusCode)
 	require.NoError(t, response.Body.Close())
 	response = get("/api/jobs?search=abc")
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
@@ -277,6 +276,7 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 			args        map[string]any
 			unavailable bool
 		}{
+			{"roborev_status", nil, false},
 			{"roborev_list_jobs", nil, false},
 			{"roborev_get_review", map[string]any{"job_id": job.ID}, false},
 			{"roborev_list_comments", map[string]any{"job_id": job.ID}, false},
@@ -288,6 +288,17 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 				require.NoError(t, err)
 				assert.Equal(t, tc.unavailable, result.IsError)
+				if tc.name == "roborev_status" {
+					var status struct {
+						DatabaseUpgrading bool `json:"database_upgrading"`
+						QueuePaused       bool `json:"queue_paused"`
+						CompletedJobs     int  `json:"completed_jobs"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &status))
+					assert.True(t, status.DatabaseUpgrading)
+					assert.True(t, status.QueuePaused)
+					assert.Equal(t, 1, status.CompletedJobs)
+				}
 				if tc.unavailable {
 					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
 				}
@@ -343,6 +354,9 @@ func TestUpgradeBrowserSessionSurvivesHandoff(t *testing.T) {
 	assert.Equal(t, http.StatusOK, get("/api/jobs"))
 	assert.Equal(t, http.StatusOK, get(fmt.Sprintf("/api/ui/review-projection?job_id=%d", job.ID)))
 	assert.Equal(t, http.StatusOK, get(fmt.Sprintf("/api/comments?job_id=%d", job.ID)))
+	require.NoError(t, upgrade.CloseSource(t.Context()))
+	assert.Equal(t, http.StatusServiceUnavailable, get("/api/jobs"))
+	assert.Equal(t, http.StatusOK, get("/api/ping"))
 	require.NoError(t, upgrade.Drain(t.Context()))
 	normal := NewServer(db, cfg, "", WithWebDevelopmentOrigin(origin))
 	normal.UsePreparedBrowser(endpoint, sessions)
@@ -372,6 +386,23 @@ func TestUpgradeServerDrainsPausedLog(t *testing.T) {
 	_, err = conn.Read(first[:])
 	require.NoError(t, err)
 	started := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- server.CloseSource(t.Context()) }()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/ping", nil)
+	require.NoError(t, err)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+	require.NoError(t, <-done)
+	assert.Less(t, time.Since(started), 2*time.Second)
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs", nil)
+	require.NoError(t, err)
+	resp, err = client.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	assert.Equal(t, "5", resp.Header.Get("Retry-After"))
+	require.NoError(t, resp.Body.Close())
 	require.NoError(t, server.Drain(t.Context()))
-	assert.Less(t, time.Since(started), shutdownCleanupTimeout+10*time.Second)
 }
