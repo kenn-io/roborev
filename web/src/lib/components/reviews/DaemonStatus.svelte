@@ -23,7 +23,7 @@
 </script>
 
 {#if daemon}
-  <div class="daemon-status">
+  <div class="daemon-status" class:upgrading={daemon.isUpgrading()}>
     <span
       class="conn-indicator"
       class:connected={daemon.isAvailable()}
@@ -37,7 +37,7 @@
       <span class="separator"></span>
 
       {#if daemon.isUpgrading()}
-        <span class="status-item" role="status"
+        <span class="status-item upgrade-status" role="status"
           >Upgrading database · Showing reviews saved before the upgrade ·
           Actions paused</span
         >
@@ -119,6 +119,17 @@
 
   .status-item {
     white-space: nowrap;
+  }
+
+  .upgrading {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .upgrade-status {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
   }
 
   .status-counts {
