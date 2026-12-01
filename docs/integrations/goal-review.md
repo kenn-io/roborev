@@ -176,8 +176,7 @@ in the main checkout using the main checkout's configuration.
 
 Every 30 seconds, the daemon checks registered repository configuration.
 The watcher gives up on a checkout's listing or review step after two minutes,
-reports the path, and retries on the next pass. This deadline ends at enqueue;
-the queued review runs separately under its configured job timeout.
+reports the path, and retries on the next pass.
 Disabled repositories skip Git worktree discovery and Kata capture. Each enabled
 checkout captures its artifacts and open Kata graph, then compares the selected
 watched content with its last review. Enqueueing reuses that capture.

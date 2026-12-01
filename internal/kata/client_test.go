@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -233,18 +231,6 @@ func TestRealRunStopsWaitingForChildOutput(t *testing.T) {
 	pidFile := filepath.Join(dir, "child.pid")
 	script := filepath.Join(dir, "kata")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nsleep 10 &\necho $! > \""+pidFile+"\"\nwait\n"), 0o700))
-	t.Cleanup(func() {
-		data, err := os.ReadFile(pidFile)
-		if err == nil {
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			if err == nil {
-				process, err := os.FindProcess(pid)
-				if err == nil {
-					_ = process.Kill()
-				}
-			}
-		}
-	})
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	c := NewCLIClient(dir)

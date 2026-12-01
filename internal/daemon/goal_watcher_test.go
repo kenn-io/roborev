@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -395,20 +394,7 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			if command == "kata" {
 				script += "exec sleep 5\n"
 			} else {
-				script += "sleep 5 &\nchild=$!\necho $child > \"$GOAL_CHILD_PID\"\nwait\n"
-				t.Setenv("GOAL_CHILD_PID", filepath.Join(bin, "child.pid"))
-				t.Cleanup(func() {
-					data, err := os.ReadFile(filepath.Join(bin, "child.pid"))
-					if err == nil {
-						pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-						if err == nil {
-							process, err := os.FindProcess(pid)
-							if err == nil {
-								_ = process.Kill()
-							}
-						}
-					}
-				})
+				script += "sleep 5 &\nwait\n"
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(script), 0o700))
 
