@@ -142,6 +142,7 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 				body.Policy = issue.Envelope.Policy
 			}
 			body.Roots, body.Comments = issue.Roots, issue.Comments
+			issue.Roots, issue.Comments = nil, nil
 			body.Issue = &issue
 		}
 	}
@@ -205,6 +206,9 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 		}
 		if ctx.Err() != nil {
 			return nil, kataReadError(ctx.Err())
+		}
+		if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
+			return nil, kataProxyError(err)
 		}
 		if fatalKataRead(ctx, err) {
 			return nil, kataReadError(err)
@@ -280,14 +284,18 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 	if issue == nil {
 		return &KataPublicationOutput{Body: body}, nil
 	}
+	if _, searchErr := kata.ReadPublicationEnvelope(metadata); errors.Is(searchErr, kata.ErrUnsupportedPublicationVersion) {
+		return nil, kataProxyError(searchErr)
+	}
 	body.State = "unverified"
 	full, envelopeErr := kataIssueFromPublication(project, body.DestinationID, *issue, nil)
 	if errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
 		return nil, kataProxyError(envelopeErr)
 	}
-	body.Issue = &full
 	body.IssueUID, body.IssueShortID, body.IssueAuthor, body.IssueTeammate = full.UID, full.ShortID, full.Author, full.Teammate
 	body.Comments, body.Roots = full.Comments, full.Roots
+	full.Comments, full.Roots = nil, nil
+	body.Issue = &full
 	if full.Envelope != nil {
 		body.Policy = full.Envelope.Policy
 		body.ReviewUUID = full.Envelope.ReviewUUID.String()
