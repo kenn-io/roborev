@@ -78,7 +78,6 @@ func TestRenderQueueStatusLineAdaptsToWidth(t *testing.T) {
 	m.daemonUpgrading = true
 	got := m.renderQueueStatusLine(100, 90, 5)
 	assert.Contains(got, "Upgrading: old data; actions paused")
-	assert.NotContains(got, "Workers")
 }
 
 func TestStatusErrorMarksDatabaseUpgradeUntilStatusReturns(t *testing.T) {

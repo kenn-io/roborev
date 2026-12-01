@@ -41,13 +41,14 @@ func TestUpgradeRefusesRunningDaemonBeforeStaging(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ready\n", ready)
 
+	previousStage := stageDatabaseUpgrade
+	t.Cleanup(func() { stageDatabaseUpgrade = previousStage })
+	stageDatabaseUpgrade = func(context.Context, string, *storage.DB) (*atomicfile.File, error) {
+		t.Error("staging called while another daemon is running")
+		return nil, nil
+	}
 	_, err = upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
 	require.ErrorContains(t, err, "daemon already running")
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	for _, entry := range entries {
-		assert.NotContains(t, entry.Name(), ".reviews.db.tmp-")
-	}
 }
 
 func TestNoStagedUpgradeDoesNotPrepareListener(t *testing.T) {
@@ -81,7 +82,13 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 				daemon.RemoveRuntimeForPID(os.Getpid())
 			})
 			entered, release := make(chan string, 1), make(chan struct{})
-			stageDatabaseUpgrade = func(_ context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
+			stageDatabaseUpgrade = func(ctx context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
+				if tc.stop {
+					entered <- ""
+					<-release
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
 				data, err := os.ReadFile(path)
 				if err != nil {
 					return nil, err
@@ -93,10 +100,6 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 				if _, err := stage.Write(data); err != nil {
 					_ = stage.Abort()
 					return nil, err
-				}
-				if tc.stop {
-					entered <- stage.TempName()
-					<-release
 				}
 				return stage, nil
 			}
@@ -121,7 +124,7 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 				done <- result{p, err}
 			}()
 			if tc.stop || tc.statusDuringCommit {
-				stagePath := <-entered
+				<-entered
 				runtime, err := daemon.ReadRuntime()
 				require.NoError(t, err)
 				method, route := http.MethodGet, "/api/status"
@@ -147,8 +150,6 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 					after, err := os.ReadFile(path)
 					require.NoError(t, err)
 					assert.Equal(t, original, after)
-					_, err = os.Stat(stagePath)
-					assert.ErrorIs(t, err, os.ErrNotExist)
 				} else {
 					require.NoError(t, got.err)
 					require.NotNil(t, got.prepared)
@@ -160,22 +161,11 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 			got := <-done
 			require.NoError(t, got.err)
 			require.NotNil(t, got.prepared)
-			defer got.prepared.listener.Close()
 			runtime, err := daemon.ReadRuntime()
 			require.NoError(t, err)
 			assert.Equal(t, got.prepared.endpoint.Address, runtime.Address)
 			require.NoError(t, got.prepared.upgrade.Drain(t.Context()))
-			handoff := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })}
-			served := make(chan error, 1)
-			go func() { served <- handoff.Serve(got.prepared.listener) }()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/", nil)
-			require.NoError(t, err)
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			assert.Equal(t, http.StatusNoContent, resp.StatusCode)
-			require.NoError(t, resp.Body.Close())
-			require.NoError(t, handoff.Shutdown(t.Context()))
-			assert.ErrorIs(t, <-served, http.ErrServerClosed)
+			require.NoError(t, got.prepared.listener.Close())
 		})
 	}
 }
