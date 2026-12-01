@@ -221,6 +221,14 @@ Linux users can also install a [DEB or RPM package](https://roborev.io/docs/inst
 powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
 ```
 
+**Python ([PyPI](https://pypi.org/project/roborev/)):**
+```bash
+uv tool install roborev   # or: pip install roborev
+```
+
+Prebuilt wheels for macOS, Linux, and Windows include the CLI, terminal UI, and
+embedded browser application.
+
 **With Go:**
 ```bash
 go install go.kenn.io/roborev/cmd/roborev@latest
