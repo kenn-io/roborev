@@ -1,0 +1,146 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { WebSettings } from "../api/generated/models";
+import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
+import SettingsView from "./SettingsView.svelte";
+
+const api = vi.hoisted(() => ({
+  getWebSettings: vi.fn(),
+  putWebSettings: vi.fn(),
+}));
+const state = vi.hoisted(() => ({
+  runtime: null as OwnedAppRuntime | null,
+}));
+
+vi.mock("../api/generated/web-ui/web-ui", () => api);
+vi.mock("../runtime/context", () => ({
+  getAppRuntime: () => state.runtime,
+}));
+
+function makeSettings(): WebSettings {
+  return {
+    review: { agent: "codex", model: "", reasoning: "" },
+    fix: { agent: "", model: "", reasoning: "" },
+    analysis: { agent: "", model: "", reasoning: "" },
+    backup: { agent: "", model: "" },
+    review_guidelines: "Prefer small functions.",
+    exclude_patterns: ["*.lock"],
+    review_min_severity: "",
+    auto_close_passing_reviews: false,
+    agents: [
+      { name: "codex", available: true },
+      { name: "claude-code", available: true },
+      { name: "gemini", available: false },
+    ],
+    default_agent: "codex",
+    default_model: "",
+  };
+}
+
+async function renderLoaded(editable = true) {
+  render(SettingsView, { props: { editable } });
+  return screen.findByRole("button", { name: "Save" });
+}
+
+describe("SettingsView", () => {
+  beforeEach(() => {
+    state.runtime = makeAppRuntime();
+    api.getWebSettings.mockResolvedValue(makeSettings());
+    api.putWebSettings.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("saves a changed agent and skip pattern after an edit", async () => {
+    const save = await renderLoaded();
+    expect(save).toBeDisabled();
+
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    expect(save).toBeEnabled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    const patterns = screen.getByLabelText("Files to skip");
+    expect(patterns).toHaveValue("*.lock");
+    await fireEvent.input(patterns, {
+      target: { value: "*.lock\n generated/** \n\n" },
+    });
+
+    const saved = makeSettings();
+    saved.review.agent = "claude-code";
+    saved.exclude_patterns = ["*.lock", "generated/**"];
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings).toHaveBeenCalledTimes(1);
+    const body = api.putWebSettings.mock.calls[0]?.[0];
+    expect(body.review).toEqual({
+      agent: "claude-code",
+      model: "",
+      reasoning: "",
+    });
+    expect(body.exclude_patterns).toEqual(["*.lock", "generated/**"]);
+    expect(body.review_guidelines).toBe("Prefer small functions.");
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(save).toBeDisabled();
+  });
+
+  it("keeps the draft and shows the daemon's message when saving fails", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    const guidelines = screen.getByLabelText("Review instructions");
+    await fireEvent.input(guidelines, { target: { value: "Be strict." } });
+
+    api.putWebSettings.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "invalid review_reasoning" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await fireEvent.click(save);
+
+    expect(
+      await screen.findByText("invalid review_reasoning"),
+    ).toBeInTheDocument();
+    expect(guidelines).toHaveValue("Be strict.");
+    await waitFor(() => expect(save).toBeEnabled());
+  });
+
+  it("disables every control for a remote session", async () => {
+    const save = await renderLoaded(false);
+    expect(
+      screen.getByText("Settings can only be changed from this computer."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Reviews agent: codex" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("textbox", { name: "Reviews model" }),
+    ).toBeDisabled();
+    expect(save).toBeDisabled();
+  });
+
+  it("offers a retry when settings fail to load", async () => {
+    api.getWebSettings.mockRejectedValueOnce(
+      new Response(null, { status: 500 }),
+    );
+    render(SettingsView, { props: { editable: true } });
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  });
+});

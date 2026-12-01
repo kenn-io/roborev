@@ -29,6 +29,7 @@
   import { tabTitle } from "../utils/tab-title";
   import AnalyticsView from "../views/AnalyticsView.svelte";
   import ReviewsView from "../views/ReviewsView.svelte";
+  import SettingsView from "../views/SettingsView.svelte";
   import BrandMark from "./BrandMark.svelte";
   import ReleaseNotesModal from "./ReleaseNotesModal.svelte";
 
@@ -44,6 +45,7 @@
   const navigationTabs: TopBarTab[] = [
     { id: "reviews", label: "Reviews" },
     { id: "analytics", label: "Analytics" },
+    { id: "settings", label: "Settings" },
   ];
   let actionError = $state<string | null>(null);
   let releaseNotesOpen = $state(false);
@@ -97,6 +99,10 @@
   function navigatePage(page: string): void {
     if (page === "analytics") {
       router.navigateToAnalytics();
+      return;
+    }
+    if (page === "settings") {
+      router.navigateToSettings();
       return;
     }
     router.navigateToReview();
@@ -172,6 +178,8 @@
   <div class="app-content">
     {#if route.page === "analytics"}
       <AnalyticsView />
+    {:else if route.page === "settings"}
+      <SettingsView editable={capabilities.editSettings} />
     {:else}
       <ReviewsView jobId={route.jobId} />
     {/if}

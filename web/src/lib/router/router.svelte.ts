@@ -2,12 +2,16 @@ import { appPath, stripBasePath } from "../base-path";
 
 export type AppRoute =
   | { page: "reviews"; jobId?: number }
-  | { page: "analytics" };
+  | { page: "analytics" }
+  | { page: "settings" };
 
 export function parseRoute(pathname: string): AppRoute {
   const normalized = pathname.replace(/\/+$/, "") || "/";
   if (normalized === "/analytics") {
     return { page: "analytics" };
+  }
+  if (normalized === "/settings") {
+    return { page: "settings" };
   }
   const review = normalized.match(/^\/reviews\/(\d+)$/);
   if (review !== null) {
@@ -50,6 +54,8 @@ export function createRouter() {
       ),
     navigateToAnalytics: (options: { replace?: boolean } = {}) =>
       navigate("/analytics", options.replace),
+    navigateToSettings: (options: { replace?: boolean } = {}) =>
+      navigate("/settings", options.replace),
     dispose: () => globalThis.removeEventListener("popstate", publishLocation),
   };
 }
