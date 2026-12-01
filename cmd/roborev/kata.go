@@ -55,8 +55,14 @@ func kataCmd() *cobra.Command {
 				}
 				if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Detail != nil {
 					detail := sanitizeSearchSingleLine(*problem.Detail)
-					problem.Detail = &detail
-					err = problem
+					if strings.TrimSpace(detail) == "" {
+						detail = "daemon returned no error detail"
+						var status interface{ StatusCode() int }
+						if errors.As(err, &status) {
+							detail = fmt.Sprintf("daemon returned HTTP %d (%s) without error detail", status.StatusCode(), http.StatusText(status.StatusCode()))
+						}
+					}
+					return kataPublicationError{detail: detail, cause: err}
 				}
 				return daemonRequestError("Kata publication", err)
 			}
@@ -144,3 +150,13 @@ func kataPublicationSelector(selector string, asIssue bool, project string) (*ge
 	}
 	return query, nil
 }
+
+// kataPublicationError shows the daemon's sanitized detail while keeping its
+// original error, with the HTTP status and generated error, as the cause.
+type kataPublicationError struct {
+	detail string
+	cause  error
+}
+
+func (e kataPublicationError) Error() string { return "Kata publication: " + e.detail }
+func (e kataPublicationError) Unwrap() error { return e.cause }

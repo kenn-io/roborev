@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func TestKataCommandsThroughRoot(t *testing.T) {
@@ -110,6 +111,53 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		} else {
 			assert.Contains(t, body, `"findings":"comments"`)
 		}
+	}
+}
+
+func TestKataPublicationDetailedErrorsPreserveHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb, body, detail string
+		status                   int
+	}{
+		{"show without body status", "show", `{"detail":"authentication\u001b[2J required"}`, "authentication required", http.StatusUnauthorized},
+		{"show with conflicting body status", "show", `{"status":401,"detail":"access\u001b[2J denied"}`, "access denied", http.StatusForbidden},
+		{"create with conflicting body status", "create", `{"status":401,"detail":"publication\u001b[2J failed"}`, "publication failed", http.StatusConflict},
+		{"create with control-only detail", "create", `{"status":401,"detail":"\u001b[2J\u0000\r\n\t"}`, "daemon returned HTTP 409 (Conflict) without error detail", http.StatusConflict},
+		{"show with blank detail", "show", `{"status":403,"detail":" \u001b[2J "}`, "daemon returned HTTP 401 (Unauthorized) without error detail", http.StatusUnauthorized},
+		{"create with empty detail", "create", `{"detail":""}`, "daemon returned HTTP 409 (Conflict) without error detail", http.StatusConflict},
+		{"show structured not found", "show", `{"status":404,"detail":"publication not found"}`, "publication not found", http.StatusNotFound},
+		{"show structured not found with control-only detail", "show", `{"status":401,"detail":"\u001b[2J"}`, "daemon returned HTTP 404 (Not Found) without error detail", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/ping" {
+					fmt.Fprint(w, `{"ok":true,"service":"roborev","version":"test"}`)
+					return
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
+			t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+			root := newRootCmd()
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			root.SetArgs([]string{"--server", server.URL, "kata", tc.verb, "42"})
+			err := root.Execute()
+			require.Error(t, err)
+			assert.Equal("Kata publication: "+tc.detail, err.Error())
+			var status interface{ StatusCode() int }
+			require.ErrorAs(t, err, &status)
+			assert.Equal(tc.status, status.StatusCode())
+			var problem generated.ErrorModel
+			require.ErrorAs(t, err, &problem)
+			var original generated.ErrorModel
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &original))
+			assert.Equal(original, problem)
+		})
 	}
 }
 
