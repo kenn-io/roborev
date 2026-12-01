@@ -2280,7 +2280,7 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	}
 	expiry := now.Add(dur)
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
-	resumeAt := expiry
+	var resumeAt time.Time
 	if classification.ResetAt.After(now) {
 		resumeAt = classification.ResetAt
 	} else if classification.CooldownFor > 0 {

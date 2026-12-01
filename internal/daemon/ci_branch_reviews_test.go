@@ -983,6 +983,9 @@ func TestQuotaWaitForCIBranchReview(t *testing.T) {
 	h.pool.agentCooldownsMu.Lock()
 	delete(h.pool.agentCooldowns, agent.CanonicalName(job.Agent))
 	h.pool.agentCooldownsMu.Unlock()
+	_, err = h.db.ExecContext(t.Context(), `UPDATE sync_state SET value = ? WHERE key = ?`,
+		time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), "agent_limit_until:"+agent.CanonicalName(job.Agent))
+	require.NoError(t, err)
 	h.runJobs(t)
 	h.poll(t)
 	assert.Contains(t, h.takeStatuses(), branchStatus{SHA: sha, State: "success", Description: "No issues found"})
