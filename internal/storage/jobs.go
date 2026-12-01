@@ -2113,34 +2113,16 @@ func (db *DB) RecordAgentLimitUntil(ctx context.Context, name string, until time
 	return err
 }
 
-// LimitWaitUntil returns the latest quota deadline for the same agent.
-func (db *DB) LimitWaitUntil(ctx context.Context, name, prefix string) (time.Time, error) {
-	now := time.Now()
+// LimitWaitUntil returns the latest recorded reset for the agent.
+func (db *DB) LimitWaitUntil(ctx context.Context, name string) (time.Time, error) {
 	stored, err := getSyncState(ctx, db, "agent_limit_until:"+agentname.Canonical(name))
 	if err != nil {
 		return time.Time{}, err
 	}
-	var latest time.Time
-	if until := parseSQLiteTime(stored); until.After(now) {
-		latest = until
+	if until := parseSQLiteTime(stored); until.After(time.Now()) {
+		return until, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT agent, retry_not_before FROM review_jobs WHERE status = 'queued' AND substr(error, 1, length(?)) = ? AND retry_not_before > ?`, prefix, prefix, preciseTimestampAt(now))
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var agentName, deadline string
-		if err := rows.Scan(&agentName, &deadline); err != nil {
-			return time.Time{}, err
-		}
-		if agentname.Canonical(agentName) == agentname.Canonical(name) {
-			if until := parseSQLiteTime(deadline); until.After(latest) {
-				latest = until
-			}
-		}
-	}
-	return latest, rows.Err()
+	return time.Time{}, nil
 }
 
 // FailoverJob atomically switches a running job to the given backup agent

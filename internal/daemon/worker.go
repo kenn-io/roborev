@@ -2923,7 +2923,7 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 }
 
 func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerID string, job *storage.ReviewJob, agentName, errorMsg string) {
-	until, err := wp.db.LimitWaitUntil(ctx, agentName, review.QuotaErrorPrefix)
+	until, err := wp.db.LimitWaitUntil(ctx, agentName)
 	if err != nil {
 		log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
 	}

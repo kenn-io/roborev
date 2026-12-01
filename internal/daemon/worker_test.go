@@ -2797,10 +2797,7 @@ func TestProcessJob_CooldownResolvesAlias(t *testing.T) {
 	// processJob should detect cooldown via alias resolution
 	tc.Pool.processJob(testWorkerID, claimed)
 
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	require.NotNil(t, updated.RetryNotBefore)
-	assert.WithinDuration(t, time.Now().Add(tc.Pool.agentQuotaCooldown()), *updated.RetryNotBefore, time.Second)
-	assert.Equal(t, 0, updated.RetryCount)
+	tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 }
 
 func TestProcessJob_CIReviewCooldownFailsOverToBackup(t *testing.T) {
@@ -3562,7 +3559,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	retryCount, err := tc.DB.GetJobRetryCount(job.ID)
 	require.NoError(t, err)
 	assert.Zero(t, retryCount)
-	storedReset, err := tc.DB.LimitWaitUntil(t.Context(), "claude", review.QuotaErrorPrefix)
+	storedReset, err := tc.DB.LimitWaitUntil(t.Context(), "claude")
 	require.NoError(t, err)
 	assert.WithinDuration(t, classification.ResetAt, storedReset, time.Second)
 
