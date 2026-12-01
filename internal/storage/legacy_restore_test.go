@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"modernc.org/sqlite"
 )
 
 func TestRestoreLegacyHistoryAndImport(t *testing.T) {
@@ -163,4 +164,41 @@ func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
 		_, err := env.db.GetReviewByJobID(jobID)
 		require.NoError(t, err)
 	}
+}
+
+func TestRestoreLegacyCommitsOncePerPage(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, t.TempDir(), "restore-commits")
+	machineID, err := env.db.GetMachineID()
+	require.NoError(t, err)
+	tx := beginSeedTx(t, env.db)
+	const count = 301
+	for i := range count {
+		output := "Historical prose."
+		if i%2 == 0 {
+			output = legacyFindingsMarkdown
+		}
+		seedLegacyMarkdownReviewTx(t, env.db, tx, machineID, env.repo.ID, fmt.Sprintf("restore-%d", i), output, nil, false)
+	}
+	require.NoError(t, tx.Commit())
+	archiveAsOlderRelease(t, env.db)
+
+	// Keep the hook on the connection used for every restore transaction.
+	env.db.SetMaxOpenConns(1)
+	conn, err := env.db.Conn(t.Context())
+	require.NoError(t, err)
+	commits := 0
+	require.NoError(t, conn.Raw(func(driverConn any) error {
+		driverConn.(*writeGateConn).sqliteGateConn.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 {
+			commits++
+			return 0
+		})
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	require.NoError(t, env.db.restoreLegacyReviews())
+	assert.Equal(t, (count+legacyReviewBatchSize-1)/legacyReviewBatchSize, commits)
+	var restored int
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews`).Scan(&restored))
+	assert.Equal(t, count, restored)
 }
