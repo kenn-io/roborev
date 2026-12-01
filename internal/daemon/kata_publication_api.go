@@ -108,9 +108,6 @@ func kataPublicationBody(status *KataPublicationStatus) KataPublicationBody {
 	if status.Issue != nil {
 		issue := status.Issue.Issue
 		body.IssueUID, body.IssueShortID, body.IssueAuthor, body.IssueTeammate = issue.UID, issue.ShortID, issue.Author, issue.Teammate
-		if envelope, err := kata.ReadPublicationEnvelope(issue.Metadata); err == nil {
-			body.Policy = envelope.Policy
-		}
 		return body
 	}
 	for _, root := range status.Roots {
@@ -136,9 +133,17 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 	}
 	body := kataPublicationBody(status)
 	if status.Issue != nil {
-		issue := kataIssueFromPublication(status.Project, status.DestinationID, *status.Issue, &status.Roots)
-		body.Roots, body.Comments = issue.Roots, issue.Comments
-		body.Issue = &issue
+		issue, envelopeErr := kataIssueFromPublication(status.Project, status.DestinationID, *status.Issue, &status.Roots)
+		if errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
+			// Preserve the inspection state while withholding contents we cannot interpret.
+			body.IssueUID, body.IssueShortID, body.IssueAuthor, body.IssueTeammate = "", "", "", nil
+		} else {
+			if issue.Envelope != nil {
+				body.Policy = issue.Envelope.Policy
+			}
+			body.Roots, body.Comments = issue.Roots, issue.Comments
+			body.Issue = &issue
+		}
 	}
 	if review := status.Source; review != nil {
 		body.Expired = !time.Now().Add(kata.DefaultRequestTimeout).Before(review.CreatedAt.Add(7 * 24 * time.Hour))
@@ -276,7 +281,10 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 		return &KataPublicationOutput{Body: body}, nil
 	}
 	body.State = "unverified"
-	full := kataIssueFromPublication(project, body.DestinationID, *issue, nil)
+	full, envelopeErr := kataIssueFromPublication(project, body.DestinationID, *issue, nil)
+	if errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
+		return nil, kataProxyError(envelopeErr)
+	}
 	body.Issue = &full
 	body.IssueUID, body.IssueShortID, body.IssueAuthor, body.IssueTeammate = full.UID, full.ShortID, full.Author, full.Teammate
 	body.Comments, body.Roots = full.Comments, full.Roots

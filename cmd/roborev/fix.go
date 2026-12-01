@@ -1305,10 +1305,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 
 // batchEntry holds a fetched job and its review for batch processing.
 type batchEntry struct {
-	jobID    int64
-	job      *storage.ReviewJob
-	review   *storage.Review
-	comments []storage.Response
+	jobID          int64
+	job            *storage.ReviewJob
+	review         *storage.Review
+	originalOutput string
+	comments       []storage.Response
 }
 
 // runFixBatch discovers jobs (or uses provided IDs), splits them into batches
@@ -1475,7 +1476,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if commentsErr != nil && !opts.quiet {
 			cmd.Printf("Warning: could not fetch comments for job %d: %v\n", id, commentsErr)
 		}
-		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments})
+		entries = append(entries, batchEntry{jobID: id, job: job, review: review, originalOutput: review.Output, comments: comments})
 	}
 
 	if len(entries) == 0 {
@@ -1549,7 +1550,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			for _, e := range batch {
 				cmd.Printf("Job %d findings:\n", e.jobID)
 				cmd.Println(strings.Repeat("-", 60))
-				streamfmt.PrintMarkdownOrPlain(w, e.review.Output)
+				streamfmt.PrintMarkdownOrPlain(w, e.originalOutput)
 				cmd.Println(strings.Repeat("-", 60))
 				cmd.Println()
 				if e.job.IsReadableReview() {

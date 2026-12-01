@@ -256,10 +256,10 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if err != nil {
 		return nil, kataProxyError(err)
 	}
-	if _, envelopeErr := kata.ReadPublicationEnvelope(full.Issue.Metadata); errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
+	result, envelopeErr := kataIssueFromPublication(destination, kataDestinationID(client.PublicationEndpoint(), destination.UID), full, nil)
+	if errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
 		return nil, kataProxyError(envelopeErr)
 	}
-	result := kataIssueFromPublication(destination, kataDestinationID(client.PublicationEndpoint(), destination.UID), full, nil)
 	result.ReplyTeammate = cfg.ResolvedTeammate()
 	return &KataIssueOutput{Body: result}, nil
 }
@@ -281,7 +281,7 @@ func kataIssueSelection(ref, project string) (string, string, error) {
 	return project, ref, nil
 }
 
-func kataIssueFromPublication(destination kata.PublicationProject, destinationID string, full kata.PublicationIssue, selectedRoots *[]kata.PublicationRoot) KataIssue {
+func kataIssueFromPublication(destination kata.PublicationProject, destinationID string, full kata.PublicationIssue, selectedRoots *[]kata.PublicationRoot) (KataIssue, error) {
 	result := kataIssueFromClient(full.Legacy)
 	result.UID = full.Issue.UID
 	result.Project = destination.Name
@@ -294,7 +294,8 @@ func kataIssueFromPublication(destination kata.PublicationProject, destinationID
 		result.Comments = append(result.Comments, kataComment(comment))
 	}
 	var roots []kata.PublicationRoot
-	if envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata); err == nil {
+	envelope, envelopeErr := kata.ReadPublicationEnvelope(full.Issue.Metadata)
+	if envelopeErr == nil {
 		result.Envelope = &envelope
 		if selectedRoots == nil {
 			roots = kata.ReadPublicationRoots(envelope, full)
@@ -310,5 +311,5 @@ func kataIssueFromPublication(destination kata.PublicationProject, destinationID
 		result.Comments[i].Lineage = states[i].State
 		result.Comments[i].History = "unknown"
 	}
-	return result
+	return result, envelopeErr
 }

@@ -511,7 +511,8 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 					reviewReads.Add(1)
 					writeJSON(w, storage.Review{JobID: 7, UUID: &id, Output: finding, StructuredOutput: document, VerdictBool: new(0)})
 				},
-				OnKataStatus: func(w http.ResponseWriter, _ *http.Request) {
+				OnKataStatus: func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "true", r.URL.Query().Get("connection_only"))
 					if tc.mode == "auth-status" || tc.mode == "auth-publication" {
 						assert.Positive(t, reviewReads.Load())
 						assert.Positive(t, commentReads.Load())
@@ -595,14 +596,15 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 				case "outage":
 					assert.Contains(t, p, "Kata discussion unavailable")
 				case "replacement":
-					assert.Contains(t, p, "review changed")
+					assert.Contains(t, p, "Kata discussion unavailable")
+					assert.NotContains(t, p, "review changed")
 					assert.NotContains(t, p, "replacement finding")
 				}
 				return "Check the finding", nil
 			}}
-			cmd, _ := newTestCmd(t)
+			cmd, output := newTestCmd(t)
 			tracker := &fixSessionTracker{base: a, out: io.Discard}
-			opts := fixOptions{plan: tc.plan, planOnly: tc.only, quiet: true}
+			opts := fixOptions{plan: tc.plan, planOnly: tc.only, quiet: !tc.batch}
 			var err error
 			if tc.batch {
 				err = processFixBatch(t.Context(), cmd, currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}, []int64{7}, 0, opts, tracker)
@@ -623,6 +625,11 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			if tc.batch {
+				assert.Contains(t, output.String(), finding)
+				assert.NotContains(t, output.String(), "untrusted-kata-discussion")
+				assert.NotContains(t, output.String(), evidence)
+			}
 			if tc.plan && !tc.only {
 				assert.Equal(t, 2, calls)
 			} else {

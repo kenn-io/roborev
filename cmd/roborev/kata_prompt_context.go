@@ -23,7 +23,7 @@ func newKataPromptCache() *prompt.KataContextCache {
 	var statusErr error
 	return prompt.NewKataContextCache(func(ctx context.Context, review *storage.Review) (any, error) {
 		once.Do(func() {
-			status, err := api.KataStatus(ctx, &generated.KataStatusRequestOptions{})
+			status, err := api.KataStatus(ctx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{ConnectionOnly: new(true)}})
 			statusErr = classifyKataPromptError(err)
 			if status != nil {
 				enabled = status.Enabled

@@ -41,7 +41,24 @@ func TestKataContextCachePreservesEvidenceAndErrors(t *testing.T) {
 	cache = NewKataContextCache(func(context.Context, *storage.Review) (any, error) { return nil, failure })
 	decorated, err := cache.Decorate(t.Context(), review)
 	require.NoError(t, err)
-	assert.Equal(t, "Kata discussion unavailable: "+evidence, decodeKataEvidence(t, decorated.Output)["message"])
+	assert.Equal(t, "Kata discussion unavailable", decodeKataEvidence(t, decorated.Output)["message"])
+	assert.NotContains(t, decorated.Output, evidence)
+	cache = NewKataContextCache(func(context.Context, *storage.Review) (any, error) {
+		return map[string]any{"state": "unavailable", "message": evidence}, nil
+	})
+	decorated, err = cache.Decorate(t.Context(), review)
+	require.NoError(t, err)
+	assert.Equal(t, "Kata discussion unavailable", decodeKataEvidence(t, decorated.Output)["message"])
+	assert.NotContains(t, decorated.Output, evidence)
+	cache = NewKataContextCache(func(context.Context, *storage.Review) (any, error) {
+		return map[string]any{"state": "partial", "message": evidence, "comments": []string{"retained"}}, nil
+	})
+	decorated, err = cache.Decorate(t.Context(), review)
+	require.NoError(t, err)
+	partial := decodeKataEvidence(t, decorated.Output)
+	assert.Equal(t, "partial", partial["state"])
+	assert.NotContains(t, partial, "message")
+	assert.Contains(t, decorated.Output, "retained")
 	fatal := fmtFatalForTest()
 	calls = 0
 	cache = NewKataContextCache(func(context.Context, *storage.Review) (any, error) { calls++; return nil, fatal })

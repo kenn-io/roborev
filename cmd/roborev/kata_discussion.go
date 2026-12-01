@@ -10,7 +10,7 @@ import (
 
 // showKataDiscussion prints stored replies and the backlinks of every
 // comment, including finding roots that have no reply header of their own.
-func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
+func showKataDiscussion(out io.Writer, comments []generated.KataComment, displayedRoots map[string]bool) {
 	// Kata reports in-issue replies both as comments and as backlinks; show
 	// each reply once, but keep any backlink whose source is not displayed.
 	displayed := make(map[string]bool, len(comments))
@@ -23,7 +23,12 @@ func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
 		if comment.ReplyToUID != nil {
 			showKataReply(out, comment)
 		} else if comment.Lineage != nil && *comment.Lineage != "complete" {
-			fmt.Fprintf(out, "Comment %s (%s) by %s; lineage: %s:\n%s\n", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.Lineage), sanitizeSearchExcerpt(comment.Body))
+			fmt.Fprintf(out, "Comment %s (%s) by %s; lineage: %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.Lineage))
+			if displayedRoots[comment.UID] {
+				fmt.Fprintln(out)
+			} else {
+				fmt.Fprintf(out, ":\n%s\n", sanitizeSearchExcerpt(comment.Body))
+			}
 			if comment.Reply != nil {
 				showKataLink(out, "Reply target", comment.UID, *comment.Reply)
 			}
