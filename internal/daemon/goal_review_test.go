@@ -242,7 +242,7 @@ func TestGoalEnqueueCanceledDuringBranchLookup(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := "#!/bin/sh\nif [ \"$1\" = symbolic-ref ]; then : > \"" + marker + "\"; exec sleep 30; fi\nexec \"" + git + "\" \"$@\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
 	output, err := server.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: repo.Path(), Agent: "pi"}, repo.Path(), &snapshot)

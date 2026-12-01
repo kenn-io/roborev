@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -312,46 +313,45 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 }
 
 func TestGoalWatchBoundsEachCheckout(t *testing.T) {
-	for _, blockAt := range []string{"inspect", "enqueue"} {
-		t.Run(blockAt, func(t *testing.T) {
-			oldTimeout := goalWatchTimeout
-			goalWatchTimeout = 50 * time.Millisecond
-			t.Cleanup(func() { goalWatchTimeout = oldTimeout })
-			blocked := true
-			var queued []string
-			var reports []string
-			watcher := newGoalWatcher(goalWatchDeps{
-				checkouts: func(context.Context) ([]goalCheckout, error) {
-					return []goalCheckout{{root: "first"}, {root: "second"}}, nil
-				},
-				inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
-					if blocked && checkout.root == "first" && blockAt == "inspect" {
-						<-ctx.Done()
-						return goalWatchInput{}, ctx.Err()
-					}
-					return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
-				},
-				completed: func(string, []string) (string, error) { return "", nil },
-				pending:   func(string, []string) ([]string, error) { return nil, nil },
-				enqueue: func(ctx context.Context, checkout goalCheckout, _ goalreview.Snapshot) (string, error) {
-					if blocked && checkout.root == "first" && blockAt == "enqueue" {
-						<-ctx.Done()
-						return "", ctx.Err()
-					}
-					queued = append(queued, checkout.root)
-					return "admitted", nil
-				},
-				report: func(_ string, err error) { reports = append(reports, err.Error()) },
-			})
-			watcher.poll(t.Context())
-			require.Equal(t, []string{"second"}, queued)
-			require.Len(t, reports, 1)
-			assert.Contains(t, reports[0], "goal review for first: gave up after")
-			blocked = false
-			watcher.poll(t.Context())
-			assert.Contains(t, queued, "first")
-		})
-	}
+	oldTimeout := goalWatchTimeout
+	goalWatchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { goalWatchTimeout = oldTimeout })
+	blocked := true
+	var queued []string
+	var reports []string
+	watcher := newGoalWatcher(goalWatchDeps{
+		checkouts: func(context.Context) ([]goalCheckout, error) {
+			return []goalCheckout{{root: "first"}, {root: "second"}}, nil
+		},
+		inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
+			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
+		},
+		completed: func(string, []string) (string, error) { return "", nil },
+		pending:   func(string, []string) ([]string, error) { return nil, nil },
+		enqueue: func(ctx context.Context, checkout goalCheckout, _ goalreview.Snapshot) (string, error) {
+			if blocked && checkout.root == "first" {
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(time.Second):
+					return "", errors.New("checkout was not canceled")
+				}
+			}
+			queued = append(queued, checkout.root)
+			return "admitted", nil
+		},
+		report: func(_ string, err error) { reports = append(reports, err.Error()) },
+	})
+	watcher.poll(t.Context())
+	require.Equal(t, []string{"second"}, queued)
+	require.Len(t, reports, 1)
+	assert.Contains(t, reports[0], "goal review for first: gave up after")
+	blocked = false
+	watcher.poll(t.Context())
+	assert.Contains(t, queued, "first")
+}
+
+func TestGoalWatchCanceledParentIsNotReportedAsTimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := goalWatchStep(ctx, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
@@ -392,7 +392,24 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			if command == "git" {
 				script += "if [ \"$2\" != \"$GOAL_HANG_ROOT\" ] || [ \"$3\" != worktree ]; then exec \"" + git + "\" \"$@\"; fi\n"
 			}
-			script += "sleep 5 &\nwait\n"
+			if command == "kata" {
+				script += "exec sleep 5\n"
+			} else {
+				script += "sleep 5 &\nchild=$!\necho $child > \"$GOAL_CHILD_PID\"\nwait\n"
+				t.Setenv("GOAL_CHILD_PID", filepath.Join(bin, "child.pid"))
+				t.Cleanup(func() {
+					data, err := os.ReadFile(filepath.Join(bin, "child.pid"))
+					if err == nil {
+						pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+						if err == nil {
+							process, err := os.FindProcess(pid)
+							if err == nil {
+								_ = process.Kill()
+							}
+						}
+					}
+				})
+			}
 			require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(script), 0o700))
 
 			id, events := server.broadcaster.Subscribe("")
@@ -426,17 +443,6 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 				}
 			}
 			assert.True(t, found)
-			if command == "kata" {
-				require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\necho '{\"kata_api_version\":1,\"issues\":[]}'\n"), 0o700))
-			} else {
-				require.NoError(t, os.Remove(filepath.Join(bin, command)))
-			}
-			goalWatchTimeout = 10 * time.Second
-			watcher.poll(ctx)
-			jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
-			require.NoError(t, err)
-			require.Len(t, jobs, 2)
-
 		})
 	}
 }

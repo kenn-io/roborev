@@ -5,7 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -218,4 +222,40 @@ func TestCreateZeroPriorityEmitted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, *args, "--priority")
 	assert.Contains(t, *args, "0")
+}
+
+// TestRealRunStopsWaitingForChildOutput checks a subprocess retaining stdout after cancellation.
+func TestRealRunStopsWaitingForChildOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script required")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	script := filepath.Join(dir, "kata")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nsleep 10 &\necho $! > \""+pidFile+"\"\nwait\n"), 0o700))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err == nil {
+				process, err := os.FindProcess(pid)
+				if err == nil {
+					_ = process.Kill()
+				}
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	c := NewCLIClient(dir)
+	c.bin = script
+	done := make(chan error, 1)
+	go func() { _, err := realRun(ctx, c, []string{"list"}, nil); done <- err }()
+	select {
+	case err := <-done:
+		require.FileExists(t, pidFile)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(4 * time.Second):
+		t.Fatal("kata command retained its output pipe")
+	}
 }
