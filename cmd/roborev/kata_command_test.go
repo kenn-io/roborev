@@ -37,7 +37,7 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		}
 		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root text\n\tdetail\u001b[2J","author":"alice\u001b]0;owned\u0007"}},{"position":1,"end_position":2,"state":"complete"}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
 		if r.Method == http.MethodGet && mode == "" {
-			response = strings.Replace(response, `"comments":[`, `"comments":[{"uid":"root-uid","body":"root text\n\tdetail","author":"alice","backlinks":[{"kind":"reply","uid":"elsewhere","issue_uid":"other-issue","author":"native-reviewer","body":"outside evidence"}],"backlinks_truncated":true},`, 1)
+			response = strings.Replace(response, `"comments":[`, `"comments":[{"uid":"root-uid","body":"root text\n\tdetail","author":"alice","backlinks":[{"kind":"reply","uid":"elsewhere","handle":"c:remote","issue_uid":"other-issue","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}],"backlinks_truncated":true},`, 1)
 		}
 		if mode == "teammate" {
 			response = strings.Replace(response, `"author":"alice`, `"teammate":"team\u001b[2J","author":"alice`, 1)
@@ -90,19 +90,13 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		case tc.mode == "teammate":
 			assert.Contains(t, output.String(), "(author: alice; teammate: team; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
 		case tc.method == http.MethodGet && tc.mode == "":
-			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid:  (elsewhere; reply); author: native-reviewer; issue UID: other-issue:\noutside evidence\nBacklinks truncated for root-uid\nReply ")
+			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid: c:remote (elsewhere; reply); author: native-reviewer; issue UID: other-issue:\noutside evidence\nBacklinks truncated for root-uid\nReply ")
 		default:
 			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
 		}
 		assert.Contains(t, output.String(), "Reply c:reply (reply-uid; confirm) by bob to root-uid (reviewer) [edited]:\nfull reply\n\tsecond line")
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
 		assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
-		if tc.method == http.MethodGet && tc.mode == "" {
-			assert.Contains(t, output.String(), "outside evidence")
-			assert.Contains(t, output.String(), "native-reviewer")
-			assert.Contains(t, output.String(), "other-issue")
-			assert.Contains(t, output.String(), "Backlinks truncated")
-		}
 		assert.NotContains(t, output.String(), "\x1b")
 		assert.NotContains(t, output.String(), "\r")
 		assert.NotContains(t, output.String(), "\x00")
