@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +226,31 @@ func TestGoalEnqueueFrozen(t *testing.T) {
 	rerun, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, job.Prompt, rerun.Prompt)
+}
+
+func TestGoalEnqueueCanceledDuringBranchLookup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script required")
+	}
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	server, db, _ := newTestServer(t)
+	registerGoalReviewPi(t, server.configWatcher.Config())
+	repo := testutil.NewGitRepo(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "branch-started")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\nif [ \"$1\" = symbolic-ref ]; then : > \"" + marker + "\"; exec sleep 30; fi\nexec \"" + git + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
+	output, err := server.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: repo.Path(), Agent: "pi"}, repo.Path(), &snapshot)
+	require.FileExists(t, marker, "enqueue response: %+v, error: %v", output, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
 }
 
 func TestGoalEnqueueAcceptsAndPreservesOversizedArtifactPrompt(t *testing.T) {
