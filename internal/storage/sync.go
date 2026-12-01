@@ -110,7 +110,8 @@ const heldJobsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
 // ResetExhaustedJobHolds lets a manual sync retry items without losing their failure history.
 func (db *DB) ResetExhaustedJobHolds(ctx context.Context) error {
 	_, err := db.ExecContext(ctx, `UPDATE sync_state SET value = '0' || substr(value, 2)
-		WHERE key >= 'held:' AND key < 'held;'
+		WHERE ((key >= 'held:job:' AND key < 'held:job;')
+		    OR (key >= 'held:comment:' AND key < 'held:comment;'))
 		AND CAST(substr(value, 1, 1) AS INTEGER) >= ?`, maxJobSyncRefusals)
 	return err
 }

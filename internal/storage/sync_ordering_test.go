@@ -992,7 +992,18 @@ func TestResetExhaustedJobHolds(t *testing.T) {
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, before, 2)
+	const commentKey = "held:comment:example"
+	const reviewKey = "held:review:example"
+	const reviewValue = "3000-01-01T00:00:00Z refusal"
+	require.NoError(t, h.db.SetSyncState(commentKey, "3 2025-01-01T00:00:00Z refusal"))
+	require.NoError(t, h.db.SetSyncState(reviewKey, reviewValue))
 	require.NoError(t, h.db.ResetExhaustedJobHolds(t.Context()))
+	commentValue, err := h.db.GetSyncState(commentKey)
+	require.NoError(t, err)
+	assert.Equal(t, "0 2025-01-01T00:00:00Z refusal", commentValue)
+	reviewAfter, err := h.db.GetSyncState(reviewKey)
+	require.NoError(t, err)
+	assert.Equal(t, reviewValue, reviewAfter)
 	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, after, 2)
