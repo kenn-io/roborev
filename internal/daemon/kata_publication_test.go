@@ -75,8 +75,9 @@ func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
 			assert.Equal(t, "complete", status.State)
 			issue.Out.Metadata["roborev.version"] = 2
 			status, err = publisher.Inspect(t.Context(), job.ID)
-			require.ErrorContains(t, err, "metadata differs")
+			require.ErrorIs(t, err, kata.ErrUnsupportedPublicationVersion)
 			assert.Equal(t, "ambiguous", status.State)
+			assert.Nil(t, status.Issue)
 			for _, req := range fake.AllRequests() {
 				assert.Equal(t, http.MethodGet, req.Method)
 			}
