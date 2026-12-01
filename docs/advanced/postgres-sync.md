@@ -75,7 +75,8 @@ rest.
 refreshed in the background when read and at most every 10 seconds. The first
 read after a quiet period shows the previous ping. The command also lists jobs
 PostgreSQL rejected, the reason, and when each first failed. After three
-refusals, sync stops retrying the job until `roborev sync now`, a rerun, or a sync target change.
+refusals, sync stops retrying the job until `roborev sync now`, a rerun, or a
+sync target change.
 
 ## What Gets Synced
 
