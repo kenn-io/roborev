@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"testing"
 	"time"
 
@@ -141,4 +142,25 @@ func TestRestoreSynthesisKeepsExistingFindings(t *testing.T) {
 	assert.JSONEq(t, `{"schema_version":4,"summary":"Existing assessment.","verdict":"fail","findings":[{"severity":"high","kind":null,"topic":null,"confidence":null,"problem":"The write loses data.","fix":"Keep the old file.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[2]}],"source_labels":["test (security)","test (design)"]}`, stored)
 	assert.Equal(t, "Existing assessment.", review.StructuredOutput["summary"])
 	assert.Equal(t, VerdictFail, review.Verdict())
+}
+
+func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, t.TempDir(), "restore-rollback")
+	first := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "first", "Historical prose.", nil, false)
+	second := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "second", "Other historical prose.", nil, false)
+	require.NoError(t, env.db.migrateLegacyReviews())
+	_, err := env.db.ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE INSERT ON reviews WHEN NEW.job_id = `+fmt.Sprint(second.jobID)+` BEGIN SELECT RAISE(ABORT, 'restore failed'); END`)
+	require.NoError(t, err)
+	require.ErrorContains(t, env.db.restoreLegacyReviews(), "restore failed")
+	var count int
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews WHERE job_id IN (?, ?)`, first.jobID, second.jobID).Scan(&count))
+	assert.Zero(t, count)
+	_, err = env.db.ExecContext(t.Context(), `DROP TRIGGER fail_restore`)
+	require.NoError(t, err)
+	require.NoError(t, env.db.restoreLegacyReviews())
+	for _, jobID := range []int64{first.jobID, second.jobID} {
+		_, err := env.db.GetReviewByJobID(jobID)
+		require.NoError(t, err)
+	}
 }
