@@ -3,6 +3,7 @@
  */
 import type { WebBackupSettings } from "./webBackupSettings";
 import type { WebSettingsAgent } from "./webSettingsAgent";
+import type { WebSettingsOverride } from "./webSettingsOverride";
 import type { WebWorkflowSettings } from "./webWorkflowSettings";
 
 export interface WebSettings {
@@ -14,6 +15,7 @@ export interface WebSettings {
   backup: WebBackupSettings;
   exclude_patterns: string[];
   fix: WebWorkflowSettings;
+  overrides: WebSettingsOverride[];
   review: WebWorkflowSettings;
   review_guidelines: string;
   review_min_severity: string;

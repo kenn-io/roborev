@@ -5396,6 +5396,10 @@ components:
           type: array
         fix:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
         review:
           $ref: "#/components/schemas/WebWorkflowSettings"
         review_guidelines:
@@ -5407,6 +5411,7 @@ components:
       required:
         - agents
         - revision
+        - overrides
         - review
         - fix
         - analysis
@@ -5426,6 +5431,20 @@ components:
       required:
         - name
         - available
+      type: object
+    WebSettingsOverride:
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: string
+      required:
+        - key
+        - label
+        - value
       type: object
     WebSettingsUpdate:
       additionalProperties: false
@@ -5449,6 +5468,10 @@ components:
           type: array
         fix:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
         review:
           $ref: "#/components/schemas/WebWorkflowSettings"
         review_guidelines:
@@ -5459,6 +5482,7 @@ components:
           type: string
       required:
         - revision
+        - overrides
         - review
         - fix
         - analysis

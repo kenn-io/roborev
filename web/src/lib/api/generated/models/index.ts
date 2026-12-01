@@ -248,5 +248,6 @@ export * from "./webSessionStatus";
 export * from "./webSessionStatusAuthentication";
 export * from "./webSettings";
 export * from "./webSettingsAgent";
+export * from "./webSettingsOverride";
 export * from "./webSettingsUpdate";
 export * from "./webWorkflowSettings";

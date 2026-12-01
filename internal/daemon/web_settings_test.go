@@ -32,6 +32,9 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 
 func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate) *httptest.ResponseRecorder {
 	t.Helper()
+	if update.Overrides == nil {
+		update.Overrides = []WebSettingsOverride{}
+	}
 	if update.Revision == "" {
 		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
 		require.NoError(t, err)
@@ -129,6 +132,122 @@ func TestWebSettingsSaveAndReload(t *testing.T) {
 	assert.Equal(t, cfg.ExcludePatterns, saved.ExcludePatterns)
 }
 
+func TestWebSettingsPreserveUnownedTOML(t *testing.T) {
+	server, path := settingsTestServer(t)
+	original := "# Keep this policy\nreview_agent = 'codex' # selected agent\nfuture_option = 'kept'\n\n[future_section]\nvalue = 7\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Review.Agent = "claude-code"
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "# Keep this policy")
+	assert.Contains(t, string(data), "# selected agent")
+	assert.Contains(t, string(data), "future_option = 'kept'")
+	assert.Contains(t, string(data), "[future_section]\nvalue = 7")
+	assert.NotContains(t, string(data), "default_backup_agent")
+	assert.NotContains(t, string(data), "auto_close_passing_reviews")
+}
+
+func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
+	server, path := settingsTestServer(t)
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	cfg.ReviewAgentHigh = "claude-code"
+	cfg.FixModelLow = "example-model"
+	cfg.ReviewBackupAgent = "gemini"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	overrides, ok := body["overrides"].([]any)
+	require.True(t, ok, "settings must expose existing overrides")
+	require.Len(t, overrides, 3)
+	var kept []any
+	for _, raw := range overrides {
+		entry := raw.(map[string]any)
+		if entry["key"] == "review_agent_high" {
+			assert.Equal(t, "Reviews · High reasoning agent", entry["label"])
+		}
+		if entry["key"] != "review_agent_high" {
+			kept = append(kept, entry)
+		}
+	}
+	require.Len(t, kept, 2)
+	body["overrides"] = kept
+	delete(body, "agents")
+	delete(body, "$schema")
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", body)
+	request.AddCookie(sessions.Cookie(credentials.Ambient))
+	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	cfg, err = config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Empty(t, cfg.ReviewAgentHigh)
+	assert.Equal(t, "example-model", cfg.FixModelLow)
+	assert.Equal(t, "gemini", cfg.ReviewBackupAgent)
+}
+
+func TestWebSettingsDeduplicatePatterns(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := putLocalWebSettings(t, server, WebSettingsUpdate{ExcludePatterns: []string{"generated/**", " generated/** "}})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"generated/**"}, cfg.ExcludePatterns)
+}
+
+func TestWebSettingsRejectUnsupportedTOMLEdit(t *testing.T) {
+	server, path := settingsTestServer(t)
+	original := "exclude_patterns = [\n  'old/**', # retain this comment\n]\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.ExcludePatterns = []string{"new/**"}
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(after))
+}
+
+func TestWebSettingsRejectChangedOverrides(t *testing.T) {
+	server, path := settingsTestServer(t)
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	cfg.ReviewAgentHigh = "claude-code"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	require.Len(t, settings.Overrides, 1)
+	for _, overrides := range [][]WebSettingsOverride{
+		{{Key: settings.Overrides[0].Key, Label: settings.Overrides[0].Label, Value: "gemini"}},
+		{{Key: "unknown", Label: "unknown", Value: "gemini"}},
+		{settings.Overrides[0], settings.Overrides[0]},
+	} {
+		update := settings.WebSettingsUpdate
+		update.Overrides = overrides
+		response = putLocalWebSettings(t, server, update)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	}
+	cfg, err = config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code", cfg.ReviewAgentHigh)
+}
+
 func TestWebSettingsApplyToNextReview(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	repo := testutil.NewGitRepo(t)
@@ -172,7 +291,7 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
 	credentials, err := sessions.Login(testBrowserAuthToken)
 	require.NoError(t, err)
-	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}})
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
 	request.Header.Set(WebSessionHeader, credentials.Tab)
 	recorder := httptest.NewRecorder()
@@ -196,7 +315,7 @@ func TestWebSettingsBearerCannotSave(t *testing.T) {
 	read := httptest.NewRecorder()
 	handler.ServeHTTP(read, get)
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}})
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}})
 	request.Header.Set("Authorization", "Bearer "+key)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

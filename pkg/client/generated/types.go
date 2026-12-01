@@ -4966,17 +4966,18 @@ func (w WebSessionStatus) Validate() error {
 
 type WebSettings struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                  *string             `json:"$schema,omitempty"`
-	Agents                  []WebSettingsAgent  `json:"agents" validate:"required"`
-	Analysis                WebWorkflowSettings `json:"analysis"`
-	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
-	Backup                  WebBackupSettings   `json:"backup"`
-	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
-	Fix                     WebWorkflowSettings `json:"fix"`
-	Review                  WebWorkflowSettings `json:"review"`
-	ReviewGuidelines        string              `json:"review_guidelines" validate:"required"`
-	ReviewMinSeverity       string              `json:"review_min_severity" validate:"required"`
-	Revision                string              `json:"revision" validate:"required"`
+	Schema                  *string               `json:"$schema,omitempty"`
+	Agents                  []WebSettingsAgent    `json:"agents" validate:"required"`
+	Analysis                WebWorkflowSettings   `json:"analysis"`
+	AutoClosePassingReviews bool                  `json:"auto_close_passing_reviews"`
+	Backup                  WebBackupSettings     `json:"backup"`
+	ExcludePatterns         []string              `json:"exclude_patterns" validate:"required"`
+	Fix                     WebWorkflowSettings   `json:"fix"`
+	Overrides               []WebSettingsOverride `json:"overrides" validate:"required"`
+	Review                  WebWorkflowSettings   `json:"review"`
+	ReviewGuidelines        string                `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity       string                `json:"review_min_severity" validate:"required"`
+	Revision                string                `json:"revision" validate:"required"`
 }
 
 func (w WebSettings) Validate() error {
@@ -5009,6 +5010,16 @@ func (w WebSettings) Validate() error {
 			errors = errors.Append("Fix", err)
 		}
 	}
+	if err := typesValidator.Var(w.Overrides, "required"); err != nil {
+		errors = errors.Append("Overrides", err)
+	}
+	for i, item := range w.Overrides {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Overrides[%d]", i), err)
+			}
+		}
+	}
 	if v, ok := any(w.Review).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Review", err)
@@ -5038,18 +5049,29 @@ func (w WebSettingsAgent) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 
+type WebSettingsOverride struct {
+	Key   string `json:"key" validate:"required"`
+	Label string `json:"label" validate:"required"`
+	Value string `json:"value" validate:"required"`
+}
+
+func (w WebSettingsOverride) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
 type WebSettingsUpdate struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                  *string             `json:"$schema,omitempty"`
-	Analysis                WebWorkflowSettings `json:"analysis"`
-	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
-	Backup                  WebBackupSettings   `json:"backup"`
-	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
-	Fix                     WebWorkflowSettings `json:"fix"`
-	Review                  WebWorkflowSettings `json:"review"`
-	ReviewGuidelines        string              `json:"review_guidelines" validate:"required"`
-	ReviewMinSeverity       string              `json:"review_min_severity" validate:"required"`
-	Revision                string              `json:"revision" validate:"required"`
+	Schema                  *string               `json:"$schema,omitempty"`
+	Analysis                WebWorkflowSettings   `json:"analysis"`
+	AutoClosePassingReviews bool                  `json:"auto_close_passing_reviews"`
+	Backup                  WebBackupSettings     `json:"backup"`
+	ExcludePatterns         []string              `json:"exclude_patterns" validate:"required"`
+	Fix                     WebWorkflowSettings   `json:"fix"`
+	Overrides               []WebSettingsOverride `json:"overrides" validate:"required"`
+	Review                  WebWorkflowSettings   `json:"review"`
+	ReviewGuidelines        string                `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity       string                `json:"review_min_severity" validate:"required"`
+	Revision                string                `json:"revision" validate:"required"`
 }
 
 func (w WebSettingsUpdate) Validate() error {
@@ -5070,6 +5092,16 @@ func (w WebSettingsUpdate) Validate() error {
 	if v, ok := any(w.Fix).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Fix", err)
+		}
+	}
+	if err := typesValidator.Var(w.Overrides, "required"); err != nil {
+		errors = errors.Append("Overrides", err)
+	}
+	for i, item := range w.Overrides {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Overrides[%d]", i), err)
+			}
 		}
 	}
 	if v, ok := any(w.Review).(runtime.Validator); ok {
