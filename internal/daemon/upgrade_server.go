@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -221,7 +222,7 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 			return
 		}
 		ctx, cancel := context.WithCancel(r.Context())
-		read := &upgradeRead{cancel: cancel, writer: w}
+		read := &upgradeRead{cancel: cancel, writer: w, method: r.Method, path: r.URL.Path, started: time.Now()}
 		u.sourceMu.Lock()
 		if u.sourceClosed {
 			u.sourceMu.Unlock()
@@ -314,8 +315,11 @@ func (s *Server) humaUpgradeStatus(_ context.Context, _ *GetStatusInput) (*GetSt
 }
 
 type upgradeRead struct {
-	cancel context.CancelFunc
-	writer http.ResponseWriter
+	cancel  context.CancelFunc
+	writer  http.ResponseWriter
+	method  string
+	path    string
+	started time.Time
 }
 
 func upgradeRetry(w http.ResponseWriter) {
@@ -342,6 +346,13 @@ func (u *UpgradeServer) CloseSource(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-wait.Done():
-		return fmt.Errorf("close upgrade source reads: %w", wait.Err())
+		u.sourceMu.Lock()
+		reads := make([]string, 0, len(u.activeReads))
+		for read := range u.activeReads {
+			reads = append(reads, fmt.Sprintf("%s %s (%s)", read.method, read.path, time.Since(read.started).Round(time.Millisecond)))
+		}
+		u.sourceMu.Unlock()
+		slices.Sort(reads)
+		return fmt.Errorf("close upgrade source reads: %s: %w", strings.Join(reads, ", "), wait.Err())
 	}
 }
