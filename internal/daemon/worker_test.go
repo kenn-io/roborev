@@ -4767,7 +4767,7 @@ func TestFailCooldownOrFailover_ExpiredKnownResetDoesNotSpendRetry(t *testing.T)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Zero(t, updated.RetryCount)
 	require.NotNil(t, updated.RetryNotBefore)
-	assert.True(t, !updated.RetryNotBefore.After(time.Now()))
+	assert.False(t, updated.RetryNotBefore.After(time.Now()))
 }
 
 func TestQuotaWaitSkipsBackupWithSavedReset(t *testing.T) {
