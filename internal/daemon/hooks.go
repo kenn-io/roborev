@@ -140,7 +140,6 @@ func (hr *HookRunner) Stop() {
 func (hr *HookRunner) Shutdown() {
 	timer := time.AfterFunc(hr.shutdownGrace, hr.cancelShell)
 	defer timer.Stop()
-	defer hr.cancelShell()
 	hr.WaitUntilIdle()
 	hr.Stop()
 }
