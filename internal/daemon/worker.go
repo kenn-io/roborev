@@ -2322,6 +2322,11 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
 			resumeAt := wp.cooldownAgentForLimit(workerID, agentName, cls)
+			if resumeAt.After(time.Now()) {
+				if err := wp.db.RecordAgentLimitUntil(context.Background(), agentName, resumeAt); err != nil {
+					log.Printf("[%s] Error recording agent reset: %v", workerID, err)
+				}
+			}
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
 			if cls.Kind == agent.LimitKindSession {

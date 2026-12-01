@@ -2950,3 +2950,21 @@ func TestFailedWaitRemovesTimestamp(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, job.LimitWaitSince)
 }
+
+func TestAgentLimitUntilKeepsLatestAcrossAliases(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/test-repo", "provider-reset")
+	later := time.Now().Add(2 * time.Hour)
+	require.NoError(t, env.db.RecordAgentLimitUntil(t.Context(), "claude", later))
+	require.NoError(t, env.db.RecordAgentLimitUntil(t.Context(), "claude-code", later.Add(-time.Hour)))
+	got, err := env.db.LimitWaitUntil(t.Context(), "claude-code", "quota: ")
+	require.NoError(t, err)
+	assert.WithinDuration(t, later, got, time.Second)
+	got, err = env.db.LimitWaitUntil(t.Context(), "codex", "quota: ")
+	require.NoError(t, err)
+	assert.True(t, got.IsZero())
+	require.NoError(t, env.db.RecordAgentLimitUntil(t.Context(), "test", time.Now().Add(-time.Hour)))
+	got, err = env.db.LimitWaitUntil(t.Context(), "test", "quota: ")
+	require.NoError(t, err)
+	assert.True(t, got.IsZero())
+}

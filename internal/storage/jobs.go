@@ -2106,14 +2106,29 @@ func (db *DB) deferJobUntil(ctx context.Context, jobID int64, workerID string, m
 	return true, nil
 }
 
+// RecordAgentLimitUntil keeps the latest known reset even if its job fails or fails over.
+func (db *DB) RecordAgentLimitUntil(ctx context.Context, name string, until time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = max(sync_state.value, excluded.value)`, "agent_limit_until:"+agentname.Canonical(name), preciseTimestampAt(until))
+	return err
+}
+
 // LimitWaitUntil returns the latest quota deadline for the same agent.
 func (db *DB) LimitWaitUntil(ctx context.Context, name, prefix string) (time.Time, error) {
-	rows, err := db.QueryContext(ctx, `SELECT agent, retry_not_before FROM review_jobs WHERE status = 'queued' AND substr(error, 1, length(?)) = ? AND retry_not_before > ?`, prefix, prefix, preciseTimestampAt(time.Now()))
+	now := time.Now()
+	stored, err := getSyncState(ctx, db, "agent_limit_until:"+agentname.Canonical(name))
+	if err != nil {
+		return time.Time{}, err
+	}
+	var latest time.Time
+	if until := parseSQLiteTime(stored); until.After(now) {
+		latest = until
+	}
+	rows, err := db.QueryContext(ctx, `SELECT agent, retry_not_before FROM review_jobs WHERE status = 'queued' AND substr(error, 1, length(?)) = ? AND retry_not_before > ?`, prefix, prefix, preciseTimestampAt(now))
 	if err != nil {
 		return time.Time{}, err
 	}
 	defer rows.Close()
-	var latest time.Time
 	for rows.Next() {
 		var agentName, deadline string
 		if err := rows.Scan(&agentName, &deadline); err != nil {

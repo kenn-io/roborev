@@ -3562,6 +3562,9 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	retryCount, err := tc.DB.GetJobRetryCount(job.ID)
 	require.NoError(t, err)
 	assert.Zero(t, retryCount)
+	storedReset, err := tc.DB.LimitWaitUntil(t.Context(), "claude", review.QuotaErrorPrefix)
+	require.NoError(t, err)
+	assert.WithinDuration(t, classification.ResetAt, storedReset, time.Second)
 
 	tc.Pool.agentCooldownsMu.RLock()
 	expiry, ok := tc.Pool.agentCooldowns["claude-code"]
@@ -4801,4 +4804,36 @@ func TestQuotaWithoutResetFails(t *testing.T) {
 	assert.True(t, strings.HasPrefix(failed.Error, review.QuotaErrorPrefix))
 	assert.Zero(t, failed.RetryCount)
 	assert.Nil(t, failed.RetryNotBefore)
+}
+
+func TestQuotaFollowerAfterLimitReached(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "30m"
+	tc.reconfigurePool(cfg)
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	first := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "claude-code")
+	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, first.ID)
+	require.NoError(t, err)
+	reset := time.Now().Add(2 * time.Hour)
+	tc.Pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset}
+	}
+	tc.Pool.failOrRetryInner(testWorkerID, first, "claude-code", "quota exhausted", true)
+	failed := tc.assertJobStatus(t, first.ID, storage.JobStatusFailed)
+	assert.Equal(t, maxRetries, failed.RetryCount)
+	assert.True(t, strings.HasPrefix(failed.Error, review.QuotaErrorPrefix))
+	for range 2 {
+		job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "claude")
+		tc.Pool.processJob(testWorkerID, job)
+		waiting := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		require.NotNil(t, waiting.RetryNotBefore)
+		assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
+		assert.Zero(t, waiting.RetryCount)
+	}
+	other := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "test")
+	assert.Equal(t, storage.JobStatusRunning, other.Status)
+	assert.False(t, tc.Pool.isAgentCoolingDown("test"))
+	tc.Pool.processJob(testWorkerID, other)
+	tc.assertJobStatus(t, other.ID, storage.JobStatusDone)
 }
