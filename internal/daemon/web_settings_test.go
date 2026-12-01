@@ -30,6 +30,20 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 	return server, path
 }
 
+func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate) *httptest.ResponseRecorder {
+	t.Helper()
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", update)
+	request.AddCookie(sessions.Cookie(credentials.Ambient))
+	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 func TestWebSettingsSaveAndReload(t *testing.T) {
 	server, path := settingsTestServer(t)
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
@@ -40,9 +54,7 @@ func TestWebSettingsSaveAndReload(t *testing.T) {
 	settings.Review.Agent = "claude-code"
 	settings.ReviewGuidelines = ""
 	settings.ExcludePatterns = []string{" generated/** ", " ", "*.lock"}
-	body, err := json.Marshal(settings.WebSettingsUpdate)
-	require.NoError(t, err)
-	response = serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	cfg := server.configWatcher.Config()
 	assert.Equal(t, "claude-code", config.ResolveAgentForWorkflowFromConfig("", nil, cfg, "review", ""))
@@ -59,9 +71,7 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
 	update := WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "test"}, ExcludePatterns: []string{"generated/**"}}
-	body, err := json.Marshal(update)
-	require.NoError(t, err)
-	response := serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+	response := putLocalWebSettings(t, server, update)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
 	claimed, err := server.db.ClaimJob(testWorkerID)
@@ -86,9 +96,7 @@ func TestWebSettingsRejectsInvalidValues(t *testing.T) {
 		{Review: WebWorkflowSettings{Reasoning: "invalid"}, ExcludePatterns: []string{}},
 		{ReviewMinSeverity: "invalid", ExcludePatterns: []string{}},
 	} {
-		body, err := json.Marshal(update)
-		require.NoError(t, err)
-		response := serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+		response := putLocalWebSettings(t, server, update)
 		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -101,7 +109,7 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
 	credentials, err := sessions.Login(testBrowserAuthToken)
 	require.NoError(t, err)
-	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{ExcludePatterns: []string{}})
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}})
 	request.AddCookie(sessions.Cookie(credentials.Ambient))
 	request.Header.Set(WebSessionHeader, credentials.Tab)
 	recorder := httptest.NewRecorder()
@@ -111,6 +119,25 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 	assert.Equal(t, http.StatusForbidden, recorder.Code)
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", cfg.ReviewAgent)
+}
+
+func TestWebSettingsBearerCannotSave(t *testing.T) {
+	server, path := settingsTestServer(t)
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	handler := withAPIAuthentication(server.httpServer.Handler, key)
+	get := browserRequest(t.Context(), http.MethodGet, "/api/ui/settings", nil)
+	get.Header.Set("Authorization", "Bearer "+key)
+	read := httptest.NewRecorder()
+	handler.ServeHTTP(read, get)
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}})
+	request.Header.Set("Authorization", "Bearer "+key)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 	cfg, err := config.LoadGlobalFrom(path)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", cfg.ReviewAgent)

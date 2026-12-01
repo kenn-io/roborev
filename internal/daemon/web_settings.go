@@ -76,7 +76,8 @@ func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSetting
 }
 
 func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput) (*WebSettingsOutput, error) {
-	if remoteBrowserPrincipal(ctx) {
+	principal, found := BrowserPrincipalFromContext(ctx)
+	if !found || !principal.Local {
 		return nil, huma.Error403Forbidden("settings can only be changed from this computer")
 	}
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
