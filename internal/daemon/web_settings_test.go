@@ -1,0 +1,117 @@
+package daemon
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+)
+
+func settingsTestServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	server, _, dir := newTestServer(t)
+	path := filepath.Join(dir, "config.toml")
+	cfg := config.DefaultConfig()
+	cfg.ReviewAgent = "codex"
+	cfg.ReviewGuidelines = "initial"
+	cfg.JobTimeoutMinutes = 37
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	server.configWatcher.configPath = path
+	server.configWatcher.reloadConfig()
+	return server, path
+}
+
+func TestWebSettingsSaveAndReload(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, "codex", settings.Review.Agent)
+	settings.Review.Agent = "claude-code"
+	settings.ReviewGuidelines = ""
+	settings.ExcludePatterns = []string{" generated/** ", " ", "*.lock"}
+	body, err := json.Marshal(settings.WebSettingsUpdate)
+	require.NoError(t, err)
+	response = serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	cfg := server.configWatcher.Config()
+	assert.Equal(t, "claude-code", config.ResolveAgentForWorkflowFromConfig("", nil, cfg, "review", ""))
+	assert.Equal(t, []string{"generated/**", "*.lock"}, cfg.ExcludePatterns)
+	assert.Empty(t, cfg.ReviewGuidelines)
+	saved, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, 37, saved.JobTimeoutMinutes)
+	assert.Equal(t, cfg.ExcludePatterns, saved.ExcludePatterns)
+}
+
+func TestWebSettingsApplyToNextReview(t *testing.T) {
+	server, _ := settingsTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
+	update := WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "test"}, ExcludePatterns: []string{"generated/**"}}
+	body, err := json.Marshal(update)
+	require.NoError(t, err)
+	response := serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
+	claimed, err := server.db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.Equal(t, "test", claimed.Agent)
+	server.workerPool.processJob(testWorkerID, claimed)
+	stored, err := server.db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
+	review, err := server.db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, review.Prompt, "VISIBLE_CHANGE")
+	assert.NotContains(t, review.Prompt, "EXCLUDED_CHANGE")
+}
+
+func TestWebSettingsRejectsInvalidValues(t *testing.T) {
+	server, path := settingsTestServer(t)
+	original, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, update := range []WebSettingsUpdate{
+		{Review: WebWorkflowSettings{Reasoning: "invalid"}, ExcludePatterns: []string{}},
+		{ReviewMinSeverity: "invalid", ExcludePatterns: []string{}},
+	} {
+		body, err := json.Marshal(update)
+		require.NoError(t, err)
+		response := serveHuma(t, server, http.MethodPut, "/api/ui/settings", body)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, after)
+	}
+}
+
+func TestWebSettingsBrowserAccess(t *testing.T) {
+	server, path := settingsTestServer(t)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
+	credentials, err := sessions.Login(testBrowserAuthToken)
+	require.NoError(t, err)
+	request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{ExcludePatterns: []string{}})
+	request.AddCookie(sessions.Cookie(credentials.Ambient))
+	request.Header.Set(WebSessionHeader, credentials.Tab)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	assert.Equal(t, http.StatusForbidden, recorder.Code)
+	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	assert.Equal(t, http.StatusForbidden, recorder.Code)
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", cfg.ReviewAgent)
+}

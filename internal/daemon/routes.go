@@ -169,6 +169,17 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Tags = []string{"web-ui"}
 		})
 
+	huma.Get(api, "/api/ui/settings", s.humaGetWebSettings, func(o *huma.Operation) {
+		o.OperationID = "get-web-settings"
+		o.Summary = "Get global review settings"
+		o.Tags = []string{"web-ui"}
+	})
+	huma.Put(api, "/api/ui/settings", s.humaPutWebSettings, func(o *huma.Operation) {
+		o.OperationID = "put-web-settings"
+		o.Summary = "Save global review settings"
+		o.Tags = []string{"web-ui"}
+	})
+
 	huma.Get(api, "/api/export/reviews", s.humaExportReviews,
 		func(o *huma.Operation) {
 			o.OperationID = "export-reviews"

@@ -450,6 +450,14 @@ type LoginWebSessionErrorResponseJSON415 = WebSessionError
 
 type LoginWebSessionErrorResponseJSON429 = WebSessionError
 
+type GetWebSettingsResponse = WebSettings
+
+type GetWebSettingsErrorResponse = ErrorModel
+
+type PutWebSettingsResponse = WebSettings
+
+type PutWebSettingsErrorResponse = ErrorModel
+
 type PrepareUpdateResponse = UpdateDrainStatus
 
 type PrepareUpdateErrorResponse = ErrorModel
@@ -1063,6 +1071,22 @@ type LoginWebSessionResp struct {
 	JSON403      *LoginWebSessionErrorResponseJSON403
 	JSON415      *LoginWebSessionErrorResponseJSON415
 	JSON429      *LoginWebSessionErrorResponseJSON429
+}
+
+type GetWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *GetWebSettingsErrorResponse
+}
+
+type PutWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *PutWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *PutWebSettingsErrorResponse
 }
 
 type PrepareUpdateResp struct {
@@ -2136,6 +2160,34 @@ func (c *RawClient) LoginWebSessionRaw(ctx context.Context, options *LoginWebSes
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/session/login",
 		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebSettingsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PutWebSettingsRaw(ctx context.Context, options *PutWebSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &PutWebSettingsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:      "PUT",
 		Options:     options,
 		ContentType: "application/json",
 	}, reqEditors...)

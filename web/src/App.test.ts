@@ -19,6 +19,7 @@ const credentials = {
     cancel_any_job: true,
     cancel_review_job: true,
     rerun_job: true,
+    edit_settings: true,
   },
 };
 

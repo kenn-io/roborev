@@ -70,6 +70,8 @@ type BootstrapWebSessionBody = WebBootstrapInputBody
 
 type LoginWebSessionBody = WebLoginRequest
 
+type PutWebSettingsBody = WebSettingsUpdate
+
 type PrepareUpdateBody = UpdateDrainRequestBody
 
 type ReleaseUpdateBody = UpdateLeaseRequestBody
