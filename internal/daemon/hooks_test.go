@@ -94,6 +94,50 @@ func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
 	assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
 }
 
+func TestHookRunnerWaitsForBackgroundOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	marker := filepath.Join(t.TempDir(), "finished")
+	command := fmt.Sprintf("(sleep 2; echo late-output; touch %s) &", ShellEscape(marker))
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	b.Broadcast(Event{Type: "review.completed"})
+	hr.WaitUntilIdle()
+	hr.Stop()
+	assert.FileExists(t, marker)
+	assert.Contains(t, logs.String(), "late-output")
+}
+
+func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires PowerShell on Windows")
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	command := "Write-Output $([int]20 + 22); Set-Content -Path " + ShellEscape(marker) + " -Value started; Start-Sleep -Seconds 30"
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	hr.shutdownGrace = 200 * time.Millisecond
+	b.Broadcast(Event{Type: "review.completed"})
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	done := make(chan struct{})
+	go func() { hr.Shutdown(); close(done) }()
+	require.Eventually(t, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+	assert.Contains(t, logs.String(), "42")
+}
+
 // setupRunner initializes a HookRunner and Broadcaster for testing.
 func setupRunner(t *testing.T, cfg *config.Config) (*HookRunner, Broadcaster) {
 	t.Helper()

@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -389,7 +390,6 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		cmd.Dir = workDir
 	}
 	var killed atomic.Bool
-	cmd.WaitDelay = hookOutputWaitDelay
 	cmd.Cancel = func() error {
 		err := cmd.Process.Kill()
 		if err == nil {
@@ -398,12 +398,45 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		return err
 	}
 
-	output, err := cmd.CombinedOutput()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		return
+	}
+	defer reader.Close()
+	cmd.Stdout, cmd.Stderr = writer, writer
+	err = cmd.Start()
+	_ = writer.Close()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+		} else {
+			hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		}
+		return
+	}
+	outputDone := make(chan []byte, 1)
+	go func() {
+		output, _ := io.ReadAll(reader)
+		outputDone <- output
+	}()
+	err = cmd.Wait()
+	var output []byte
+	select {
+	case output = <-outputDone:
+	case <-hr.shellCtx.Done():
+		select {
+		case output = <-outputDone:
+		case <-time.After(hookOutputWaitDelay):
+			_ = reader.Close()
+			output = <-outputDone
+		}
+	}
 	if killed.Load() || errors.Is(err, context.Canceled) {
 		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)\n%s", command, workDir, output)
 		return
 	}
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	if err != nil {
 		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, err, output)
 		return
 	}
