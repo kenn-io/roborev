@@ -44,6 +44,8 @@ Hooks are configured as `[[hooks]]` entries in your global
 `~/.roborev/config.toml` or per-repo `.roborev.toml`. Each hook has an `event`
 to match and either a `command` to run or a built-in `type`.
 
+During shutdown, shell hooks have 5 seconds to finish before they are stopped and named in the daemon log.
+
 ```toml
 [[hooks]]
 event = "review.failed"

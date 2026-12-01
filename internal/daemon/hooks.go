@@ -31,6 +31,8 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+var hookShutdownGrace = 5 * time.Second
+
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
 	cfgGetter     ConfigGetter
@@ -40,6 +42,8 @@ type HookRunner struct {
 	stopCh        chan struct{}
 	idleCh        chan chan struct{}
 	wg            sync.WaitGroup
+	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
+	cancelShell   context.CancelFunc
 	newKataClient func(workdir string) kata.Client
 }
 
@@ -49,6 +53,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		logger = log.Default()
 	}
 	subID, queue := broadcaster.SubscribeQueue("")
+	shellCtx, cancelShell := context.WithCancel(context.Background())
 
 	hr := &HookRunner{
 		cfgGetter:     cfgGetter,
@@ -57,6 +62,8 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		subID:         subID,
 		stopCh:        make(chan struct{}),
 		idleCh:        make(chan chan struct{}),
+		shellCtx:      shellCtx,
+		cancelShell:   cancelShell,
 		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
 
@@ -123,6 +130,15 @@ func (hr *HookRunner) Stop() {
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
 	hr.wg.Wait()
+	hr.cancelShell()
+}
+
+// Shutdown drains queued hooks, giving shell hooks a grace period to finish.
+func (hr *HookRunner) Shutdown() {
+	timer := time.AfterFunc(hookShutdownGrace, hr.cancelShell)
+	defer timer.Stop()
+	hr.WaitUntilIdle()
+	hr.Stop()
 }
 
 // handleEvent checks all configured hooks against the event and fires matches.
@@ -355,24 +371,42 @@ func ShellEscape(s string) string {
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
-	// Hooks run detached from the event that fired them: Stop waits for
-	// running hooks to finish instead of canceling them.
-	ctx := context.Background()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Use PowerShell for reliable path handling and command execution.
 		// -NoProfile avoids loading user profiles that could slow or alter execution.
 		// -Command takes the rest as a PowerShell script string.
-		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", command)
+		cmd = exec.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
 		procutil.HideConsole(cmd)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		cmd = exec.CommandContext(hr.shellCtx, "sh", "-c", command)
 	}
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
 
-	output, err := cmd.CombinedOutput()
+	type result struct {
+		output []byte
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		output, err := cmd.CombinedOutput()
+		done <- result{output, err}
+	}()
+	var output []byte
+	var err error
+	select {
+	case res := <-done:
+		output, err = res.output, res.err
+	case <-hr.shellCtx.Done():
+		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+		return
+	}
+	if hr.shellCtx.Err() != nil {
+		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+		return
+	}
 	if err != nil {
 		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, err, output)
 		return

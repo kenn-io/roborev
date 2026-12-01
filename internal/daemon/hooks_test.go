@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,69 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
+
+func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	oldGrace := hookShutdownGrace
+	hookShutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { hookShutdownGrace = oldGrace })
+	for _, tc := range []struct {
+		name, suffix string
+	}{
+		{"shell running", "; wait"},
+		{"child holds output", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "child")
+			command := fmt.Sprintf("sleep 3600 & echo $! > %s%s", ShellEscape(pidFile), tc.suffix)
+			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+			var logs bytes.Buffer
+			b := NewBroadcaster()
+			hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+			b.Broadcast(Event{Type: "review.completed"})
+			// Wait for the external shell to record its child before shutdown.
+			require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+			data, err := os.ReadFile(pidFile)
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			require.NoError(t, err)
+			child, err := os.FindProcess(pid)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = child.Kill() })
+			done := make(chan struct{})
+			go func() { hr.Shutdown(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				_ = child.Kill()
+				<-done
+				t.Fatal("shutdown waited for the hung hook")
+			}
+			assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
+		})
+	}
+}
+
+func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	oldGrace := hookShutdownGrace
+	hookShutdownGrace = 2 * time.Second
+	t.Cleanup(func() { hookShutdownGrace = oldGrace })
+	marker := filepath.Join(t.TempDir(), "finished")
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: "sleep 0.05; touch " + ShellEscape(marker)}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	b.Broadcast(Event{Type: "review.completed"})
+	hr.Shutdown()
+	assert.FileExists(t, marker)
+	assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
+}
 
 // setupRunner initializes a HookRunner and Broadcaster for testing.
 func setupRunner(t *testing.T, cfg *config.Config) (*HookRunner, Broadcaster) {

@@ -2,8 +2,14 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +21,40 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 )
+
+func TestStopReturnsWithHungShellHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	oldGrace := hookShutdownGrace
+	hookShutdownGrace = 200 * time.Millisecond
+	t.Cleanup(func() { hookShutdownGrace = oldGrace })
+	server := setupTestServer(t)
+	pidFile := filepath.Join(t.TempDir(), "child")
+	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
+		Event: "review.completed", Command: fmt.Sprintf("sleep 3600 & echo $! > %s; wait", ShellEscape(pidFile)),
+	}}})
+	server.broadcaster.Broadcast(Event{Type: "review.completed"})
+	// The shell is an external process and must write its PID before shutdown.
+	require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+	data, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	child, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = child.Kill() })
+	done := make(chan error, 1)
+	go func() { done <- server.Stop() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		_ = child.Kill()
+		<-done
+		t.Fatal("shutdown waited for the hung hook")
+	}
+}
 
 func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 	assert := assert.New(t)
