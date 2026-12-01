@@ -77,7 +77,7 @@ type listJobsInput struct {
 
 type jobRow struct {
 	PanelRole     string                 `json:"panel_role,omitempty"`
-	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
+	WebURL        string                 `json:"web_url,omitempty" jsonschema:"owning daemon's review browser URL; use for review links"`
 	ID            int64                  `json:"id"`
 	UUID          string                 `json:"uuid,omitempty"`
 	RepoPath      string                 `json:"repo_path,omitempty"`
@@ -112,7 +112,7 @@ type reviewRefInput struct {
 }
 
 type reviewOutput struct {
-	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
+	WebURL        string                 `json:"web_url,omitempty" jsonschema:"owning daemon's review browser URL; use for review links"`
 	ID            int64                  `json:"id"`
 	JobID         int64                  `json:"job_id"`
 	Agent         string                 `json:"agent"`
@@ -177,14 +177,14 @@ func readToolAnnotations(openWorld bool) *mcp.ToolAnnotations {
 func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_status",
-		Description: "Report roborev daemon version, queue counts, and worker usage. " +
-			"Call this first to confirm the daemon is reachable.",
+		Description: "Report daemon version, queue counts, and worker usage. " +
+			"Call first to check daemon reachability.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.status))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_list_repos",
-		Description: "List repositories tracked by roborev with their review job counts. " +
-			"Use the returned root_path as repo_path in other tools.",
+		Description: "List tracked repositories and review job counts. " +
+			"Use root_path as repo_path in other tools.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listRepos))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -194,14 +194,14 @@ func (s *Server) registerTools() {
 	}, wrapTool(s.listBranches))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_list_jobs",
-		Description: "List review jobs (metadata only, newest first) filtered by repository, " +
-			"branch, status, job type, or closed state. Use next_cursor to page.",
+		Description: "List review job metadata, newest first. Filter by repository, " +
+			"branch, status, job type, or closed state; page with next_cursor.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
-		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA.",
+		Description: "Get full review output, verdict, and finding counts by job id " +
+			"or latest review for a commit SHA.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -211,10 +211,9 @@ func (s *Server) registerTools() {
 	}, wrapTool(s.listComments))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_job_output",
-		Description: "Return the last lines of the agent's streamed output for a job, at most 2000. " +
-			"available_lines is the size of the daemon's retained snapshot, which is itself bounded, " +
-			"so earlier output of very long jobs may be gone. Useful for running or failed jobs; " +
-			"completed reviews are better read with roborev_get_review.",
+		Description: "Return up to 2000 trailing lines of a job's streamed agent output. " +
+			"available_lines counts the daemon's bounded retained snapshot; earlier output may be gone. " +
+			"Use for running or failed jobs; prefer roborev_get_review for completed reviews.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getJobOutput))
 	s.registerSearchTool()
@@ -236,8 +235,8 @@ func (s *Server) registerSearchTool() {
 	}
 	s.mcp.AddTool(&mcp.Tool{
 		Name: "roborev_search_reviews",
-		Description: "Search completed review history. Use auto for discovery, lexical for exact paths, " +
-			"identifiers, or quoted errors, and semantic for wording-independent retrieval when specifically needed. " +
+		Description: "Search completed reviews: auto for discovery, lexical for exact paths, " +
+			"identifiers, or quoted errors; semantic only for wording-independent retrieval. " +
 			"Semantic and hybrid modes may send the query to the configured embedding provider.",
 		Annotations: readToolAnnotations(true),
 		InputSchema: searchToolInputSchema(), OutputSchema: outputSchema,
