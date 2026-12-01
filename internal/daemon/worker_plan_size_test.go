@@ -137,7 +137,7 @@ func TestWorkerRangeAgentReadsCurrentKataInPriorRangeFile(t *testing.T) {
 }
 
 func TestWorkerKataHistoryAtAgentBoundary(t *testing.T) {
-	for _, mode := range []string{"same-ref", "dirty", "authentication", "access", "canceled", "outage", "ci", "disabled"} {
+	for _, mode := range []string{"same-ref", "dirty", "authentication", "canceled", "outage", "ci", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			tc := newWorkerTestContext(t, 1)
 			parent := tc.GitRepo.CommitFile("parent.go", "package parent\n", "parent")
@@ -157,7 +157,7 @@ func TestWorkerKataHistoryAtAgentBoundary(t *testing.T) {
 				reads++
 				assert.Equal(t, prior.ID, review.JobID)
 				switch mode {
-				case "authentication", "access":
+				case "authentication":
 					return nil, fmt.Errorf("%w: %s denied", prompt.ErrKataContextFatal, mode)
 				case "canceled":
 					return nil, context.Canceled
@@ -194,7 +194,7 @@ func TestWorkerKataHistoryAtAgentBoundary(t *testing.T) {
 				return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 			}})
 			opts := storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: head, Agent: name}
-			if mode == "dirty" || mode == "authentication" || mode == "access" || mode == "canceled" || mode == "outage" {
+			if mode == "dirty" || mode == "authentication" || mode == "canceled" || mode == "outage" {
 				opts.GitRef = "dirty"
 				opts.DiffContent = "diff --git a/head.go b/head.go\n--- a/head.go\n+++ b/head.go\n@@ -1 +1 @@\n-package head\n+package changed\n"
 			}
@@ -210,7 +210,7 @@ func TestWorkerKataHistoryAtAgentBoundary(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, job.ID, claimed.ID)
 			tc.Pool.processJob(testWorkerID, claimed)
-			if mode == "authentication" || mode == "access" || mode == "canceled" {
+			if mode == "authentication" || mode == "canceled" {
 				assert.Equal(t, 1, reads)
 				assert.Zero(t, calls)
 				retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)

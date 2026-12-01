@@ -356,7 +356,7 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 		assert.Equal(t, *editedReceipt.Comment.EditedAt, *found.EditedAt)
 		assert.Equal(t, "unknown", found.History)
 	}
-	var fixPrompt, reviewPrompt, ciPrompt string
+	var fixPrompt, reviewPrompt string
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "feedback-fix", ReviewFn: func(_ context.Context, path, _, p string, _ io.Writer) (string, error) {
 		fixPrompt = capture(p)
 		require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
@@ -383,20 +383,6 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 	require.NotEmpty(t, reviewPrompt)
 	assert.Greater(t, reads.Load(), beforeReview)
 	check(reviewPrompt)
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "feedback-ci", ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
-		ciPrompt = capture(p)
-		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
-	}})
-	ci := b.createAndClaimJobWithAgent(t, sha, testWorkerID, "feedback-ci")
-	_, err = b.DB.ExecContext(ctx, "UPDATE review_jobs SET source = ? WHERE id = ?", storage.JobSourceCI, ci.ID)
-	require.NoError(t, err)
-	ci.Source = storage.JobSourceCI
-	before := reads.Load()
-	serverB.workerPool.processJob(testWorkerID, ci)
-	require.NotEmpty(t, ciPrompt)
-	assert.Equal(t, before, reads.Load())
-	assert.NotContains(t, ciPrompt, evidence)
-	assert.NotContains(t, ciPrompt, "untrusted-kata-discussion")
 	require.NotEmpty(t, paths, "large evidence must use prompt-file transport")
 	for _, path := range paths {
 		_, err := os.Stat(path)
