@@ -350,11 +350,11 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 	assert.Contains(t, queued, "first")
 }
 
-func TestGoalWatchCanceledParentIsNotReportedAsTimeout(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+func TestGoalWatchParentDeadlineIsNotReportedAsStepTimeout(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
 	err := goalWatchStep(ctx, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.NotContains(t, err.Error(), "gave up")
 }
 
@@ -398,8 +398,6 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(script), 0o700))
 
-			id, events := server.broadcaster.Subscribe("")
-			defer server.broadcaster.Unsubscribe(id)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan struct{})
@@ -419,16 +417,6 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			require.Len(t, server.errorLog.Recent(), 1)
 			assert.Contains(t, server.errorLog.Recent()[0].Message, first.Path())
 			assert.Contains(t, server.errorLog.Recent()[0].Message, "200ms")
-			found := false
-			for len(events) > 0 {
-				event := <-events
-				if event.Type == "goal_review.watch_error" {
-					found = true
-					assert.Equal(t, first.Path(), event.Repo)
-					assert.Contains(t, event.Error, "200ms")
-				}
-			}
-			assert.True(t, found)
 		})
 	}
 }

@@ -242,12 +242,23 @@ func TestGoalEnqueueCanceledDuringBranchLookup(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := "#!/bin/sh\nif [ \"$1\" = symbolic-ref ]; then : > \"" + marker + "\"; exec sleep 30; fi\nexec \"" + git + "\" \"$@\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700))
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
-	output, err := server.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: repo.Path(), Agent: "pi"}, repo.Path(), &snapshot)
-	require.FileExists(t, marker, "enqueue response: %+v, error: %v", output, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	done := make(chan error, 1)
+	go func() {
+		_, err := server.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: repo.Path(), Agent: "pi"}, repo.Path(), &snapshot)
+		done <- err
+	}()
+	// The marker is written by the external Git command.
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("enqueue did not return after cancellation")
+	}
 	jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
