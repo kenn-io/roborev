@@ -29,12 +29,11 @@ type goalCheckout struct {
 	err        error
 }
 type pendingGoal struct {
-	hash, ref string
-	id        int64
+	hash string
+	id   int64
 }
 type goalRetry struct {
 	id      int64
-	ref     string
 	attempt int
 }
 
@@ -157,8 +156,8 @@ func (w *goalWatcher) track(root string, item pendingGoal, attempt int) {
 	if attempt == 1 {
 		delete(w.retries, root)
 	}
-	if item.ref != "" {
-		w.retries[root] = goalRetry{id: item.id, ref: item.ref, attempt: attempt}
+	if item.id != 0 {
+		w.retries[root] = goalRetry{id: item.id, attempt: attempt}
 	}
 }
 
@@ -312,7 +311,6 @@ func (s *Server) goalPending(root string, watch []string) ([]pendingGoal, error)
 				}
 				item := pendingGoal{hash: snapshot.WatchID(watch)}
 				if job.Source == "goal_watch" {
-					item.ref = job.GitRef
 					item.id = job.ID
 				}
 				pending = append(pending, item)
@@ -394,7 +392,7 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			if err != nil {
 				return pendingGoal{}, err
 			}
-			return pendingGoal{hash: snapshot.WatchID(config.ResolveGoalReview(repo).Watch), ref: snapshot.ID(), id: created.ReviewJob.ID}, nil
+			return pendingGoal{hash: snapshot.WatchID(config.ResolveGoalReview(repo).Watch), id: created.ReviewJob.ID}, nil
 		},
 		report: s.reportGoalWatchError,
 	})

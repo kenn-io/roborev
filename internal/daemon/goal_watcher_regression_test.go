@@ -13,50 +13,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestReviewStartupPendingAfterEarlierEquivalentSuccess(t *testing.T) {
-	s, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	registered, err := db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-	a := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
-	b := a
-	b.Artifacts = append([]goalreview.Artifact(nil), a.Artifacts...)
-	b.Artifacts[0].Content = "- [x] Task\n"
-	opts := storage.EnqueueOpts{RepoID: registered.ID, Agent: "pi", GitRef: a.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(a), PromptPrebuilt: true}
-	completed, err := db.EnqueueJob(opts)
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, completed.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "pi", claimed.Prompt, "No issues found."))
-	opts.GitRef = b.ID()
-	opts.Prompt = goalreview.BuildPrompt(b)
-	opts.Source = "goal_watch"
-	pending, err := db.EnqueueJob(opts)
-	require.NoError(t, err)
-	count := 0
-	w := newGoalWatcher(goalWatchDeps{
-		inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
-			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: b}, nil
-		},
-		completed: s.goalCompleted, pending: s.goalPending, job: db.GetJobByIDContext, succeeded: s.goalSucceeded,
-		enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error) {
-			count++
-			return pendingGoal{hash: b.WatchID([]string{"goal"}), ref: b.ID()}, nil
-		},
-	})
-	require.NoError(t, w.pollCheckout(t.Context(), goalCheckout{root: repo.Path()}))
-	claimed, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, pending.ID, claimed.ID)
-	_, err = db.FailJob(pending.ID, "worker", "provider down")
-	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE review_jobs SET finished_at = ? WHERE id = ?`, time.Now().Add(-3*time.Minute).Format(time.RFC3339), pending.ID)
-	require.NoError(t, err)
-	require.NoError(t, w.pollCheckout(t.Context(), goalCheckout{root: repo.Path()}))
-	require.Equal(t, 1, count, "pending automatic review must retry after failure")
-}
-
 func TestGoalWatchCancellationTracksAutomaticJob(t *testing.T) {
 	for _, tc := range []struct {
 		name                            string
@@ -83,7 +39,7 @@ func TestGoalWatchCancellationTracksAutomaticJob(t *testing.T) {
 				completed: server.goalCompleted, pending: server.goalPending, job: db.GetJobByIDContext, succeeded: server.goalSucceeded,
 				enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error) {
 					retries++
-					return pendingGoal{hash: snapshot.WatchID([]string{"goal"}), ref: snapshot.ID()}, nil
+					return pendingGoal{hash: snapshot.WatchID([]string{"goal"}), id: 1}, nil
 				},
 			})
 			checkout := goalCheckout{root: repo.Path()}
@@ -113,7 +69,14 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 		}
 		return nil, nil
 	})
-	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
+	earlier, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, earlier.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, claimed.ID, "pi", claimed.Prompt, "No issues found."))
+	snapshot.Artifacts[0].Content = "- [x] Task\n"
 	server := &Server{db: tc.DB}
 	watcher := newGoalWatcher(goalWatchDeps{
 		inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
@@ -125,10 +88,12 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 			if err != nil {
 				return pendingGoal{}, err
 			}
-			return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID(), id: job.ID}, nil
+			return pendingGoal{hash: s.WatchID([]string{"goal"}), id: job.ID}, nil
 		},
 	})
 	checkout := goalCheckout{root: tc.TmpDir}
+	pending, err := watcher.deps.enqueue(t.Context(), checkout, snapshot)
+	require.NoError(t, err)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
 	var failedID int64
 	for range maxRetries + 1 {
@@ -136,10 +101,11 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, job)
 		failedID = job.ID
+		require.Equal(t, pending.id, failedID)
 		tc.Pool.processJob(testWorkerID, job)
 	}
 	tc.assertJobStatus(t, failedID, storage.JobStatusFailed)
-	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`, time.Now().Add(-3*time.Minute).Format(time.RFC3339), failedID)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`, time.Now().Add(-3*time.Minute).Format(time.RFC3339), failedID)
 	require.NoError(t, err)
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
 	job, err := tc.DB.ClaimJob(testWorkerID)
@@ -151,5 +117,5 @@ func TestGoalWatchWorkerRetriesFailedReview(t *testing.T) {
 	require.NoError(t, watcher.pollCheckout(t.Context(), checkout))
 	jobs, err := tc.DB.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
 	require.NoError(t, err)
-	require.Len(t, jobs, 2)
+	require.Len(t, jobs, 3)
 }

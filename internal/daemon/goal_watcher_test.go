@@ -313,7 +313,7 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 
 	pending, err := server.goalPending(repo.Path(), []string{"goal"})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []pendingGoal{{hash: snapshot.WatchID([]string{"goal"})}, {hash: snapshot.WatchID([]string{"goal"}), ref: snapshot.ID(), id: automatic.ID}}, pending)
+	assert.ElementsMatch(t, []pendingGoal{{hash: snapshot.WatchID([]string{"goal"})}, {hash: snapshot.WatchID([]string{"goal"}), id: automatic.ID}}, pending)
 }
 
 func TestGoalWatchInspectUsesCallerContextWithoutAddingDeadline(t *testing.T) {
@@ -581,7 +581,7 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 			enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
 				count++
 				job = &storage.ReviewJob{ID: int64(count), Status: storage.JobStatusQueued}
-				return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
+				return pendingGoal{hash: s.WatchID([]string{"goal"}), id: job.ID}, nil
 			},
 		})
 		poll := func() { w.poll(t.Context()) }
@@ -621,7 +621,6 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
 				item := pendingGoal{hash: snapshot.WatchID([]string{"goal"})}
 				if automatic {
-					item.ref = snapshot.ID()
 					item.id = 1
 				}
 				pending := []pendingGoal{item}
@@ -638,7 +637,7 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 					succeeded: func(string, string) (bool, error) { return false, nil },
 					enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error) {
 						enqueued++
-						return pendingGoal{hash: item.hash, ref: snapshot.ID()}, nil
+						return pendingGoal{hash: item.hash, id: 2}, nil
 					},
 				})
 				checkout := goalCheckout{root: "checkout"}
@@ -677,7 +676,7 @@ func TestGoalWatchSeparateSuccessPreventsRetry(t *testing.T) {
 		succeeded: func(root, ref string) (bool, error) { queriedRoot, queriedRef = root, ref; return true, nil },
 		enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
 			enqueued++
-			return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
+			return pendingGoal{hash: s.WatchID([]string{"goal"}), id: 1}, nil
 		},
 	})
 	checkout := goalCheckout{root: "checkout"}
