@@ -361,11 +361,11 @@ $(CUSTOM_GCL): .custom-gcl.yml
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
 
 lint: check-golangci-lint $(CUSTOM_GCL)
-	"$(CUSTOM_GCL)" run --fix ./...
+	"$(CUSTOM_GCL)" run --allow-parallel-runners --fix ./...
 
 # Lint Go code without fixing (for CI)
 lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
-	"$(CUSTOM_GCL)" run ./...
+	"$(CUSTOM_GCL)" run --allow-parallel-runners ./...
 
 # Validate Renovate config.
 check-renovate-config:
