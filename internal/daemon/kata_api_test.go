@@ -337,8 +337,13 @@ func TestKataIssueFullCommentsAndAttribution(t *testing.T) {
 	server, fake := kataAPIServer(t)
 	issue := fake.AddIssue(7, "abc1", "title", "body")
 	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: "root text", Author: "actual-author"}, {UID: "reply-uid", Handle: new("c:reply"), Body: "reply text", Author: "responder", ReplyToUID: new("root-uid"), ReplyKind: new("reply")}}
-	backlink := katagen.CommentLink{UID: new("external-reply"), IssueUID: new("other-issue"), Author: new("native-reviewer"), Body: new("outside evidence"), Kind: "reply"}
-	issue.Comments[0].Backlinks = []katagen.CommentLink{backlink}
+	createdAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	backlinks := []katagen.CommentLink{{UID: new("reply-uid"), Handle: new("c:reply"), IssueUID: &issue.Out.UID, IssueShortID: new("abc1"), ProjectUID: &fake.Projects[0].UID, Author: new("responder"), Body: new("reply text"), CreatedAt: &createdAt, Kind: "reply"}}
+	// Kata v0.24.0's commentref.Project retains 50 backlinks per kind when truncating.
+	for i := range 49 {
+		backlinks = append(backlinks, katagen.CommentLink{UID: new(fmt.Sprintf("01AAAAAAAAAAAAAAAAAA%06d", i)), Handle: new(fmt.Sprintf("rem1:%06d", i)), IssueUID: new("other-issue"), IssueShortID: new("rem1"), ProjectUID: &fake.Projects[0].UID, Author: new("native-reviewer"), Body: new("outside evidence"), CreatedAt: &createdAt, Kind: "reply"})
+	}
+	issue.Comments[0].Backlinks = backlinks
 	issue.Comments[0].BacklinksTruncated = new(true)
 	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc1"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -349,7 +354,7 @@ func TestKataIssueFullCommentsAndAttribution(t *testing.T) {
 	assert.True(t, *got.CommentsComplete)
 	require.Len(t, got.Comments, 2)
 	assert.Equal(t, "actual-author", got.Comments[0].Author)
-	assert.Equal(t, []katagen.CommentLink{backlink}, got.Comments[0].Backlinks)
+	assert.Equal(t, backlinks, got.Comments[0].Backlinks)
 	assert.Equal(t, new(true), got.Comments[0].BacklinksTruncated)
 	assert.Equal(t, "reply text", got.Comments[1].Body)
 	assert.Equal(t, "responder", got.Comments[1].Author)
