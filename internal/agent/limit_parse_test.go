@@ -208,7 +208,7 @@ func TestParseResetTimeProviderFormats(t *testing.T) {
 		{"resets 4pm (UTC)", time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)},
 		{"resets 6:50pm (America/Sao_Paulo)", time.Date(2026, 12, 31, 21, 50, 0, 0, time.UTC)},
 		{"resets Jul 31, 2am (UTC)", time.Date(2027, 7, 31, 2, 0, 0, 0, time.UTC)},
-		{"resets 7pm (Unknown/Zone)", time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)},
+		{"resets 7pm (Unknown/Zone)", time.Time{}},
 	} {
 		t.Run(tc.message, func(t *testing.T) { assert.True(t, tc.want.Equal(parseResetTimeAt(tc.message, now))) })
 	}

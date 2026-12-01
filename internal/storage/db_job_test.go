@@ -2903,3 +2903,50 @@ func TestLimitWaitSinceSurvivesSecondWaitAndReopen(t *testing.T) {
 	assert.Equal(t, first, *waiting.LimitWaitSince)
 	assert.Equal(t, 2, waiting.RetryCount)
 }
+
+func TestCompletedWaitRemovesTimestamp(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/test-repo", "complete-wait")
+	claimJob(t, env.db, "worker")
+	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = env.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), env.job.ID)
+	require.NoError(t, err)
+	claimJob(t, env.db, "worker")
+	require.NoError(t, completeReviewFixture(env.db, env.job.ID, "test", "prompt", "output"))
+	job, err := env.db.GetJobByID(env.job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, job.LimitWaitSince)
+}
+
+func TestDeleteRepoRemovesWaitTimestamp(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/test-repo", "delete-wait")
+	claimJob(t, env.db, "worker")
+	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, env.db.DeleteRepo(env.repo.ID, true))
+	var count int
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM sync_state WHERE key = ?`, "limit_wait_since:"+env.job.UUID.String()).Scan(&count))
+	assert.Zero(t, count)
+}
+
+func TestFailedWaitRemovesTimestamp(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/test-repo", "failed-wait")
+	claimJob(t, env.db, "worker")
+	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = env.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), env.job.ID)
+	require.NoError(t, err)
+	claimJob(t, env.db, "worker")
+	ok, err = env.db.FailJob(env.job.ID, "worker", "quota: exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	job, err := env.db.GetJobByID(env.job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, job.LimitWaitSince)
+}

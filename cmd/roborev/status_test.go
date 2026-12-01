@@ -607,7 +607,13 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 		OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			jobs := make([]storage.ReviewJob, 13)
 			if r.URL.Query().Get("status") == "queued" {
-				jobs = []storage.ReviewJob{{ID: 42, Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}, {Status: storage.JobStatusQueued, Agent: "test", Error: "unknown", RetryNotBefore: &until}}
+				assert.Equal(t, "0", r.URL.Query().Get("limit"))
+				assert.Equal(t, "true", r.URL.Query().Get("include_panel_members"))
+				jobs = make([]storage.ReviewJob, 60)
+				for i := range jobs {
+					jobs[i] = storage.ReviewJob{ID: int64(i + 1), Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}
+				}
+				jobs = append(jobs, storage.ReviewJob{Status: storage.JobStatusQueued, Agent: "test", Error: "unknown", RetryNotBefore: &until})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 			return true
@@ -617,6 +623,6 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "waiting: claude quota until "+until.Format(timeFormat))
 	assert.Contains(t, output, "waiting 2h0m0s")
-	assert.Contains(t, output, "42")
+	assert.Contains(t, output, "60")
 	assert.NotContains(t, output, "waiting: test")
 }

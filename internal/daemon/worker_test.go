@@ -3371,7 +3371,7 @@ func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
 	}
 }
 
-func TestFailOrRetryInner_SessionLimitCoolsDownAndSkipsRetries(t *testing.T) {
+func TestFailOrRetryInner_SessionLimitCoolsDownAndWaits(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
 	job := tc.createAndClaimJob(t, sha, testWorkerID)
@@ -3396,10 +3396,10 @@ func TestFailOrRetryInner_SessionLimitCoolsDownAndSkipsRetries(t *testing.T) {
 	assert := assert.New(t)
 	assert.True(tc.Pool.isAgentCoolingDown("test"), "agent should be in cooldown")
 
-	// A session limit does not consume a retry.
+	// A session-limit wait consumes a retry.
 	got, err := tc.DB.GetJobRetryCount(job.ID)
 	require.NoError(t, err)
-	assert.Equal(0, got)
+	assert.Equal(1, got)
 }
 
 func TestFailOrRetryInner_RebuttalLimitErrorsCoolDownWithoutRetryOrFailover(t *testing.T) {
@@ -3627,7 +3627,7 @@ func TestFailOrRetryInner_TypographicApostropheLimitWaits(t *testing.T) {
 
 			wantStatus, wantRetry := storage.JobStatusQueued, 1
 			if tt.wantPrefix == review.OutageErrorPrefix {
-				wantStatus, wantRetry = storage.JobStatusFailed, 0
+				tt.wantPrefix = review.QuotaErrorPrefix
 			}
 			updated := tc.assertJobStatus(t, job.ID, wantStatus)
 			assert.True(t, strings.HasPrefix(updated.Error, tt.wantPrefix), updated.Error)
@@ -3669,8 +3669,9 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			name:       "session",
 			agentName:  "claude-code",
 			errorText:  "you've hit your session limit",
-			wantStatus: storage.JobStatusFailed,
-			wantPrefix: review.OutageErrorPrefix,
+			wantStatus: storage.JobStatusQueued,
+			wantRetry:  1,
+			wantPrefix: review.QuotaErrorPrefix,
 			wantCool:   true,
 		},
 	}
@@ -4712,7 +4713,7 @@ func TestQuotaWaitSharesProviderDeadline(t *testing.T) {
 	updated := tc.assertJobStatus(t, second.ID, storage.JobStatusQueued)
 	require.NotNil(t, updated.RetryNotBefore)
 	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
-	assert.Equal(t, 1, updated.RetryCount)
+	assert.Zero(t, updated.RetryCount)
 }
 
 func TestQuotaWaitHonorsLongRelativeReset(t *testing.T) {
@@ -4732,7 +4733,7 @@ func TestQuotaWaitStaleWriteDoesNotBroadcast(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJobWithAgent(t, "stale-quota", testWorkerID, "codex")
 	_, events := tc.Broadcaster.Subscribe("")
-	tc.Pool.failoverOrFailWithPrefixLocked("stale-worker", job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour))
+	tc.Pool.failoverOrFailWithPrefixLocked("stale-worker", job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
 	updated, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusRunning, updated.Status)
@@ -4750,7 +4751,7 @@ func TestQuotaWaitFailedWriteDoesNotBroadcastEnqueued(t *testing.T) {
 	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_quota_wait BEFORE UPDATE OF status ON review_jobs WHEN NEW.status = 'queued' BEGIN SELECT RAISE(ABORT, 'wait write failed'); END`)
 	require.NoError(t, err)
 	_, events := tc.Broadcaster.Subscribe("")
-	tc.Pool.failoverOrFailWithPrefixLocked(testWorkerID, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour))
+	tc.Pool.failoverOrFailWithPrefixLocked(testWorkerID, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
 	var received Event
@@ -4764,4 +4765,27 @@ func TestQuotaWaitFailedWriteDoesNotBroadcastEnqueued(t *testing.T) {
 		assert.Empty(t, event.Type)
 	default:
 	}
+}
+
+func TestSessionLimitHoldsFollowersWithoutSpendingRetries(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	first := tc.createAndClaimJobWithAgent(t, "session-first", testWorkerID, "claude-code")
+	reset := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Minute)
+	message := "You've hit your session limit · resets " + strings.ToLower(reset.Format("3:04pm")) + " (UTC)"
+	tc.Pool.failOrRetryInner(testWorkerID, first, "claude-code", message, true)
+	waiting := tc.assertJobStatus(t, first.ID, storage.JobStatusQueued)
+	assert.True(t, strings.HasPrefix(waiting.Error, review.QuotaErrorPrefix))
+	require.NotNil(t, waiting.RetryNotBefore)
+	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
+	follower := tc.createAndClaimJobWithAgent(t, "session-follower", testWorkerID, "claude-code")
+	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, follower.ID)
+	require.NoError(t, err)
+	tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, follower, "claude-code", "agent is cooling down")
+	waiting = tc.assertJobStatus(t, follower.ID, storage.JobStatusQueued)
+	assert.Equal(t, maxRetries, waiting.RetryCount)
+	require.NotNil(t, waiting.RetryNotBefore)
+	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
 }

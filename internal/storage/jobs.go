@@ -1524,6 +1524,10 @@ func (db *DB) completeJob(
 		return nil
 	}
 
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sync_state WHERE key = (SELECT 'limit_wait_since:' || uuid FROM review_jobs WHERE id = ?)`, jobID); err != nil {
+		return err
+	}
+
 	// Insert review with sync columns. Task and insights output is free-form
 	// prose, so it never carries a parsed verdict.
 	var verdictBoolVal any
@@ -1589,16 +1593,27 @@ func (db *DB) FailJobAttempt(ctx context.Context, jobID int64, workerID, started
 func (db *DB) failJob(ctx context.Context, jobID int64, errorMsg, predicate string, attemptArgs ...any) (bool, error) {
 	finished := time.Now()
 	now := finished.Format(time.RFC3339)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	args := append([]any{preciseTimestampAt(finished), errorMsg, now, jobID}, attemptArgs...)
-	result, err := db.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', finished_at = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'running'`+predicate, args...)
+	result, err := tx.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', finished_at = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'running'`+predicate, args...)
 	if err != nil {
 		return false, err
 	}
 	rows, err := result.RowsAffected()
-	if err != nil {
+	if err != nil || rows == 0 {
 		return false, err
 	}
-	return rows > 0, nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sync_state WHERE key = (SELECT 'limit_wait_since:' || uuid FROM review_jobs WHERE id = ?)`, jobID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SkipJob ends the worker's running attempt as skipped, with a reason. A
@@ -2036,6 +2051,15 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 
 // RetryJobUntil requeues a running job and records its first quota wait.
 func (db *DB) RetryJobUntil(ctx context.Context, jobID int64, workerID string, maxRetries int, until time.Time, errMsg string) (bool, error) {
+	return db.deferJobUntil(ctx, jobID, workerID, maxRetries, until, errMsg, true)
+}
+
+// DeferJobUntil holds a job that has not invoked its agent.
+func (db *DB) DeferJobUntil(ctx context.Context, jobID int64, workerID string, until time.Time, errMsg string) (bool, error) {
+	return db.deferJobUntil(ctx, jobID, workerID, 0, until, errMsg, false)
+}
+
+func (db *DB) deferJobUntil(ctx context.Context, jobID int64, workerID string, maxRetries int, until time.Time, errMsg string, countRetry bool) (bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -2048,8 +2072,16 @@ func (db *DB) RetryJobUntil(ctx context.Context, jobID int64, workerID string, m
 	if errMsg != "" {
 		failure = errMsg
 	}
-	query := `UPDATE review_jobs SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = ?, retry_count = retry_count + 1, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL, retry_not_before = ? WHERE id = ? AND retry_count < ? AND status = 'running'`
-	args := []any{failure, deadline, jobID, maxRetries}
+	query := `UPDATE review_jobs SET status = 'queued', worker_id = NULL, started_at = NULL, finished_at = NULL, error = ?, retry_count = retry_count + ?, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL, retry_not_before = ? WHERE id = ? AND status = 'running'`
+	spend := 0
+	if countRetry {
+		spend = 1
+	}
+	args := []any{failure, spend, deadline, jobID}
+	if countRetry {
+		query += ` AND retry_count < ?`
+		args = append(args, maxRetries)
+	}
 	if workerID != "" {
 		query += ` AND worker_id = ?`
 		args = append(args, workerID)

@@ -294,7 +294,7 @@ func statusCmd() *cobra.Command {
 			}
 
 			queued := "queued"
-			waitResp, waitErr := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{Status: &queued, Limit: new(int64(50)), OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
+			waitResp, waitErr := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{Status: &queued, Limit: new(int64(0)), IncludePanelMembers: new(generated.ListJobsQueryIncludePanelMembersTrue), OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
 			if waitErr == nil {
 				defer waitResp.Body.Close()
 				var waiting struct {

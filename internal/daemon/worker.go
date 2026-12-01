@@ -2328,7 +2328,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 				prefix = review.OutageErrorPrefix
 				label = "session limit"
 			}
-			wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label, resumeAt)
+			wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label, resumeAt, true)
 			return
 		case agent.LimitKindNone:
 			if errorMsg != "" {
@@ -2927,7 +2927,7 @@ func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerI
 		until = deadline
 	}
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until)
+		wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false)
 	})
 }
 
@@ -2944,13 +2944,13 @@ func (wp *WorkerPool) failoverOrFailWithPrefixContext(
 	agentName, errorMsg, prefix, label string,
 ) {
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label, time.Time{})
+		wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, prefix, label, time.Time{}, false)
 	})
 }
 
 func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	workerID string, job *storage.ReviewJob,
-	agentName, errorMsg, prefix, label string, resumeAt time.Time,
+	agentName, errorMsg, prefix, label string, resumeAt time.Time, countRetry bool,
 ) {
 	backupAgent := wp.resolveBackupAgent(job)
 	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
@@ -2969,15 +2969,22 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 		}
 	}
 
-	if resumeAt.After(time.Now()) && prefix == review.QuotaErrorPrefix && job.IsReviewJob() && !job.IsCIReview() {
+	if resumeAt.After(time.Now()) && job.IsReviewJob() && !job.IsCIReview() {
 		// Attempt transitions finish independently of the canceled job context.
-		waiting, err := wp.db.RetryJobUntil(context.Background(), job.ID, workerID, maxRetries, resumeAt, prefixedFailure(prefix, errorMsg))
+		waitError := prefixedFailure(review.QuotaErrorPrefix, errorMsg)
+		var waiting bool
+		var err error
+		if countRetry {
+			waiting, err = wp.db.RetryJobUntil(context.Background(), job.ID, workerID, maxRetries, resumeAt, waitError)
+		} else {
+			waiting, err = wp.db.DeferJobUntil(context.Background(), job.ID, workerID, resumeAt, waitError)
+		}
 		if err != nil {
 			log.Printf("[%s] Error deferring job %d: %v", workerID, job.ID, err)
 		} else if waiting {
 			event := eventForJob("job.enqueued", job, job.ID)
 			event.Agent = agentName
-			event.Error = prefixedFailure(prefix, errorMsg)
+			event.Error = waitError
 			wp.broadcaster.Broadcast(event)
 			return
 		}

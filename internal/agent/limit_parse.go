@@ -58,9 +58,9 @@ var resetTimePattern = regexp.MustCompile(`(?i)(?:resets(?: at)?|try again at)\s
 // ParseResetTime extracts an absolute reset time from messages like
 // "resets at 5:42 PM", "resets 5:42pm", "try again at 17:42", or
 // "try again at Oct 14th, 2026 3:31 AM". Interprets the parsed time in
-// the local timezone. Returns the zero time.Time if no recognized phrase
-// is present, the time is unparseable, or a dated reset is not in the
-// future.
+// a named timezone when present, or the local timezone otherwise. Returns
+// zero if the phrase, time, or timezone is unrecognized, or a dated reset
+// with a year is not in the future.
 //
 // If the parsed clock time is at or before now-on-the-same-day, the
 // returned time rolls forward to the same wall-clock time on the next
@@ -104,9 +104,11 @@ func parseResetTimeAt(errMsg string, now time.Time) time.Time {
 	}
 	loc := now.Location()
 	if m[2] != "" {
-		if zone, err := time.LoadLocation(m[2]); err == nil {
-			loc = zone
+		zone, err := time.LoadLocation(m[2])
+		if err != nil {
+			return time.Time{}
 		}
+		loc = zone
 	}
 	now = now.In(loc)
 	token := strings.ToLower(strings.TrimSpace(m[1]))
