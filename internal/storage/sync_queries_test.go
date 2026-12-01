@@ -962,5 +962,4 @@ func TestHeldJobsQueryUsesHeldKeys(t *testing.T) {
 	assert.Contains(t, plan, "SEARCH s USING INDEX sqlite_autoindex_sync_state")
 	assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_uuid")
 	assert.NotContains(t, plan, "SCAN j")
-
 }
