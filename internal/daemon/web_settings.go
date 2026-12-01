@@ -129,7 +129,7 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 }
 
 func webSettingsOverrides(cfg *config.Config) []WebSettingsOverride {
-	var result = []WebSettingsOverride{}
+	result := []WebSettingsOverride{}
 	value := reflect.ValueOf(cfg).Elem()
 	for _, workflow := range []string{"review", "fix"} {
 		workflowLabel := "Reviews"
