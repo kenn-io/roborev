@@ -15,6 +15,9 @@ import (
 )
 
 type KataComment struct {
+	Backlinks          []gen.CommentLink `json:"backlinks,omitempty"`
+	BacklinksTruncated *bool             `json:"backlinks_truncated,omitempty"`
+
 	UID        string     `json:"uid"`
 	Handle     *string    `json:"handle,omitempty"`
 	Body       string     `json:"body"`
@@ -60,7 +63,7 @@ type (
 )
 
 func kataComment(c gen.CommentOut) KataComment {
-	return KataComment{UID: c.UID, Handle: c.Handle, Body: c.Body, Author: c.Author, Teammate: c.Teammate, ReplyToUID: c.ReplyToUID, ReplyKind: c.ReplyKind, EditedAt: c.EditedAt}
+	return KataComment{UID: c.UID, Handle: c.Handle, Body: c.Body, Author: c.Author, Teammate: c.Teammate, ReplyToUID: c.ReplyToUID, ReplyKind: c.ReplyKind, EditedAt: c.EditedAt, Backlinks: c.Backlinks, BacklinksTruncated: c.BacklinksTruncated}
 }
 
 func kataPublicationBody(status *KataPublicationStatus) KataPublicationBody {
