@@ -71,6 +71,20 @@ func TestBroadcaster_BroadcastAndSubscribe(t *testing.T) {
 	assertEventFields(t, received, testEvent)
 }
 
+func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
+	b := NewBroadcaster()
+	_, queue := b.SubscribeQueue("repo-a")
+	for i := range 60 {
+		b.Broadcast(Event{JobID: int64(i), Repo: "repo-a"})
+	}
+	b.Broadcast(Event{Repo: "repo-b"})
+	events := queue.Take()
+	require.Len(t, events, 60)
+	for i, event := range events {
+		assert.Equal(t, int64(i), event.JobID)
+	}
+}
+
 func TestStreamEventsWithRepoFilter(t *testing.T) {
 	t.Parallel()
 	broadcaster := NewBroadcaster()

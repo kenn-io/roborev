@@ -48,7 +48,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 	if logger == nil {
 		logger = log.Default()
 	}
-	subID, eventCh := broadcaster.Subscribe("")
+	subID, queue := broadcaster.SubscribeQueue("")
 
 	hr := &HookRunner{
 		cfgGetter:     cfgGetter,
@@ -60,57 +60,41 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
 
-	go hr.listen(eventCh)
+	go hr.listen(queue)
 
 	return hr
 }
 
 // listen processes events from the broadcaster and fires matching hooks.
-func (hr *HookRunner) listen(eventCh <-chan Event) {
-	for {
-		// Prioritize processing events
-		select {
-		case <-hr.stopCh:
-			return
-		case event, ok := <-eventCh:
-			if !ok {
-				return
+func (hr *HookRunner) listen(queue *EventQueue) {
+	drain := func() bool {
+		for _, event := range queue.Take() {
+			select {
+			case <-hr.stopCh:
+				return false
+			default:
 			}
 			hr.handleEvent(event)
-			continue
-		default:
 		}
-
+		return true
+	}
+	for {
 		select {
 		case <-hr.stopCh:
 			return
 		case req := <-hr.idleCh:
-			// Drain any currently queued events before acknowledging idle
-		drainLoop:
-			for {
-				select {
-				case <-hr.stopCh:
-					close(req)
-					return
-				case event, ok := <-eventCh:
-					if !ok {
-						close(req)
-						return
-					}
-					hr.handleEvent(event)
-				default:
-					break drainLoop
-				}
+			if !drain() {
+				close(req)
+				return
 			}
 			// Wait for in-flight hooks here (inside the listener) so
 			// no new wg.Add(1) can race with wg.Wait().
 			hr.wg.Wait()
 			close(req)
-		case event, ok := <-eventCh:
-			if !ok {
+		case <-queue.Ready():
+			if !drain() {
 				return
 			}
-			hr.handleEvent(event)
 		}
 	}
 }
