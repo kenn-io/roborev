@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -419,6 +420,45 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			assert.Contains(t, server.errorLog.Recent()[0].Message, "200ms")
 		})
 	}
+}
+
+func TestGoalWatchListsCheckoutWhenGitChildKeepsPipeOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts required")
+	}
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", "[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure watcher")
+	_, err = db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	bin := t.TempDir()
+	pidFile := filepath.Join(bin, "child.pid")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GOAL_CHILD_PID", pidFile)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "test.marker")
+	t.Setenv("GIT_CONFIG_VALUE_0", "inherited")
+	script := "#!/bin/sh\n[ \"$(\"" + git + "\" config --get test.marker)\" = inherited ] || exit 1\n\"" + git + "\" \"$@\" || exit $?\nsleep 10 &\necho $! > \"$GOAL_CHILD_PID\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err == nil {
+				process, err := os.FindProcess(pid)
+				if err == nil {
+					_ = process.Kill()
+				}
+			}
+		}
+	})
+	checkouts, err := server.goalCheckouts(t.Context())
+	require.NoError(t, err)
+	require.Len(t, checkouts, 1)
+	assert.NoError(t, checkouts[0].err)
+	assert.Equal(t, repo.Path(), checkouts[0].root)
 }
 
 func TestGoalWatchDiscoversWorktreesDespiteInvalidRepo(t *testing.T) {

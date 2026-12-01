@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	gitcmd "go.kenn.io/kit/git/cmd"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -183,10 +185,9 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		}
 		var out []byte
 		err = goalWatchStep(ctx, fmt.Sprintf("list goal review checkouts in %s", repo.RootPath), func(ctx context.Context) error {
-			cmd := HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
-			cmd.WaitDelay = time.Second
+			runner := gitcmd.Runner{DisableSafeDirectoryForward: true, AcceptSuccessfulWaitDelay: true}
 			var err error
-			out, err = cmd.Output()
+			out, err = runner.Output(ctx, "", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
 			if err != nil {
 				return fmt.Errorf("list goal review checkouts: %w", err)
 			}
