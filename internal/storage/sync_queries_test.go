@@ -943,3 +943,36 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 		assert.Equal(jobs[5].ID, cur.reviewJob, "short pages must skip trailing reviewless jobs")
 	})
 }
+
+func TestHeldJobsQueryUsesHeldKeys(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	job := h.createCompletedJob("held-query")
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+	_, err = h.db.ExecContext(t.Context(), `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 10000)
+		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, synced_at)
+		SELECT printf('00000000-0000-4000-8000-%012x', x), ?, 'history', 'test', 'done', ?, '2026-01-01T00:00:00Z' FROM n`, h.repo.ID, h.machineID)
+	require.NoError(t, err)
+	rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+heldJobsQuery, h.machineID)
+	require.NoError(t, err)
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+	assert.Contains(t, plan, "SEARCH s USING INDEX sqlite_autoindex_sync_state")
+	assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_uuid")
+	assert.NotContains(t, plan, "SCAN j")
+	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, job.ID, held[0].ID)
+}

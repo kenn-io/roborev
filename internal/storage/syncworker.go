@@ -445,6 +445,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	if err := w.db.ResetExhaustedJobHolds(ctx); err != nil {
+		return nil, fmt.Errorf("reset held jobs: %w", err)
+	}
 
 	w.passError = nil
 	stats := &SyncStats{}

@@ -87,11 +87,23 @@ func (db *DB) HoldJob(ctx context.Context, mark JobSyncMark, reason string) erro
 	return err
 }
 
+const heldJobsQuery = `SELECT j.id, COALESCE(c.sha, ''), s.value
+ FROM sync_state s JOIN review_jobs j ON j.uuid = substr(s.key, 10)
+ LEFT JOIN commits c ON c.id = j.commit_id
+ WHERE s.key >= 'held:job:' AND s.key < 'held:job;' AND j.source_machine_id = ?
+ ORDER BY j.id`
+
+// ResetExhaustedJobHolds lets a manual sync retry jobs without losing their failure history.
+func (db *DB) ResetExhaustedJobHolds(ctx context.Context) error {
+	_, err := db.ExecContext(ctx, `UPDATE sync_state SET value = '0' || substr(value, 2)
+		WHERE key >= 'held:job:' AND key < 'held:job;'
+		AND CAST(substr(value, 1, 1) AS INTEGER) >= ?`, maxJobSyncRefusals)
+	return err
+}
+
 // HeldSyncItems returns jobs refused by PostgreSQL for this machine.
 func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyncItem, error) {
-	rows, err := db.QueryContext(ctx, `SELECT j.id, COALESCE(c.sha, ''), s.value FROM review_jobs j
-		JOIN sync_state s ON s.key = 'held:job:' || j.uuid
-		LEFT JOIN commits c ON c.id = j.commit_id WHERE j.source_machine_id = ? ORDER BY j.id`, machineID)
+	rows, err := db.QueryContext(ctx, heldJobsQuery, machineID)
 	if err != nil {
 		return nil, err
 	}
