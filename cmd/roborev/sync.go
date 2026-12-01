@@ -77,9 +77,9 @@ func syncStatusCmd() *cobra.Command {
 					detail = item.Label + ": " + detail
 				}
 				state := "retry pending"
-				noun := "failures"
+				noun := "upload attempts"
 				if item.Attempts == 1 {
-					noun = "failure"
+					noun = "upload attempt"
 				}
 				if item.Exhausted {
 					state = "retry stopped; run 'roborev sync now' after fixing"

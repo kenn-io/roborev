@@ -310,6 +310,30 @@ func TestIntegration_HeldJobRow(t *testing.T) { //nolint:paralleltest // owns it
 	assert.NotEqual(t, good.ID, pending[0].ID)
 }
 
+func TestIntegration_SyncNowContinuesPastRefusedJobBatch(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("sync-now-refused-batch.db")
+	repo, err := db.GetOrCreateRepo("/test/repo", "sync-now-refused-batch")
+	require.NoError(t, err)
+	for i := range syncBatchSize {
+		createCompletedReview(t, db, repo.ID, fmt.Sprintf("refused-%02d", i), "author", "subject", "prompt", "output")
+	}
+	healthy, _ := createCompletedReview(t, db, repo.ID, "healthy", "author", "subject", "prompt", "output")
+	env.rejectJobWrites("NEW.git_ref LIKE 'refused-%'", "23514", "synthetic row refusal", false)
+	worker := startSyncWorkerNoSync(t, db, env.pgURL, "sync-now-refused-batch", "1h")
+
+	for range 4 {
+		_, err := worker.SyncNow()
+		require.NoError(t, err)
+	}
+
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1
+	`, healthy.UUID).Scan(&count))
+	assert.Equal(t, 1, count, "the healthy job after the refused batch must upload during manual sync")
+}
+
 func TestIntegration_HeldJobsFollowSyncTarget(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprint(changed), func(t *testing.T) {

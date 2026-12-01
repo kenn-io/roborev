@@ -81,7 +81,11 @@ func TestSyncStatusHeldItems(t *testing.T) {
 				response.Body.Connected = connected
 				response.Body.PendingLimit = 1000
 				for i := range 12 {
-					response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{Kind: "job", Attempts: 1, Exhausted: i == 11, ID: int64(i + 1), Label: "commit abc", Reason: "invalid data", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)})
+					attempts := 1
+					if i == 11 {
+						attempts = 3
+					}
+					response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{Kind: "job", Attempts: attempts, Exhausted: i == 11, ID: int64(i + 1), Label: "commit abc", Reason: "invalid data", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)})
 				}
 				assert.NoError(t, json.MarshalWrite(w, response.Body))
 			}))
@@ -89,8 +93,8 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			command := syncStatusCmd()
 			command.SetOut(&out)
 			require.NoError(t, command.Execute())
-			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04, 1 failure, retry pending")
-			assert.Contains(t, out.String(), "Held back: job 12 (commit abc: invalid data), failing since Jan 2 15:04, 1 failure, retry stopped; run 'roborev sync now' after fixing")
+			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04, 1 upload attempt, retry pending")
+			assert.Contains(t, out.String(), "Held back: job 12 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped; run 'roborev sync now' after fixing")
 			if connected {
 				assert.Contains(t, out.String(), "PostgreSQL: connected (12 held back)")
 			} else {
