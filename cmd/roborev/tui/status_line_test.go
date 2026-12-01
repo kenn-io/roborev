@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"testing"
 
 	xansi "github.com/charmbracelet/x/ansi"
@@ -71,6 +72,25 @@ func TestRenderQueueStatusLineAdaptsToWidth(t *testing.T) {
 	assert.NotContains(narrow, "Closed")
 	assert.Contains(narrow, "Open: 5")
 	assert.Contains(narrow, "~$12.50", "cost is kept longer than Completed/Closed")
+}
+
+func TestRenderQueueStatusLineShowsDatabaseUpgrade(t *testing.T) {
+	t.Parallel()
+	m := model{width: 40, daemonUpgrading: true}
+	m.status.MaxWorkers = 4
+	got := m.renderQueueStatusLine(100, 90, 5)
+	assert.Contains(t, got, "Upgrading database")
+	assert.NotContains(t, got, "Workers")
+}
+
+func TestStatusErrorMarksDatabaseUpgradeUntilStatusReturns(t *testing.T) {
+	t.Parallel()
+	m := model{}
+	updated, _ := m.handleStatusErrMsg(statusErrMsg{err: errors.New("upgrade in progress"), upgrading: true})
+	m = updated.(model)
+	assert.True(t, m.daemonUpgrading)
+	updated, _ = m.handleStatusMsg(statusMsg{status: storage.DaemonStatus{MaxWorkers: 4}})
+	assert.False(t, updated.(model).daemonUpgrading)
 }
 
 func TestRenderQueueTitleShowsMismatch(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -126,7 +127,14 @@ func statusCmd() *cobra.Command {
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				return writeStatusUnavailable(unavailableStatus(fmt.Errorf("daemon returned %s", resp.Status), true, webStatus))
+				message := "daemon returned " + resp.Status
+				var body struct {
+					Error string `json:"error"`
+				}
+				if json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &body) == nil && body.Error != "" {
+					message = body.Error
+				}
+				return writeStatusUnavailable(unavailableStatus(errors.New(message), true, webStatus))
 			}
 
 			var status storage.DaemonStatus

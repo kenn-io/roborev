@@ -1,0 +1,178 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"uuid"
+
+	"modernc.org/sqlite"
+)
+
+// The source exists only until promotion. Remove this file and the staged
+// upgrade path when direct upgrades from schema versions below 2 are retired.
+type upgradeConnector struct {
+	driver.Connector
+	ddl []string
+}
+
+func (c *upgradeConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, statement := range c.ddl {
+		if _, err := conn.(driver.ExecerContext).ExecContext(ctx, statement, nil); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("prepare upgrade source: %w", err)
+		}
+	}
+	return conn, nil
+}
+
+type upgradeColumn struct {
+	name         string
+	notNull      bool
+	defaultValue sql.NullString
+}
+
+func upgradeColumns(ctx context.Context, db *sql.DB, table string) (map[string]upgradeColumn, []upgradeColumn, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name, "notnull", dflt_value FROM pragma_table_info(?) ORDER BY cid`, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	cols := map[string]upgradeColumn{}
+	var ordered []upgradeColumn
+	for rows.Next() {
+		var c upgradeColumn
+		if err := rows.Scan(&c.name, &c.notNull, &c.defaultValue); err != nil {
+			return nil, nil, err
+		}
+		cols[c.name] = c
+		ordered = append(ordered, c)
+	}
+	return cols, ordered, rows.Err()
+}
+
+func quoteUpgradeIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
+// OpenUpgradeSource presents old rows through the current read queries.
+func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
+	source, err := OpenReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer source.Close()
+	current, err := Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer current.Close()
+	rows, err := current.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return nil, err
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var ddl []string
+	for _, table := range tables {
+		_, cols, err := upgradeColumns(ctx, current.DB, table)
+		if err != nil {
+			return nil, err
+		}
+		old, _, err := upgradeColumns(ctx, source.DB, table)
+		if err != nil {
+			return nil, err
+		}
+		var selectCols []string
+		for _, c := range cols {
+			expr := "NULL"
+			if c.defaultValue.Valid {
+				expr = c.defaultValue.String
+			}
+			if previous, ok := old[c.name]; ok {
+				expr = quoteUpgradeIdent(c.name)
+				if c.notNull && !previous.notNull && c.defaultValue.Valid {
+					expr = "COALESCE(" + expr + ", " + c.defaultValue.String + ")"
+				}
+			}
+			if table == "reviews" && c.name == "closed" && old["closed"].name == "" && old["addressed"].name != "" {
+				expr = `COALESCE("addressed", 0)`
+			}
+			if table == "reviews" && c.name == "structured_output" {
+				if old[c.name].name == "" {
+					expr = "NULL"
+				}
+				expr = `CASE WHEN json_valid(` + expr + `) AND json_type(` + expr + `, '$.schema_version') = 'integer' THEN ` + expr + ` ELSE json_object('schema_version', 0, 'legacy', json_object('markdown', output)) END`
+			}
+			if table == "review_jobs" && c.name == "review_closed" {
+				expr = `COALESCE((SELECT closed FROM reviews WHERE reviews.job_id = review_jobs.id), 0)`
+			}
+			selectCols = append(selectCols, expr+" AS "+quoteUpgradeIdent(c.name))
+		}
+		from := ""
+		if len(old) > 0 {
+			from = " FROM main." + quoteUpgradeIdent(table)
+		} else {
+			from = " WHERE 0"
+		}
+		ddl = append(ddl, "CREATE TEMP VIEW "+quoteUpgradeIdent(table)+" AS SELECT "+strings.Join(selectCols, ", ")+from)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uriPath := filepath.ToSlash(abs)
+	if filepath.VolumeName(abs) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
+	u.RawQuery = q.Encode()
+	connector, err := sqlite.NewConnector(u.String())
+	if err != nil {
+		return nil, err
+	}
+	pool := sql.OpenDB(&upgradeConnector{Connector: connector, ddl: ddl})
+	if err := pool.PingContext(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	wrapped := &DB{DB: pool, upgradeSource: true}
+	id, err := wrapped.GetSyncState(SyncStateDatabaseID)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if id == "" {
+		wrapped.upgradeID = uuid.New()
+	} else {
+		wrapped.upgradeID, err = uuid.Parse(id)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+	}
+	return wrapped, nil
+}

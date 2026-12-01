@@ -35,7 +35,12 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if authToken == "" && web.AuthMode != config.WebAuthModeProxy {
 		sharedKey = s.authKey
 	}
-	endpoint, err := ResolveBrowserEndpoint(ctx, web)
+	var endpoint BrowserEndpoint
+	if s.preparedBrowserEndpoint != nil {
+		endpoint = *s.preparedBrowserEndpoint
+	} else {
+		endpoint, err = ResolveBrowserEndpoint(ctx, web)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -60,16 +65,19 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if s.webDevOrigin != "" {
 		sessionOrigin = s.webDevOrigin
 	}
-	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{
-		Origin:     sessionOrigin,
-		AuthToken:  authToken,
-		AuthKey:    sharedKey,
-		AllowLocal: endpoint.authentication == "local",
-		AllowProxy: endpoint.authentication == "proxy",
-		CookiePath: joinBrowserPath(web.BasePath, "/"),
-		Entropy:    rand.Reader,
-		Clock:      time.Now,
-	})
+	sessions := s.preparedBrowserSessions
+	if sessions == nil {
+		sessions, err = NewBrowserSessionManager(BrowserSessionConfig{
+			Origin:     sessionOrigin,
+			AuthToken:  authToken,
+			AuthKey:    sharedKey,
+			AllowLocal: endpoint.authentication == "local",
+			AllowProxy: endpoint.authentication == "proxy",
+			CookiePath: joinBrowserPath(web.BasePath, "/"),
+			Entropy:    rand.Reader,
+			Clock:      time.Now,
+		})
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -99,6 +107,11 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 		cancelRequests()
 		return fail(http.ErrServerClosed)
 	}
+	if s.upgradeBrowser {
+		endpoint.Listener = &handoffListener{Listener: endpoint.Listener}
+	}
+	s.browserEndpoint = endpoint
+	s.browserSessions = sessions
 	s.browserServer = server
 	s.browserListener = endpoint.Listener
 	s.browserMu.Unlock()
@@ -159,4 +172,10 @@ func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <
 		time.Sleep(25 * time.Millisecond)
 	}
 	return fmt.Errorf("browser server did not become ready")
+}
+
+// UsePreparedBrowser retains the listener and sessions across an upgrade.
+func (s *Server) UsePreparedBrowser(endpoint BrowserEndpoint, sessions *BrowserSessionManager) {
+	s.preparedBrowserEndpoint = &endpoint
+	s.preparedBrowserSessions = sessions
 }

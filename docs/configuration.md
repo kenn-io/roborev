@@ -1638,7 +1638,7 @@ How roborev stores it:
 - Agent output logs are separate files under `logs/jobs/`.
 
 The first daemon start after upgrading from a release that stored prompts inline
-converts the database in place:
+converts a staged copy of the database:
 
 1. It compresses every stored prompt, diff, and patch into `job_content`.
 1. It removes the old copies from `review_jobs`, `reviews`, and
@@ -1646,18 +1646,45 @@ converts the database in place:
 1. It runs `VACUUM` once to return the freed space to the filesystem.
 
 Conversion time grows with the size of the database; a database of tens of
-gigabytes can take several minutes. Until it finishes, the daemon does not
-accept requests.
+gigabytes can take several minutes. During conversion:
 
-The conversion writes compressed rows and a write-ahead log while the original
-data still exists. SQLite documents that
+- The CLI, TUI, browser, and MCP can read the queue, panel members, reviews,
+    comments, and job output and logs saved before the upgrade. The TUI and
+    browser show that the database is upgrading and actions are paused.
+- `roborev daemon status` reports the upgrade in place of queue details.
+- Writes, workers, sync, and CI wait until the converted copy replaces the
+    original. API writes return HTTP 503 with `Retry-After` and
+    `Database upgrade in progress. Try again shortly.`
+- Search, analytics, summary, cost, status counts, and live events wait until
+    conversion finishes. Prompts and patches are unavailable until then.
+
+The conversion keeps the original database alongside the staged copy, and writes
+compressed rows and a write-ahead log. SQLite documents that
 [`VACUUM` can need up to twice the database file's size in free disk space](https://www.sqlite.org/lang_vacuum.html#how_vacuum_works).
-Do not estimate peak disk use from the final compressed size alone. If the
-conversion stops before the old columns are removed, their copies stay in place
-and the next start repeats the conversion. Once those columns are removed,
-`job_content` holds the complete payloads. If only `VACUUM` fails, the daemon
-logs the error and starts normally; the freed space stays inside the file and
-new jobs reuse it.
+Do not estimate peak disk use from the final compressed size alone.
+
+The following synthetic example shows the scale of one conversion. It is not a
+guarantee and does not describe every older release; your peak depends on your
+data and filesystem. The test database was created by roborev 0.56.0 and held
+40,000 jobs, 34,000 linked review commits, 36,800 reviews, and 40,000 logs.
+
+| Measurement | Size |
+| --- | --- |
+| Source database, allocated | 4.35 GB |
+| Staged copy, allocated | 4.88 GB |
+| Staged copy's write-ahead log, peak | 572 MB |
+| Named database files and sidecars, peak total | 9.80 GB, about 5.45 GB above the source |
+
+Named files are the original database, the staged copy, and their SQLite sidecar
+files in the data directory. At the peak they used about 2.25 times the source
+database's size. A free-space check every 0.1 seconds saw the filesystem lose up
+to 8.38 GB, but other activity on the same host shared that filesystem and
+affected the figure. Leave more free space than this example shows.
+
+If the conversion stops before the staged copy is published, the original
+database stays in place and the next start repeats the conversion. If only
+`VACUUM` fails, the daemon logs the error and starts; new jobs reuse the free
+space left inside the file.
 
 PostgreSQL sync upgrades its schema to version 24 to record which job attempt
 produced each review. Upgrade all machines that share the mirror together; older

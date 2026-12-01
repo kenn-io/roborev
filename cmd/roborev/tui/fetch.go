@@ -341,8 +341,9 @@ func (m model) fetchStatus() tea.Cmd {
 		}
 		if resp.StatusCode != http.StatusOK {
 			return statusErrMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
-				gen: gen,
+				err:       apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				gen:       gen,
+				upgrading: resp.StatusCode == http.StatusServiceUnavailable,
 			}
 		}
 		var status storage.DaemonStatus

@@ -75,6 +75,7 @@ func (m model) reviewContentString(review *storage.Review) string {
 			content.WriteString(r.Response)
 			content.WriteString("\n")
 		}
+
 	}
 	return content.String()
 }
@@ -402,9 +403,17 @@ func (m model) renderReviewView() string {
 	// Status line: flash message takes priority, then scroll indicator.
 	if flash := m.renderFlash(viewReview); flash != "" {
 		b.WriteString(flash)
-	} else if len(lines) > visibleLines {
-		scrollInfo := fmt.Sprintf("[%d-%d of %d lines]", start+1, end, len(lines))
-		b.WriteString(statusStyle.Render(scrollInfo))
+	} else {
+		var parts []string
+		if m.daemonUpgrading {
+			parts = append(parts, "Upgrading database")
+		}
+		if len(lines) > visibleLines {
+			parts = append(parts, fmt.Sprintf("[%d-%d of %d lines]", start+1, end, len(lines)))
+		}
+		if len(parts) > 0 {
+			b.WriteString(statusStyle.Render(strings.Join(parts, "  ")))
+		}
 	}
 	b.WriteString("\x1b[K\n") // Clear status line
 

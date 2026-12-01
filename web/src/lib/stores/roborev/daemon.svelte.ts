@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Schedule } from "effect";
+import { Duration, Effect, Schedule } from "effect";
 
 import { TransientTransportError } from "../../api/effect-errors";
 import { getStatus } from "../../api/generated/daemon/daemon";
@@ -17,6 +17,7 @@ export interface DaemonStoreOptions {
 
 export function createDaemonStore(opts: DaemonStoreOptions) {
   let available = $state(opts.initiallyAvailable ?? false);
+  let upgrading = $state(false);
   let wasEverAvailable = $state(false);
   let version = $state("");
   let endpoint = $state("");
@@ -66,14 +67,22 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     yield* Effect.sync(() => {
       loading = true;
     });
-    const result = yield* readStatus.pipe(Effect.option);
+    const result = yield* readStatus.pipe(Effect.result);
     if (requestGeneration !== statusGeneration) return false;
     yield* Effect.sync(() => {
       loading = false;
     });
-    if (Option.isNone(result)) {
+    if (result._tag === "Failure") {
+      const failure = result.failure;
+      const cause = "cause" in failure ? failure.cause : undefined;
+      const isUpgrade =
+        cause instanceof Response &&
+        cause.status === 503 &&
+        cause.headers.has("Retry-After");
       yield* Effect.sync(() => {
-        available = false;
+        upgrading = isUpgrade;
+        available = isUpgrade;
+        if (isUpgrade) wasEverAvailable = true;
         clearStatus();
       });
       return false;
@@ -82,9 +91,10 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     const recovered = !available;
     yield* Effect.sync(() => {
       available = true;
+      upgrading = false;
       wasEverAvailable = true;
       endpoint = globalThis.location.origin;
-      applyStatus(result.value);
+      applyStatus(result.success);
     });
     return recovered;
   });
@@ -93,7 +103,9 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     Schedule.addDelay(() =>
       Effect.succeed(
         Duration.millis(
-          available ? AVAILABLE_POLL_INTERVAL_MS : UNAVAILABLE_POLL_INTERVAL_MS,
+          available && !upgrading
+            ? AVAILABLE_POLL_INTERVAL_MS
+            : UNAVAILABLE_POLL_INTERVAL_MS,
         ),
       ),
     ),
@@ -110,6 +122,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
 
   return {
     isAvailable: () => available,
+    isUpgrading: () => upgrading,
     getVersion: () => version,
     getEndpoint: () => endpoint,
     isLoading: () => loading,

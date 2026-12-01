@@ -404,6 +404,9 @@ func (m model) renderQueueStatusLine(done, closed, open int) string {
 		{rendered: statusStyle.Render(fmt.Sprintf("Closed: %d", closed)), prio: 20},
 		{rendered: statusStyle.Render(fmt.Sprintf("Open: %d", open)), prio: 90},
 	}
+	if m.daemonUpgrading {
+		segs[0] = statusSeg{rendered: statusStyle.Render("Upgrading database"), prio: 95}
+	}
 	if text, ok := m.costSegmentText(); ok {
 		segs = append(segs, statusSeg{rendered: statusStyle.Render(text), prio: 80})
 	}

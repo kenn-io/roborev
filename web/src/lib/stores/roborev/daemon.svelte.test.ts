@@ -154,3 +154,31 @@ describe("native daemon store", () => {
     }),
   );
 });
+
+describe("database upgrade", () => {
+  it("keeps reads available during upgrade and clears the notice after promotion", async () => {
+    runtime = makeTestAppRuntime();
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Response(null, { status: 503, headers: { "Retry-After": "5" } }),
+      )
+      .mockResolvedValueOnce({
+        active_workers: 0,
+        canceled_jobs: 0,
+        completed_jobs: 1,
+        failed_jobs: 0,
+        max_workers: 1,
+        queued_jobs: 0,
+        running_jobs: 0,
+        version: "test",
+      });
+    const store = createDaemonStore({ getStatus: get, runtime });
+    store.checkHealth();
+    await vi.waitFor(() => expect(store.isUpgrading()).toBe(true));
+    expect(store.isAvailable()).toBe(true);
+    store.checkHealth();
+    await vi.waitFor(() => expect(store.isUpgrading()).toBe(false));
+    expect(store.getCompletedJobs()).toBe(1);
+  });
+});

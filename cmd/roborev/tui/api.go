@@ -18,6 +18,10 @@ import (
 // Callers can detect it with errors.Is(err, errNotFound).
 var errNotFound = errors.New("not found")
 
+// errUnavailable marks an HTTP 503, which the daemon returns for reads it
+// cannot serve while it converts its database.
+var errUnavailable = errors.New("unavailable")
+
 // readErrorBody reads a JSON error response body and returns the "error" field,
 // falling back to the raw body text or HTTP status.
 func readErrorBody(body io.Reader, status string) string {

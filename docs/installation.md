@@ -234,8 +234,11 @@ new daemon.
 ### Upgrading to 0.72.0
 
 Version 0.72.0 reduces stored prompt size and speeds up large review histories.
-Its first startup converts the local database before accepting requests. Prepare
-for that conversion before updating from 0.71.x or earlier:
+Its first startup converts the local database. During conversion, the CLI,
+TUI, browser, and MCP can read saved reviews, comments, queue entries, panel
+members, and job output and logs. Actions wait until conversion finishes. See
+[what works during conversion](/docs/configuration/#stored-prompts-and-retention).
+Prepare before updating from 0.71.x or earlier:
 
 1. Stop the daemon with `roborev daemon stop` and back up its data directory. If
     you use PostgreSQL sync, stop every daemon sharing the mirror and back up
@@ -244,10 +247,13 @@ for that conversion before updating from 0.71.x or earlier:
     with roborev hooks or run roborev commands other than these steps. They
     start the daemon automatically, and after step 3 that starts the conversion
     early.
-1. Check free disk space. Conversion keeps the original data while writing
-    compressed copies and a write-ahead log. Its final `VACUUM` can need up to
-    twice the database file's size in free space. See
-    [conversion and disk requirements](/docs/configuration/#stored-prompts-and-retention).
+1. Check free disk space. Conversion keeps the original database and a staged
+    copy while it writes compressed data and a write-ahead log, and its final
+    `VACUUM` needs additional space. In one synthetic example, the database
+    files peaked at about 2.25 times the original database's size. That example
+    is not a guarantee. See
+    [conversion and disk requirements](/docs/configuration/#stored-prompts-and-retention)
+    for the measurement and what it does not cover.
 1. Upgrade through your usual installation method. If you use `roborev update`,
     add `--no-restart`. Without it, the update may restart a daemon that is
     already running. When no daemon is running, the update also repairs the
@@ -257,7 +263,9 @@ for that conversion before updating from 0.71.x or earlier:
     moves to schema 24, which older clients refuse.
 1. Start the daemon with `roborev daemon start` and allow the conversion to
     finish, or start it through your service manager. Large histories can take
-    several minutes. Run `roborev doctor` afterward to check the installation.
+    several minutes. Until then, `roborev daemon status` reports
+    `Database upgrade in progress`. Run `roborev doctor` afterward to check the
+    installation.
 
 **Downgrading is unsupported.** Do not run an older binary against the converted
 database. Older releases without schema-version checks may try to use it.

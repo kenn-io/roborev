@@ -28,7 +28,6 @@ import (
 	"github.com/coreos/go-systemd/v22/daemon"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/go-github/v93/github"
-	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/selfupdate"
 
@@ -78,6 +77,11 @@ type Server struct {
 	remoteServer            *http.Server
 	remoteCancel            context.CancelFunc
 	browserMu               sync.Mutex
+	preparedBrowserEndpoint *BrowserEndpoint
+	preparedBrowserSessions *BrowserSessionManager
+	upgradeBrowser          bool
+	browserEndpoint         BrowserEndpoint
+	browserSessions         *BrowserSessionManager
 	browserServer           *http.Server
 	browserListener         net.Listener
 	browserRuntime          *BrowserRuntimeInfo
@@ -109,6 +113,9 @@ type Server struct {
 	endpoint                DaemonEndpoint
 	alternateEndpoint       *DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
+	preparedListener        net.Listener
+	preparedEndpoint        DaemonEndpoint
+	beforeServe             func() error
 	stopOnce                sync.Once
 	stopErr                 error
 	sweepMu                 sync.Mutex         // protects sweepCancel and sweepDone
@@ -268,21 +275,18 @@ func newServerWithLogs(
 		mux.Handle(mcpserver.HTTPPath, mcpServer.HTTPHandler())
 	}
 
-	// Shutdown waits for active connections, so end long-lived requests such
-	// as event streams when it begins. Stop shuts the server down only after
-	// the worker pool has drained.
-	requestContext, cancelRequests := context.WithCancel(context.Background())
-	s.httpServer = &http.Server{
-		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, cfg.AuthKey),
-		BaseContext: func(net.Listener) context.Context {
-			return requestContext
-		},
-	}
-	s.httpServer.RegisterOnShutdown(cancelRequests)
+	s.httpServer = newAPIHTTPServer(cfg.ServerAddr, withAPIAuthentication(mux, cfg.AuthKey))
 
 	s.postCommitScheduler = newPostCommitScheduler(s.flushPostCommitBatch)
 	return s
+}
+
+func newAPIHTTPServer(addr string, handler http.Handler) *http.Server {
+	// Requests live until this server starts shutting down.
+	requestContext, cancelRequests := context.WithCancel(context.Background())
+	server := &http.Server{Addr: addr, Handler: handler, BaseContext: func(net.Listener) context.Context { return requestContext }}
+	server.RegisterOnShutdown(cancelRequests)
+	return server
 }
 
 // Start begins the server and worker pool
@@ -292,18 +296,21 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Check for socket activation before falling back to the config
-	listener, ep, err := getSystemdListenerForServer()
-	if err != nil {
-		return err
-	}
-	if listener != nil {
-		s.socketActivated = true
-		log.Printf("Using systemd socket activation on %s", ep)
-	} else {
-		ep, err = ParseEndpoint(cfg.ServerAddr)
+	listener, ep := s.preparedListener, s.preparedEndpoint
+	var err error
+	if listener == nil {
+		listener, ep, err = getSystemdListenerForServer()
 		if err != nil {
 			return err
+		}
+		if listener != nil {
+			s.socketActivated = true
+			log.Printf("Using systemd socket activation on %s", ep)
+		} else {
+			ep, err = ParseEndpoint(cfg.ServerAddr)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -315,47 +322,12 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Clean up any zombie daemons first (there can be only one)
-	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
-		log.Printf("Cleaned up %d zombie daemon(s)", cleaned)
-		if s.activityLog != nil {
-			s.activityLog.Log(
-				"daemon.zombie_cleanup", "server",
-				fmt.Sprintf("cleaned up %d zombie daemon(s)", cleaned),
-				map[string]string{"count": strconv.Itoa(cleaned)},
-			)
-		}
-	}
-	runtimes, err := ListAllRuntimes()
-	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
-		return fmt.Errorf("check existing daemon runtimes: %w", err)
-	}
-
-	// Check if a responsive daemon is still running after cleanup.
-	info, discoveryErr := getAnyRunningDaemonContext(ctx, func(ctx context.Context, endpoint DaemonEndpoint) (*PingInfo, error) {
-		return probeRuntimeRecordWithAuth(ctx, endpoint, s.startupAuth())
-	})
-	if IsDaemonAccessError(discoveryErr) {
-		if listener != nil {
-			_ = listener.Close()
-		}
-		return discoveryErr
-	}
-	if discoveryErr == nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
-		return fmt.Errorf("daemon already running (pid %d on %s)", info.PID, info.Address)
-	}
-	for _, runtime := range runtimes {
-		if kitdaemon.RuntimeRecordBlocksStart(runtime.processRecord()) {
+	if s.preparedListener == nil {
+		if err := RefuseRunningDaemon(ctx, ep, s.startupAuth(), 0, s.RecordZombieCleanup); err != nil {
 			if listener != nil {
 				_ = listener.Close()
 			}
-			return fmt.Errorf("daemon process still running (pid %d)", runtime.PID)
+			return err
 		}
 	}
 	if err := s.db.SetShutdownDraining(false); err != nil {
@@ -376,7 +348,7 @@ func (s *Server) Start(ctx context.Context) error {
 		// Continue without hot-reloading - not a fatal error
 	}
 
-	if !s.socketActivated {
+	if listener == nil {
 		// Bind the listener before publishing runtime metadata so concurrent CLI
 		// invocations cannot race a half-started daemon and kill it as a zombie.
 		if ep.IsUnix() {
@@ -414,6 +386,13 @@ func (s *Server) Start(ctx context.Context) error {
 	if listenerTLS != nil {
 		serveListener = tls.NewListener(listener, listenerTLS)
 		s.tcpTLS = true
+	}
+	if s.beforeServe != nil {
+		if err := s.beforeServe(); err != nil {
+			_ = listener.Close()
+			s.configWatcher.Stop()
+			return err
+		}
 	}
 	serveErrCh := make(chan error, 1)
 	log.Printf("Starting HTTP server on %s", ep)
@@ -1681,6 +1660,35 @@ func renderFixPlanPrompts(jobs []storage.ReviewJob) {
 	}
 }
 
+func jobListPaths(input *ListJobsInput) ([]string, string) {
+	var paths []string
+	for _, path := range input.Repo {
+		if path != "" {
+			paths = append(paths, filepath.ToSlash(filepath.Clean(path)))
+		}
+	}
+	prefix := input.RepoPrefix
+	if prefix != "" {
+		prefix = filepath.ToSlash(filepath.Clean(prefix))
+	}
+	return paths, prefix
+}
+
+func jobListPage(input *ListJobsInput) (int, int) {
+	limit := input.Limit
+	if limit == limitNotProvided {
+		limit = 50
+	} else if limit < 0 {
+		limit = 0
+	}
+	limit = min(limit, 10000)
+	offset := max(input.Offset, 0)
+	if limit == 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
 func (s *Server) humaListJobs(
 	ctx context.Context, input *ListJobsInput,
 ) (*ListJobsOutput, error) {
@@ -1739,51 +1747,22 @@ func (s *Server) humaListJobs(
 	// ?repo= per path. A single path uses the positional equality filter
 	// (fast path); multiple paths use an IN clause via WithRepoPaths so the
 	// daemon scopes server-side instead of returning every job.
-	var repoPaths []string
-	for _, p := range input.Repo {
-		if p != "" {
-			repoPaths = append(repoPaths, filepath.ToSlash(filepath.Clean(p)))
-		}
-	}
+	repoPaths, repoPrefix := jobListPaths(input)
 	var repo string
 	var repoPathsFilter []string
 	switch len(repoPaths) {
-	case 0:
-		// no repo filter
 	case 1:
 		repo = repoPaths[0]
 	default:
 		repoPathsFilter = repoPaths
 	}
-	repoPrefix := input.RepoPrefix
-	if repoPrefix != "" {
-		repoPrefix = filepath.ToSlash(filepath.Clean(repoPrefix))
-	}
-
-	const maxLimit = 10000
-	limit := 50
-	switch {
-	case input.Limit == limitNotProvided:
-		// Not provided — use default
-	case input.Limit < 0:
-		limit = 0 // any negative → unlimited (legacy behavior)
-	default:
-		limit = input.Limit
-	}
-	if limit > maxLimit {
-		limit = maxLimit
-	}
+	limit, offset := jobListPage(input)
 
 	// A panel_run expansion returns the full run (members + synthesis). Without
 	// an explicit caller limit, default to unlimited so a run with >=50 rows is
 	// not silently truncated. An explicit limit is still honored.
 	if input.PanelRun != uuid.Nil() && input.Limit == limitNotProvided {
-		limit = 0
-	}
-
-	offset := max(input.Offset, 0)
-	if limit == 0 {
-		offset = 0
+		limit, offset = 0, 0
 	}
 
 	fetchLimit := limit
@@ -2467,9 +2446,7 @@ func (s *Server) humaListRepos(
 		)
 	}
 
-	repos, totalCount, err := s.db.ListReposWithReviewCounts(
-		repoOpts...,
-	)
+	repos, totalCount, err := s.db.ListReposWithReviewCounts(repoOpts...)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list repos: %v", err),
@@ -4594,7 +4571,10 @@ func (s *Server) jobOutputSnapshot(jobID int64) (JobOutputResponse, error) {
 }
 
 func (s *Server) jobOutputResponse(job *storage.ReviewJob) JobOutputResponse {
-	lines := s.workerPool.GetJobOutput(job.ID)
+	var lines []OutputLine
+	if s.workerPool != nil {
+		lines = s.workerPool.GetJobOutput(job.ID)
+	}
 	if len(lines) == 0 && jobStatusHasPersistedOutput(job.Status) {
 		normalizerAgent := agent.CanonicalName(job.Agent)
 		if review, reviewErr := s.db.GetReviewByJobID(job.ID); reviewErr == nil && review.Agent != "" {

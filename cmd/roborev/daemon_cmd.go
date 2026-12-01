@@ -163,6 +163,9 @@ func runDaemonWithSearch(
 	ctx context.Context, server daemonLifecycle, search searchCloser,
 ) error {
 	startErr := server.Start(ctx)
+	if startErr == errUpgradeStopped { //nolint:errorlint // Preserve any joined cleanup error.
+		startErr = nil
+	}
 	stopErr := server.Stop()
 	closeErr := search.Close()
 	return errors.Join(startErr, stopErr, closeErr)
@@ -395,6 +398,34 @@ func daemonRunCmd() *cobra.Command {
 			}
 			defer owner.Close()
 
+			sigCh, stopSignals := setupSignalHandler()
+			defer stopSignals()
+			if err := storage.RemoveAbandonedUpgrades(owner.path); err != nil {
+				return fmt.Errorf("remove abandoned upgrades: %w", err)
+			}
+			prepared, err := upgradeBeforeOpen(cmd.Context(), sigCh, owner.path, cfg, webDevOrigin)
+			if err == errUpgradeStopped { //nolint:errorlint // Preserve any joined cleanup error.
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("upgrade database: %w", err)
+			}
+			if prepared != nil {
+				defer prepared.listener.Close()
+			}
+			var upgrade *daemon.UpgradeServer
+			var upgradeShutdown <-chan struct{}
+			if prepared != nil && prepared.upgrade != nil {
+				upgrade = prepared.upgrade
+				upgradeShutdown = upgrade.ShutdownRequested()
+				defer func() {
+					if upgrade != nil {
+						runErr = errors.Join(runErr, upgrade.Drain(context.WithoutCancel(cmd.Context())))
+					}
+					daemon.RemoveRuntimeForPID(os.Getpid())
+				}()
+			}
+
 			// Open database
 			db, err := storage.Open(dbPath)
 			if err != nil {
@@ -459,6 +490,30 @@ func daemonRunCmd() *cobra.Command {
 				serverOptions = append(serverOptions, daemon.WithPinnedMaxWorkers(workers))
 			}
 			server := daemon.NewServer(db, cfg, configPath, serverOptions...)
+			if prepared != nil {
+				var handoff func() error
+				if upgrade != nil {
+					handoff = func() error {
+						upgrade = nil
+						select {
+						case <-upgradeShutdown:
+							return errUpgradeStopped
+						case <-cmd.Context().Done():
+							return errUpgradeStopped
+						default:
+							return nil
+						}
+					}
+				}
+				if upgrade != nil {
+					browserEndpoint, sessions := upgrade.BrowserHandoff()
+					if sessions != nil {
+						server.UsePreparedBrowser(browserEndpoint, sessions)
+					}
+				}
+				server.UsePreparedListener(prepared.listener, prepared.endpoint, prepared.activated, handoff)
+				server.RecordZombieCleanup(prepared.cleaned)
+			}
 			server.SetTelemetry(telemetryReporter)
 			if syncWorker != nil {
 				server.SetSyncWorker(syncWorker)
@@ -486,9 +541,6 @@ func daemonRunCmd() *cobra.Command {
 			}
 
 			// Handle shutdown signals
-			sigCh, stopSignals := setupSignalHandler()
-			defer stopSignals()
-
 			go func() {
 				select {
 				case sig := <-sigCh:
@@ -498,8 +550,12 @@ func daemonRunCmd() *cobra.Command {
 					}
 				case <-server.ShutdownRequested():
 					log.Printf("Shutdown requested via API, shutting down...")
+				case <-upgradeShutdown:
+					log.Printf("Shutdown requested during database upgrade, shutting down...")
 				case <-cmd.Context().Done():
 					log.Printf("Context cancelled, shutting down...")
+				case <-ctx.Done():
+					return
 				}
 
 				cancel() // Cancel context to stop config watcher

@@ -2109,6 +2109,7 @@ type ListJobsOption func(*listJobsOptions)
 const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '(none)')"
 
 type listJobsOptions struct {
+	upgradeSource      bool
 	gitRef             string
 	search             string
 	branch             string
@@ -2556,17 +2557,17 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	enqueueOrder := options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt
 	queryFilters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, options, enqueueOrder)
 	jobsTable := "review_jobs j"
-	if options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
+	if !options.upgradeSource && options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
 		!options.selective(statusFilter, repoFilter) {
 		// Closed-position pages skip open history. Selectively filtered pages keep
 		// their own repo, branch, ref, panel, status, or finished-time index.
 		jobsTable += " INDEXED BY idx_review_jobs_closed_position"
 		queryFilters += " AND j.review_closed = 1"
-	} else if options.openFailedReviews {
+	} else if !options.upgradeSource && options.openFailedReviews {
 		// Without statistics, SQLite otherwise scans the repo's job index.
 		// NOT INDEXED keeps rowid lookups driven by the failed-review IN list.
 		jobsTable += " NOT INDEXED"
-	} else if options.failedReviewsSince != nil {
+	} else if !options.upgradeSource && options.failedReviewsSince != nil {
 		// Like analyticsRowsQuery, seek the finished window through the covering
 		// analytics index instead of scanning the repo in enqueue order.
 		jobsTable += " INDEXED BY idx_review_jobs_analytics"
@@ -2626,6 +2627,7 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 // ListJobs returns jobs with optional status, repo, branch, and closed filters.
 func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int, opts ...ListJobsOption) ([]ReviewJob, error) {
 	options := collectListJobsOptions(opts...)
+	options.upgradeSource = db.upgradeSource
 	query, args, sortKeyCount, err := listJobsQuery(statusFilter, repoFilter, limit, offset, options)
 	if err != nil {
 		return nil, err

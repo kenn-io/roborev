@@ -222,6 +222,27 @@ func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
 	assert.NotContains(t, output, "Jobs:")
 }
 
+func TestStatusCmdReportsDaemonErrorMessage(t *testing.T) {
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "Database upgrade in progress. Try again shortly.",
+			})
+			return true
+		},
+	})
+	defer md.Close()
+
+	output := captureStdout(t, func() {
+		cmd := statusCmd()
+		err := cmd.Execute()
+		require.NoError(t, err)
+	})
+
+	assert.Contains(t, output, "Status: unavailable: Database upgrade in progress. Try again shortly.\n")
+}
+
 func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {

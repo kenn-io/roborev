@@ -36,32 +36,39 @@
     {#if daemon.isAvailable()}
       <span class="separator"></span>
 
-      <span class="status-item" title="Daemon version">
-        {formatVersion(daemon.getVersion())}
-      </span>
-
-      <span class="separator"></span>
-
-      <span class="status-item" title="Active / max workers">
-        Workers {daemon.getActiveWorkers()}/{daemon.getMaxWorkers()}
-      </span>
-
-      <span class="separator"></span>
-
-      <span class="status-counts">
-        <span class="count count-queued" title="Queued">
-          {displayCount(counts?.queued, daemon.getQueuedJobs())} queued
+      {#if daemon.isUpgrading()}
+        <span class="status-item"
+          >Upgrading database · Showing reviews saved before the upgrade ·
+          Actions paused</span
+        >
+      {:else}
+        <span class="status-item" title="Daemon version">
+          {formatVersion(daemon.getVersion())}
         </span>
-        <span class="count count-running" title="Running">
-          {displayCount(counts?.running, daemon.getRunningJobs())} running
+
+        <span class="separator"></span>
+
+        <span class="status-item" title="Active / max workers">
+          Workers {daemon.getActiveWorkers()}/{daemon.getMaxWorkers()}
         </span>
-        <span class="count count-done" title="Done">
-          {displayCount(counts?.done, daemon.getCompletedJobs())} done
+
+        <span class="separator"></span>
+
+        <span class="status-counts">
+          <span class="count count-queued" title="Queued">
+            {displayCount(counts?.queued, daemon.getQueuedJobs())} queued
+          </span>
+          <span class="count count-running" title="Running">
+            {displayCount(counts?.running, daemon.getRunningJobs())} running
+          </span>
+          <span class="count count-done" title="Done">
+            {displayCount(counts?.done, daemon.getCompletedJobs())} done
+          </span>
+          <span class="count count-failed" title="Failed">
+            {displayCount(counts?.failed, daemon.getFailedJobs())} failed
+          </span>
         </span>
-        <span class="count count-failed" title="Failed">
-          {displayCount(counts?.failed, daemon.getFailedJobs())} failed
-        </span>
-      </span>
+      {/if}
     {:else}
       <button class="retry-btn" onclick={() => daemon.checkHealth()}>
         Retry

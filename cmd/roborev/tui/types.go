@@ -346,6 +346,8 @@ type (
 	statusErrMsg struct {
 		err error
 		gen uint64
+		// upgrading is set when the daemon refuses status while it converts its database.
+		upgrading bool
 	}
 )
 

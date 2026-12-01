@@ -269,6 +269,9 @@ func (db *DB) GetMachineID() (uuid.UUID, error) {
 // GetDatabaseID returns this local database's unique identifier, creating one
 // if it doesn't exist. It changes only when the SQLite database is recreated.
 func (db *DB) GetDatabaseID() (uuid.UUID, error) {
+	if db.upgradeSource {
+		return db.upgradeID, nil
+	}
 	id, err := db.GetOrCreateSyncStateValue(SyncStateDatabaseID, func() (string, error) {
 		return uuid.New().String(), nil //nolint:forbidigo // sync_state TEXT value boundary.
 	})
