@@ -181,7 +181,9 @@ watched content with its last review. Enqueueing reuses that capture.
 
 Each checkout has separate pending state. The watcher reviews the initial
 snapshot, coalesces edits while a review is pending, and retries capture or
-enqueue errors. Completed reviews prevent unchanged snapshots from being
+enqueue errors. Failed reviews of an unchanged snapshot are queued again after 2
+and then 4 minutes, for at most 3 watcher jobs. The last failed job stays failed
+until the spec changes, it is rerun, or the daemon restarts. Completed reviews prevent unchanged snapshots from being
 reviewed again after a daemon restart. Candidate gate jobs do not affect this
 comparison. A linked plan appearing changes the review stage. Checkbox status
 changes alone do not enqueue another review; task or command edits do.
