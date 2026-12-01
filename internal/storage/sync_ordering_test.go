@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -873,4 +874,87 @@ func TestHeldJobSnapshot(t *testing.T) {
 	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	assert.Empty(t, items)
+}
+
+func TestHeldJobRejectsStaleAttempt(t *testing.T) {
+	t.Parallel()
+	for _, priorHold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prior hold %t", priorHold), func(t *testing.T) {
+			t.Parallel()
+			h := newSyncTestHelper(t)
+			job := h.createCompletedJob("held-attempt")
+			const timestamp = "2026-06-07T15:26:10Z"
+			_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET updated_at = ?, model = 'first' WHERE id = ?`, timestamp, job.ID)
+			require.NoError(t, err)
+			jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+			mark := NewJobSyncMark(jobs[0])
+			if priorHold {
+				require.NoError(t, h.db.HoldJob(t.Context(), mark, "first refusal"))
+			}
+			_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET model = 'second', updated_at = ? WHERE id = ?`, timestamp, job.ID)
+			require.NoError(t, err)
+			require.NoError(t, h.db.HoldJob(t.Context(), mark, "stale refusal"))
+			items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+			require.NoError(t, err)
+			if priorHold {
+				require.Len(t, items, 1)
+				assert.Equal(t, "first refusal", items[0].Reason)
+			} else {
+				assert.Empty(t, items)
+			}
+		})
+	}
+}
+
+func TestHeldJobDoesNotFollowReusedID(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	old := h.createPendingJob("old-held-job")
+	_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, old.ID)
+	require.NoError(t, err)
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "old refusal"))
+	_, err = h.db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE id = ?`, old.ID)
+	require.NoError(t, err)
+	replacementUUID := testUUID("replacement-held-job")
+	require.NotEqual(t, old.UUID, replacementUUID)
+	_, err = h.db.ExecContext(t.Context(), `INSERT INTO review_jobs (id, uuid, repo_id, git_ref, agent, status, source_machine_id) VALUES (?, ?, ?, ?, ?, ?, ?)`, old.ID, replacementUUID, h.repo.ID, "replacement", "test", "done", h.machineID)
+	require.NoError(t, err)
+	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
+func TestHeldJobsAreScopedToMachine(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	local := h.createCompletedJob("local-held-job")
+	remote := h.createCompletedJob("remote-held-job")
+	otherMachine := testUUID("other-held-machine")
+	_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, otherMachine, remote.ID)
+	require.NoError(t, err)
+	for _, machine := range []struct {
+		id  uuid.UUID
+		job int64
+	}{
+		{id: h.machineID, job: local.ID},
+		{id: otherMachine, job: remote.ID},
+	} {
+		jobs, err := h.db.GetJobsToSync(machine.id, 100)
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+		items, err := h.db.HeldSyncItems(t.Context(), machine.id)
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, machine.job, items[0].ID)
+	}
+	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, local.ID, items[0].ID)
 }
