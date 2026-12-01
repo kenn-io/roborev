@@ -52,7 +52,7 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			shellPID, err := os.ReadFile(shellFile)
 			require.NoError(t, err)
 			shellAlive := func() bool {
-				return exec.Command("sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
+				return exec.CommandContext(t.Context(), "sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
 			}
 			if tc.exitsNaturally {
 				require.Eventually(t, func() bool { return !shellAlive() }, 3*time.Second, 10*time.Millisecond)
@@ -92,7 +92,7 @@ func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
 	hr.shutdownGrace = 2 * time.Second
 	b.Broadcast(Event{Type: "review.completed"})
 	hr.Shutdown()
-	assert.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
+	require.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 	assert.FileExists(t, marker)
 	assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
 }
@@ -121,7 +121,7 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	script := filepath.Join(t.TempDir(), "child.ps1")
 	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 5"
-	require.NoError(t, os.WriteFile(script, []byte(childScript), 0600))
+	require.NoError(t, os.WriteFile(script, []byte(childScript), 0o600))
 	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 	var logs bytes.Buffer
@@ -1147,7 +1147,7 @@ func TestHookRunnerStopUnsubscribes(t *testing.T) {
 		assert.Equal(t, before+1, afterSub, "subscriber count after NewHookRunner")
 
 		hr.Stop()
-		assert.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
+		require.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 		synctest.Wait()
 
 		afterStop := broadcaster.SubscriberCount()
