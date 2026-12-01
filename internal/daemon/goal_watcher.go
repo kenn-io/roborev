@@ -168,15 +168,13 @@ func (w *goalWatcher) retryAttempt(root, currentRef string) (int, error) {
 	if job.FinishedAt == nil || time.Since(*job.FinishedAt) < review.DefaultRetrySchedule.NextDelay(retry.attempt) {
 		return 0, nil
 	}
-	if w.deps.succeeded != nil {
-		succeeded, err := w.deps.succeeded(root, currentRef)
-		if err != nil {
-			return 0, err
-		}
-		if succeeded {
-			delete(w.retries, root)
-			return 0, nil
-		}
+	succeeded, err := w.deps.succeeded(root, currentRef)
+	if err != nil {
+		return 0, err
+	}
+	if succeeded {
+		delete(w.retries, root)
+		return 0, nil
 	}
 	return retry.attempt + 1, nil
 }
