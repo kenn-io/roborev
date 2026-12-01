@@ -2295,12 +2295,13 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	} else if storedReset.After(resumeAt) {
 		resumeAt = storedReset
 	}
+	if resumeAt.After(now) && resumeAt.Before(expiry) {
+		expiry = resumeAt
+	}
 	if resumeAt.After(now) {
 		if err := wp.db.RecordAgentLimitUntil(resetCtx, agentName, resumeAt); err != nil {
 			log.Printf("[%s] Error recording agent reset: %v", workerID, err)
-			return resumeAt
-		}
-		if wp.testHookAfterLimitPersist != nil {
+		} else if wp.testHookAfterLimitPersist != nil {
 			wp.testHookAfterLimitPersist()
 		}
 	}
@@ -2342,6 +2343,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 			wp.failoverOrFailNonRetryableAgentLocked(ctx, workerID, job, agentName, errorMsg)
 			return
 		case agent.LimitKindQuota, agent.LimitKindSession:
+			usableReset := cls.ResetAt.After(time.Now()) || cls.CooldownFor > 0
 			resumeAt := wp.cooldownAgentForLimit(ctx, workerID, agentName, cls)
 			prefix := review.QuotaErrorPrefix
 			label := "quota"
@@ -2349,7 +2351,7 @@ func (wp *WorkerPool) failOrRetryInnerLocked(
 				prefix = review.OutageErrorPrefix
 				label = "session limit"
 			}
-			wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, prefix, label, resumeAt, true)
+			wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, prefix, label, resumeAt, true, usableReset)
 			return
 		case agent.LimitKindNone:
 			if errorMsg != "" {
@@ -2959,7 +2961,7 @@ func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerI
 		log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
 	}
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false)
+		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false, false)
 	})
 }
 
@@ -2977,14 +2979,14 @@ func (wp *WorkerPool) failoverOrFailWithPrefixContext(
 	agentName, errorMsg, prefix, label string,
 ) {
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, prefix, label, time.Time{}, false)
+		wp.failoverOrFailWithPrefixLocked(ctx, workerID, job, agentName, errorMsg, prefix, label, time.Time{}, false, false)
 	})
 }
 
 func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 	ctx context.Context,
 	workerID string, job *storage.ReviewJob,
-	agentName, errorMsg, prefix, label string, resumeAt time.Time, countRetry bool,
+	agentName, errorMsg, prefix, label string, resumeAt time.Time, countRetry, usableReset bool,
 ) {
 	backupAgent := wp.resolveBackupAgent(job)
 	if backupAgent != "" && !wp.agentLimitActive(context.WithoutCancel(ctx), backupAgent) {
@@ -3003,7 +3005,8 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 		}
 	}
 
-	if (resumeAt.After(time.Now()) || !countRetry && !resumeAt.IsZero()) && (job.IsReviewJob() || job.IsSynthesisJob()) {
+	shouldWait := resumeAt.After(time.Now()) || (!countRetry && !resumeAt.IsZero()) || (countRetry && usableReset && !resumeAt.IsZero())
+	if shouldWait && (job.IsReviewJob() || job.IsSynthesisJob()) {
 		// Attempt transitions finish independently of the canceled job context.
 		waitError := prefixedFailure(review.QuotaErrorPrefix, errorMsg)
 		var waiting bool

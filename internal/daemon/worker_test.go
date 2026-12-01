@@ -4735,6 +4735,67 @@ func TestFailOrRetryInner_QuotaUsesPreviouslySavedReset(t *testing.T) {
 	assert.Equal(t, 1, updated.RetryCount)
 }
 
+func TestSavedLimitResetAlignsMemoryCooldown(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	reset := time.Now().Add(time.Minute).UTC()
+	require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
+
+	got := tc.Pool.cooldownAgentForLimit(t.Context(), testWorkerID, "codex", agent.LimitClassification{
+		Kind: agent.LimitKindQuota, Agent: "codex",
+	})
+	assert.WithinDuration(t, reset, got, time.Second)
+	tc.Pool.agentCooldownsMu.RLock()
+	expiry := tc.Pool.agentCooldowns["codex"]
+	tc.Pool.agentCooldownsMu.RUnlock()
+	assert.WithinDuration(t, reset, expiry, time.Second)
+}
+
+func TestFailOrRetryInner_QuotaResetExpiringDuringPersistenceStillRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "expiring-reset", testWorkerID, "codex")
+		reset := time.Now().Add(time.Second)
+		tc.Pool.classify = func(name, message string) agent.LimitClassification {
+			return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
+		}
+		tc.Pool.testHookAfterLimitPersist = func() {
+			time.Sleep(2 * time.Second)
+		}
+
+		tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(t, 1, updated.RetryCount)
+		require.NotNil(t, updated.RetryNotBefore)
+		assert.False(t, updated.RetryNotBefore.After(time.Now()))
+	})
+}
+
+func TestFailOrRetryInner_QuotaResetSaveFailureKeepsMemoryCooldown(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, "reset-save-failure", testWorkerID, "codex")
+	reset := time.Now().Add(time.Hour).UTC()
+	tc.Pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
+	}
+	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_agent_limit_insert BEFORE INSERT ON sync_state
+		WHEN NEW.key = 'agent_limit_until:codex'
+		BEGIN SELECT RAISE(ABORT, 'reset write failed'); END`)
+	require.NoError(t, err)
+
+	tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	assert.Equal(t, 1, updated.RetryCount)
+	require.NotNil(t, updated.RetryNotBefore)
+	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
+}
+
 func TestFailOrRetryInner_QuotaPreservesLongResetDeadline(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
@@ -4805,7 +4866,7 @@ func TestQuotaWaitUnsuccessfulWriteDoesNotBroadcastEnqueued(t *testing.T) {
 				require.NoError(t, err)
 			}
 			_, events := tc.Broadcaster.Subscribe("")
-			tc.Pool.failoverOrFailWithPrefixLocked(t.Context(), worker, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
+			tc.Pool.failoverOrFailWithPrefixLocked(t.Context(), worker, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true, false)
 			if test.stale {
 				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusRunning)
 				assert.Zero(t, updated.RetryCount)

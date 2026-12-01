@@ -103,6 +103,11 @@ func TestParseResetTime(t *testing.T) {
 			want: time.Date(2026, 5, 5, 17, 42, 0, 0, loc),
 		},
 		{
+			name: "24h reset with diagnostic on next line",
+			msg:  "limit resets at 17:42\nUsage was limited because a request exceeded the provider quota.",
+			want: time.Date(2026, 5, 5, 17, 42, 0, 0, loc),
+		},
+		{
 			// 24h with a timezone abbreviation: same conservative miss.
 			name:    "24h with trailing zone causes miss",
 			msg:     "resets at 17:42 UTC",

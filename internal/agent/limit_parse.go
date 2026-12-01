@@ -45,7 +45,7 @@ var resetDateTimePattern = regexp.MustCompile(
 	`^([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) (\d{1,2}:\d{2} [ap]m)`,
 )
 
-var resetTimePattern = regexp.MustCompile(`(?i)(?:resets(?: at)?|try again at)\s+((?:[a-z]{3}\s+\d{1,2},\s*)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s*\(([^)]+)\))?`)
+var resetTimePattern = regexp.MustCompile(`(?i)(?:resets(?: at)?|try again at)[ \t]+((?:[a-z]{3}[ \t]+\d{1,2},[ \t]*)?\d{1,2}(?::\d{2})?[ \t]*(?:am|pm)?)(?:[ \t]*\(([^)\r\n]+)\))?`)
 
 // ParseResetTime extracts an absolute reset time from messages like
 // "resets at 5:42 PM", "resets 5:42pm", "try again at 17:42", or
