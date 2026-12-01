@@ -275,7 +275,7 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	_, err := db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	watcher := server.newGoalWatcher()
-	require.NotNil(t, watcher.deps.latest)
+	require.NotNil(t, watcher.deps.job)
 	require.NotNil(t, watcher.deps.succeeded)
 	enqueue := watcher.deps.enqueue
 	watcher.deps.enqueue = func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
@@ -303,7 +303,7 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 		JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true,
 	})
 	require.NoError(t, err)
-	_, err = db.EnqueueJob(storage.EnqueueOpts{
+	automatic, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: registered.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal",
 		JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Source: "goal_watch",
 	})
@@ -316,7 +316,7 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 
 	pending, err := server.goalPending(repo.Path(), []string{"goal"})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []pendingGoal{{hash: snapshot.WatchID([]string{"goal"})}, {hash: snapshot.WatchID([]string{"goal"}), ref: snapshot.ID()}}, pending)
+	assert.ElementsMatch(t, []pendingGoal{{hash: snapshot.WatchID([]string{"goal"})}, {hash: snapshot.WatchID([]string{"goal"}), ref: snapshot.ID(), id: automatic.ID}}, pending)
 }
 
 func TestGoalWatchInspectUsesCallerContextWithoutAddingDeadline(t *testing.T) {
@@ -578,7 +578,7 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 			},
 			completed: func(string, []string) (string, error) { return "", nil },
 			pending:   func(string, []string) ([]pendingGoal, error) { return nil, nil },
-			latest:    func(string, string) (*storage.ReviewJob, error) { return job, nil },
+			job:       func(context.Context, int64) (*storage.ReviewJob, error) { return job, nil },
 			succeeded: func(string, string) (bool, error) { return false, nil },
 			report:    func(root string, err error) { reportedRoot, reported = root, err },
 			enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
@@ -625,6 +625,7 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				item := pendingGoal{hash: snapshot.WatchID([]string{"goal"})}
 				if automatic {
 					item.ref = snapshot.ID()
+					item.id = 1
 				}
 				pending := []pendingGoal{item}
 				finished := time.Now().Add(-3 * time.Minute)
@@ -636,7 +637,7 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 					},
 					completed: func(string, []string) (string, error) { return "", nil },
 					pending:   func(string, []string) ([]pendingGoal, error) { return pending, nil },
-					latest:    func(string, string) (*storage.ReviewJob, error) { return job, nil },
+					job:       func(context.Context, int64) (*storage.ReviewJob, error) { return job, nil },
 					succeeded: func(string, string) (bool, error) { return false, nil },
 					enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error) {
 						enqueued++
@@ -646,7 +647,7 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				checkout := goalCheckout{root: "checkout"}
 				require.NoError(t, w.pollCheckout(t.Context(), checkout))
 				if automatic {
-					assert.Equal(t, goalRetry{ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
+					assert.Equal(t, goalRetry{id: 1, ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
 				} else {
 					assert.Empty(t, w.retries)
 				}
@@ -661,51 +662,11 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 					assert.Empty(t, w.retries)
 				}
 				if automatic && (status == storage.JobStatusQueued || status == storage.JobStatusRunning) {
-					assert.Equal(t, goalRetry{ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
+					assert.Equal(t, goalRetry{id: 1, ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
 				}
 			})
 		}
 	}
-}
-
-func TestGoalLatestUsesEnqueueTimeAndCheckout(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	registered, err := db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec"}
-	opts := storage.EnqueueOpts{RepoID: registered.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true}
-	older, err := db.EnqueueJob(opts)
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, older.ID, claimed.ID)
-	_, err = db.FailJob(older.ID, "worker", "provider failed")
-	require.NoError(t, err)
-	opts.Source = "goal_watch"
-	newer, err := db.EnqueueJob(opts)
-	require.NoError(t, err)
-	claimed, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, newer.ID, claimed.ID)
-	_, err = db.FailJob(newer.ID, "worker", "provider failed")
-	require.NoError(t, err)
-	require.NoError(t, db.ReenqueueJob(older.ID, storage.ReenqueueOpts{}))
-	claimed, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "pi", claimed.Prompt, "No issues found."))
-	opts.Source = "goal_gate"
-	_, err = db.EnqueueJob(opts)
-	require.NoError(t, err)
-	opts.Source = "goal_watch"
-	opts.WorktreePath = filepath.Join(t.TempDir(), "other")
-	_, err = db.EnqueueJob(opts)
-	require.NoError(t, err)
-	latest, err := server.goalLatest(repo.Path(), snapshot.ID())
-	require.NoError(t, err)
-	require.NotNil(t, latest)
-	assert.Equal(t, older.ID, latest.ID)
-	assert.Equal(t, storage.JobStatusDone, latest.Status)
 }
 
 func TestGoalWatchSeparateSuccessPreventsRetry(t *testing.T) {
@@ -719,7 +680,7 @@ func TestGoalWatchSeparateSuccessPreventsRetry(t *testing.T) {
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
 		pending:   func(string, []string) ([]pendingGoal, error) { return nil, nil },
-		latest: func(string, string) (*storage.ReviewJob, error) {
+		job: func(context.Context, int64) (*storage.ReviewJob, error) {
 			return &storage.ReviewJob{Status: storage.JobStatusFailed, FinishedAt: &finished}, nil
 		},
 		succeeded: func(root, ref string) (bool, error) { queriedRoot, queriedRef = root, ref; return true, nil },
