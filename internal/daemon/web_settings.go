@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -51,19 +51,27 @@ type WebSettings struct {
 type WebSettingsInput struct{ Body WebSettingsUpdate }
 type WebSettingsOutput struct{ Body WebSettings }
 
+func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
+	update := WebSettingsUpdate{
+		Review:                  WebWorkflowSettings{cfg.ReviewAgent, cfg.ReviewModel, cfg.ReviewReasoning},
+		Fix:                     WebWorkflowSettings{cfg.FixAgent, cfg.FixModel, cfg.FixReasoning},
+		Analysis:                WebWorkflowSettings{cfg.AnalyzeAgent, cfg.AnalyzeModel, cfg.AnalyzeReasoning},
+		Backup:                  WebBackupSettings{cfg.DefaultBackupAgent, cfg.DefaultBackupModel},
+		ReviewGuidelines:        cfg.ReviewGuidelines,
+		ExcludePatterns:         append([]string{}, cfg.ExcludePatterns...),
+		ReviewMinSeverity:       cfg.ReviewMinSeverity,
+		AutoClosePassingReviews: cfg.AutoClosePassingReviews,
+	}
+	// This value contains only strings, a bool, and a string slice.
+	data, _ := json.Marshal(update)
+	update.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
+	return update
+}
+
 func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	settings := WebSettings{
-		WebSettingsUpdate: WebSettingsUpdate{
-			Review:                  WebWorkflowSettings{cfg.ReviewAgent, cfg.ReviewModel, cfg.ReviewReasoning},
-			Fix:                     WebWorkflowSettings{cfg.FixAgent, cfg.FixModel, cfg.FixReasoning},
-			Analysis:                WebWorkflowSettings{cfg.AnalyzeAgent, cfg.AnalyzeModel, cfg.AnalyzeReasoning},
-			Backup:                  WebBackupSettings{cfg.DefaultBackupAgent, cfg.DefaultBackupModel},
-			ReviewGuidelines:        cfg.ReviewGuidelines,
-			ExcludePatterns:         append([]string{}, cfg.ExcludePatterns...),
-			ReviewMinSeverity:       cfg.ReviewMinSeverity,
-			AutoClosePassingReviews: cfg.AutoClosePassingReviews,
-		},
-		Agents: []WebSettingsAgent{}, DefaultAgent: cfg.DefaultAgent, DefaultModel: cfg.DefaultModel,
+		WebSettingsUpdate: webSettingsUpdateFromConfig(cfg),
+		Agents:            []WebSettingsAgent{}, DefaultAgent: cfg.DefaultAgent, DefaultModel: cfg.DefaultModel,
 	}
 	if settings.DefaultAgent == "" {
 		settings.DefaultAgent = "codex"
@@ -74,14 +82,6 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	return settings
 }
 
-func settingsRevision(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
-}
-
 func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
@@ -89,12 +89,7 @@ func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSetting
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	revision, err := settingsRevision(s.configWatcher.configPath)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
-	}
 	settings := webSettingsFromConfig(cfg)
-	settings.Revision = revision
 	return &WebSettingsOutput{Body: settings}, nil
 }
 
@@ -105,16 +100,12 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	revision, err := settingsRevision(s.configWatcher.configPath)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
-	}
-	if input.Body.Revision != revision {
-		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
-	}
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	if input.Body.Revision != webSettingsUpdateFromConfig(cfg).Revision {
+		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
 	}
 	update := input.Body
 	cfg.ReviewAgent, cfg.ReviewModel, cfg.ReviewReasoning = update.Review.Agent, update.Review.Model, update.Review.Reasoning
@@ -139,9 +130,5 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("settings saved but could not be applied: %v", err))
 	}
 	settings := webSettingsFromConfig(s.configWatcher.Config())
-	settings.Revision, err = settingsRevision(s.configWatcher.configPath)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
-	}
 	return &WebSettingsOutput{Body: settings}, nil
 }

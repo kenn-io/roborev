@@ -246,13 +246,13 @@
       {#if draft !== null && id === "agents"}
         <SettingsSection
           title="Agents"
-          description="Repository settings and review-level agents in config.toml can override these choices."
+          description="Repository settings and reasoning-level agents and models in config.toml can override these defaults."
         >
           <div class="agent-grid">
             <div class="agent-grid__head" aria-hidden="true">
               <span></span>
-              <span>Agent</span>
-              <span>Model</span>
+              <span>Default agent</span>
+              <span>Default model</span>
               <span>Reasoning</span>
             </div>
             {#each workflows as workflow (workflow.key)}
@@ -261,7 +261,7 @@
                 <span class="agent-grid__label">{workflow.label}</span>
                 <SelectDropdown
                   class="agent-grid__control agent-grid__agent"
-                  title={`${workflow.label} agent`}
+                  title={`${workflow.label} default agent`}
                   value={value.agent}
                   options={withCurrent(agentOptions, value.agent)}
                   disabled={locked}
@@ -269,7 +269,7 @@
                 />
                 <TextInput
                   class="agent-grid__model"
-                  ariaLabel={`${workflow.label} model`}
+                  ariaLabel={`${workflow.label} default model`}
                   value={value.model}
                   placeholder={modelPlaceholder}
                   disabled={locked}

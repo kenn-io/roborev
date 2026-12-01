@@ -186,7 +186,7 @@
       <ReviewsView jobId={route.jobId} />
     {/if}
     {#if settingsVisited}
-      <div hidden={route.page !== "settings"}>
+      <div class="settings-container" hidden={route.page !== "settings"}>
         <SettingsView editable={capabilities.editSettings} />
       </div>
     {/if}
@@ -243,6 +243,16 @@
     min-height: 0;
     min-width: 0;
     flex: 1;
+  }
+
+  .settings-container {
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .settings-container:not([hidden]) {
+    display: flex;
   }
 
   .action-error {

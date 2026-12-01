@@ -66,7 +66,7 @@ describe("SettingsView", () => {
     expect(save).toBeDisabled();
 
     await fireEvent.click(
-      screen.getByRole("combobox", { name: "Reviews agent: codex" }),
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
     );
     await fireEvent.click(
       await screen.findByRole("option", { name: "claude-code" }),
@@ -153,10 +153,10 @@ describe("SettingsView", () => {
       screen.getByText("Settings can only be changed from this computer."),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("combobox", { name: "Reviews agent: codex" }),
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("textbox", { name: "Reviews model" }),
+      screen.getByRole("textbox", { name: "Reviews default model" }),
     ).toBeDisabled();
     expect(save).toBeDisabled();
   });

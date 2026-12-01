@@ -33,9 +33,9 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate) *httptest.ResponseRecorder {
 	t.Helper()
 	if update.Revision == "" {
-		var err error
-		update.Revision, err = settingsRevision(server.configWatcher.configPath)
+		cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
 		require.NoError(t, err)
+		update.Revision = webSettingsUpdateFromConfig(cfg).Revision
 	}
 	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
 	credentials, err := sessions.NewLocalSession()
@@ -78,14 +78,33 @@ func TestWebSettingsRejectExternalEdit(t *testing.T) {
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	cfg, err := config.LoadGlobalClientFrom(path)
 	require.NoError(t, err)
-	_, err = file.WriteString("\n# edited externally\n")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+	cfg.ReviewAgent = "claude-code"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
 	settings.ReviewGuidelines = "draft"
 	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
 	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+}
+
+func TestWebSettingsRevisionIgnoresSecretChanges(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	cfg.AnthropicAPIKey = "example-secret"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	response = serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var updated WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &updated))
+	assert.Equal(t, settings.Revision, updated.Revision)
+	settings.ReviewGuidelines = "draft"
+	require.Equal(t, http.StatusOK, putLocalWebSettings(t, server, settings.WebSettingsUpdate).Code)
+	cfg, err = config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, "example-secret", cfg.AnthropicAPIKey)
 }
 
 func TestWebSettingsSaveAndReload(t *testing.T) {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
@@ -108,6 +108,55 @@ describe("App", () => {
     appOpened.setupAppOpenedReporting.mockClear();
     appOpened.reportScreenViewed.mockClear();
     appOpened.reportCoreAction.mockClear();
+  });
+
+  test("keeps a settings draft when navigating away and back", async () => {
+    let settingsLoads = 0;
+    renderAuthenticatedApp("/reviews", (url) => {
+      if (url.pathname !== "/api/ui/settings") return;
+      settingsLoads++;
+      return response(200, {
+        revision: "initial",
+        review: { agent: "", model: "", reasoning: "" },
+        fix: { agent: "", model: "", reasoning: "" },
+        analysis: { agent: "", model: "", reasoning: "" },
+        backup: { agent: "", model: "" },
+        review_guidelines: "Original instructions",
+        exclude_patterns: [],
+        review_min_severity: "",
+        auto_close_passing_reviews: false,
+        agents: [],
+        default_agent: "codex",
+        default_model: "",
+      });
+    });
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Settings" }),
+    );
+    const settingsNav = await screen.findByRole("navigation", {
+      name: "Settings",
+    });
+    await fireEvent.click(
+      within(settingsNav).getByRole("button", { name: "Reviews" }),
+    );
+    const guidelines = screen.getByLabelText("Review instructions");
+    await fireEvent.input(guidelines, {
+      target: { value: "Draft instructions" },
+    });
+    await fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Application" })).getByRole(
+        "button",
+        { name: "Reviews" },
+      ),
+    );
+    await screen.findByRole("region", { name: "Review jobs" });
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByLabelText("Review instructions")).toHaveValue(
+      "Draft instructions",
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(settingsLoads).toBe(1);
   });
 
   test.each([
