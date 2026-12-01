@@ -827,16 +827,17 @@ type SyncPendingCounts struct {
 // SyncStatusOutput is the response for GET /api/sync/status.
 type SyncStatusOutput struct {
 	Body struct {
-		Enabled           bool              `json:"enabled"`
-		Connected         bool              `json:"connected"`
-		Message           string            `json:"message"`
-		Interval          string            `json:"interval"`
-		MachineName       string            `json:"machine_name"`
-		MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
-		Warnings          []string          `json:"warnings"`
-		PendingPush       SyncPendingCounts `json:"pending_push"`
-		PendingLimit      int               `json:"pending_limit"`
-		PendingIncomplete bool              `json:"pending_incomplete"`
+		Enabled           bool                   `json:"enabled"`
+		Connected         bool                   `json:"connected"`
+		Message           string                 `json:"message"`
+		Interval          string                 `json:"interval"`
+		MachineName       string                 `json:"machine_name"`
+		MachineID         *uuid.UUID             `json:"machine_id,omitempty"`
+		Warnings          []string               `json:"warnings"`
+		PendingPush       SyncPendingCounts      `json:"pending_push"`
+		HeldBack          []storage.HeldSyncItem `json:"held_back"`
+		PendingLimit      int                    `json:"pending_limit"`
+		PendingIncomplete bool                   `json:"pending_incomplete"`
 	}
 }
 

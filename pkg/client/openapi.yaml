@@ -2430,6 +2430,28 @@ components:
         - recent_errors
         - error_count_24h
       type: object
+    HeldSyncItem:
+      additionalProperties: false
+      properties:
+        id:
+          format: int64
+          type: integer
+        kind:
+          type: string
+        label:
+          type: string
+        reason:
+          type: string
+        since:
+          format: date-time
+          type: string
+      required:
+        - kind
+        - id
+        - label
+        - reason
+        - since
+      type: object
     ImportLegacyReviewInputBody:
       additionalProperties: false
       properties:
@@ -4983,6 +5005,10 @@ components:
           type: boolean
         enabled:
           type: boolean
+        held_back:
+          items:
+            $ref: "#/components/schemas/HeldSyncItem"
+          type: array
         interval:
           type: string
         machine_id:
@@ -5011,6 +5037,7 @@ components:
         - machine_name
         - warnings
         - pending_push
+        - held_back
         - pending_limit
         - pending_incomplete
       type: object

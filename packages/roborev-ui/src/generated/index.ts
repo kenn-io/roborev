@@ -107,6 +107,7 @@ export * from "./getWebAnalyticsSplit";
 export * from "./goalGateRequest";
 export * from "./goalGateResponse";
 export * from "./healthStatus";
+export * from "./heldSyncItem";
 export * from "./importLegacyReviewInputBody";
 export * from "./input";
 export * from "./inputToolInput";

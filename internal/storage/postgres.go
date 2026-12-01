@@ -808,7 +808,7 @@ type commitLookup struct {
 
 // GetOrCreateCommits resolves commits in one round trip, retrying individually
 // when a batch fails so one bad commit does not block the others.
-func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup) ([]int64, []bool, error) {
+func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup) ([]int64, []error, error) {
 	if len(commits) == 0 {
 		return nil, nil, nil
 	}
@@ -817,7 +817,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, sanitizePostgresText(c.author), sanitizePostgresText(c.subject), c.timestamp)
 	}
 	ids := make([]int64, len(commits))
-	success := make([]bool, len(commits))
+	rowErrors := make([]error, len(commits))
 	br := p.pool.SendBatch(ctx, batch)
 	var firstErr error
 	for i := range commits {
@@ -829,26 +829,25 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 		firstErr = err
 	}
 	if firstErr == nil {
-		for i := range success {
-			success[i] = true
-		}
-		return ids, success, nil
+		return ids, rowErrors, nil
 	}
 	if len(commits) == 1 {
-		return ids, success, firstErr
+		rowErrors[0] = firstErr
+		return ids, rowErrors, firstErr
 	}
 	firstErr = nil
 	for i, c := range commits {
 		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
 		if err != nil {
+			rowErrors[i] = err
 			if firstErr == nil || !syncDataError(err) {
 				firstErr = err
 			}
 			continue
 		}
-		ids[i], success[i] = id, true
+		ids[i] = id
 	}
-	return ids, success, firstErr
+	return ids, rowErrors, firstErr
 }
 
 // Tx runs a function within a transaction
@@ -1798,34 +1797,40 @@ type JobWithPgIDs struct {
 	PgCommitID *int64
 }
 
-// BatchUpsertJobs inserts or updates multiple jobs in a single batch operation.
-// The jobs must have their PgRepoID and PgCommitID already resolved.
-// Returns a boolean slice indicating success/failure for each item at the corresponding index.
-func (p *PgPool) BatchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bool, error) {
+// BatchUpsertJobs returns the error for each job, retrying a failed batch individually.
+func (p *PgPool) BatchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]error, error) {
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-
-	success, err := p.batchUpsertJobs(ctx, jobs)
-	if err == nil || len(jobs) == 1 {
-		return success, err
+	err := p.batchUpsertJobs(ctx, jobs)
+	rowErrors := make([]error, len(jobs))
+	if err == nil {
+		return rowErrors, nil
 	}
-	return p.upsertJobsIndividually(ctx, jobs)
+	if len(jobs) == 1 {
+		rowErrors[0] = err
+		return rowErrors, err
+	}
+	var firstErr error
+	for i, job := range jobs {
+		rowErrors[i] = p.batchUpsertJobs(ctx, []JobWithPgIDs{job})
+		if rowErrors[i] != nil && (firstErr == nil || !syncDataError(rowErrors[i])) {
+			firstErr = rowErrors[i]
+		}
+	}
+	return rowErrors, firstErr
 }
 
-func (p *PgPool) batchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bool, error) {
+func (p *PgPool) batchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) error {
 	batch := &pgx.Batch{}
 	for _, jw := range jobs {
 		if err := queueJobUpsert(batch, jw); err != nil {
-			return nil, err
+			return err
 		}
 	}
-
 	br := p.pool.SendBatch(ctx, batch)
-
-	success := make([]bool, len(jobs))
 	var firstErr error
-	for i := range jobs {
+	for range jobs {
 		_, err := br.Exec()
 		if err != nil {
 			if firstErr == nil {
@@ -1833,44 +1838,11 @@ func (p *PgPool) batchUpsertJobs(ctx context.Context, jobs []JobWithPgIDs) ([]bo
 			}
 			continue
 		}
-		success[i] = true
 	}
 	if err := br.Close(); err != nil && firstErr == nil {
 		firstErr = err
 	}
-
-	return success, firstErr
-}
-
-func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs) ([]bool, error) {
-	success := make([]bool, len(jobs))
-	var firstErr error
-	for i, jw := range jobs {
-		batch := &pgx.Batch{}
-		if err := queueJobUpsert(batch, jw); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		br := p.pool.SendBatch(ctx, batch)
-		_, execErr := br.Exec()
-		closeErr := br.Close()
-		if execErr != nil {
-			if firstErr == nil {
-				firstErr = execErr
-			}
-			continue
-		}
-		if closeErr != nil {
-			if firstErr == nil {
-				firstErr = closeErr
-			}
-			continue
-		}
-		success[i] = true
-	}
-	return success, firstErr
+	return firstErr
 }
 
 func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {

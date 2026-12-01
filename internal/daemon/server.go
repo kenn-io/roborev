@@ -4526,6 +4526,7 @@ func (s *Server) humaSyncStatus(
 		return nil, err
 	}
 	resp := &SyncStatusOutput{}
+	resp.Body.HeldBack = []storage.HeldSyncItem{}
 	cfg := s.configWatcher.Config()
 	resp.Body.Interval = cfg.Sync.Interval
 	resp.Body.MachineName = cfg.Sync.MachineName
@@ -4539,6 +4540,11 @@ func (s *Server) humaSyncStatus(
 		return nil, huma.Error500InternalServerError("get sync machine ID", err)
 	}
 	resp.Body.MachineID = &machineID
+	held, err := s.db.HeldSyncItems(ctx, machineID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("get held sync items", err)
+	}
+	resp.Body.HeldBack = held
 	// Preserve the CLI's existing status query cap and >= display at the cap.
 	const maxPending = 1000
 	resp.Body.PendingLimit = maxPending

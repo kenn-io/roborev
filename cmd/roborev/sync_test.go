@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestSyncStatusUsesDaemon(t *testing.T) {
@@ -66,4 +69,33 @@ func TestSyncStatusReportsDaemonProblemDetail(t *testing.T) {
 	err := command.Execute()
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "could not read pending sync work")
+}
+
+func TestSyncStatusHeldItems(t *testing.T) {
+	for _, connected := range []bool{true, false} {
+		t.Run(fmt.Sprint(connected), func(t *testing.T) {
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				response := daemon.SyncStatusOutput{}
+				response.Body.Enabled = true
+				response.Body.Connected = connected
+				response.Body.PendingLimit = 1000
+				for i := range 12 {
+					response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{Kind: "job", ID: int64(i + 1), Label: "commit abc", Reason: "invalid data", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)})
+				}
+				assert.NoError(t, json.MarshalWrite(w, response.Body))
+			}))
+			var out bytes.Buffer
+			command := syncStatusCmd()
+			command.SetOut(&out)
+			require.NoError(t, command.Execute())
+			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04")
+			assert.Contains(t, out.String(), "Held back: job 12 (commit abc: invalid data)")
+			if connected {
+				assert.Contains(t, out.String(), "PostgreSQL: connected (12 held back)")
+			} else {
+				assert.Contains(t, out.String(), "PostgreSQL: disconnected")
+			}
+		})
+	}
 }

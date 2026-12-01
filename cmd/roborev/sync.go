@@ -71,10 +71,21 @@ func syncStatusCmd() *cobra.Command {
 			}
 			cmd.Printf("Pending push: %s jobs, %s reviews, %s comments\n",
 				formatCount(status.PendingPush.Jobs), formatCount(status.PendingPush.Reviews), formatCount(status.PendingPush.Comments))
+			for _, item := range status.HeldBack {
+				detail := item.Reason
+				if item.Label != "" {
+					detail = item.Label + ": " + detail
+				}
+				cmd.Printf("Held back: %s %d (%s), failing since %s\n", item.Kind, item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
+			}
 			cmd.Println()
 
 			if status.Connected {
-				cmd.Println("PostgreSQL: connected")
+				if len(status.HeldBack) > 0 {
+					cmd.Printf("PostgreSQL: connected (%d held back)\n", len(status.HeldBack))
+				} else {
+					cmd.Println("PostgreSQL: connected")
+				}
 			} else {
 				cmd.Println("PostgreSQL: disconnected")
 			}

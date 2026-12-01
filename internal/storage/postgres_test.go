@@ -562,6 +562,16 @@ func TestIntegration_GetDatabaseID_GeneratesAndPersists(t *testing.T) { //nolint
 	t.Logf("Database ID: %s", dbID1)
 }
 
+func countJobSuccesses(errs []error) int {
+	count := 0
+	for _, err := range errs {
+		if err == nil {
+			count++
+		}
+	}
+	return count
+}
+
 func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	pool := openTestPgPool(t)
 	ctx := t.Context()
@@ -592,7 +602,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 	success, err := pool.BatchUpsertJobs(ctx, jobs)
 	require.NoError(t, err, "BatchUpsertJobs failed: %v")
 
-	assert.Equal(t, 5, countSuccesses(success))
+	assert.Equal(t, 5, countJobSuccesses(success))
 
 	// Verify jobs exist
 	var jobCount int
@@ -634,7 +644,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		success, err := pool.BatchUpsertJobs(ctx, wtJobs)
 		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
+		assert.Equal(t, 1, countJobSuccesses(success))
 
 		// Verify worktree_path directly in the database row
 		var storedWT *string
@@ -698,7 +708,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		success, err := pool.BatchUpsertJobs(ctx, jobs)
 		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
+		assert.Equal(t, 1, countJobSuccesses(success))
 
 		var storedSource *string
 		err = pool.pool.QueryRow(ctx,
@@ -763,7 +773,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		success, err := pool.BatchUpsertJobs(ctx, jobs)
 		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
+		assert.Equal(t, 1, countJobSuccesses(success))
 
 		var model, provider, requestedModel, requestedProvider *string
 		err = pool.pool.QueryRow(ctx,
@@ -833,7 +843,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		success, err := pool.BatchUpsertJobs(ctx, jobs)
 		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
+		assert.Equal(t, 1, countJobSuccesses(success))
 
 		var storedPrompt, storedDiff, storedError string
 		err = pool.pool.QueryRow(ctx,
@@ -878,7 +888,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		success, err := pool.BatchUpsertJobs(ctx, jobs)
 		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
+		assert.Equal(t, 1, countJobSuccesses(success))
 
 		var storedPrompt, storedDiff, storedError string
 		err = pool.pool.QueryRow(ctx,
@@ -934,8 +944,8 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		require.Error(t, err)
 		assert.Len(t, success, 2)
-		assert.True(t, success[0])
-		assert.False(t, success[1])
+		require.NoError(t, success[0])
+		require.Error(t, success[1])
 
 		var count int
 		err = pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM review_jobs WHERE uuid = $1`, validJobUUID).Scan(&count)

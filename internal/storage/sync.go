@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -60,6 +61,54 @@ func setSyncState(ctx context.Context, store experimentStore, key, value string)
 		return fmt.Errorf("set sync state %s: %w", key, err)
 	}
 	return nil
+}
+
+// HeldSyncItem describes an item PostgreSQL rejected during sync.
+type HeldSyncItem struct {
+	Kind   string    `json:"kind"`
+	ID     int64     `json:"id"`
+	Label  string    `json:"label"`
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
+// HoldJob records a PostgreSQL refusal for the uploaded snapshot.
+func (db *DB) HoldJob(ctx context.Context, mark JobSyncMark, reason string) error {
+	args := append([]any{time.Now().UTC().Format(time.RFC3339Nano) + " " + reason}, mark.args()...)
+	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value)
+		SELECT 'held:job:' || uuid, ? FROM review_jobs WHERE `+jobSyncGuard+`
+		ON CONFLICT(key) DO UPDATE SET value = substr(sync_state.value, 1, instr(sync_state.value, ' ')) || substr(excluded.value, instr(excluded.value, ' ') + 1)`, args...)
+	return err
+}
+
+// HeldSyncItems returns jobs refused by PostgreSQL for this machine.
+func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyncItem, error) {
+	rows, err := db.QueryContext(ctx, `SELECT j.id, COALESCE(c.sha, ''), s.value FROM review_jobs j
+		JOIN sync_state s ON s.key = 'held:job:' || j.uuid
+		LEFT JOIN commits c ON c.id = j.commit_id WHERE j.source_machine_id = ? ORDER BY j.id`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HeldSyncItem{}
+	for rows.Next() {
+		var item HeldSyncItem
+		var sha, value string
+		if err := rows.Scan(&item.ID, &sha, &value); err != nil {
+			return nil, err
+		}
+		stamp, reason, _ := strings.Cut(value, " ")
+		item.Since, err = time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return nil, err
+		}
+		item.Kind, item.Reason = "job", reason
+		if sha != "" {
+			item.Label = "commit " + git.ShortSHA(sha)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 // SetupFinishedClaim distinguishes a new claim from a saved marker or an
@@ -311,9 +360,8 @@ func (db *DB) BackfillSourceMachineID() error {
 	return nil
 }
 
-// ClearAllSyncedAt clears all synced_at timestamps in the database.
-// This is used when syncing to a new Postgres database to ensure
-// all data gets re-synced.
+// ClearAllSyncedAt clears sync timestamps and holds when changing PostgreSQL
+// databases so all data is re-synced against the new target.
 func (db *DB) ClearAllSyncedAt() error {
 	// Clear synced_at on review_jobs
 	if _, err := db.Exec(`UPDATE review_jobs SET synced_at = NULL`); err != nil {
@@ -332,6 +380,9 @@ func (db *DB) ClearAllSyncedAt() error {
 	}
 	if _, err := db.Exec(`UPDATE experiment_assignments SET synced_at = NULL`); err != nil {
 		return fmt.Errorf("clear experiment assignments synced_at: %w", err)
+	}
+	if _, err := db.Exec(`DELETE FROM sync_state WHERE key GLOB 'held:job:*'`); err != nil {
+		return fmt.Errorf("clear held sync items: %w", err)
 	}
 	return nil
 }
@@ -712,6 +763,19 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 	}
 }
 
+const jobSyncGuard = `id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
+ AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
+ AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
+ AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
+ AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?`
+
+func (m JobSyncMark) args() []any {
+	return []any{
+		m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, m.AgentInvoked,
+		m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID,
+	}
+}
+
 // MarkJobsSynced advances synced_at only for jobs whose pushed snapshot still
 // matches the current row. Any change since the snapshot leaves the row eligible
 // for the next push instead of stranding it behind an advanced cursor; a missed
@@ -750,28 +814,25 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(
-		`UPDATE review_jobs SET synced_at = ?
-		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
-		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
-		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
-		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
-		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?`)
+	stmt, err := tx.Prepare(`UPDATE review_jobs SET synced_at = ? WHERE ` + jobSyncGuard)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
 	defer stmt.Close()
 
 	for _, m := range marks {
-		invoked := 0
-		if m.AgentInvoked {
-			invoked = 1
-		}
-		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID,
-		); err != nil {
+		result, err := stmt.Exec(append([]any{now}, m.args()...)...)
+		if err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check job %d synced: %w", m.ID, err)
+		}
+		if count > 0 {
+			if _, err := tx.Exec(`DELETE FROM sync_state WHERE key = (SELECT 'held:job:' || uuid FROM review_jobs WHERE id = ?)`, m.ID); err != nil {
+				return fmt.Errorf("release held job %d: %w", m.ID, err)
+			}
 		}
 	}
 	return tx.Commit()

@@ -589,6 +589,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	require.NotNil(t, result.Body.MachineID)
 	assert.Equal(machineID, *result.Body.MachineID)
 	assert.Equal(SyncPendingCounts{Jobs: 1, Reviews: 1, Comments: 2}, result.Body.PendingPush)
+	assert.Equal([]storage.HeldSyncItem{}, result.Body.HeldBack)
 	assert.Equal(1000, result.Body.PendingLimit)
 	assert.False(result.Body.PendingIncomplete)
 	assert.Equal([]string{"sync.enabled is true but sync.postgres_url is not set"}, result.Body.Warnings)

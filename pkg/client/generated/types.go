@@ -2472,6 +2472,18 @@ func (h HealthStatus) Validate() error {
 	return errors
 }
 
+type HeldSyncItem struct {
+	ID     int64     `json:"id"`
+	Kind   string    `json:"kind" validate:"required"`
+	Label  string    `json:"label" validate:"required"`
+	Reason string    `json:"reason" validate:"required"`
+	Since  time.Time `json:"since" validate:"required"`
+}
+
+func (h HeldSyncItem) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(h))
+}
+
 type ImportLegacyReviewInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string        `json:"$schema,omitempty"`
@@ -4685,6 +4697,7 @@ type SyncStatusOutputBody struct {
 	Schema            *string           `json:"$schema,omitempty"`
 	Connected         bool              `json:"connected"`
 	Enabled           bool              `json:"enabled"`
+	HeldBack          []HeldSyncItem    `json:"held_back" validate:"required"`
 	Interval          string            `json:"interval" validate:"required"`
 	MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
 	MachineName       string            `json:"machine_name" validate:"required"`
@@ -4697,6 +4710,16 @@ type SyncStatusOutputBody struct {
 
 func (s SyncStatusOutputBody) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.HeldBack, "required"); err != nil {
+		errors = errors.Append("HeldBack", err)
+	}
+	for i, item := range s.HeldBack {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("HeldBack[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(s.Interval, "required"); err != nil {
 		errors = errors.Append("Interval", err)
 	}

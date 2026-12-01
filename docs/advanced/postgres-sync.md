@@ -73,7 +73,8 @@ rest.
 
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
-read after a quiet period shows the previous ping.
+read after a quiet period shows the previous ping. The command also lists jobs
+PostgreSQL rejected, the reason, and when each first failed.
 
 ## What Gets Synced
 

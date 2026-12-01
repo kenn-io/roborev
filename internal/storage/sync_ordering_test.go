@@ -258,6 +258,11 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 	require.Len(t, snapshot, 1)
 	snapshotUpdatedAt := snapshot[0].UpdatedAtRaw
 	require.NotEmpty(t, snapshotUpdatedAt)
+	err = h.db.HoldJob(t.Context(), NewJobSyncMark(snapshot[0]), "invalid job")
+	require.NoError(t, err)
+	heldBefore, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, heldBefore, 1)
 
 	// A concurrent write (e.g. SaveJobTokenUsage capturing cost) bumps
 	// updated_at after the snapshot was taken but before the mark runs.
@@ -274,6 +279,9 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 	stillToSync, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	assert.Len(t, stillToSync, 1, "changed job must remain eligible for the next push")
+	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Equal(t, heldBefore, held)
 
 	// Marking with the current updated_at advances the cursor as normal.
 	currentMark := NewJobSyncMark(snapshot[0])
@@ -282,6 +290,9 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 	done, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	assert.Empty(t, done, "job marked with the matching updated_at must be synced")
+	value, err := h.db.GetSyncState("held:job:" + snapshot[0].UUID.String())
+	require.NoError(t, err)
+	assert.Empty(t, value)
 }
 
 // TestMarkJobsSyncedSkipsCostWrittenInSameSecond covers the same-second case:
@@ -826,4 +837,40 @@ func TestGetReviewsToSyncSkipsMarkdown(t *testing.T) {
 			assert.Empty(t, reviews)
 		})
 	}
+}
+
+func TestHeldJobSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	job := h.createCompletedJob("held-snapshot")
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	mark := NewJobSyncMark(jobs[0])
+	require.NoError(t, h.db.HoldJob(t.Context(), mark, "first"))
+	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	since := items[0].Since
+	require.NoError(t, h.db.HoldJob(t.Context(), mark, "second"))
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, since, items[0].Since)
+	assert.Equal(t, "second", items[0].Reason)
+	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = 'new' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	require.NoError(t, h.db.HoldJob(t.Context(), mark, "stale"))
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "second", items[0].Reason)
+	require.NoError(t, h.db.ClearAllSyncedAt())
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	require.NoError(t, h.db.HoldJob(t.Context(), mark, "stale"))
+	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }
