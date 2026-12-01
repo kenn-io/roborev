@@ -310,7 +310,11 @@ reproduce and fix them.
 
 Use `roborev kata show JOB` to see the issue UID, canonical project, destination
 ID, finding roots, and stored replies. Edited replies are marked; their
-displayed body is the current text. Reply to a root or a reply in that finding's
+displayed body is the current text. Backlinks returned with a comment, including
+a finding root, are listed with the comment they belong to, their kind, author,
+teammate, and source issue or UID. A backlink can come from another issue, so
+check its source before relying on it. `Backlinks truncated` means Kata returned
+a capped list; other links may exist. Reply to a root or a reply in that finding's
 thread, using the displayed issue UID, project, destination ID, and target UID:
 
 ```bash
