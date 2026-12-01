@@ -4727,3 +4727,41 @@ func TestQuotaWaitHonorsLongRelativeReset(t *testing.T) {
 	require.NotNil(t, updated.RetryNotBefore)
 	assert.WithinDuration(t, start.Add(24*time.Hour), *updated.RetryNotBefore, time.Second)
 }
+
+func TestQuotaWaitStaleWriteDoesNotBroadcast(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "stale-quota", testWorkerID, "codex")
+	_, events := tc.Broadcaster.Subscribe("")
+	tc.Pool.failoverOrFailWithPrefixLocked("stale-worker", job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour))
+	updated, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusRunning, updated.Status)
+	assert.Equal(t, 0, updated.RetryCount)
+	select {
+	case event := <-events:
+		assert.Empty(t, event.Type)
+	default:
+	}
+}
+
+func TestQuotaWaitFailedWriteDoesNotBroadcastEnqueued(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "failed-quota-wait", testWorkerID, "codex")
+	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_quota_wait BEFORE UPDATE OF status ON review_jobs WHEN NEW.status = 'queued' BEGIN SELECT RAISE(ABORT, 'wait write failed'); END`)
+	require.NoError(t, err)
+	_, events := tc.Broadcaster.Subscribe("")
+	tc.Pool.failoverOrFailWithPrefixLocked(testWorkerID, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour))
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
+	var received Event
+	select {
+	case received = <-events:
+	default:
+	}
+	assert.Equal(t, "review.failed", received.Type)
+	select {
+	case event := <-events:
+		assert.Empty(t, event.Type)
+	default:
+	}
+}

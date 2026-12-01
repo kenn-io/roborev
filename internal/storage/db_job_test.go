@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -2869,4 +2870,36 @@ func TestLimitWaitUntilAndQueueProgress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, waiting.RetryCount)
 	assert.WithinDuration(t, deadline, *waiting.RetryNotBefore, time.Second)
+}
+
+func TestLimitWaitSinceSurvivesSecondWaitAndReopen(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := Open(path)
+	require.NoError(t, err)
+	_, _, job := createJobChain(t, db, "/tmp/test-repo", "wait-reopen")
+	claimJob(t, db, "worker")
+	deadline := time.Now().Add(time.Hour)
+	ok, err := db.RetryJobUntil(t.Context(), job.ID, "worker", 3, deadline, "quota: exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	waiting, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, waiting.LimitWaitSince)
+	first := *waiting.LimitWaitSince
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), job.ID)
+	require.NoError(t, err)
+	claimJob(t, db, "worker")
+	ok, err = db.RetryJobUntil(t.Context(), job.ID, "worker", 3, deadline.Add(time.Hour), "quota: exhausted again")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, db.Close())
+	db, err = Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	waiting, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, waiting.LimitWaitSince)
+	assert.Equal(t, first, *waiting.LimitWaitSince)
+	assert.Equal(t, 2, waiting.RetryCount)
 }
