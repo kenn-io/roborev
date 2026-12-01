@@ -15,6 +15,9 @@ import (
 
 // UpdateGlobalFields edits top-level settings while retaining the rest of the file.
 func UpdateGlobalFields(path string, values map[string]any) error {
+	if len(values) == 0 {
+		return nil
+	}
 	original, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -37,6 +40,9 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		keys.Next()
 		keyNode := keys.Node()
 		key := string(keyNode.Data)
+		if keys.Next() {
+			continue
+		}
 		value, ok := values[key]
 		if !ok {
 			continue
@@ -65,8 +71,13 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 	if err != nil {
 		return err
 	}
+	data := append(header, body.Bytes()...)
+	var parsed map[string]any
+	if err := tomlv2.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.WriteFile(path, append(header, body.Bytes()...), atomicfile.WithPrivate(), atomicfile.WithFollowLink())
+	return atomicfile.WriteFile(path, data, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
 }

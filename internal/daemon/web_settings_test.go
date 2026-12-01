@@ -223,6 +223,17 @@ func TestWebSettingsRejectUnsupportedTOMLEdit(t *testing.T) {
 	assert.Equal(t, original, string(after))
 }
 
+func TestWebSettingsPreserveDottedUnknownKey(t *testing.T) {
+	_, path := settingsTestServer(t)
+	original := "review_agent.future = 'keep'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	err := config.UpdateGlobalFields(path, map[string]any{"review_agent": "codex"})
+	require.Error(t, err)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(after))
+}
+
 func TestWebSettingsRejectChangedOverrides(t *testing.T) {
 	server, path := settingsTestServer(t)
 	cfg, err := config.LoadGlobalClientFrom(path)
