@@ -572,6 +572,7 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 		var reportedRoot string
 		var reported error
 		w := newGoalWatcher(goalWatchDeps{
+			checkouts: func(context.Context) ([]goalCheckout, error) { return []goalCheckout{{root: "checkout"}}, nil },
 			inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
 				return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
 			},
@@ -582,11 +583,11 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 			report:    func(root string, err error) { reportedRoot, reported = root, err },
 			enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
 				count++
-				job = &storage.ReviewJob{Status: storage.JobStatusQueued}
+				job = &storage.ReviewJob{ID: int64(count), Status: storage.JobStatusQueued}
 				return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
 			},
 		})
-		poll := func() { require.NoError(t, w.pollCheckout(t.Context(), goalCheckout{root: "checkout"})) }
+		poll := func() { w.poll(t.Context()) }
 		poll()
 		require.Equal(t, 1, count)
 		for attempt, delay := range []time.Duration{2 * time.Minute, 4 * time.Minute} {
@@ -609,6 +610,7 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 		assert.Equal(t, "checkout", reportedRoot)
 		require.Error(t, reported)
 		assert.Contains(t, reported.Error(), "3")
+		assert.Contains(t, reported.Error(), "job 3")
 	})
 }
 

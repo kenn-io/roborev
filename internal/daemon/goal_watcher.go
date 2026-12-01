@@ -162,8 +162,7 @@ func (w *goalWatcher) retryAttempt(root, currentRef string) (int, error) {
 	}
 	if review.DefaultRetrySchedule.GenuineExhausted(retry.attempt) {
 		delete(w.retries, root)
-		w.report(root, fmt.Errorf("goal review retries exhausted after %d attempts for %s", retry.attempt, root))
-		return 0, nil
+		return 0, fmt.Errorf("goal review retries exhausted after %d attempts for %s, job %d", retry.attempt, root, job.ID)
 	}
 	if job.FinishedAt == nil || time.Since(*job.FinishedAt) < review.DefaultRetrySchedule.NextDelay(retry.attempt) {
 		return 0, nil
