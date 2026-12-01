@@ -32,3 +32,33 @@ test("review workspace with an open finding", async ({ page }) => {
     animations: "disabled",
   });
 });
+
+test("analytics workspace", async ({ page }) => {
+  if (screenshotNow) {
+    await page.clock.setFixedTime(new Date(screenshotNow));
+  }
+  await page.goto("/analytics");
+
+  await expect(
+    page.getByRole("heading", { name: "Review analytics" }),
+  ).toBeVisible();
+  const metricGrid = page.locator(".metric-grid");
+  const emptyState = page.getByRole("heading", {
+    name: "No reviews in this range",
+  });
+  await expect(metricGrid.or(emptyState)).toBeVisible();
+  if (await emptyState.isVisible()) {
+    await page.goto("/analytics?range=all");
+    await expect(metricGrid).toBeVisible();
+  }
+  await expect(
+    page.getByRole("img", { name: "Logical reviews over time" }),
+  ).toBeVisible();
+  await page.waitForTimeout(750);
+
+  await page.screenshot({
+    path: join(outputDir, "web-analytics.png"),
+    type: "png",
+    animations: "disabled",
+  });
+});

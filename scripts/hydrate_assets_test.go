@@ -180,6 +180,7 @@ func writeGeneratedAssets(t *testing.T, dir, content string) {
 	t.Helper()
 	files := []string{
 		"web-ui.png",
+		"web-analytics.png",
 		"tui-hero.svg",
 		"tui-queue.svg",
 		"tui-review.svg",
