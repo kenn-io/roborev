@@ -275,8 +275,6 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	_, err := db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	watcher := server.newGoalWatcher()
-	require.NotNil(t, watcher.deps.job)
-	require.NotNil(t, watcher.deps.succeeded)
 	enqueue := watcher.deps.enqueue
 	watcher.deps.enqueue = func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "docs/superpowers/specs/feature-design.md"), []byte("# Changed after inspection\n"), 0o600))
@@ -289,7 +287,6 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	snapshot, err := goalreview.ParseSnapshot(jobs[0].Prompt)
 	require.NoError(t, err)
 	require.Contains(t, snapshot.Artifacts, goalreview.Artifact{Kind: "spec", Path: "docs/superpowers/specs/feature-design.md", Content: "# Feature\n"})
-	assert.Equal(t, snapshot.ID(), watcher.retries[repo.Path()].ref)
 }
 
 func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
@@ -646,11 +643,6 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				})
 				checkout := goalCheckout{root: "checkout"}
 				require.NoError(t, w.pollCheckout(t.Context(), checkout))
-				if automatic {
-					assert.Equal(t, goalRetry{id: 1, ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
-				} else {
-					assert.Empty(t, w.retries)
-				}
 				pending = nil
 				require.NoError(t, w.pollCheckout(t.Context(), checkout))
 				if automatic && status == storage.JobStatusFailed {
@@ -658,11 +650,10 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 				} else {
 					assert.Zero(t, enqueued)
 				}
-				if !automatic || status == storage.JobStatusDone || status == storage.JobStatusCanceled {
-					assert.Empty(t, w.retries)
-				}
 				if automatic && (status == storage.JobStatusQueued || status == storage.JobStatusRunning) {
-					assert.Equal(t, goalRetry{id: 1, ref: snapshot.ID(), attempt: 1}, w.retries[checkout.root])
+					job.Status = storage.JobStatusFailed
+					require.NoError(t, w.pollCheckout(t.Context(), checkout))
+					assert.Equal(t, 1, enqueued)
 				}
 			})
 		}
