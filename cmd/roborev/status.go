@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -310,13 +311,14 @@ func statusCmd() *cobra.Command {
 						}
 						if !shown {
 							fmt.Println("Waiting:")
+							fmt.Fprintln(w, "  ID\tSHA\tReason\tElapsed\tRepo")
 							shown = true
 						}
 						elapsed := ""
 						if j.LimitWaitSince != nil {
-							elapsed = "waiting " + time.Since(*j.LimitWaitSince).Round(time.Minute).String()
+							elapsed = time.Since(*j.LimitWaitSince).Round(time.Minute).String()
 						}
-						fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\n", j.ID, shortRef(j.GitRef), label, elapsed, j.RepoName)
+						fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\n", j.ID, shortRef(j.GitRef), strings.TrimPrefix(label, "waiting: "), elapsed, j.RepoName)
 					}
 					w.Flush()
 					if shown {

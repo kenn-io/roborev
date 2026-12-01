@@ -617,13 +617,15 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 	})
 	defer md.Close()
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	assert.Contains(t, output, "waiting: claude quota until")
-	assert.Contains(t, output, "waiting 2h0m0s")
+	assert.Regexp(t, `ID\s+SHA\s+Reason\s+Elapsed\s+Repo`, output)
+	assert.Contains(t, output, "claude quota until")
+	assert.NotContains(t, output, "waiting: claude")
+	assert.NotContains(t, output, "waiting 2h0m0s")
 	assert.Equal(t, 60, strings.Count(output, "quota until"))
 	for line := range strings.SplitSeq(output, "\n") {
 		if strings.Contains(line, "quota until") {
-			assert.LessOrEqual(t, strings.Index(line, "waiting 2h0m0s")+len("waiting 2h0m0s"), 80)
-			assert.Contains(t, line, "waiting 2h0m0s")
+			assert.Contains(t, line, "2h0m0s")
+			assert.LessOrEqual(t, strings.Index(line, "2h0m0s")+len("2h0m0s"), 80)
 		}
 	}
 }
