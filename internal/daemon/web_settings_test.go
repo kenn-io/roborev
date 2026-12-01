@@ -167,6 +167,29 @@ func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
 	assert.Empty(t, cfg.ReviewAgentHigh)
 	assert.Equal(t, "example-model", cfg.FixModelLow)
 	assert.Equal(t, "gemini", cfg.ReviewBackupAgent)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "review_agent_high")
+}
+
+func TestWebSettingsRejectInvalidDaemonConfigBeforeSave(t *testing.T) {
+	server, path := settingsTestServer(t)
+	original := "review_agent = 'codex'\n[web]\nauth_token_file = 'missing-token'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Review.Agent = "claude-code"
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	assert.NotEqual(t, http.StatusOK, response.Code, response.Body.String())
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(after))
+	require.NoError(t, os.WriteFile(path, []byte("review_agent = 'codex'\n"), 0o600))
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "claude-code", server.configWatcher.Config().ReviewAgent)
 }
 
 func TestWebSettingsApplyToNextReview(t *testing.T) {

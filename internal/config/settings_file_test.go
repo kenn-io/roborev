@@ -24,15 +24,26 @@ func TestUpdateGlobalFieldsPreservesUnownedTOML(t *testing.T) {
 	assert.NotContains(t, string(data), "auto_close_passing_reviews")
 }
 
-func TestUpdateGlobalFieldsRejectsUnsupportedTOMLEdit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	original := "exclude_patterns = [\n  'old/**', # retain this comment\n]\n"
-	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-	err := UpdateGlobalFields(path, map[string]any{"exclude_patterns": []string{"new/**"}})
-	require.Error(t, err)
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, original, string(after))
+func TestUpdateGlobalFieldsPreservesArrayComments(t *testing.T) {
+	for _, tc := range []struct{ name, original, comment string }{
+		{"comment", "exclude_patterns = [\n  'old/**', # retain this comment\n  'tag#file',\n]\n", "# retain this comment"},
+		{"hash in value", "exclude_patterns = ['tag#file']\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			err := UpdateGlobalFields(path, map[string]any{"exclude_patterns": []string{"old/**", "tag#file", "new/**"}})
+			require.NoError(t, err)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if tc.comment != "" {
+				assert.Contains(t, string(after), tc.comment)
+			}
+			cfg, err := LoadGlobalClientFrom(path)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"old/**", "tag#file", "new/**"}, cfg.ExcludePatterns)
+		})
+	}
 }
 
 func TestUpdateGlobalFieldsPreservesDottedUnknownKey(t *testing.T) {

@@ -199,5 +199,13 @@ func applyWebSettings(cfg *config.Config, update WebSettingsUpdate) (map[string]
 		}
 		field.Set(reflect.ValueOf(v))
 	}
-	return fields, cfg.Validate()
+	if err := cfg.ValidateForDaemon(); err != nil {
+		return nil, err
+	}
+	for _, override := range current {
+		if !seen[override.Key] {
+			fields[override.Key] = nil
+		}
+	}
+	return fields, nil
 }

@@ -3,7 +3,6 @@ package config
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,6 +22,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		return err
 	}
 	var parser unstable.Parser
+	parser.KeepComments = true
 	parser.Reset(original)
 	var body bytes.Buffer
 	added := maps.Clone(values)
@@ -47,19 +47,22 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		if !ok {
 			continue
 		}
+		if value == nil {
+			body.Write(original[last:expr.Raw.Offset])
+			last = int(expr.Raw.Offset + expr.Raw.Length)
+			delete(added, key)
+			continue
+		}
 		encoded, err := tomlv2.Marshal(map[string]any{key: value})
 		if err != nil {
 			return err
 		}
 		start := int(keyNode.Raw.Offset + keyNode.Raw.Length)
 		end := int(expr.Raw.Offset + expr.Raw.Length)
-		if expr.Value().Kind == unstable.Array && bytes.Contains(original[start:end], []byte("#")) {
-			return fmt.Errorf("cannot edit %s with comments inside its value", key)
-		}
 		start += bytes.IndexByte(original[start:end], '=') + 1
 		body.Write(original[last:start])
 		body.WriteString(" ")
-		body.Write(bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:]))
+		body.Write(settingsValue(&parser, expr.Value(), bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])))
 		last = end
 		delete(added, key)
 	}
@@ -80,4 +83,28 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		return err
 	}
 	return atomicfile.WriteFile(path, data, atomicfile.WithPrivate(), atomicfile.WithFollowLink())
+}
+
+func settingsValue(parser *unstable.Parser, value *unstable.Node, encoded []byte) []byte {
+	if value.Kind != unstable.Array {
+		return encoded
+	}
+	var comments bytes.Buffer
+	var collect func(*unstable.Node)
+	collect = func(node *unstable.Node) {
+		if node.Kind == unstable.Comment {
+			comments.WriteString("  ")
+			comments.Write(parser.Raw(node.Raw))
+			comments.WriteByte('\n')
+		}
+		children := node.Children()
+		for children.Next() {
+			collect(children.Node())
+		}
+	}
+	collect(value)
+	if comments.Len() == 0 {
+		return encoded
+	}
+	return append(append([]byte("[\n"), comments.Bytes()...), encoded[1:]...)
 }

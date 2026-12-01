@@ -1200,6 +1200,14 @@ func normalizeGlobalConfig(cfg *Config) error {
 	return errors.Join(cfg.daemonErrs...)
 }
 
+// ValidateForDaemon validates workflow settings and daemon-only sections together.
+func (c *Config) ValidateForDaemon() error {
+	if err := normalizeGlobalConfig(c); err != nil {
+		return err
+	}
+	return c.Validate()
+}
+
 func normalizeClientConfig(cfg *Config) error {
 	if err := validateExperimentEntries(cfg.Experiments, true); err != nil {
 		return markExperimentConfigError(err)
