@@ -90,8 +90,6 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 }
 
 func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
