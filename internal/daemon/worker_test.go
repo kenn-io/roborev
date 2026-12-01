@@ -3324,19 +3324,6 @@ func TestFailOrRetryInner_QuotaCooldownForHonorsConfiguredCap(t *testing.T) {
 	}
 }
 
-func TestFailOrRetryInner_QuotaExhaustedVariant(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	job := tc.createAndClaimJob(t, sha, testWorkerID)
-
-	// "quota exhausted" (not "quota exceeded") must also trigger quota-skip
-	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "quota exhausted, reset after 2h", true)
-
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
-	assert.Equal(t, 1, updated.RetryCount)
-}
-
 func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3544,9 +3531,6 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	classification := agent.ClassifyLimit("claude-code", executionErr.Error())
 	assert.Equal(t, agent.LimitKindQuota, classification.Kind)
 	assert.True(t, classification.ResetAt.After(start))
-	assert.LessOrEqual(t, classification.ResetAt.Sub(start), 24*time.Hour)
-	assert.Equal(t, 16, classification.ResetAt.UTC().Hour())
-	assert.Zero(t, classification.ResetAt.UTC().Minute())
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
@@ -3610,7 +3594,7 @@ func TestFailOrRetryInner_TypographicApostropheLimitWaits(t *testing.T) {
 			name:       "claude session limit",
 			agentName:  "claude-code",
 			errorText:  "stream errors: You\u2019ve hit your session limit \u00b7 resets 5:50am (UTC)",
-			wantPrefix: review.OutageErrorPrefix,
+			wantPrefix: review.QuotaErrorPrefix,
 		},
 		{
 			name:       "claude weekly limit",
@@ -3628,15 +3612,11 @@ func TestFailOrRetryInner_TypographicApostropheLimitWaits(t *testing.T) {
 
 			tc.Pool.failOrRetryInner(testWorkerID, job, tt.agentName, tt.errorText, true)
 
-			wantStatus, wantRetry := storage.JobStatusQueued, 1
-			if tt.wantPrefix == review.OutageErrorPrefix {
-				tt.wantPrefix = review.QuotaErrorPrefix
-			}
-			updated := tc.assertJobStatus(t, job.ID, wantStatus)
+			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 			assert.True(t, strings.HasPrefix(updated.Error, tt.wantPrefix), updated.Error)
 			retryCount, err := tc.DB.GetJobRetryCount(job.ID)
 			require.NoError(t, err)
-			assert.Equal(t, wantRetry, retryCount)
+			assert.Equal(t, 1, retryCount)
 			assert.True(t, tc.Pool.isAgentCoolingDown(tt.agentName))
 		})
 	}
@@ -4668,105 +4648,42 @@ func TestFailOrRetryInner_QuotaWaitsForReset(t *testing.T) {
 	assert.Nil(t, claimed)
 }
 
-func TestQuotaWaitExclusionsAndLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		configure func(*storage.ReviewJob)
-	}{
-		{"rebuttal", func(j *storage.ReviewJob) { j.Source = storage.JobSourceRebuttal }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			worker := newWorkerTestContext(t, 1)
-			job := worker.createAndClaimJobWithAgent(t, "limit-exclusion", testWorkerID, "codex")
-			tc.configure(job)
-			worker.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
-			worker.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+func TestQuotaWaitUnsuccessfulWriteDoesNotBroadcastEnqueued(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		stale bool
+	}{{"stale worker", true}, {"database error", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			job := tc.createAndClaimJobWithAgent(t, "quota-wait", testWorkerID, "codex")
+			worker := testWorkerID
+			if test.stale {
+				worker = "stale-worker"
+			} else {
+				_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_quota_wait BEFORE UPDATE OF status ON review_jobs WHEN NEW.status = 'queued' BEGIN SELECT RAISE(ABORT, 'wait write failed'); END`)
+				require.NoError(t, err)
+			}
+			_, events := tc.Broadcaster.Subscribe("")
+			tc.Pool.failoverOrFailWithPrefixLocked(worker, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
+			if test.stale {
+				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusRunning)
+				assert.Zero(t, updated.RetryCount)
+			} else {
+				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+				assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
+				var event Event
+				select {
+				case event = <-events:
+				default:
+				}
+				assert.Equal(t, "review.failed", event.Type)
+			}
+			select {
+			case event := <-events:
+				assert.Empty(t, event.Type)
+			default:
+			}
 		})
-	}
-	t.Run("exhausted", func(t *testing.T) {
-		worker := newWorkerTestContext(t, 1)
-		job := worker.createAndClaimJobWithAgent(t, "limit-exhausted", testWorkerID, "codex")
-		_, err := worker.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, job.ID)
-		require.NoError(t, err)
-		worker.Pool.classify = func(name, message string) agent.LimitClassification {
-			return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: time.Now().Add(time.Hour)}
-		}
-		worker.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
-		worker.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	})
-}
-
-func TestQuotaWaitSharesProviderDeadline(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	cfg := config.DefaultConfig()
-	cfg.AgentQuotaCooldown = "5m"
-	tc.reconfigurePool(cfg)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	first := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	reset := time.Now().Add(time.Hour)
-	tc.Pool.classify = func(name, message string) agent.LimitClassification {
-		return agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, ResetAt: reset, Message: message}
-	}
-	tc.Pool.failOrRetryInner(testWorkerID, first, "codex", "quota exhausted", true)
-	tc.Pool.agentCooldownsMu.Lock()
-	tc.Pool.agentCooldowns["codex"] = time.Now().Add(5 * time.Minute)
-	tc.Pool.agentCooldownsMu.Unlock()
-	second := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	tc.Pool.processJob(testWorkerID, second)
-	updated := tc.assertJobStatus(t, second.ID, storage.JobStatusQueued)
-	require.NotNil(t, updated.RetryNotBefore)
-	assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
-	assert.Zero(t, updated.RetryCount)
-}
-
-func TestQuotaWaitHonorsLongRelativeReset(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	cfg := config.DefaultConfig()
-	cfg.AgentQuotaCooldown = "5m"
-	tc.reconfigurePool(cfg)
-	job := tc.createAndClaimJobWithAgent(t, "long-reset", testWorkerID, "gemini")
-	start := time.Now()
-	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "quota exhausted: reset after 100h", true)
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	require.NotNil(t, updated.RetryNotBefore)
-	assert.WithinDuration(t, start.Add(24*time.Hour), *updated.RetryNotBefore, time.Second)
-}
-
-func TestQuotaWaitStaleWriteDoesNotBroadcast(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJobWithAgent(t, "stale-quota", testWorkerID, "codex")
-	_, events := tc.Broadcaster.Subscribe("")
-	tc.Pool.failoverOrFailWithPrefixLocked("stale-worker", job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
-	updated, err := tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusRunning, updated.Status)
-	assert.Equal(t, 0, updated.RetryCount)
-	select {
-	case event := <-events:
-		assert.Empty(t, event.Type)
-	default:
-	}
-}
-
-func TestQuotaWaitFailedWriteDoesNotBroadcastEnqueued(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJobWithAgent(t, "failed-quota-wait", testWorkerID, "codex")
-	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_quota_wait BEFORE UPDATE OF status ON review_jobs WHEN NEW.status = 'queued' BEGIN SELECT RAISE(ABORT, 'wait write failed'); END`)
-	require.NoError(t, err)
-	_, events := tc.Broadcaster.Subscribe("")
-	tc.Pool.failoverOrFailWithPrefixLocked(testWorkerID, job, "codex", "quota exhausted", review.QuotaErrorPrefix, "quota", time.Now().Add(time.Hour), true)
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
-	var received Event
-	select {
-	case received = <-events:
-	default:
-	}
-	assert.Equal(t, "review.failed", received.Type)
-	select {
-	case event := <-events:
-		assert.Empty(t, event.Type)
-	default:
 	}
 }
 

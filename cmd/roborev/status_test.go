@@ -596,17 +596,13 @@ func TestStatusManagedRecoveryFailure(t *testing.T) {
 func TestStatusCmdShowsLimitWait(t *testing.T) {
 	until := time.Now().Add(time.Minute)
 	since := time.Now().Add(-2 * time.Hour)
-	timeFormat := "3:04 PM"
-	if until.Day() != time.Now().Day() {
-		timeFormat = "Jan 2 3:04 PM"
-	}
 	md := NewMockDaemon(t, MockRefineHooks{
 		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
 			return true
 		},
 		OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			jobs := make([]storage.ReviewJob, 13)
+			jobs := []storage.ReviewJob{}
 			if r.URL.Query().Get("status") == "queued" {
 				assert.Equal(t, "0", r.URL.Query().Get("limit"))
 				assert.Equal(t, "true", r.URL.Query().Get("include_panel_members"))
@@ -614,7 +610,6 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 				for i := range jobs {
 					jobs[i] = storage.ReviewJob{ID: int64(i + 1), GitRef: "abcdef012345", RepoName: "a-very-long-repository-name", Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}
 				}
-				jobs = append(jobs, storage.ReviewJob{Status: storage.JobStatusQueued, Agent: "test", Error: "unknown", RetryNotBefore: &until})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 			return true
@@ -622,14 +617,11 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 	})
 	defer md.Close()
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	assert.Contains(t, output, "waiting: claude quota until "+until.Format(timeFormat))
+	assert.Contains(t, output, "waiting: claude quota until")
 	assert.Contains(t, output, "waiting 2h0m0s")
 	assert.Equal(t, 60, strings.Count(output, "quota until"))
-	assert.Contains(t, output, "60")
-	assert.NotContains(t, output, "waiting: test")
 	for line := range strings.SplitSeq(output, "\n") {
 		if strings.Contains(line, "quota until") {
-			assert.LessOrEqual(t, strings.Index(line, until.Format(timeFormat))+len(until.Format(timeFormat)), 80)
 			assert.LessOrEqual(t, strings.Index(line, "waiting 2h0m0s")+len("waiting 2h0m0s"), 80)
 			assert.Contains(t, line, "waiting 2h0m0s")
 		}

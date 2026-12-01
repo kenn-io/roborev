@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
-	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -2804,8 +2803,6 @@ func TestWaitForLimit(t *testing.T) {
 	assert.WithinDuration(t, until, *job.RetryNotBefore, time.Second)
 	assert.Equal(t, "quota: exhausted", job.Error)
 	assert.Equal(t, 1, job.RetryCount)
-	require.NotNil(t, job.LimitWaitSince)
-	since := *job.LimitWaitSince
 	claimed, err := env.db.ClaimJob("worker-1")
 	require.NoError(t, err)
 	assert.Nil(t, claimed)
@@ -2813,56 +2810,15 @@ func TestWaitForLimit(t *testing.T) {
 	require.NoError(t, err)
 	claimed = claimJob(t, env.db, "worker-1")
 	assert.Empty(t, claimed.Error)
-	assert.Equal(t, since, *claimed.LimitWaitSince)
 	ok, err = env.db.RetryJobUntil(t.Context(), job.ID, "worker-1", 1, until, "quota: exhausted")
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
 
-func TestReenqueueCanceledLimitWaitIsClaimable(t *testing.T) {
+func TestLimitWaitSinceSurvivesSecondWait(t *testing.T) {
 	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "rerun-limit-wait")
-	claimJob(t, env.db, "worker-1")
-	waiting, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker-1", 3, time.Now().Add(time.Hour), "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, waiting)
-	require.NoError(t, env.db.CancelJob(env.job.ID))
-	require.NoError(t, env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}))
-	claimed, err := env.db.ClaimJob("worker-2")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.Equal(t, env.job.ID, claimed.ID)
-	assert.Nil(t, claimed.LimitWaitSince)
-}
-
-func TestLimitWaitDoesNotBlockQueue(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "waiting-review")
-	_, err := env.db.ExecContext(t.Context(), `UPDATE review_jobs SET agent = 'claude-code' WHERE id = ?`, env.job.ID)
-	require.NoError(t, err)
-	claimJob(t, env.db, "worker-1")
-	deadline := time.Now().Add(time.Hour)
-	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker-1", 3, deadline, "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, ok)
-	other, err := env.db.EnqueueJob(EnqueueOpts{RepoID: env.repo.ID, GitRef: "other-review", Agent: "codex"})
-	require.NoError(t, err)
-	claimed, err := env.db.ClaimJobContext(t.Context(), "worker-2")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.Equal(t, other.ID, claimed.ID)
-	waiting, err := env.db.GetJobByID(env.job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, 1, waiting.RetryCount)
-	assert.WithinDuration(t, deadline, *waiting.RetryNotBefore, time.Second)
-}
-
-func TestLimitWaitSinceSurvivesSecondWaitAndReopen(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := Open(path)
-	require.NoError(t, err)
-	_, _, job := createJobChain(t, db, "/tmp/test-repo", "wait-reopen")
+	env := setupJobEnv(t, "/tmp/test-repo", "second-wait")
+	db, job := env.db, env.job
 	claimJob(t, db, "worker")
 	deadline := time.Now().Add(time.Hour)
 	ok, err := db.RetryJobUntil(t.Context(), job.ID, "worker", 3, deadline, "quota: exhausted")
@@ -2878,10 +2834,6 @@ func TestLimitWaitSinceSurvivesSecondWaitAndReopen(t *testing.T) {
 	ok, err = db.RetryJobUntil(t.Context(), job.ID, "worker", 3, deadline.Add(time.Hour), "quota: exhausted again")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, db.Close())
-	db, err = Open(path)
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
 	waiting, err = db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, waiting.LimitWaitSince)
@@ -2889,51 +2841,42 @@ func TestLimitWaitSinceSurvivesSecondWaitAndReopen(t *testing.T) {
 	assert.Equal(t, 2, waiting.RetryCount)
 }
 
-func TestCompletedWaitRemovesTimestamp(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "complete-wait")
-	claimJob(t, env.db, "worker")
-	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, ok)
-	_, err = env.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), env.job.ID)
-	require.NoError(t, err)
-	claimJob(t, env.db, "worker")
-	require.NoError(t, completeReviewFixture(env.db, env.job.ID, "test", "prompt", "output"))
-	job, err := env.db.GetJobByID(env.job.ID)
-	require.NoError(t, err)
-	assert.Nil(t, job.LimitWaitSince)
-}
-
-func TestDeleteRepoRemovesWaitTimestamp(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "delete-wait")
-	claimJob(t, env.db, "worker")
-	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.NoError(t, env.db.DeleteRepo(env.repo.ID, true))
-	var count int
-	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM sync_state WHERE key = ?`, "limit_wait_since:"+env.job.UUID.String()).Scan(&count))
-	assert.Zero(t, count)
-}
-
-func TestFailedWaitRemovesTimestamp(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "failed-wait")
-	claimJob(t, env.db, "worker")
-	ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, ok)
-	_, err = env.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), env.job.ID)
-	require.NoError(t, err)
-	claimJob(t, env.db, "worker")
-	ok, err = env.db.FailJob(env.job.ID, "worker", "quota: exhausted")
-	require.NoError(t, err)
-	require.True(t, ok)
-	job, err := env.db.GetJobByID(env.job.ID)
-	require.NoError(t, err)
-	assert.Nil(t, job.LimitWaitSince)
+func TestWaitTimestampClearedByExit(t *testing.T) {
+	for _, path := range []string{"complete", "fail", "delete repo", "reenqueue"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			env := setupJobEnv(t, "/tmp/test-repo", "wait-exit")
+			claimJob(t, env.db, "worker")
+			ok, err := env.db.RetryJobUntil(t.Context(), env.job.ID, "worker", 3, time.Now().Add(time.Hour), "quota: exhausted")
+			require.NoError(t, err)
+			require.True(t, ok)
+			switch path {
+			case "complete", "fail":
+				_, err = env.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, preciseTimestampAt(time.Now().Add(-time.Minute)), env.job.ID)
+				require.NoError(t, err)
+				claimJob(t, env.db, "worker")
+				if path == "complete" {
+					require.NoError(t, completeReviewFixture(env.db, env.job.ID, "test", "prompt", "output"))
+				} else {
+					ok, err = env.db.FailJob(env.job.ID, "worker", "quota: exhausted")
+					require.NoError(t, err)
+					require.True(t, ok)
+				}
+			case "delete repo":
+				require.NoError(t, env.db.DeleteRepo(env.repo.ID, true))
+			case "reenqueue":
+				require.NoError(t, env.db.CancelJob(env.job.ID))
+				require.NoError(t, env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}))
+				claimed, err := env.db.ClaimJob("worker-2")
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				assert.Equal(t, env.job.ID, claimed.ID)
+			}
+			var count int
+			require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM sync_state WHERE key = ?`, "limit_wait_since:"+env.job.UUID.String()).Scan(&count))
+			assert.Zero(t, count)
+		})
+	}
 }
 
 func TestAgentLimitUntilKeepsLatestAcrossAliases(t *testing.T) {

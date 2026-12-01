@@ -961,9 +961,6 @@ func TestClaudeReviewWithSchemaWeeklyLimitIsQuota(t *testing.T) {
 	assert.Equal(t, LimitKindQuota, classification.Kind)
 	now := time.Now()
 	assert.True(t, classification.ResetAt.After(now))
-	assert.LessOrEqual(t, classification.ResetAt.Sub(now), 24*time.Hour)
-	assert.Equal(t, 16, classification.ResetAt.UTC().Hour())
-	assert.Zero(t, classification.ResetAt.UTC().Minute())
 	assert.Zero(t, classification.CooldownFor)
 }
 

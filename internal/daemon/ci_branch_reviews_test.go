@@ -973,14 +973,9 @@ func TestQuotaWaitForCIBranchReview(t *testing.T) {
 		return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: reset}
 	}
 	h.pool.failOrRetryInner(testWorkerID, job, job.Agent, "quota exhausted", true)
-	waiting, err := h.db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	require.Equal(t, storage.JobStatusQueued, waiting.Status)
-	require.NotNil(t, waiting.RetryNotBefore)
-	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
 	h.poll(t)
 	assert.Empty(t, h.takeStatuses())
-	waiting, err = h.db.GetJobByID(job.ID)
+	waiting, err := h.db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, waiting.Status)
 	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), job.ID)

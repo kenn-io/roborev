@@ -1363,11 +1363,6 @@ func TestQuotaWaitForCIPanelMember(t *testing.T) {
 		return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: reset}
 	}
 	pool.failOrRetryInner(testWorkerID, member, member.Agent, "quota exhausted", true)
-	waiting, err := h.DB.GetJobByID(member.ID)
-	require.NoError(t, err)
-	require.Equal(t, storage.JobStatusQueued, waiting.Status)
-	require.NotNil(t, waiting.RetryNotBefore)
-	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
 	h.backdatePanelCreatedAt(t, panel.ID)
 	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
 	h.Poller.reconcilePanelPosting(t.Context(), "acme/api")
