@@ -361,11 +361,11 @@ $(CUSTOM_GCL): .custom-gcl.yml
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
 
 lint: check-golangci-lint $(CUSTOM_GCL)
-	TMPDIR="$(dir $(CUSTOM_GCL))" TMP="$(dir $(CUSTOM_GCL))" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
+	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
 # Lint Go code without fixing (for CI)
 lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
-	TMPDIR="$(dir $(CUSTOM_GCL))" TMP="$(dir $(CUSTOM_GCL))" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
+	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 # Validate Renovate config.
 check-renovate-config:
