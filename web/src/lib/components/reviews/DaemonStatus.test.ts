@@ -5,6 +5,7 @@ import DaemonStatus from "./DaemonStatus.svelte";
 
 type DaemonStoreStub = {
   isAvailable: () => boolean;
+  isUpgrading: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -36,6 +37,7 @@ vi.mock("../../stores/context", () => ({
 function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
+    isUpgrading: () => false,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -57,6 +59,20 @@ describe("DaemonStatus", () => {
     state.daemon = null;
     state.filteredCounts = undefined;
     state.filteredScope = false;
+  });
+
+  it("announces when the database is upgrading and actions are paused", () => {
+    state.daemon = { ...createDaemonStore("v0.52.0"), isUpgrading: () => true };
+
+    render(DaemonStatus);
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Upgrading database");
+    expect(status.textContent).toContain(
+      "Showing reviews saved before the upgrade",
+    );
+    expect(status.textContent).toContain("Actions paused");
+    expect(screen.queryByTitle("Daemon version")).toBeNull();
   });
 
   it("does not prepend another v when the daemon version already has one", () => {
