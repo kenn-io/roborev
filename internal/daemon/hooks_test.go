@@ -69,25 +69,47 @@ func (g *gatedHookConfig) Config() *config.Config {
 }
 
 func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
-	dir := t.TempDir()
-	g := &gatedHookConfig{
-		cfg:     &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: touchCmd(filepath.Join(dir, "job-{job_id}"))}}},
-		entered: make(chan struct{}), release: make(chan struct{}),
-	}
-	b := NewBroadcaster()
-	hr := NewHookRunner(g, b, log.Default())
-	t.Cleanup(hr.Stop)
-	b.Broadcast(Event{Type: "review.completed", JobID: 0})
-	<-g.entered
-	for i := 1; i < 60; i++ {
-		b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
-	}
-	close(g.release)
-	hr.WaitUntilIdle()
-	for i := range 60 {
-		_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
-		assert.NoError(t, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		g := &gatedHookConfig{
+			cfg:     &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: touchCmd(filepath.Join(dir, "job-{job_id}"))}}},
+			entered: make(chan struct{}), release: make(chan struct{}),
+		}
+		b := NewBroadcaster()
+		hr := NewHookRunner(g, b, log.Default())
+		t.Cleanup(hr.Stop)
+		release := sync.OnceFunc(func() { close(g.release) })
+		t.Cleanup(release)
+		done := make(chan struct{})
+		startBurst := make(chan struct{})
+		start := sync.OnceFunc(func() { close(startBurst) })
+		t.Cleanup(start)
+		go func() {
+			b.Broadcast(Event{Type: "review.completed", JobID: 0})
+			<-startBurst
+			for i := 1; i < 60; i++ {
+				b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
+			}
+			close(done)
+		}()
+		select {
+		case <-g.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for hook processing")
+		}
+		start()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("broadcast blocked while hook processing was gated")
+		}
+		release()
+		hr.WaitUntilIdle()
+		for i := range 60 {
+			_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
+			assert.NoError(t, err)
+		}
+	})
 }
 
 // pwdCmd returns a platform-appropriate shell command to write the cwd to a file.
