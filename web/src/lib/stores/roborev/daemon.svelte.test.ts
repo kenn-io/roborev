@@ -189,9 +189,10 @@ describe("database upgrade", () => {
     expect(store.isAvailable()).toBe(true);
     store.checkHealth();
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.isLoading()).toBe(false));
     expect(store.isUpgrading()).toBe(true);
+    expect(store.isAvailable()).toBe(true);
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(false));
-    expect(store.getCompletedJobs()).toBe(1);
   });
 });

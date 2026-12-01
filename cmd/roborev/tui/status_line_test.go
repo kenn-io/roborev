@@ -1,10 +1,14 @@
 package tui
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
@@ -71,28 +75,47 @@ func TestRenderQueueStatusLineAdaptsToWidth(t *testing.T) {
 	assert.NotContains(narrow, "Closed")
 	assert.Contains(narrow, "Open: 5")
 	assert.Contains(narrow, "~$12.50", "cost is kept longer than Completed/Closed")
-}
-
-func TestRenderQueueStatusLineShowsDatabaseUpgrade(t *testing.T) {
-	t.Parallel()
-	m := model{width: 40, daemonUpgrading: true}
-	m.status.MaxWorkers = 4
+	m.daemonUpgrading = true
 	got := m.renderQueueStatusLine(100, 90, 5)
-	assert.Contains(t, got, "Upgrading: old data; actions paused")
-	assert.NotContains(t, got, "Workers")
+	assert.Contains(got, "Upgrading: old data; actions paused")
+	assert.NotContains(got, "Workers")
 }
 
 func TestStatusErrorMarksDatabaseUpgradeUntilStatusReturns(t *testing.T) {
 	t.Parallel()
 	m := model{}
 	updated, _ := m.handleStatusMsg(statusMsg{status: storage.DaemonStatus{DatabaseUpgrading: true}})
-	m = updated.(model)
-	assert.True(t, m.daemonUpgrading)
-	updated, _ = m.handleStatusErrMsg(statusErrMsg{upgrading: true})
+	assert.True(t, updated.(model).daemonUpgrading)
+	// Start the error case from an unmarked model so it tests the transition.
+	m = model{}
+	updated, _ = m.handleStatusErrMsg(statusErrMsg{err: errors.New("upgrade in progress"), upgrading: true})
 	m = updated.(model)
 	assert.True(t, m.daemonUpgrading)
 	updated, _ = m.handleStatusMsg(statusMsg{status: storage.DaemonStatus{MaxWorkers: 4}})
 	assert.False(t, updated.(model).daemonUpgrading)
+}
+
+func TestFetchStatusRecognizesUpgradeRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		retry bool
+	}{{name: "retry", retry: true}, {name: "ordinary 503"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.retry {
+					w.Header().Set("Retry-After", "5")
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer server.Close()
+			m := newModel(testEndpointFromURL(server.URL), withExternalIODisabled())
+			msg, ok := m.fetchStatus()().(statusErrMsg)
+			require.True(t, ok)
+			require.Error(t, msg.err)
+			assert.Equal(t, tc.retry, msg.upgrading)
+		})
+	}
 }
 
 func TestRenderQueueTitleShowsMismatch(t *testing.T) {
