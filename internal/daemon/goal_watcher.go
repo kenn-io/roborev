@@ -22,6 +22,21 @@ type goalWatchInput struct {
 	watch    []string
 	snapshot goalreview.Snapshot
 }
+
+// A capture of 2,001 issues and 1,999 edges took under 0.5 seconds; two
+// minutes leaves room for slower repositories while bounding a stalled step.
+var goalWatchTimeout = 2 * time.Minute
+
+func goalWatchStep(ctx context.Context, label string, fn func(context.Context) error) error {
+	stepCtx, cancel := withWallClockTimeout(ctx, goalWatchTimeout)
+	defer cancel()
+	err := fn(stepCtx)
+	if err != nil && ctx.Err() == nil && errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s: gave up after %s", label, goalWatchTimeout)
+	}
+	return err
+}
+
 type goalCheckout struct {
 	root       string
 	configRoot string
@@ -61,7 +76,9 @@ func (w *goalWatcher) poll(ctx context.Context) {
 		seen[root] = true
 		err := checkout.err
 		if err == nil {
-			err = w.pollCheckout(ctx, checkout)
+			err = goalWatchStep(ctx, fmt.Sprintf("goal review for %s", root), func(ctx context.Context) error {
+				return w.pollCheckout(ctx, checkout)
+			})
 		}
 		w.report(root, err)
 	}
@@ -164,13 +181,22 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		if !cfg.Enabled || len(cfg.Watch) == 0 {
 			continue
 		}
-		cmd := HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
-		out, err := cmd.Output()
+		var out []byte
+		err = goalWatchStep(ctx, fmt.Sprintf("list goal review checkouts in %s", repo.RootPath), func(ctx context.Context) error {
+			cmd := HiddenCommand(ctx, "git", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
+			cmd.WaitDelay = time.Second
+			var err error
+			out, err = cmd.Output()
+			if err != nil {
+				return fmt.Errorf("list goal review checkouts: %w", err)
+			}
+			return nil
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			checkouts = append(checkouts, goalCheckout{root: repo.RootPath, err: fmt.Errorf("list goal review checkouts: %w", err)})
+			checkouts = append(checkouts, goalCheckout{root: repo.RootPath, err: err})
 			continue
 		}
 		for block := range strings.SplitSeq(string(out), "\x00\x00") {

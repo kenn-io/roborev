@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -44,6 +45,7 @@ func NewCLIClientWithEnv(workdir string, env []string) *CLIClient {
 
 func buildKataCmd(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.bin, args...)
+	cmd.WaitDelay = time.Second
 	procutil.HideConsole(cmd)
 	cmd.Dir = c.workdir
 	if len(c.env) > 0 {

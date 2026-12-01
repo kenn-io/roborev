@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -309,26 +311,134 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 	assert.Equal(t, []string{snapshot.WatchID([]string{"goal"})}, pending)
 }
 
-func TestGoalWatchInspectUsesCallerContextWithoutAddingDeadline(t *testing.T) {
-	deadlineAdded := false
-	watcher := newGoalWatcher(goalWatchDeps{
-		checkouts: func(context.Context) ([]goalCheckout, error) {
-			return []goalCheckout{{root: "checkout"}}, nil
-		},
-		inspect: func(ctx context.Context, _ goalCheckout) (goalWatchInput, error) {
-			_, deadlineAdded = ctx.Deadline()
-			return goalWatchInput{}, nil
-		},
-		completed: func(string, []string) (string, error) { return "", nil },
-		pending:   func(string, []string) ([]string, error) { return nil, nil },
-		enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (string, error) {
-			return "", nil
-		},
-		report: func(string, error) {},
-	})
+func TestGoalWatchBoundsEachCheckout(t *testing.T) {
+	for _, blockAt := range []string{"inspect", "enqueue"} {
+		t.Run(blockAt, func(t *testing.T) {
+			oldTimeout := goalWatchTimeout
+			goalWatchTimeout = 50 * time.Millisecond
+			t.Cleanup(func() { goalWatchTimeout = oldTimeout })
+			blocked := true
+			var queued []string
+			var reports []string
+			watcher := newGoalWatcher(goalWatchDeps{
+				checkouts: func(context.Context) ([]goalCheckout, error) {
+					return []goalCheckout{{root: "first"}, {root: "second"}}, nil
+				},
+				inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
+					if blocked && checkout.root == "first" && blockAt == "inspect" {
+						<-ctx.Done()
+						return goalWatchInput{}, ctx.Err()
+					}
+					return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
+				},
+				completed: func(string, []string) (string, error) { return "", nil },
+				pending:   func(string, []string) ([]string, error) { return nil, nil },
+				enqueue: func(ctx context.Context, checkout goalCheckout, _ goalreview.Snapshot) (string, error) {
+					if blocked && checkout.root == "first" && blockAt == "enqueue" {
+						<-ctx.Done()
+						return "", ctx.Err()
+					}
+					queued = append(queued, checkout.root)
+					return "admitted", nil
+				},
+				report: func(_ string, err error) { reports = append(reports, err.Error()) },
+			})
+			watcher.poll(t.Context())
+			require.Equal(t, []string{"second"}, queued)
+			require.Len(t, reports, 1)
+			assert.Contains(t, reports[0], "goal review for first: gave up after")
+			blocked = false
+			watcher.poll(t.Context())
+			assert.Contains(t, queued, "first")
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := goalWatchStep(ctx, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), "gave up")
+}
 
-	watcher.poll(t.Context())
-	assert.False(t, deadlineAdded, "inspection should run until the watcher is canceled")
+func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts required")
+	}
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	for _, command := range []string{"git", "kata"} {
+		t.Run(command, func(t *testing.T) {
+			oldTimeout := goalWatchTimeout
+			goalWatchTimeout = 200 * time.Millisecond
+			t.Cleanup(func() { goalWatchTimeout = oldTimeout })
+			server, db, _ := newTestServer(t)
+			registerGoalReviewPi(t, server.configWatcher.Config())
+			first, second := testutil.NewGitRepo(t), testutil.NewGitRepo(t)
+			if first.Path() > second.Path() {
+				first, second = second, first
+			}
+			for _, repo := range []*testutil.TestRepo{first, second} {
+				repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure watcher")
+				goalArtifacts(t, repo.Path())
+				_, err := db.GetOrCreateRepo(repo.Path())
+				require.NoError(t, err)
+			}
+			if command == "kata" {
+				require.NoError(t, os.WriteFile(filepath.Join(first.Path(), ".kata.toml"), []byte("[project]\nname = \"test\"\n"), 0o600))
+			}
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("GOAL_HANG_ROOT", first.Path())
+			script := "#!/bin/sh\n"
+			if command == "git" {
+				script += "if [ \"$2\" != \"$GOAL_HANG_ROOT\" ] || [ \"$3\" != worktree ]; then exec \"" + git + "\" \"$@\"; fi\n"
+			}
+			script += "sleep 5 &\nwait\n"
+			require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(script), 0o700))
+
+			id, events := server.broadcaster.Subscribe("")
+			defer server.broadcaster.Unsubscribe(id)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			watcher := server.newGoalWatcher()
+			go func() { watcher.poll(ctx); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				require.FailNow(t, "watcher did not finish")
+			}
+			jobs, err := db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+			assert.Equal(t, second.Path(), jobs[0].RepoPath)
+			require.Len(t, server.errorLog.Recent(), 1)
+			assert.Contains(t, server.errorLog.Recent()[0].Message, first.Path())
+			assert.Contains(t, server.errorLog.Recent()[0].Message, "200ms")
+			found := false
+			for len(events) > 0 {
+				event := <-events
+				if event.Type == "goal_review.watch_error" {
+					found = true
+					assert.Equal(t, first.Path(), event.Repo)
+					assert.Contains(t, event.Error, "200ms")
+				}
+			}
+			assert.True(t, found)
+			if command == "kata" {
+				require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\necho '{\"kata_api_version\":1,\"issues\":[]}'\n"), 0o700))
+			} else {
+				require.NoError(t, os.Remove(filepath.Join(bin, command)))
+			}
+			goalWatchTimeout = 10 * time.Second
+			watcher.poll(ctx)
+			jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			require.NoError(t, err)
+			require.Len(t, jobs, 2)
+
+		})
+	}
 }
 
 func TestGoalWatchDiscoversWorktreesDespiteInvalidRepo(t *testing.T) {
