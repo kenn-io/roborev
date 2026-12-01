@@ -70,6 +70,7 @@ func (g *gatedHookConfig) Config() *config.Config {
 
 func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const eventCount = 60
 		dir := t.TempDir()
 		g := &gatedHookConfig{
 			cfg:     &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: touchCmd(filepath.Join(dir, "job-{job_id}"))}}},
@@ -82,12 +83,12 @@ func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
 		t.Cleanup(release)
 		b.Broadcast(Event{Type: "review.completed", JobID: 0})
 		<-g.entered
-		for i := 1; i < 12; i++ {
+		for i := 1; i < eventCount; i++ {
 			b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
 		}
 		release()
 		hr.WaitUntilIdle()
-		for i := range 12 {
+		for i := range eventCount {
 			_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
 			assert.NoError(t, err)
 		}
