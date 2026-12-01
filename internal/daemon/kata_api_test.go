@@ -993,25 +993,6 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 	}
 }
 
-func TestKataPublicationExplicitIssueWithoutLocalReview(t *testing.T) {
-	fake := katafake.New(t)
-	tc := newWorkerTestContext(t, 1)
-	issue := fake.AddIssue(7, "standalone", "Discussion", "complete issue body")
-	issue.Comments = []katagen.CommentOut{{UID: "orphan", IssueID: issue.Out.ID, Author: "reviewer", Body: "complete evidence", ReplyToUID: new("missing")}}
-	server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
-	t.Cleanup(func() { _ = server.Close() })
-	w := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {issue.Out.UID}, "project": {"reviews"}})
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	got := decodeKata[KataPublicationBody](t, w)
-	assert.Equal(t, "unverified", got.State)
-	require.NotNil(t, got.Issue)
-	assert.Equal(t, "complete issue body", got.Issue.Body)
-	require.Len(t, got.Comments, 1)
-	assert.Equal(t, "complete evidence", got.Comments[0].Body)
-	assert.Equal(t, "orphan", got.Comments[0].Lineage)
-	assert.Equal(t, "unknown", got.Comments[0].History)
-}
-
 func TestKataPublicationLegacyUUIDPreservesSource(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -1041,27 +1022,10 @@ func TestKataPublicationLegacyUUIDPreservesSource(t *testing.T) {
 	assert.Equal(t, "unavailable", decodeKata[KataPublicationBody](t, invalid).State)
 }
 
-func TestKataPublicationAuthenticationIsFatal(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			fake := katafake.New(t)
-			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-				fake.Fail(w, status, "denied", "access denied")
-				return true
-			}
-			tc := newWorkerTestContext(t, 1)
-			server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
-			t.Cleanup(func() { _ = server.Close() })
-			w := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {"issue"}, "project": {"reviews"}})
-			assert.Equal(t, status, w.Code, w.Body.String())
-		})
-	}
-}
-
 func TestKataContextMCPBackendParity(t *testing.T) {
 	server, fake := kataAPIServer(t)
 	issue := fake.AddIssue(7, "parity", "Discussion", "body")
-	issue.Comments = []katagen.CommentOut{{UID: "comment", IssueID: issue.Out.ID, Author: "author", Body: "evidence"}}
+	issue.Comments = []katagen.CommentOut{{UID: "comment", IssueID: issue.Out.ID, Author: "author", Body: "evidence", ReplyToUID: new("missing")}}
 	api := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(api.Close)
 	query := mcpserver.KataContextQuery{Issue: issue.Out.UID, Project: "reviews"}
@@ -1070,6 +1034,18 @@ func TestKataContextMCPBackendParity(t *testing.T) {
 	httpResult, err := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
 	require.NoError(t, err)
 	assert.Equal(t, inProcess, httpResult)
+	assert.Equal(t, "unverified", inProcess["state"])
+	issueBody, ok := inProcess["issue"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "body", issueBody["body"])
+	comments, ok := inProcess["comments"].([]any)
+	require.True(t, ok)
+	require.Len(t, comments, 1)
+	comment, ok := comments[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "evidence", comment["body"])
+	assert.Equal(t, "orphan", comment["lineage"])
+	assert.Equal(t, "unknown", comment["history"])
 	numeric := fake.AddIssue(8, "1234", "Numeric issue", "complete evidence")
 	numeric.Comments = []katagen.CommentOut{{UID: "numeric-comment", IssueID: numeric.Out.ID, Author: "reviewer", Body: "conflicting evidence"}}
 	for _, query := range []mcpserver.KataContextQuery{{Issue: "other#1234"}, {Issue: "1234", Project: "other"}, {Issue: "other#1234", Project: "other"}} {
@@ -1095,17 +1071,21 @@ func TestKataContextMCPBackendParity(t *testing.T) {
 	require.ErrorAs(t, directConflict, &directInvalid)
 	require.ErrorAs(t, remoteConflict, &remoteInvalid)
 	assert.Equal(t, directInvalid.Code, remoteInvalid.Code)
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		fake.Fail(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return true
+	for status, code := range map[int]string{http.StatusUnauthorized: mcpserver.ErrorCodeAuthentication, http.StatusForbidden: mcpserver.ErrorCodeAccess} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				fake.Fail(w, status, "denied", "access denied")
+				return true
+			}
+			_, directErr := server.mcpBackend().GetKataContext(t.Context(), query)
+			_, httpErr := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
+			var direct, remote *mcpserver.Error
+			require.ErrorAs(t, directErr, &direct)
+			require.ErrorAs(t, httpErr, &remote)
+			assert.Equal(t, code, direct.Code)
+			assert.Equal(t, direct.Code, remote.Code)
+		})
 	}
-	_, directErr := server.mcpBackend().GetKataContext(t.Context(), query)
-	_, httpErr := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
-	var direct, remote *mcpserver.Error
-	require.ErrorAs(t, directErr, &direct)
-	require.ErrorAs(t, httpErr, &remote)
-	assert.Equal(t, mcpserver.ErrorCodeAuthentication, direct.Code)
-	assert.Equal(t, direct.Code, remote.Code)
 }
 
 func TestKataPublicationUUIDWithoutLocalReview(t *testing.T) {
@@ -1213,8 +1193,8 @@ func TestKataEvidenceStoredForWorkerPlanAndImplementation(t *testing.T) {
 	}
 }
 
-func TestKataFixEnqueueSkipsDisabledAndCIParents(t *testing.T) {
-	for _, mode := range []string{"disabled", "ci-source", "ci-base"} {
+func TestKataFixEnqueueUsesOptionalDiscussion(t *testing.T) {
+	for _, mode := range []string{"disabled", "ci-source", "ci-base", "producer-denied"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := setupFixJobFixture(t, "synthetic-repo", "synthetic-ref")
 			fake := katafake.New(t)
@@ -1231,32 +1211,23 @@ func TestKataFixEnqueueSkipsDisabledAndCIParents(t *testing.T) {
 				_, err = fixture.db.ExecContext(t.Context(), "UPDATE review_jobs SET source = ? WHERE id = ?", storage.JobSourceCI, fixture.reviewJob.ID)
 			case "ci-base":
 				_, err = fixture.db.ExecContext(t.Context(), "UPDATE review_jobs SET ci_base_branch = ? WHERE id = ?", "main", fixture.reviewJob.ID)
+			case "producer-denied":
+				fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+					fake.Fail(w, http.StatusUnauthorized, "denied", "synthetic producer failure")
+					return true
+				}
 			}
 			require.NoError(t, err)
 			w := kataPost(t, fixture.server, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true})
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-			assert.Empty(t, fake.AllRequests())
+			if mode == "producer-denied" {
+				assert.NotEmpty(t, fake.AllRequests())
+				queued := decodeKata[storage.ReviewJob](t, w)
+				assert.Contains(t, queued.Prompt, "Kata discussion unavailable")
+				assert.NotContains(t, queued.Prompt, "synthetic producer failure")
+			} else {
+				assert.Empty(t, fake.AllRequests())
+			}
 		})
 	}
-}
-
-func TestKataOptionalProducerFailureKeepsFixRunning(t *testing.T) {
-	fixture := setupFixJobFixture(t, "synthetic-repo", "synthetic-ref")
-	fake := katafake.New(t)
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		fake.Fail(w, http.StatusUnauthorized, "denied", "synthetic producer failure")
-		return true
-	}
-	enableKataConnection(fixture.server, fake)
-	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	_, err = fixture.db.ExecContext(t.Context(), "UPDATE reviews SET structured_output = ? WHERE job_id = ?", string(raw), fixture.reviewJob.ID)
-	require.NoError(t, err)
-	w := kataPost(t, fixture.server, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true})
-	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	assert.NotEmpty(t, fake.AllRequests())
-	queued := decodeKata[storage.ReviewJob](t, w)
-	assert.Contains(t, queued.Prompt, "Kata discussion unavailable")
-	assert.NotContains(t, queued.Prompt, "synthetic producer failure")
 }

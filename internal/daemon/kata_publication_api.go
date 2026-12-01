@@ -161,17 +161,8 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 }
 
 func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInput) (*KataPublicationOutput, error) {
-	count := 0
-	if in.JobID > 0 {
-		count++
-	}
-	if in.ReviewUUID != "" {
-		count++
-	}
-	if in.Issue != "" {
-		count++
-	}
-	if (count != 1 && (count != 2 || in.JobID <= 0 || in.ReviewUUID == "")) || in.JobID < 0 {
+	jobOrReview := in.JobID > 0 || in.ReviewUUID != ""
+	if in.JobID < 0 || (in.Issue != "") == jobOrReview {
 		return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue; job_id and review_uuid may be combined")
 	}
 	jobID := in.JobID
@@ -209,9 +200,6 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 		}
 		if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
 			return nil, kataProxyError(err)
-		}
-		if fatalKataRead(ctx, err) {
-			return nil, kataReadError(err)
 		}
 		if id != uuid.Nil() && (errors.Is(err, storage.ErrReviewChanged) || errors.Is(err, sql.ErrNoRows)) {
 			return unavailableKataContext(err), nil
@@ -259,7 +247,7 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 		return nil, kataReadError(ctx.Err())
 	}
 	if err != nil {
-		if !fatalKataRead(ctx, err) && errors.Is(err, kata.ErrUnreachable) {
+		if errors.Is(err, kata.ErrUnreachable) {
 			return unavailableKataContext(err), nil
 		}
 		return nil, kataReadError(err)
@@ -269,7 +257,7 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 		return nil, kataReadError(ctx.Err())
 	}
 	if err != nil {
-		if !fatalKataRead(ctx, err) && errors.Is(err, kata.ErrUnreachable) {
+		if errors.Is(err, kata.ErrUnreachable) {
 			return unavailableKataContext(err), nil
 		}
 		if errors.Is(err, kata.ErrConflict) {
@@ -341,10 +329,6 @@ func unavailableKataContext(err error) *KataPublicationOutput {
 func samePublicationEnvelope(metadata map[string]any, expected kata.PublicationEnvelope) bool {
 	actual, err := kata.ReadPublicationEnvelope(metadata)
 	return err == nil && actual.Version == expected.Version && actual.ReviewUUID == expected.ReviewUUID && actual.DocumentHash == expected.DocumentHash && actual.Policy == expected.Policy && actual.CompletedAt.Equal(expected.CompletedAt) && actual.FindingCount == expected.FindingCount
-}
-
-func fatalKataRead(ctx context.Context, err error) bool {
-	return err != nil && ctx.Err() != nil
 }
 
 func kataReadError(err error) error {

@@ -134,9 +134,6 @@ func (p *kataPublisher) inspectSelected(ctx context.Context, jobID int64, projec
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if fatalKataRead(ctx, err) {
-		return status, err
-	}
 	current, readErr := p.db.GetKataPublication(ctx, jobID)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
