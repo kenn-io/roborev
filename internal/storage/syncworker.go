@@ -1070,13 +1070,13 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	// Push comments - batch operation
-	responses, err := w.db.GetCommentsToSync(machineID, syncBatchSize)
+	responses, err := w.db.uploadableComments(machineID, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
 
 	if len(responses) > 0 {
-		success, err := pool.BatchInsertResponses(ctx, responses)
+		rowErrors, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
 				w.passError = &syncSourceError{err}
@@ -1086,10 +1086,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Only mark successfully synced responses
 		var syncedResponseIDs []int64
-		for i, ok := range success {
-			if ok {
+		for i, rowErr := range rowErrors {
+			if rowErr == nil {
 				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
 				stats.Responses++
+			} else if syncDataError(rowErr) {
+				if err := w.db.HoldComment(ctx, responses[i].ID, rowErr.Error()); err != nil {
+					return stats, fmt.Errorf("record held comment %d: %w", responses[i].ID, err)
+				}
 			}
 		}
 		if len(syncedResponseIDs) > 0 {

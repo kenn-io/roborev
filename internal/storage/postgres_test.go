@@ -1110,7 +1110,7 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 	success, err := pool.BatchInsertResponses(ctx, responses)
 	require.NoError(t, err, "BatchInsertResponses failed: %v")
 
-	assert.Equal(t, 3, countSuccesses(success))
+	assert.Equal(t, []error{nil, nil, nil}, success)
 
 	t.Run("empty batch is no-op", func(t *testing.T) {
 		success, err := pool.BatchInsertResponses(ctx, []SyncableResponse{})
@@ -1142,8 +1142,11 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
 		assert.Len(t, success, 2)
-		assert.True(t, success[0], "Expected success[0]=true (valid FK)")
-		assert.False(t, success[1], "Expected success[1]=false (invalid FK)")
+		assert.NoError(t, success[0])
+		assert.Error(t, success[1])
+		var count int
+		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid = $1`, responses[0].UUID).Scan(&count))
+		assert.Equal(t, 1, count)
 	})
 }
 

@@ -75,35 +75,49 @@ type HeldSyncItem struct {
 	Since     time.Time `json:"since"`
 }
 
-// maxJobSyncRefusals limits attempts to upload one refused job.
+// maxJobSyncRefusals limits attempts to upload one refused item.
 const maxJobSyncRefusals = 3
+
+const holdConflict = ` ON CONFLICT(key) DO UPDATE SET value = (CAST(substr(sync_state.value, 1, 1) AS INTEGER) + 1) || substr(sync_state.value, 2, instr(substr(sync_state.value, 3), ' ') + 1) || substr(excluded.value, instr(substr(excluded.value, 3), ' ') + 3)`
 
 // HoldJob records a PostgreSQL refusal for the uploaded snapshot.
 func (db *DB) HoldJob(ctx context.Context, mark JobSyncMark, reason string) error {
 	args := append([]any{"1 " + time.Now().UTC().Format(time.RFC3339Nano) + " " + reason}, mark.args()...)
 	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value)
-		SELECT 'held:job:' || uuid, ? FROM review_jobs WHERE `+jobSyncGuard+`
-		ON CONFLICT(key) DO UPDATE SET value = (CAST(substr(sync_state.value, 1, 1) AS INTEGER) + 1) || substr(sync_state.value, 2, instr(substr(sync_state.value, 3), ' ') + 1) || substr(excluded.value, instr(substr(excluded.value, 3), ' ') + 3)`, args...)
+		SELECT 'held:job:' || uuid, ? FROM review_jobs WHERE `+jobSyncGuard+holdConflict, args...)
 	return err
 }
 
-const heldJobsQuery = `SELECT j.id, COALESCE(c.sha, ''), s.value
+// HoldComment records a PostgreSQL refusal for a comment.
+func (db *DB) HoldComment(ctx context.Context, id int64, reason string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value)
+		SELECT 'held:comment:' || uuid, ? FROM responses WHERE id = ?`+holdConflict,
+		"1 "+time.Now().UTC().Format(time.RFC3339Nano)+" "+reason, id)
+	return err
+}
+
+const heldJobsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
  FROM sync_state s JOIN review_jobs j ON j.uuid = substr(s.key, 10)
  LEFT JOIN commits c ON c.id = j.commit_id
  WHERE s.key >= 'held:job:' AND s.key < 'held:job;' AND j.source_machine_id = ?
- ORDER BY j.id`
+ UNION ALL
+ SELECT 'comment', r.id, COALESCE(c.sha, ''), s.value
+ FROM sync_state s JOIN responses r ON r.uuid = substr(s.key, 14)
+ JOIN review_jobs j ON j.id = r.job_id LEFT JOIN commits c ON c.id = j.commit_id
+ WHERE s.key >= 'held:comment:' AND s.key < 'held:comment;' AND r.source_machine_id = ? AND r.synced_at IS NULL
+ ORDER BY 2`
 
-// ResetExhaustedJobHolds lets a manual sync retry jobs without losing their failure history.
+// ResetExhaustedJobHolds lets a manual sync retry items without losing their failure history.
 func (db *DB) ResetExhaustedJobHolds(ctx context.Context) error {
 	_, err := db.ExecContext(ctx, `UPDATE sync_state SET value = '0' || substr(value, 2)
-		WHERE key >= 'held:job:' AND key < 'held:job;'
+		WHERE key >= 'held:' AND key < 'held;'
 		AND CAST(substr(value, 1, 1) AS INTEGER) >= ?`, maxJobSyncRefusals)
 	return err
 }
 
-// HeldSyncItems returns jobs refused by PostgreSQL for this machine.
+// HeldSyncItems returns items refused by PostgreSQL for this machine.
 func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyncItem, error) {
-	rows, err := db.QueryContext(ctx, heldJobsQuery, machineID)
+	rows, err := db.QueryContext(ctx, heldJobsQuery, machineID, machineID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +126,7 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 	for rows.Next() {
 		var item HeldSyncItem
 		var sha, value string
-		if err := rows.Scan(&item.ID, &sha, &value); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &sha, &value); err != nil {
 			return nil, err
 		}
 		attempt, rest, _ := strings.Cut(value, " ")
@@ -126,7 +140,7 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 		if err != nil {
 			return nil, err
 		}
-		item.Kind, item.Reason = "job", reason
+		item.Reason = reason
 		if sha != "" {
 			item.Label = "commit " + git.ShortSHA(sha)
 		}
@@ -405,7 +419,7 @@ func (db *DB) ClearAllSyncedAt() error {
 	if _, err := db.Exec(`UPDATE experiment_assignments SET synced_at = NULL`); err != nil {
 		return fmt.Errorf("clear experiment assignments synced_at: %w", err)
 	}
-	if _, err := db.Exec(`DELETE FROM sync_state WHERE key GLOB 'held:job:*'`); err != nil {
+	if _, err := db.Exec(`DELETE FROM sync_state WHERE key GLOB 'held:*'`); err != nil {
 		return fmt.Errorf("clear held sync items: %w", err)
 	}
 	return nil
@@ -1022,10 +1036,7 @@ type SyncableResponse struct {
 	CreatedAt       time.Time
 }
 
-// GetCommentsToSync returns comments created locally that need to be pushed.
-// Only returns comments whose parent job has already been synced.
-func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(`
+const commentsToSyncQuery = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
@@ -1037,8 +1048,20 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 		AND r.synced_at IS NULL
 		AND j.synced_at IS NOT NULL
 		ORDER BY r.id
-		LIMIT ?
-	`, machineID, limit)
+		LIMIT ?`
+
+// GetCommentsToSync returns locally created comments whose parent job has synced.
+func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
+	return db.commentsToSync(commentsToSyncQuery, machineID, limit)
+}
+
+func (db *DB) uploadableComments(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
+	query := strings.Replace(commentsToSyncQuery, "ORDER BY r.id", `AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= `+strconv.Itoa(maxJobSyncRefusals)+`) ORDER BY r.id`, 1)
+	return db.commentsToSync(query, machineID, limit)
+}
+
+func (db *DB) commentsToSync(query string, machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
+	rows, err := db.Query(query, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
@@ -1089,8 +1112,18 @@ func (db *DB) MarkCommentsSynced(responseIDs []int64) error {
 	}
 	query := fmt.Sprintf(`UPDATE responses SET synced_at = ? WHERE id IN (%s)`,
 		strings.Join(placeholders, ","))
-	_, err := db.Exec(query, args...)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM sync_state WHERE key IN (SELECT 'held:comment:' || uuid FROM responses WHERE id IN (`+strings.Join(placeholders, ",")+`))`, args[1:]...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(query, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpsertPulledJob inserts or updates a job from PostgreSQL into SQLite.

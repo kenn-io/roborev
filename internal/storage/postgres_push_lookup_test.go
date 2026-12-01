@@ -426,3 +426,102 @@ func TestIntegration_SyncNowRetriesHeldJob(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, job.UUID).Scan(&count))
 	assert.Equal(t, 1, count)
 }
+
+func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	nodeA := env.setupNode("comments-a", "comments-repo", "1h")
+	nodeB := env.setupNode("comments-b", "comments-repo", "1h")
+	job, _ := createCompletedReview(t, nodeA.DB, nodeA.Repo.ID, "abc1234567", "author", "subject", "prompt", "output")
+	_, err := nodeA.Worker.SyncNow()
+	require.NoError(t, err)
+	var badID int64
+	for i := range 25 {
+		body := fmt.Sprintf("comment %d", i)
+		if i == 4 {
+			body = "bad\x00comment"
+		}
+		comment, err := nodeA.DB.AddCommentToJob(job.ID, "user", body)
+		require.NoError(t, err)
+		if i == 4 {
+			badID = comment.ID
+		}
+	}
+	worker := NewSyncWorker(nodeA.DB, config.SyncConfig{})
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	machineID, err := nodeA.DB.GetMachineID()
+	require.NoError(t, err)
+	pending, err := nodeA.DB.GetCommentsToSync(machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, badID, pending[0].ID)
+	env.assertPgCount("responses", 24)
+	held, err := nodeA.DB.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, "comment", held[0].Kind)
+	assert.Equal(t, badID, held[0].ID)
+	assert.Equal(t, "commit abc1234", held[0].Label)
+	assert.Equal(t, 1, held[0].Attempts)
+	assert.NotEmpty(t, held[0].Reason)
+	since := held[0].Since
+	_, err = nodeB.Worker.SyncNow()
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses`).Scan(&count))
+	assert.Equal(t, 24, count)
+	for range 2 {
+		_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+		require.NoError(t, err)
+	}
+	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.True(t, held[0].Exhausted)
+	assert.Equal(t, 3, held[0].Attempts)
+	uploadable, err := nodeA.DB.uploadableComments(machineID, 100)
+	require.NoError(t, err)
+	assert.Empty(t, uploadable)
+	pending, err = nodeA.DB.GetCommentsToSync(machineID, 100)
+	require.NoError(t, err)
+	assert.Len(t, pending, 1)
+	require.NoError(t, nodeA.DB.ResetExhaustedJobHolds(t.Context()))
+	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, since, held[0].Since)
+	_, err = nodeA.DB.ExecContext(t.Context(), `UPDATE responses SET response = 'fixed' WHERE id = ?`, badID)
+	require.NoError(t, err)
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	env.assertPgCount("responses", 25)
+}
+
+func TestIntegration_HeldCommentsIgnoreOutage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("comments-outage.db")
+	repo, err := db.GetOrCreateRepo("/test/repo", "comments-outage")
+	require.NoError(t, err)
+	job, _ := createCompletedReview(t, db, repo.ID, "outage", "author", "subject", "prompt", "output")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	_, err = db.AddCommentToJob(job.ID, "user", "comment")
+	require.NoError(t, err)
+	env.Pool.pool.Close()
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	assert.Error(t, worker.passError)
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	pending, err := db.GetCommentsToSync(machineID, 10)
+	require.NoError(t, err)
+	assert.Len(t, pending, 1)
+}

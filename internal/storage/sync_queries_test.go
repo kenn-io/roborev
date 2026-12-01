@@ -947,7 +947,7 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 func TestHeldJobsQueryUsesHeldKeys(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+heldJobsQuery, h.machineID)
+	rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+heldJobsQuery, h.machineID, h.machineID)
 	require.NoError(t, err)
 	defer rows.Close()
 	var details []string

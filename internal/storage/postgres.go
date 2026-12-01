@@ -1754,40 +1754,44 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 	return success, firstErr
 }
 
-// BatchInsertResponses inserts multiple responses in a single batch operation.
-// Returns a boolean slice indicating success/failure for each item at the corresponding index.
-func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
+// BatchInsertResponses retries a failed batch one response at a time.
+func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableResponse) ([]error, error) {
 	if len(responses) == 0 {
 		return nil, nil
 	}
-
 	batch := &pgx.Batch{}
 	for _, r := range responses {
-		batch.Queue(`
-			INSERT INTO responses (
-				uuid, job_uuid, responder, response, source, source_machine_id, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (uuid) DO NOTHING
-		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+		batch.Queue(`INSERT INTO responses (
+			uuid, job_uuid, responder, response, source, source_machine_id, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (uuid) DO NOTHING`,
+			r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
-
 	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
-
-	success := make([]bool, len(responses))
-	var firstErr error
-	for i := range responses {
-		_, err := br.Exec()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+	var batchErr error
+	for range responses {
+		if _, err := br.Exec(); err != nil && batchErr == nil {
+			batchErr = err
 		}
-		success[i] = true
 	}
-
-	return success, firstErr
+	if err := br.Close(); err != nil && batchErr == nil {
+		batchErr = err
+	}
+	rowErrors := make([]error, len(responses))
+	if batchErr == nil {
+		return rowErrors, nil
+	}
+	if len(responses) == 1 {
+		rowErrors[0] = batchErr
+		return rowErrors, batchErr
+	}
+	var firstErr error
+	for i, response := range responses {
+		rowErrors[i] = p.InsertResponse(ctx, response)
+		if rowErrors[i] != nil && (firstErr == nil || !syncDataError(rowErrors[i])) {
+			firstErr = rowErrors[i]
+		}
+	}
+	return rowErrors, firstErr
 }
 
 // JobWithPgIDs represents a job with its resolved PostgreSQL repo and commit IDs
