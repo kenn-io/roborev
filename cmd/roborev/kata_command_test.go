@@ -233,7 +233,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			for _, uid := range commentUIDs.Load().([]string) {
 				comments = append(comments, map[string]any{"uid": uid, "body": "body", "author": "service"})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"uid": "issue-uid", "project": "other", "destination_id": "destination", "reply_teammate": "roborev", "short_id": "abc1", "qualified_id": "other#abc1", "title": "issue", "body": "body", "status": "open", "labels": []string{}, "comments_complete": commentsComplete.Load(), "comments": comments})
+			_ = json.NewEncoder(w).Encode(map[string]any{"uid": "issue-uid", "project": "other", "destination_id": "destination", "reply_teammate": "roborev", "generation": 3, "short_id": "abc1", "qualified_id": "other#abc1", "title": "issue", "body": "body", "status": "open", "labels": []string{}, "comments_complete": commentsComplete.Load(), "comments": comments})
 		case "/api/kata/response":
 			prePostOutput.Store(output.String())
 			posts.Add(1)

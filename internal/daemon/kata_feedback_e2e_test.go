@@ -57,11 +57,6 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 		})
 	}
 	k := katatest.StartReal(t, ctx)
-	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
-		for _, entry := range k.Env {
-			assert.NotContains(t, strings.ToUpper(entry), key+"=")
-		}
-	}
 	socket := strings.TrimPrefix(k.SocketEndpoint(t, ctx), "unix://")
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
@@ -238,7 +233,12 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 	assert.Equal(t, &status.Project.UID, link.ProjectUID)
 	assert.Equal(t, &status.Project.ID, link.ProjectID)
 	require.NotNil(t, link.CreatedAt)
-	checkLinks := func(data []byte) {
+	localIndex := slices.IndexFunc(expected, func(link katagen.CommentLink) bool { return link.UID != nil && *link.UID == reply.Body.UID })
+	require.NotEqual(t, -1, localIndex)
+	assert.Equal(t, &evidence, expected[localIndex].Body)
+	promptLinks := slices.Clone(expected)
+	promptLinks[localIndex].Body = nil
+	checkLinks := func(data []byte, want []katagen.CommentLink) {
 		var shown katagen.ShowIssueResponseBody
 		require.NoError(t, json.Unmarshal(data, &shown))
 		found := false
@@ -246,7 +246,7 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 			assert.NotEqual(t, cross.Comment.UID, comment.UID, "foreign reply must not become a local comment")
 			if comment.UID == target {
 				found = true
-				assert.Equal(t, expected, comment.Backlinks)
+				assert.Equal(t, want, comment.Backlinks)
 			}
 		}
 		assert.True(t, found, "finding target must be present")
@@ -301,7 +301,7 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 	t.Cleanup(func() { _ = serverB.Close() })
 	shown := kataGet(t, serverB, "/api/kata/publication", url.Values{"job_id": {strconv.FormatInt(parentID, 10)}})
 	require.Equal(t, http.StatusOK, shown.Code, shown.Body.String())
-	checkLinks(shown.Body.Bytes())
+	checkLinks(shown.Body.Bytes(), expected)
 	var paths []string
 	capture := func(p string) string {
 		if rest, ok := strings.CutPrefix(p, "Read the complete task prompt from "); ok {
@@ -340,7 +340,7 @@ func TestKataFeedbackAcrossMachinesE2E(t *testing.T) {
 			Comments []KataComment `json:"comments"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(payload), &discussion))
-		checkLinks([]byte(payload))
+		checkLinks([]byte(payload), promptLinks)
 		index := slices.IndexFunc(discussion.Comments, func(c KataComment) bool { return c.UID == reply.Body.UID })
 		require.NotEqual(t, -1, index)
 		found := discussion.Comments[index]

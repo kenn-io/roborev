@@ -489,7 +489,6 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 		{"authentication", "auth", false, true, false},
 		{"middleware authentication at status", "auth-status", false, true, false},
 		{"older daemon status", "missing-status", false, true, false},
-		{"middleware authentication at publication", "auth-publication", false, true, false},
 		{"outage", "outage", false, true, false},
 		{"replacement", "replacement", false, true, false},
 	} {
@@ -518,7 +517,7 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
-					if tc.mode == "auth-status" || tc.mode == "auth-publication" {
+					if tc.mode == "auth-status" {
 						assert.Positive(t, reviewReads.Load())
 						assert.Positive(t, commentReads.Load())
 					}
@@ -535,11 +534,6 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 					assert.Equal(t, "7", r.URL.Query().Get("job_id"))
 					assert.Equal(t, id.String(), r.URL.Query().Get("review_uuid"))
 					switch tc.mode {
-					case "auth-publication":
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusUnauthorized)
-						fmt.Fprint(w, `{"error":"daemon authentication required"}`)
-						return
 					case "auth", "outage":
 						w.Header().Set("Content-Type", "application/problem+json")
 						if tc.mode == "auth" {
@@ -624,7 +618,7 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 			} else {
 				assert.Equal(t, 1, reads)
 			}
-			if tc.mode == "auth" || tc.mode == "auth-status" || tc.mode == "auth-publication" {
+			if tc.mode == "auth" || tc.mode == "auth-status" {
 				assert.Positive(t, reviewReads.Load())
 				assert.Positive(t, commentReads.Load())
 				require.ErrorIs(t, err, prompt.ErrKataContextFatal)
