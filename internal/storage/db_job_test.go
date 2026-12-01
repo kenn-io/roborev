@@ -2842,6 +2842,7 @@ func TestLimitWaitSinceSurvivesSecondWait(t *testing.T) {
 }
 
 func TestWaitTimestampClearedByExit(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"complete", "fail", "delete repo", "reenqueue"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
