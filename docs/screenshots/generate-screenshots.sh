@@ -189,14 +189,14 @@ sleep 0.5
 capture "cli-repo-list"
 
 # =====================
-# Browser Screenshot
+# Browser Screenshots
 # =====================
-echo "==> Browser screenshot"
+echo "==> Browser screenshots"
 
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
 npx playwright test --config /screenshots/playwright.config.ts --reporter=list
-CAPTURED=$((CAPTURED + 1))
+CAPTURED=$((CAPTURED + 2))
 
 # Cleanup
 tmux kill-session -t "$SESSION" 2>/dev/null || true
