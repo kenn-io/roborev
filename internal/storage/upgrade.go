@@ -25,18 +25,14 @@ func NeedsStagedUpgrade(ctx context.Context, path string) (bool, error) {
 		return false, err
 	}
 	defer db.Close()
-	var jobs, migrations int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'review_jobs'`).Scan(&jobs); err != nil {
+	var jobs, migrations bool
+	if err := db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_jobs'),
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')`).Scan(&jobs, &migrations); err != nil {
 		return false, err
 	}
-	if jobs == 0 {
-		return false, nil
-	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&migrations); err != nil {
-		return false, err
-	}
-	if migrations == 0 {
-		return true, nil
+	if !jobs || !migrations {
+		return jobs, nil
 	}
 	var version int
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
@@ -57,15 +53,13 @@ func StageUpgrade(ctx context.Context, path string, source *DB) (_ *atomicfile.F
 			err = errors.Join(err, stage.Abort())
 		}
 	}()
-	copySource := source
-	if source.upgradeSource {
-		copySource, err = OpenReadOnly(path)
-		if err != nil {
-			return nil, err
-		}
-		defer copySource.Close()
+	// VACUUM INTO fails on the source's view connections, which shadow indexed tables.
+	plain, err := OpenReadOnly(path)
+	if err != nil {
+		return nil, err
 	}
-	if _, err = copySource.ExecContext(ctx, `VACUUM INTO ?`, stage.TempName()); err != nil {
+	defer plain.Close()
+	if _, err = plain.ExecContext(ctx, `VACUUM INTO ?`, stage.TempName()); err != nil {
 		return nil, fmt.Errorf("copy database for upgrade: %w", err)
 	}
 	var db *DB
@@ -73,11 +67,9 @@ func StageUpgrade(ctx context.Context, path string, source *DB) (_ *atomicfile.F
 	if err != nil {
 		return nil, fmt.Errorf("upgrade staged database: %w", err)
 	}
-	if source.upgradeSource {
-		if err = db.SetSyncState(SyncStateDatabaseID, source.upgradeID.String()); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("preserve upgrade cursor identity: %w", err)
-		}
+	if err = db.SetSyncState(SyncStateDatabaseID, source.upgradeID.String()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("preserve upgrade cursor identity: %w", err)
 	}
 	if err = db.Close(); err != nil {
 		return nil, fmt.Errorf("close staged database: %w", err)
@@ -104,16 +96,6 @@ func RemoveAbandonedUpgrades(path string) error {
 			continue
 		}
 		name := filepath.Join(filepath.Dir(path), entry.Name())
-		info, err := os.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
 		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove abandoned upgrade: %w", err)
 		}
@@ -121,13 +103,9 @@ func RemoveAbandonedUpgrades(path string) error {
 	return nil
 }
 
-type upgradeFileState struct {
-	info os.FileInfo
-}
-
 // UpgradeFingerprint detects changes to the source database and its WAL.
 type UpgradeFingerprint struct {
-	files [2]upgradeFileState
+	files [2]os.FileInfo
 }
 
 func FingerprintUpgradeSource(path string) (UpgradeFingerprint, error) {
@@ -140,14 +118,14 @@ func FingerprintUpgradeSource(path string) (UpgradeFingerprint, error) {
 		if err != nil {
 			return fingerprint, err
 		}
-		fingerprint.files[i].info = info
+		fingerprint.files[i] = info
 	}
 	return fingerprint, nil
 }
 
 func (f UpgradeFingerprint) Equal(other UpgradeFingerprint) bool {
 	for i := range f.files {
-		a, b := f.files[i].info, other.files[i].info
+		a, b := f.files[i], other.files[i]
 		if a == nil || b == nil {
 			if a != nil || b != nil {
 				return false

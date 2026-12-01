@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"uuid"
 
@@ -137,20 +135,11 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 		}
 		ddl = append(ddl, "CREATE TEMP VIEW "+quoteUpgradeIdent(table)+" AS SELECT "+strings.Join(selectCols, ", ")+from)
 	}
-	abs, err := filepath.Abs(path)
+	dsn, err := readOnlyDSN(path)
 	if err != nil {
 		return nil, err
 	}
-	uriPath := filepath.ToSlash(abs)
-	if filepath.VolumeName(abs) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	u := url.URL{Scheme: "file", Path: uriPath}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
-	u.RawQuery = q.Encode()
-	connector, err := sqlite.NewConnector(u.String())
+	connector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}

@@ -124,7 +124,6 @@ func (s *Server) UsePreparedListener(listener net.Listener, ep DaemonEndpoint, a
 	s.preparedListener = listener
 	s.preparedEndpoint = ep
 	s.socketActivated = activated
-	s.httpServer.Addr = ep.Address
 }
 
 // handoffListener stops an HTTP server's Accept without closing the socket.
@@ -208,16 +207,12 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 		mux.Handle(mcpserver.HTTPPath, m.HTTPHandler())
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { upgradeRetry(w) })
-	// ServeMux otherwise responds 405 on a known path instead of the retry response.
-	allowed := map[routeKey]bool{}
-	for _, path := range []string{"/api/ping", "/api/status", "/api/jobs", "/api/review", "/api/ui/review-projection", "/api/comments", "/api/repos", "/api/branches", "/api/job/output", "/api/job/log"} {
-		allowed[routeKey{http.MethodGet, path}] = true
-	}
-	allowed[routeKey{http.MethodPost, "/api/shutdown"}] = true
-	allowed[routeKey{http.MethodPost, "/api/shutdown/interrupt"}] = true
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		passthrough := r.URL.Path == "/api/ping" || r.URL.Path == "/api/shutdown" || r.URL.Path == "/api/shutdown/interrupt"
-		if (!allowed[routeKey{r.Method, r.URL.Path}] && !(cfg.MCP.Enabled && r.URL.Path == mcpserver.HTTPPath)) || (r.URL.Path == "/api/jobs" && r.URL.Query().Get("search") != "") {
+		shutdown := r.URL.Path == "/api/shutdown" || r.URL.Path == "/api/shutdown/interrupt"
+		passthrough := shutdown || r.URL.Path == "/api/ping"
+		// Unregistered GET paths reach the retry handler; other methods stop here.
+		write := r.Method != http.MethodGet && !shutdown && !(cfg.MCP.Enabled && r.URL.Path == mcpserver.HTTPPath)
+		if write || (r.URL.Path == "/api/jobs" && r.URL.Query().Get("search") != "") {
 			upgradeRetry(w)
 			return
 		}

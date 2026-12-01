@@ -337,24 +337,15 @@ func Open(dbPath string) (*DB, error) {
 // OpenReadOnly opens an existing database without creating directories,
 // changing journal settings, running migrations, or performing backfills.
 func OpenReadOnly(dbPath string) (*DB, error) {
-	absPath, err := filepath.Abs(dbPath)
+	dsn, err := readOnlyDSN(dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve database path: %w", err)
+		return nil, err
 	}
-	uriPath := filepath.ToSlash(absPath)
-	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	dsn := url.URL{Scheme: "file", Path: uriPath}
-	query := dsn.Query()
-	query.Set("mode", "ro")
-	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
-	dsn.RawQuery = query.Encode()
 
 	if err := registerContentFunctions(); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database read-only: %w", err)
 	}
@@ -366,6 +357,23 @@ func OpenReadOnly(dbPath string) (*DB, error) {
 		return nil, openErr
 	}
 	return &DB{DB: db}, nil
+}
+
+func readOnlyDSN(dbPath string) (string, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve database path: %w", err)
+	}
+	uriPath := filepath.ToSlash(absPath)
+	if filepath.VolumeName(absPath) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := url.URL{Scheme: "file", Path: uriPath}
+	query := dsn.Query()
+	query.Set("mode", "ro")
+	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteWriteWait.Milliseconds()))
+	dsn.RawQuery = query.Encode()
+	return dsn.String(), nil
 }
 
 // migrate runs any needed migrations for existing databases
