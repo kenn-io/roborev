@@ -57,13 +57,8 @@ type legacyRefusal struct {
 // stated fields, a synthesis review must keep recoverable sources, and the
 // converted findings must produce the verdict roborev already recorded.
 func convertLegacyMarkdown(in legacyMarkdown) (jsontext.Value, *legacyRefusal) {
-	raw, _, refusal := convertLegacyMarkdownDocument(in)
-	return raw, refusal
-}
-
-func convertLegacyMarkdownDocument(in legacyMarkdown) (jsontext.Value, structuredreview.Document, *legacyRefusal) {
 	if ClassifyOutput(in.Markdown) != OutputReviewed {
-		return nil, structuredreview.Document{}, &legacyRefusal{LegacyRefusalNotAReview, "the output is not a review"}
+		return nil, &legacyRefusal{LegacyRefusalNotAReview, "the output is not a review"}
 	}
 	var doc structuredreview.Document
 	if config.IsMarkerOnlyOutput(in.Markdown) {
@@ -72,16 +67,16 @@ func convertLegacyMarkdownDocument(in legacyMarkdown) (jsontext.Value, structure
 		parsed, err := structuredreview.ParseMarkdown(in.Markdown, structuredreview.ParseMarkdownOptions{SourceLabels: in.SourceLabels})
 		if err != nil {
 			if refusal, ok := errors.AsType[*structuredreview.MarkdownRefusal](err); ok {
-				return nil, structuredreview.Document{}, &legacyRefusal{string(refusal.Reason), refusal.Detail}
+				return nil, &legacyRefusal{string(refusal.Reason), refusal.Detail}
 			}
-			return nil, structuredreview.Document{}, &legacyRefusal{string(structuredreview.RefusalUnrecognizedFormat), err.Error()}
+			return nil, &legacyRefusal{string(structuredreview.RefusalUnrecognizedFormat), err.Error()}
 		}
 		doc = parsed
 	}
 	if in.JobType == JobTypeSynthesis {
 		doc.SourceLabels = in.SourceLabels
 		if err := doc.RequireSources(len(doc.SourceLabels)); err != nil {
-			return nil, structuredreview.Document{}, &legacyRefusal{string(structuredreview.RefusalUnrecoverableSources), err.Error()}
+			return nil, &legacyRefusal{string(structuredreview.RefusalUnrecoverableSources), err.Error()}
 		}
 	}
 
@@ -92,7 +87,7 @@ func convertLegacyMarkdownDocument(in legacyMarkdown) (jsontext.Value, structure
 		}
 	}
 	if expected != nil && (doc.UnableToReview() || doc.Passed(in.MinSeverity) != *expected) {
-		return nil, structuredreview.Document{}, &legacyRefusal{
+		return nil, &legacyRefusal{
 			LegacyRefusalVerdictMismatch,
 			"the converted findings would change the verdict recorded for this review",
 		}
@@ -100,45 +95,39 @@ func convertLegacyMarkdownDocument(in legacyMarkdown) (jsontext.Value, structure
 
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		return nil, structuredreview.Document{}, &legacyRefusal{string(structuredreview.RefusalUnrecognizedContent), err.Error()}
+		return nil, &legacyRefusal{string(structuredreview.RefusalUnrecognizedContent), err.Error()}
 	}
 	// The import path decodes the document again. Decode here too so a
 	// document it would reject counts as a refusal, not an import error.
-	decoded, err := structuredreview.Decode(raw)
-	if err != nil {
-		return nil, structuredreview.Document{}, &legacyRefusal{string(structuredreview.RefusalUnrecognizedContent), err.Error()}
+	if _, err := structuredreview.Decode(raw); err != nil {
+		return nil, &legacyRefusal{string(structuredreview.RefusalUnrecognizedContent), err.Error()}
 	}
-	return raw, decoded, nil
+	return raw, nil
 }
 
 // convertLegacyRecord prefers an existing document over reparsing its rendered
 // Markdown. Older synthesis documents stored source numbers without labels;
 // reconstruct labels from their recorded panel members before validating them.
 func convertLegacyRecord(in legacyMarkdown, previousJSON string) (jsontext.Value, *legacyRefusal) {
-	raw, _, refusal := convertLegacyRecordDocument(in, previousJSON)
-	return raw, refusal
-}
-
-func convertLegacyRecordDocument(in legacyMarkdown, previousJSON string) (jsontext.Value, structuredreview.Document, *legacyRefusal) {
 	raw := jsontext.Value(previousJSON)
 	if len(raw) == 0 {
 		raw = jsontext.Value(in.Markdown)
 	}
 	if doc, err := structuredreview.Decode(raw); err == nil && doc.Legacy == nil {
 		if in.JobType != JobTypeSynthesis || doc.RequireSources(len(doc.SourceLabels)) == nil {
-			return raw, doc, nil
+			return raw, nil
 		}
 		if len(doc.SourceLabels) == 0 {
 			doc.SourceLabels = in.SourceLabels
 			if doc.RequireSources(len(doc.SourceLabels)) == nil {
 				converted, err := json.Marshal(doc)
 				if err == nil {
-					return converted, doc, nil
+					return converted, nil
 				}
 			}
 		}
 	}
-	return convertLegacyMarkdownDocument(in)
+	return convertLegacyMarkdown(in)
 }
 
 func legacySourceLabels(sources []LegacyReviewSource) []string {

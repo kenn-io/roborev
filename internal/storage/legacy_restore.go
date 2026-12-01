@@ -24,7 +24,10 @@ var ErrInvalidReviewDocument = errors.New("invalid review document")
 func (db *DB) restoreLegacyReviews() error {
 	restored, unstructured := 0, 0
 	var after int64
-	var machineID uuid.UUID
+	machineID, err := db.GetMachineID()
+	if err != nil {
+		return err
+	}
 	for {
 		records, err := db.unresolvedLegacyReviews(after, legacyReviewBatchSize, true)
 		if err != nil {
@@ -32,12 +35,6 @@ func (db *DB) restoreLegacyReviews() error {
 		}
 		if len(records) == 0 {
 			break
-		}
-		if machineID == uuid.Nil() {
-			machineID, err = db.GetMachineID()
-			if err != nil {
-				return err
-			}
 		}
 		tx, err := db.Begin()
 		if err != nil {
@@ -74,9 +71,9 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 		if active {
 			continue
 		}
-		raw, doc, refusal := convertLegacyRecordDocument(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
+		raw, refusal := convertLegacyRecord(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
 		if refusal == nil {
-			if err := resolveLegacyReview(tx, record.ID, raw, doc, machineID); err != nil {
+			if err := resolveLegacyReview(tx, record.ID, raw, machineID); err != nil {
 				return restored, unstructured, err
 			}
 		} else {

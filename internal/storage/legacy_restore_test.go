@@ -1,14 +1,18 @@
 package storage
 
 import (
+	"database/sql"
 	"encoding/json/jsontext"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"modernc.org/sqlite"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestRestoreLegacyHistoryAndImport(t *testing.T) {
@@ -166,39 +170,48 @@ func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
 	}
 }
 
-func TestRestoreLegacyCommitsOncePerPage(t *testing.T) {
+func TestRestoreLegacyDirectUpgrade(t *testing.T) {
 	t.Parallel()
-	env := setupJobEnv(t, t.TempDir(), "restore-commits")
-	machineID, err := env.db.GetMachineID()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	schema, err := os.ReadFile("testdata/v0.56.0-schema.sql")
 	require.NoError(t, err)
-	tx := beginSeedTx(t, env.db)
-	const count = 301
-	for i := range count {
-		output := "Historical prose."
+	setupOldSchemaDB(t, path, string(schema), `INSERT INTO repos (id, root_path, name) VALUES (1, '/example/repo', 'repo')`)
+	rawDB, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	tx, err := rawDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	const count = 205
+	for i := 1; i <= count; i++ {
+		output := fmt.Sprintf("Historical prose for review %d.", i)
 		if i%2 == 0 {
 			output = legacyFindingsMarkdown
 		}
-		seedLegacyMarkdownReviewTx(t, env.db, tx, machineID, env.repo.ID, fmt.Sprintf("restore-%d", i), output, nil, false)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, status, uuid) VALUES (?, 1, ?, 'done', ?)`, i, fmt.Sprintf("ref-%d", i), testUUID(fmt.Sprintf("job-%d", i)))
+		require.NoError(t, err)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO reviews (id, job_id, agent, prompt, output, closed, verdict_bool, uuid) VALUES (?, ?, 'test', '', ?, ?, 0, ?)`, i, i, output, i%2 == 1, testUUID(fmt.Sprintf("review-%d", i)))
+		require.NoError(t, err)
 	}
 	require.NoError(t, tx.Commit())
-	archiveAsOlderRelease(t, env.db)
+	require.NoError(t, rawDB.Close())
 
-	// Keep the hook on the connection used for every restore transaction.
-	env.db.SetMaxOpenConns(1)
-	conn, err := env.db.Conn(t.Context())
+	db, err := Open(path)
 	require.NoError(t, err)
-	commits := 0
-	require.NoError(t, conn.Raw(func(driverConn any) error {
-		driverConn.(*writeGateConn).sqliteGateConn.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 {
-			commits++
-			return 0
-		})
-		return nil
-	}))
-	require.NoError(t, conn.Close())
-	require.NoError(t, env.db.restoreLegacyReviews())
-	assert.Equal(t, (count+legacyReviewBatchSize-1)/legacyReviewBatchSize, commits)
-	var restored int
-	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews`).Scan(&restored))
-	assert.Equal(t, count, restored)
+	defer db.Close()
+	for i := 1; i <= count; i++ {
+		review, err := db.GetReviewByJobID(int64(i))
+		require.NoError(t, err)
+		assert.Equal(t, i%2 == 1, review.Closed)
+		assert.Equal(t, VerdictFail, review.Verdict())
+		var raw string
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE job_id = ?`, i).Scan(&raw))
+		doc, err := structuredreview.Decode(jsontext.Value(raw))
+		require.NoError(t, err)
+		if i%2 == 1 {
+			require.NotNil(t, doc.Legacy)
+			assert.Equal(t, fmt.Sprintf("Historical prose for review %d.", i), doc.Legacy.Markdown)
+		} else {
+			assert.Nil(t, doc.Legacy)
+			assert.Contains(t, review.Output, "The write is not atomic.")
+		}
+	}
 }
