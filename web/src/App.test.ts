@@ -126,8 +126,6 @@ describe("App", () => {
         review_min_severity: "",
         auto_close_passing_reviews: false,
         agents: [],
-        default_agent: "codex",
-        default_model: "",
       });
     });
 

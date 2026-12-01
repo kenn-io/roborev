@@ -68,7 +68,7 @@ func TestWebSettingsRejectStaleDraft(t *testing.T) {
 
 func TestWebSettingsReloadFailure(t *testing.T) {
 	server, path := settingsTestServer(t)
-	require.NoError(t, os.WriteFile(path, []byte("invalid = ["), 0600))
+	require.NoError(t, os.WriteFile(path, []byte("invalid = ["), 0o600))
 	require.Error(t, server.configWatcher.reloadConfig())
 	assert.Equal(t, "codex", server.configWatcher.Config().ReviewAgent)
 }

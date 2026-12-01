@@ -64,7 +64,7 @@
     { value: "max", label: "Max" },
   ];
   const severityOptions: SelectDropdownOption[] = [
-    { value: "", label: "None" },
+    { value: "", label: "Any severity" },
     { value: "low", label: "Low" },
     { value: "medium", label: "Medium" },
     { value: "high", label: "High" },
@@ -90,14 +90,11 @@
         JSON.stringify(toUpdate(toDraft(settings))),
   );
   const agentOptions = $derived.by(() =>
-    settings === null
-      ? []
-      : agentChoices(settings, `Default (${settings.default_agent})`),
+    settings === null ? [] : agentChoices(settings, "Default"),
   );
   const backupOptions = $derived.by(() =>
     settings === null ? [] : agentChoices(settings, "None"),
   );
-  const modelPlaceholder = $derived(settings?.default_model || "Agent default");
 
   load();
 
@@ -265,13 +262,16 @@
                   value={value.agent}
                   options={withCurrent(agentOptions, value.agent)}
                   disabled={locked}
-                  onchange={(agent) => (value.agent = agent)}
+                  onchange={(agent) => {
+                    if (value.agent !== agent) value.model = "";
+                    value.agent = agent;
+                  }}
                 />
                 <TextInput
                   class="agent-grid__model"
                   ariaLabel={`${workflow.label} default model`}
                   value={value.model}
-                  placeholder={modelPlaceholder}
+                  placeholder="Configured default"
                   disabled={locked}
                   block
                   oninput={(model) => (value.model = model)}
@@ -288,19 +288,23 @@
             {/each}
             <div class="agent-grid__row agent-grid__row--backup">
               <span class="agent-grid__label">
-                Backup agent
+                Default backup agent
                 <span class="hint"
-                  >Used when the main agent fails or runs out of quota.</span
+                  >Used when the main agent fails or runs out of quota. Workflow
+                  and repository backup settings take precedence.</span
                 >
               </span>
               <SelectDropdown
                 class="agent-grid__control agent-grid__agent"
-                title="Backup agent"
+                title="Default backup agent"
                 value={draft.backup.agent}
                 options={withCurrent(backupOptions, draft.backup.agent)}
                 disabled={locked}
                 onchange={(agent) => {
-                  if (draft !== null) draft.backup.agent = agent;
+                  if (draft !== null) {
+                    if (draft.backup.agent !== agent) draft.backup.model = "";
+                    draft.backup.agent = agent;
+                  }
                 }}
               />
               <TextInput

@@ -40,8 +40,6 @@ function makeSettings(): WebSettings {
       { name: "claude-code", available: true },
       { name: "gemini", available: false },
     ],
-    default_agent: "codex",
-    default_model: "",
   };
 }
 
@@ -97,6 +95,79 @@ describe("SettingsView", () => {
     expect(body.review_guidelines).toBe("Prefer small functions.");
     expect(await screen.findByText("Saved")).toBeInTheDocument();
     expect(save).toBeDisabled();
+  });
+
+  it.each([
+    ["review", "Reviews"],
+    ["fix", "Fixes"],
+    ["analysis", "Analysis"],
+  ] as const)(
+    "clears the %s model when its agent changes",
+    async (key, label) => {
+      const initial = makeSettings();
+      initial[key] = { agent: "codex", model: "old-model", reasoning: "" };
+      api.getWebSettings.mockResolvedValue(initial);
+      const save = await renderLoaded();
+      await fireEvent.click(
+        screen.getByRole("combobox", { name: `${label} default agent: codex` }),
+      );
+      await fireEvent.click(
+        await screen.findByRole("option", { name: "claude-code" }),
+      );
+      expect(
+        screen.getByRole("textbox", { name: `${label} default model` }),
+      ).toHaveValue("");
+      api.putWebSettings.mockResolvedValue(initial);
+      await fireEvent.click(save);
+      expect(api.putWebSettings.mock.calls[0]?.[0][key]).toEqual({
+        agent: "claude-code",
+        model: "",
+        reasoning: "",
+      });
+    },
+  );
+
+  it("describes inherited defaults and severity", async () => {
+    await renderLoaded();
+    expect(
+      screen.getByRole("combobox", { name: "Analysis default agent: Default" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Analysis default model" }),
+    ).toHaveAttribute("placeholder", "Configured default");
+    expect(
+      screen.getByText(
+        /Workflow and repository backup settings take precedence/,
+      ),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    expect(
+      screen.getByRole("combobox", {
+        name: "Lowest severity that fails a review: Any severity",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("clears the backup model when its agent changes", async () => {
+    const initial = makeSettings();
+    initial.backup = { agent: "codex", model: "old-model" };
+    api.getWebSettings.mockResolvedValue(initial);
+    const save = await renderLoaded();
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Default backup agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Backup model" })).toHaveValue(
+      "",
+    );
+    api.putWebSettings.mockResolvedValue(initial);
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0].backup).toEqual({
+      agent: "claude-code",
+      model: "",
+    });
   });
 
   it("keeps the draft and shows the daemon's message when saving fails", async () => {

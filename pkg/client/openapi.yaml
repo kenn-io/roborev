@@ -5390,10 +5390,6 @@ components:
           type: boolean
         backup:
           $ref: "#/components/schemas/WebBackupSettings"
-        default_agent:
-          type: string
-        default_model:
-          type: string
         exclude_patterns:
           items:
             type: string
@@ -5410,8 +5406,6 @@ components:
           type: string
       required:
         - agents
-        - default_agent
-        - default_model
         - revision
         - review
         - fix

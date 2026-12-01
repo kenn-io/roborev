@@ -43,12 +43,12 @@ type WebSettingsAgent struct {
 
 type WebSettings struct {
 	WebSettingsUpdate
-	Agents       []WebSettingsAgent `json:"agents"`
-	DefaultAgent string             `json:"default_agent"`
-	DefaultModel string             `json:"default_model"`
+	Agents []WebSettingsAgent `json:"agents"`
 }
 
-type WebSettingsInput struct{ Body WebSettingsUpdate }
+type WebSettingsInput struct {
+	Body WebSettingsUpdate
+}
 type WebSettingsOutput struct{ Body WebSettings }
 
 func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
@@ -71,10 +71,7 @@ func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
 func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	settings := WebSettings{
 		WebSettingsUpdate: webSettingsUpdateFromConfig(cfg),
-		Agents:            []WebSettingsAgent{}, DefaultAgent: cfg.DefaultAgent, DefaultModel: cfg.DefaultModel,
-	}
-	if settings.DefaultAgent == "" {
-		settings.DefaultAgent = "codex"
+		Agents:            []WebSettingsAgent{},
 	}
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
 		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available})

@@ -12,8 +12,6 @@ export interface WebSettings {
   analysis: WebWorkflowSettings;
   auto_close_passing_reviews: boolean;
   backup: WebBackupSettings;
-  default_agent: string;
-  default_model: string;
   exclude_patterns: string[];
   fix: WebWorkflowSettings;
   review: WebWorkflowSettings;
