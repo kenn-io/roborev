@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	reviewpkg "go.kenn.io/roborev/internal/review"
@@ -1345,4 +1346,44 @@ func TestPanelMemberEventIgnored(t *testing.T) {
 	h.Poller.handleReviewCompleted(ciEvent(members[0].ID, "review.completed"))
 
 	assert.Empty(*comments, "a member event must not post a PR comment")
+}
+
+func TestQuotaWaitForCIPanelMember(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.BatchTimeout = "1m"
+	comments := h.CaptureComments()
+	h.CaptureCommitStatuses()
+	panel, synth, _ := h.seedBlockedPanelRun(t, "acme/api", 5, "headsha111", "base..headsha111", []jobSpec{{Agent: "test"}})
+	member, err := h.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, member)
+	pool := NewWorkerPool(h.DB, NewStaticConfig(h.Cfg), 1, NewBroadcaster(), nil, nil)
+	reset := time.Now().Add(2 * time.Hour)
+	pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: reset}
+	}
+	pool.failOrRetryInner(testWorkerID, member, member.Agent, "quota exhausted", true)
+	waiting, err := h.DB.GetJobByID(member.ID)
+	require.NoError(t, err)
+	require.Equal(t, storage.JobStatusQueued, waiting.Status)
+	require.NotNil(t, waiting.RetryNotBefore)
+	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
+	h.backdatePanelCreatedAt(t, panel.ID)
+	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
+	h.Poller.reconcilePanelPosting(t.Context(), "acme/api")
+	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, member.ID))
+	assert.Empty(t, *comments)
+	assert.True(t, h.synthBlocked(t, member.PanelRunUUID))
+	_, err = h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), member.ID)
+	require.NoError(t, err)
+	claimed, err := h.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.Equal(t, member.ID, claimed.ID)
+	require.NoError(t, h.DB.CompleteJob(member.ID, "test", string(testutil.ReviewFixtureJSON("No issues found."))))
+	require.NoError(t, h.DB.MaybeReleasePanelSynthesisContext(t.Context(), panel.PanelRunUUID))
+	h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
+	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+	assert.Len(t, *comments, 1)
+	assert.True(t, h.panelPostedAt(t, panel.ID))
 }

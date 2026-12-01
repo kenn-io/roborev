@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -611,7 +612,7 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 				assert.Equal(t, "true", r.URL.Query().Get("include_panel_members"))
 				jobs = make([]storage.ReviewJob, 60)
 				for i := range jobs {
-					jobs[i] = storage.ReviewJob{ID: int64(i + 1), Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}
+					jobs[i] = storage.ReviewJob{ID: int64(i + 1), GitRef: "abcdef012345", RepoName: "a-very-long-repository-name", Status: storage.JobStatusQueued, Agent: "claude-code", Error: "quota: limit", RetryNotBefore: &until, LimitWaitSince: &since}
 				}
 				jobs = append(jobs, storage.ReviewJob{Status: storage.JobStatusQueued, Agent: "test", Error: "unknown", RetryNotBefore: &until})
 			}
@@ -623,6 +624,14 @@ func TestStatusCmdShowsLimitWait(t *testing.T) {
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "waiting: claude quota until "+until.Format(timeFormat))
 	assert.Contains(t, output, "waiting 2h0m0s")
+	assert.Equal(t, 60, strings.Count(output, "quota until"))
 	assert.Contains(t, output, "60")
 	assert.NotContains(t, output, "waiting: test")
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.Contains(line, "quota until") {
+			assert.LessOrEqual(t, strings.Index(line, until.Format(timeFormat))+len(until.Format(timeFormat)), 80)
+			assert.LessOrEqual(t, strings.Index(line, "waiting 2h0m0s")+len("waiting 2h0m0s"), 80)
+			assert.Contains(t, line, "waiting 2h0m0s")
+		}
+	}
 }

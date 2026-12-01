@@ -1,5 +1,11 @@
 package tui
 
+import (
+	"time"
+
+	"go.kenn.io/roborev/internal/review"
+)
+
 // queuePaneColumns returns the visible queue columns that fit paneW,
 // dropping from the end of the user's configured column order (rightmost-
 // configured drops first). colSel, colJobID, and colRef always survive.
@@ -12,7 +18,9 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	for _, row := range m.visibleQueueRows() {
 		if row.depth == 1 {
 			core[colReviewType] = true
-			break
+		}
+		if review.LimitWaitLabel(*row.job, time.Now()) != "" {
+			core[colStatus] = true
 		}
 	}
 	estimate := func(c int) int {

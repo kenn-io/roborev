@@ -1597,7 +1597,7 @@ func (db *DB) failJob(ctx context.Context, jobID int64, errorMsg, predicate stri
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	args := append([]any{preciseTimestampAt(finished), errorMsg, now, jobID}, attemptArgs...)
 	result, err := tx.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', finished_at = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'running'`+predicate, args...)
 	if err != nil {
@@ -2064,7 +2064,7 @@ func (db *DB) deferJobUntil(ctx context.Context, jobID int64, workerID string, m
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var deadline, failure any
 	if !until.IsZero() {
 		deadline = preciseTimestampAt(until)

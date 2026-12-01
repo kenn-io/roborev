@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +23,7 @@ func TestGoalQuotaFailureCoolsAgent(t *testing.T) {
 	// cooldown handling without invoking a CLI.
 	c.Pool.classify = func(_ string, message string) agent.LimitClassification {
 		if strings.Contains(message, "test agent configured to fail") {
-			return agent.LimitClassification{Kind: agent.LimitKindQuota}
+			return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: time.Now().Add(time.Hour)}
 		}
 		return agent.LimitClassification{}
 	}
@@ -50,7 +51,7 @@ func TestGoalQuotaFailureSkipsUnsupportedBackup(t *testing.T) {
 	c.Pool.cfgGetter.Config().ReviewBackupAgent = "test"
 	c.Pool.classify = func(_ string, message string) agent.LimitClassification {
 		if strings.Contains(message, "test agent configured to fail") {
-			return agent.LimitClassification{Kind: agent.LimitKindQuota}
+			return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: time.Now().Add(time.Hour)}
 		}
 		return agent.LimitClassification{}
 	}

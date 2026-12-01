@@ -8034,3 +8034,19 @@ func TestFixPanelPaneLinesShowsPlanFirstStateAndToggleHint(t *testing.T) {
 	assert.Contains(lines[0], "Plan first: on")
 	assert.NotContains(lines[4], "ctrl+p: plan")
 }
+
+func TestQuotaWaitVisibleAtNarrowWidth(t *testing.T) {
+	t.Parallel()
+	until := time.Now().Add(2 * time.Hour)
+	jobs := []storage.ReviewJob{
+		{ID: 1, GitRef: "abc123", RepoName: "example", Agent: "claude-code", Status: storage.JobStatusQueued, Error: "quota: exhausted", RetryNotBefore: &until},
+		{ID: 2, GitRef: "def456", RepoName: "example", Agent: "test", Status: storage.JobStatusQueued},
+	}
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 24), withTestJobs(jobs...))
+	full := stripANSI(m.renderQueueView())
+	assert.Contains(t, full, "quota until")
+	assert.Contains(t, full, until.Format("3:04 PM"))
+	split := stripANSI(strings.Join(m.renderQueuePaneBody(80, 10), "\n"))
+	assert.Contains(t, split, "quota until")
+	assert.Contains(t, split, until.Format("3:04 PM"))
+}

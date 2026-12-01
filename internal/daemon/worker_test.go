@@ -3546,7 +3546,10 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	executionErr := errors.New("claude-code failed\nstream: stream errors: You've hit your weekly limit · resets 4pm (UTC): exit status 1")
 	classification := agent.ClassifyLimit("claude-code", executionErr.Error())
 	assert.Equal(t, agent.LimitKindQuota, classification.Kind)
-	assert.True(t, classification.ResetAt.IsZero())
+	assert.True(t, classification.ResetAt.After(start))
+	assert.LessOrEqual(t, classification.ResetAt.Sub(start), 24*time.Hour)
+	assert.Equal(t, 16, classification.ResetAt.UTC().Hour())
+	assert.Zero(t, classification.ResetAt.UTC().Minute())
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
@@ -3564,7 +3567,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	expiry, ok := tc.Pool.agentCooldowns["claude-code"]
 	tc.Pool.agentCooldownsMu.RUnlock()
 	require.True(t, ok, "expected claude-code cooldown entry")
-	assert.WithinDuration(t, start.Add(10*time.Minute), expiry, time.Minute)
+	assert.WithinDuration(t, start.Add(min(10*time.Minute, classification.ResetAt.Sub(start))), expiry, time.Second)
 }
 
 func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
@@ -3600,7 +3603,7 @@ func TestFailOrRetryInner_TypographicApostropheLimitWaits(t *testing.T) {
 			errorText: "agent: codex failed: exit status 1 (parse error: codex stream reported " +
 				"failure: You\u2019ve hit your usage limit. Visit " +
 				"https://chatgpt.com/settings/usage to purchase more credits or try again at " +
-				"Oct 14th, 2026 3:31 AM.)",
+				"Oct 14th, 2099 3:31 AM.)",
 			wantPrefix: review.QuotaErrorPrefix,
 		},
 		{
@@ -3660,8 +3663,7 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			name:       "quota",
 			agentName:  "codex",
 			errorText:  "you've hit your usage limit",
-			wantStatus: storage.JobStatusQueued,
-			wantRetry:  1,
+			wantStatus: storage.JobStatusFailed,
 			wantPrefix: review.QuotaErrorPrefix,
 			wantCool:   true,
 		},
@@ -3669,9 +3671,8 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			name:       "session",
 			agentName:  "claude-code",
 			errorText:  "you've hit your session limit",
-			wantStatus: storage.JobStatusQueued,
-			wantRetry:  1,
-			wantPrefix: review.QuotaErrorPrefix,
+			wantStatus: storage.JobStatusFailed,
+			wantPrefix: review.OutageErrorPrefix,
 			wantCool:   true,
 		},
 	}
@@ -3713,7 +3714,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 		)),
 	)
 
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix))
 	assert.True(t, tc.Pool.isAgentCoolingDown("codex"))
 }
@@ -4672,7 +4673,6 @@ func TestQuotaWaitExclusionsAndLimit(t *testing.T) {
 		name      string
 		configure func(*storage.ReviewJob)
 	}{
-		{"ci", func(j *storage.ReviewJob) { j.Source = storage.JobSourceCI }},
 		{"rebuttal", func(j *storage.ReviewJob) { j.Source = storage.JobSourceRebuttal }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4688,6 +4688,9 @@ func TestQuotaWaitExclusionsAndLimit(t *testing.T) {
 		job := worker.createAndClaimJobWithAgent(t, "limit-exhausted", testWorkerID, "codex")
 		_, err := worker.DB.ExecContext(t.Context(), `UPDATE review_jobs SET retry_count = ? WHERE id = ?`, maxRetries, job.ID)
 		require.NoError(t, err)
+		worker.Pool.classify = func(name, message string) agent.LimitClassification {
+			return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: time.Now().Add(time.Hour)}
+		}
 		worker.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
 		worker.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	})
@@ -4788,4 +4791,14 @@ func TestSessionLimitHoldsFollowersWithoutSpendingRetries(t *testing.T) {
 	assert.Equal(t, maxRetries, waiting.RetryCount)
 	require.NotNil(t, waiting.RetryNotBefore)
 	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
+}
+
+func TestQuotaWithoutResetFails(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "no-reset", testWorkerID, "codex")
+	tc.Pool.failOrRetryInner(testWorkerID, job, "codex", "quota exhausted", true)
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.True(t, strings.HasPrefix(failed.Error, review.QuotaErrorPrefix))
+	assert.Zero(t, failed.RetryCount)
+	assert.Nil(t, failed.RetryNotBefore)
 }

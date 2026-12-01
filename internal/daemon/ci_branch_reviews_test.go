@@ -957,3 +957,38 @@ func TestCIDefaultBranchCompletionPublishesOnlyItsOwnStatus(t *testing.T) {
 	assert.Equal(t, map[string]int{second: 1}, attempts,
 		"a completion does not retry the statuses that failed earlier")
 }
+
+func TestQuotaWaitForCIBranchReview(t *testing.T) {
+	h := newBranchReviewHarness(t)
+	h.cfg.CI.BatchTimeout = "1m"
+	h.poll(t)
+	sha := h.origin.CommitFile("app.txt", "changed\n", "change")
+	h.poll(t)
+	h.takeStatuses()
+	job, err := h.db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	reset := time.Now().Add(2 * time.Hour)
+	h.pool.classify = func(name, message string) agent.LimitClassification {
+		return agent.LimitClassification{Kind: agent.LimitKindQuota, ResetAt: reset}
+	}
+	h.pool.failOrRetryInner(testWorkerID, job, job.Agent, "quota exhausted", true)
+	waiting, err := h.db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	require.Equal(t, storage.JobStatusQueued, waiting.Status)
+	require.NotNil(t, waiting.RetryNotBefore)
+	assert.WithinDuration(t, reset, *waiting.RetryNotBefore, time.Second)
+	h.poll(t)
+	assert.Empty(t, h.takeStatuses())
+	waiting, err = h.db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, waiting.Status)
+	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), job.ID)
+	require.NoError(t, err)
+	h.pool.agentCooldownsMu.Lock()
+	delete(h.pool.agentCooldowns, agent.CanonicalName(job.Agent))
+	h.pool.agentCooldownsMu.Unlock()
+	h.runJobs(t)
+	h.poll(t)
+	assert.Contains(t, h.takeStatuses(), branchStatus{SHA: sha, State: "success", Description: "No issues found"})
+}

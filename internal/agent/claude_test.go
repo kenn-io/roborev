@@ -959,7 +959,11 @@ func TestClaudeReviewWithSchemaWeeklyLimitIsQuota(t *testing.T) {
 	require.ErrorAs(t, err, &exitErr)
 	classification := ClassifyLimit("claude-code", "agent: "+err.Error())
 	assert.Equal(t, LimitKindQuota, classification.Kind)
-	assert.True(t, classification.ResetAt.IsZero())
+	now := time.Now()
+	assert.True(t, classification.ResetAt.After(now))
+	assert.LessOrEqual(t, classification.ResetAt.Sub(now), 24*time.Hour)
+	assert.Equal(t, 16, classification.ResetAt.UTC().Hour())
+	assert.Zero(t, classification.ResetAt.UTC().Minute())
 	assert.Zero(t, classification.CooldownFor)
 }
 

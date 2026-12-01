@@ -316,7 +316,7 @@ func statusCmd() *cobra.Command {
 						if j.LimitWaitSince != nil {
 							elapsed = "waiting " + time.Since(*j.LimitWaitSince).Round(time.Minute).String()
 						}
-						fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n", j.ID, shortRef(j.GitRef), j.RepoName, j.AgentLabel(), label, elapsed)
+						fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\n", j.ID, shortRef(j.GitRef), label, elapsed, j.RepoName)
 					}
 					w.Flush()
 					if shown {
@@ -343,12 +343,8 @@ func statusCmd() *cobra.Command {
 					if status.MachineID != nil && j.SourceMachineID != nil && *j.SourceMachineID != *status.MachineID {
 						repoDisplay += " [remote]"
 					}
-					jobStatus := string(j.Status)
-					if label := review.LimitWaitLabel(j, time.Now()); label != "" {
-						jobStatus = label
-					}
 					fmt.Fprintf(w, "  %d\t%s\t%s\t%s\t%s\t%s\n",
-						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, jobStatus, elapsed)
+						j.ID, shortRef(j.GitRef), repoDisplay, j.Agent, j.Status, elapsed)
 				}
 				w.Flush()
 			}

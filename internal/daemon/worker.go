@@ -2279,13 +2279,13 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	expiry := time.Now().Add(dur)
 	wp.cooldownAgent(agentName, expiry)
 	log.Printf("[%s] Agent %s limit exhausted, cooldown %v", workerID, agentName, dur)
-	resumeAt := expiry
 	if classification.ResetAt.After(time.Now()) {
-		resumeAt = classification.ResetAt
-	} else if classification.CooldownFor > 0 {
-		resumeAt = time.Now().Add(classification.CooldownFor)
+		return classification.ResetAt
 	}
-	return resumeAt
+	if classification.CooldownFor > 0 {
+		return time.Now().Add(classification.CooldownFor)
+	}
+	return time.Time{}
 }
 
 func (wp *WorkerPool) failOrRetryInnerLocked(
@@ -2918,13 +2918,9 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 }
 
 func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerID string, job *storage.ReviewJob, agentName, errorMsg string) {
-	wp.agentCooldownsMu.RLock()
-	until := wp.agentCooldowns[agent.CanonicalName(agentName)]
-	wp.agentCooldownsMu.RUnlock()
-	if deadline, err := wp.db.LimitWaitUntil(ctx, agentName, review.QuotaErrorPrefix); err != nil {
+	until, err := wp.db.LimitWaitUntil(ctx, agentName, review.QuotaErrorPrefix)
+	if err != nil {
 		log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
-	} else if deadline.After(until) {
-		until = deadline
 	}
 	wp.runAttemptTransition(workerID, job, func() {
 		wp.failoverOrFailWithPrefixLocked(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota", until, false)
@@ -2969,7 +2965,7 @@ func (wp *WorkerPool) failoverOrFailWithPrefixLocked(
 		}
 	}
 
-	if resumeAt.After(time.Now()) && job.IsReviewJob() && !job.IsCIReview() {
+	if resumeAt.After(time.Now()) && job.IsReviewJob() {
 		// Attempt transitions finish independently of the canceled job context.
 		waitError := prefixedFailure(review.QuotaErrorPrefix, errorMsg)
 		var waiting bool
