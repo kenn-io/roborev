@@ -250,8 +250,9 @@ file (`~/.roborev/config.toml`, or the file passed to
 
 **Save** writes the file and the daemon applies it before answering, so the next
 review uses the new values. A repository's `.roborev.toml` still wins for the
-single-value settings it sets; its review instructions and skip patterns are
-added to the global ones. A value the daemon rejects, such as an unknown
+single-value settings it sets; its skip patterns are added to the global ones.
+Its review instructions are also added unless it sets
+`review_guidelines_supersede_global`. A value the daemon rejects, such as an unknown
 reasoning level, leaves the file unchanged and shows the daemon's message.
 
 Only a session on the daemon's own computer can save. Token and proxy sessions
