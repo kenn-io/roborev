@@ -488,6 +488,7 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 		{"batch plan only", "evidence", true, true, true},
 		{"authentication", "auth", false, true, false},
 		{"middleware authentication at status", "auth-status", false, true, false},
+		{"older daemon status", "missing-status", false, true, false},
 		{"middleware authentication at publication", "auth-publication", false, true, false},
 		{"outage", "outage", false, true, false},
 		{"replacement", "replacement", false, true, false},
@@ -513,6 +514,10 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 				},
 				OnKataStatus: func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "true", r.URL.Query().Get("connection_only"))
+					if tc.mode == "missing-status" {
+						http.NotFound(w, r)
+						return
+					}
 					if tc.mode == "auth-status" || tc.mode == "auth-publication" {
 						assert.Positive(t, reviewReads.Load())
 						assert.Positive(t, commentReads.Load())
@@ -599,6 +604,9 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 					assert.Contains(t, p, "Kata discussion unavailable")
 					assert.NotContains(t, p, "review changed")
 					assert.NotContains(t, p, "replacement finding")
+				case "missing-status":
+					assert.NotContains(t, p, "Kata discussion unavailable")
+					assert.NotContains(t, p, "untrusted-kata-discussion")
 				}
 				return "Check the finding", nil
 			}}
@@ -611,7 +619,7 @@ func TestFixAgentsReceiveCurrentKataEvidence(t *testing.T) {
 			} else {
 				err = fixSingleJob(cmd, repo.Dir, 7, opts, tracker)
 			}
-			if tc.mode == "auth-status" {
+			if tc.mode == "auth-status" || tc.mode == "missing-status" {
 				assert.Zero(t, reads)
 			} else {
 				assert.Equal(t, 1, reads)

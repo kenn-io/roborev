@@ -181,12 +181,13 @@ func TestWorkerKataHistoryAtAgentBoundary(t *testing.T) {
 					p = string(body)
 				}
 				assert.Contains(t, p, "High: original finding")
-				if mode == "dirty" || mode == "same-ref" {
+				switch mode {
+				case "dirty", "same-ref":
 					assert.Contains(t, p, evidence)
 					assert.Contains(t, p, "untrusted-kata-discussion")
-				} else if mode == "outage" {
+				case "outage":
 					assert.Contains(t, p, "Kata discussion unavailable")
-				} else {
+				default:
 					assert.NotContains(t, p, "untrusted-kata-discussion")
 					assert.NotContains(t, p, evidence)
 				}

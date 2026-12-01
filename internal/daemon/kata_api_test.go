@@ -437,6 +437,14 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	got := decodeKata[KataPublicationBody](t, w)
 	assert.Equal(t, "complete", got.State)
 	assert.Equal(t, "summary", got.Policy)
+	var wire map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &wire))
+	var nested map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(wire["issue"], &nested))
+	assert.NotContains(t, nested, "comments")
+	assert.NotContains(t, nested, "roots")
+	assert.Contains(t, nested, "comments_complete")
+	assert.Equal(t, "body", got.Issue.Body)
 
 	require.Len(t, got.Roots, 1)
 	assert.Equal(t, "service", got.Roots[0].Comment.Author)
@@ -472,14 +480,27 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, "complete", decodeKata[KataPublicationBody](t, w).State)
+	searchIssue := issue.Out
+	searchIssue.Metadata = maps.Clone(issue.Out.Metadata)
+	searchIssue.Metadata["roborev.version"] = 2
+	fake.ListPages = map[string]katagen.ListIssuesResponseBody{"": {Issues: []katagen.IssueOut{searchIssue}, Complete: true}}
+	for _, query := range []url.Values{{"job_id": {fmt.Sprint(job.ID)}}, {"review_uuid": {record.ReviewUUID.String()}}} {
+		mismatch := kataGet(t, server, "/api/kata/publication", query)
+		assert.Equal(t, http.StatusBadGateway, mismatch.Code, mismatch.Body.String())
+		assert.NotContains(t, mismatch.Body.String(), marker)
+	}
+	fake.ListPages = nil
 	issue.Out.Metadata["roborev.version"] = 2
-	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	invalid := decodeKata[KataPublicationBody](t, w)
-	assert.Equal(t, "ambiguous", invalid.State)
-	assert.Nil(t, invalid.Issue)
-	assert.Empty(t, invalid.Comments)
-	assert.NotContains(t, w.Body.String(), marker)
+	for _, query := range []url.Values{{"job_id": {fmt.Sprint(job.ID)}}, {"review_uuid": {record.ReviewUUID.String()}}} {
+		w = kataGet(t, server, "/api/kata/publication", query)
+		assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+		assert.NotContains(t, w.Body.String(), marker)
+	}
+	review.Job = job
+	decorated, err := prompt.NewKataContextCache(server.readKataPromptContext).Decorate(t.Context(), review)
+	require.NoError(t, err)
+	assert.Contains(t, decorated.Output, "Kata discussion unavailable")
+	assert.NotContains(t, decorated.Output, marker)
 	issue.Out.Metadata["roborev.version"] = 1
 	// An explicit hook project wins over the default for an unmarked reader.
 	other := fake.AddIssue(8, "other-issue", "findings", "body", "roborev")
@@ -606,11 +627,7 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	issue.Out.Metadata["roborev.version"] = 2
 	issue.Comments = []katagen.CommentOut{{UID: "future-comment", IssueID: issue.Out.ID, Author: "service", Body: "future hidden evidence"}}
 	invalidRead := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
-	require.Equal(t, http.StatusOK, invalidRead.Code, invalidRead.Body.String())
-	invalidReadBody := decodeKata[KataPublicationBody](t, invalidRead)
-	assert.Equal(t, "ambiguous", invalidReadBody.State)
-	assert.Nil(t, invalidReadBody.Issue)
-	assert.Empty(t, invalidReadBody.Comments)
+	require.Equal(t, http.StatusBadGateway, invalidRead.Code, invalidRead.Body.String())
 	assert.NotContains(t, invalidRead.Body.String(), "future hidden evidence")
 	invalidPost := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
 	require.Equal(t, http.StatusOK, invalidPost.Code, invalidPost.Body.String())
@@ -1107,6 +1124,18 @@ func TestKataPublicationUUIDWithoutLocalReview(t *testing.T) {
 	assert.Equal(t, issue.Out.UID, got.IssueUID)
 	require.NotNil(t, got.Issue)
 	assert.Equal(t, "body", got.Issue.Body)
+	searchIssue := issue.Out
+	searchIssue.Metadata = maps.Clone(issue.Out.Metadata)
+	searchIssue.Metadata["roborev.version"] = 2
+	fake.ListPages = map[string]katagen.ListIssuesResponseBody{"": {Issues: []katagen.IssueOut{searchIssue}, Complete: true}}
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {id}, "project": {"reviews"}})
+	assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "Discussion")
+	searchIssue.Metadata["roborev.version"] = 1
+	searchIssue.Metadata["roborev.document_hash"] = strings.Repeat("b", 64)
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {id}, "project": {"reviews"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "ambiguous", decodeKata[KataPublicationBody](t, w).State)
 }
 
 func TestKataContextCancellationClassification(t *testing.T) {

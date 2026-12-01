@@ -553,6 +553,17 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		return status, err
 	}
 	status.Issue = issue
+	searchEnvelope, searchErr := kata.ReadPublicationEnvelope(searchMetadata)
+	envelope, envelopeErr := kata.ReadPublicationEnvelope(issue.Issue.Metadata)
+	for _, err := range []error{searchErr, envelopeErr} {
+		if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
+			status.State = "ambiguous"
+			// Neither the search result nor the issue can authorize interpreting
+			// discussion when either carries a future envelope.
+			status.Issue = nil
+			return status, err
+		}
+	}
 	raw, err := json.Marshal(review.StructuredOutput)
 	if err != nil {
 		return status, err
@@ -561,19 +572,17 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if err != nil {
 		return status, err
 	}
-	matches := func(metadata map[string]any) bool {
-		envelope, err := kata.ReadPublicationEnvelope(metadata)
+	matches := func(envelope kata.PublicationEnvelope, err error) bool {
 		return err == nil && envelope.ReviewUUID == record.ReviewUUID && envelope.DocumentHash == record.DocumentHash && envelope.CompletedAt.Equal(review.CreatedAt) && envelope.FindingCount == len(doc.Findings) && (record.Marker == nil || envelope.Policy == record.Marker.Policy)
 	}
-	if !matches(searchMetadata) {
+	if !matches(searchEnvelope, searchErr) {
 		status.State = "ambiguous"
 		return status, errors.New("kata issue metadata differs")
 	}
-	if !matches(issue.Issue.Metadata) {
+	if !matches(envelope, envelopeErr) {
 		status.State = "ambiguous"
 		return status, errors.New("kata issue metadata changed")
 	}
-	envelope, _ := kata.ReadPublicationEnvelope(issue.Issue.Metadata)
 	expected, err := kata.PublicationFromSource(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, envelope.Policy)
 	if err != nil {
 		return status, err
