@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -568,6 +569,7 @@ func TestGoalWatchRetriesFailedSnapshot(t *testing.T) {
 			completed: func(string, []string) (string, error) { return "", nil },
 			pending:   func(string, []string) ([]pendingGoal, error) { return nil, nil },
 			latest:    func(string, string) (*storage.ReviewJob, error) { return job, nil },
+			report:    func(string, error) {},
 			enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
 				count++
 				job = &storage.ReviewJob{Status: storage.JobStatusQueued}
@@ -751,4 +753,80 @@ func TestGoalWatchTracksOnlyAutomaticPending(t *testing.T) {
 	pending = nil
 	require.NoError(t, w.pollCheckout(t.Context(), checkout))
 	assert.Equal(t, 1, enqueued)
+}
+
+func TestGoalWatchSeparateSuccessPreventsRetry(t *testing.T) {
+	for _, checkboxChange := range []bool{false, true} {
+		t.Run(fmt.Sprint(checkboxChange), func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			registered, err := db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "- [ ] Task\n"}}}
+			enqueue := func(s goalreview.Snapshot, source string) *storage.ReviewJob {
+				job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, Agent: "pi", GitRef: s.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(s), PromptPrebuilt: true, Source: source})
+				require.NoError(t, err)
+				return job
+			}
+			succeed := func(s goalreview.Snapshot) {
+				job := enqueue(s, "manual")
+				claimed, err := db.ClaimJob("worker")
+				require.NoError(t, err)
+				require.Equal(t, job.ID, claimed.ID)
+				require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "pi", claimed.Prompt, "No issues found."))
+			}
+			w := newGoalWatcher(goalWatchDeps{
+				inspect: func(context.Context, goalCheckout) (goalWatchInput, error) {
+					return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
+				},
+				completed: func(string, []string) (string, error) { return "", nil },
+				pending: func(root string, watch []string) ([]pendingGoal, error) {
+					items, err := server.goalPending(root, watch)
+					if !checkboxChange {
+						succeed(snapshot)
+					}
+					return items, err
+				},
+				latest: server.goalLatest, succeeded: server.goalSucceeded,
+				enqueue: func(_ context.Context, _ goalCheckout, s goalreview.Snapshot) (pendingGoal, error) {
+					enqueue(s, "goal_watch")
+					return pendingGoal{hash: s.WatchID([]string{"goal"}), ref: s.ID()}, nil
+				},
+			})
+			checkout := goalCheckout{root: repo.Path()}
+			require.NoError(t, w.pollCheckout(t.Context(), checkout))
+			claimed, err := db.ClaimJob("worker")
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			_, err = db.FailJob(claimed.ID, "worker", "provider unavailable")
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`, time.Now().Add(-3*time.Minute).Format(time.RFC3339Nano), claimed.ID)
+			require.NoError(t, err)
+			if checkboxChange {
+				snapshot.Artifacts[0].Content = "- [x] Task\n"
+				succeed(snapshot)
+			}
+			w.deps.pending = server.goalPending
+			require.NoError(t, w.pollCheckout(t.Context(), checkout))
+			jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			require.NoError(t, err)
+			assert.Len(t, jobs, 2)
+		})
+	}
+}
+
+func TestGoalWatchReportsExhaustedRetries(t *testing.T) {
+	now := time.Now().Add(-time.Hour)
+	w := newGoalWatcher(goalWatchDeps{latest: func(string, string) (*storage.ReviewJob, error) {
+		return &storage.ReviewJob{Status: storage.JobStatusFailed, FinishedAt: &now}, nil
+	}})
+	w.retries["checkout"] = goalRetry{ref: "snapshot", attempt: 3}
+	var root string
+	var reported error
+	w.deps.report = func(r string, err error) { root, reported = r, err }
+	_, err := w.retryAttempt("checkout", nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "checkout", root)
+	require.Error(t, reported)
+	assert.Contains(t, reported.Error(), "3")
 }
