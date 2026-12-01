@@ -459,7 +459,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	batchNum := 0
 	cur := pushCursor{}
 	for batchNum < maxPushBatches {
-		prevJob, prevReview := cur.job, cur.reviewJob
+		prevJob := cur.job
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			w.observeFailure(err)
@@ -471,9 +471,8 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 		// A batch can advance past rows PostgreSQL refused without pushing any
 		// items. Keep scanning so those rows don't block healthy jobs behind them.
-		advanced := cur.job != prevJob || cur.reviewJob != prevReview
 		pushedNothing := pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0
-		if pushedNothing && (!advanced || reportableSyncError(w.passError)) {
+		if pushedNothing && (cur.job == prevJob || reportableSyncError(w.passError)) {
 			break
 		}
 

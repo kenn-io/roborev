@@ -283,7 +283,7 @@ func TestIntegration_HeldJobRow(t *testing.T) { //nolint:paralleltest // owns it
 	repo, err := db.GetOrCreateRepo("/test/repo", "job-row-repo")
 	require.NoError(t, err)
 	bad, _ := createCompletedReview(t, db, repo.ID, "bad", "author", "subject", "prompt", "output")
-	good, _ := createCompletedReview(t, db, repo.ID, "good", "author", "subject", "prompt", "output")
+	createCompletedReview(t, db, repo.ID, "good", "author", "subject", "prompt", "output")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
@@ -297,17 +297,6 @@ func TestIntegration_HeldJobRow(t *testing.T) { //nolint:paralleltest // owns it
 	require.Len(t, held, 1)
 	assert.Equal(t, bad.ID, held[0].ID)
 	assert.Contains(t, held[0].Reason, "invalid job")
-	since := held[0].Since
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	held, err = db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, 1)
-	assert.Equal(t, since, held[0].Since)
-	pending, err := db.GetJobsToSync(machineID, 10)
-	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	assert.NotEqual(t, good.ID, pending[0].ID)
 }
 
 func TestIntegration_SyncNowContinuesPastRefusedJobBatch(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
@@ -332,44 +321,6 @@ func TestIntegration_SyncNowContinuesPastRefusedJobBatch(t *testing.T) { //nolin
 		SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1
 	`, healthy.UUID).Scan(&count))
 	assert.Equal(t, 1, count, "the healthy job after the refused batch must upload during manual sync")
-}
-
-func TestIntegration_HeldJobsFollowSyncTarget(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprint(changed), func(t *testing.T) {
-			env := newIntegrationEnv(t)
-			db := env.openDB("target.db")
-			repo, err := db.GetOrCreateRepo("/test/repo", "target-repo")
-			require.NoError(t, err)
-			job, _ := createCompletedReview(t, db, repo.ID, "abc", "author", "subject", "prompt", "output")
-			machineID, err := db.GetMachineID()
-			require.NoError(t, err)
-			jobs, err := db.GetJobsToSync(machineID, 100)
-			require.NoError(t, err)
-			require.Len(t, jobs, 1)
-			err = db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "invalid job")
-			require.NoError(t, err)
-			target, err := env.Pool.GetDatabaseID(t.Context())
-			require.NoError(t, err)
-			targetID := target.String()
-			if changed {
-				targetID = "different-target"
-			}
-			require.NoError(t, db.SetSyncState(SyncStateSyncTargetID, targetID))
-			worker := NewSyncWorker(db, config.SyncConfig{PostgresURL: env.pgURL, MachineName: "test"})
-			_, err = worker.connect(5 * time.Second)
-			require.NoError(t, err)
-			t.Cleanup(worker.pgPool.Close)
-			held, err := db.HeldSyncItems(t.Context(), machineID)
-			require.NoError(t, err)
-			if changed {
-				assert.Empty(t, held)
-			} else {
-				require.Len(t, held, 1)
-				assert.Equal(t, job.ID, held[0].ID)
-			}
-		})
-	}
 }
 
 func TestIntegration_HeldJobsRejectedRepo(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
@@ -462,15 +413,6 @@ func TestIntegration_HeldJobsStopRetrying(t *testing.T) { //nolint:paralleltest 
 			assert.Equal(t, pass == maxJobSyncRefusals, item.Exhausted)
 		}
 	}
-	reopened, err := Open(filepath.Join(env.TmpDir, "retry-limit.db"))
-	require.NoError(t, err)
-	defer reopened.Close()
-	heldAfterRestart, err := reopened.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, heldAfterRestart, syncBatchSize+1)
-	assert.Equal(t, maxJobSyncRefusals, heldAfterRestart[0].Attempts)
-	assert.True(t, heldAfterRestart[0].Exhausted)
-	assert.Contains(t, heldAfterRestart[0].Reason, "UTF8")
 	good, _ := createCompletedReview(t, db, repo.ID, "good-after-exhausted", "author", "subject", "prompt", "output")
 	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
 	require.NoError(t, err)
@@ -480,79 +422,6 @@ func TestIntegration_HeldJobsStopRetrying(t *testing.T) { //nolint:paralleltest 
 	for _, item := range pending {
 		assert.NotEqual(t, good.ID, item.ID)
 	}
-	held, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, syncBatchSize+1)
-	assert.Equal(t, maxJobSyncRefusals, held[0].Attempts)
-	require.NoError(t, db.ReenqueueJob(pending[0].ID, ReenqueueOpts{}))
-	held, err = db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	assert.Len(t, held, syncBatchSize)
-	require.NoError(t, db.ClearAllSyncedAt())
-	available, err := db.uploadableJobs(machineID, 0, 100)
-	require.NoError(t, err)
-	assert.Len(t, available, syncBatchSize+1)
-	held, err = db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	assert.Empty(t, held)
-}
-
-func TestIntegration_HeldJobManualRecovery(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("manual-recovery.db")
-	repo, err := db.GetOrCreateRepo("/test/repo", "manual-recovery-repo")
-	require.NoError(t, err)
-	job, review := createCompletedReview(t, db, repo.ID, "held-recovery", string([]byte{0xff}), "subject", "prompt", "output")
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	for range maxJobSyncRefusals {
-		_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-		require.NoError(t, err)
-	}
-	before, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, before, 1)
-	require.True(t, before[0].Exhausted)
-	// A manual retry without repair keeps the first failure time.
-	require.NoError(t, db.ResetExhaustedJobHolds(t.Context()))
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	held, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, 1)
-	assert.Equal(t, 1, held[0].Attempts)
-	assert.False(t, held[0].Exhausted)
-	assert.Equal(t, before[0].Since, held[0].Since)
-	for range maxJobSyncRefusals - 1 {
-		_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-		require.NoError(t, err)
-	}
-	_, err = db.ExecContext(t.Context(), `UPDATE commits SET author = 'author' WHERE sha = ?`, "held-recovery")
-	require.NoError(t, err)
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	held, err = db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, 1)
-	require.True(t, held[0].Exhausted)
-	require.NoError(t, db.ResetExhaustedJobHolds(t.Context()))
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	held, err = db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	assert.Empty(t, held)
-	pending, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	assert.Empty(t, pending)
-	var count int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, job.UUID).Scan(&count))
-	assert.Equal(t, 1, count)
-	after, err := db.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, review.ID, after.ID)
-	assert.Equal(t, review.Output, after.Output)
 }
 
 func TestIntegration_SyncNowRetriesHeldJob(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema

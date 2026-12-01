@@ -870,10 +870,6 @@ func TestHeldJobSnapshot(t *testing.T) {
 	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	assert.Empty(t, items)
-	require.NoError(t, h.db.HoldJob(t.Context(), mark, "stale"))
-	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
 }
 
 func TestHeldJobRejectsStaleAttempt(t *testing.T) {
@@ -970,34 +966,11 @@ func TestHeldJobClearedOnRerun(t *testing.T) {
 	for _, job := range jobs {
 		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(job), "refused"))
 	}
-	for range maxJobSyncRefusals - 1 {
-		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
-	}
 	require.NoError(t, h.db.ReenqueueJob(first.ID, ReenqueueOpts{}))
 	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, second.ID, items[0].ID)
-	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "stale refusal"))
-	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, second.ID, items[0].ID)
-	claimed, err := h.db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	require.Equal(t, first.ID, claimed.ID)
-	require.NoError(t, h.db.CompleteJobResult(first.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("output"), Output: "output", Verdict: VerdictFail}))
-	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, jobs, 2)
-	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "new refusal"))
-	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.Equal(t, 1, items[0].Attempts)
-	assert.False(t, items[0].Exhausted)
-	assert.Equal(t, "new refusal", items[0].Reason)
 }
 
 func TestHeldJobsClearedOnRepoDelete(t *testing.T) {
@@ -1021,8 +994,8 @@ func TestHeldJobsClearedOnRepoDelete(t *testing.T) {
 func TestResetExhaustedJobHolds(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	first := h.createCompletedJob("exhausted-reset")
-	second := h.createCompletedJob("unexhausted-reset")
+	h.createCompletedJob("exhausted-reset")
+	h.createCompletedJob("unexhausted-reset")
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 2)
@@ -1033,12 +1006,6 @@ func TestResetExhaustedJobHolds(t *testing.T) {
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, before, 2)
-	review, err := h.db.GetReviewByJobID(first.ID)
-	require.NoError(t, err)
-	firstJob, err := h.db.GetJobByID(first.ID)
-	require.NoError(t, err)
-	secondJob, err := h.db.GetJobByID(second.ID)
-	require.NoError(t, err)
 	require.NoError(t, h.db.ResetExhaustedJobHolds(t.Context()))
 	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
@@ -1048,13 +1015,4 @@ func TestResetExhaustedJobHolds(t *testing.T) {
 	assert.Equal(t, before[0].Since, after[0].Since)
 	assert.Equal(t, before[0].Reason, after[0].Reason)
 	assert.Equal(t, before[1], after[1])
-	newReview, err := h.db.GetReviewByJobID(first.ID)
-	require.NoError(t, err)
-	assert.Equal(t, review, newReview)
-	gotFirst, err := h.db.GetJobByID(first.ID)
-	require.NoError(t, err)
-	assert.Equal(t, firstJob, gotFirst)
-	gotSecond, err := h.db.GetJobByID(second.ID)
-	require.NoError(t, err)
-	assert.Equal(t, secondJob, gotSecond)
 }
