@@ -37,7 +37,7 @@
       <span class="separator"></span>
 
       {#if daemon.isUpgrading()}
-        <span class="upgrade-notice" role="status"
+        <span class="status-item" role="status"
           >Upgrading database · Showing reviews saved before the upgrade ·
           Actions paused</span
         >
@@ -87,7 +87,6 @@
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
     flex-wrap: wrap;
-    max-width: 100%;
   }
 
   .conn-indicator {
@@ -120,17 +119,6 @@
 
   .status-item {
     white-space: nowrap;
-  }
-
-  .upgrade-notice {
-    max-width: 100%;
-    padding: var(--space-3) var(--space-5);
-    border: var(--border-width) solid
-      color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
-    color: var(--text-primary);
-    font-weight: 500;
   }
 
   .status-counts {

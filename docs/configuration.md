@@ -1665,24 +1665,6 @@ compressed rows and a write-ahead log. SQLite documents that
 [`VACUUM` can need up to twice the database file's size in free disk space](https://www.sqlite.org/lang_vacuum.html#how_vacuum_works).
 Do not estimate peak disk use from the final compressed size alone.
 
-The following synthetic example shows the scale of one conversion. It is not a
-guarantee and does not describe every older release; your peak depends on your
-data and filesystem. The test database was created by roborev 0.56.0 and held
-40,000 jobs, 34,000 linked review commits, 36,800 reviews, and 40,000 logs.
-
-| Measurement | Size |
-| --- | --- |
-| Source database, allocated | 4.35 GB |
-| Staged copy, allocated | 4.88 GB |
-| Staged copy's write-ahead log, peak | 572 MB |
-| Named database files and sidecars, peak total | 9.80 GB, about 5.45 GB above the source |
-
-Named files are the original database, the staged copy, and their SQLite sidecar
-files in the data directory. At the peak they used about 2.25 times the source
-database's size. A free-space check every 0.1 seconds saw the filesystem lose up
-to 8.38 GB, but other activity on the same host shared that filesystem and
-affected the figure. Leave more free space than this example shows.
-
 If the conversion stops before the staged copy is published, the original
 database stays in place and the next start repeats the conversion. If only
 `VACUUM` fails, the daemon logs the error and starts; new jobs reuse the free
