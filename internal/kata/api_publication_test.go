@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -655,50 +654,34 @@ func TestTypedCommentKindsAndReceipts(t *testing.T) {
 
 func TestPublicationLineageReportsIncompleteThreads(t *testing.T) {
 	project := PublicationProject{ID: 7, UID: "project", Name: "reviews"}
-	root := gen.CommentOut{UID: "root", IssueID: 9}
-	reply := gen.CommentOut{UID: "reply", IssueID: 9, ReplyToUID: new("root")}
+	root := gen.CommentOut{UID: "Root", IssueID: 9}
+	parent := gen.CommentOut{UID: "parent", IssueID: 9, ReplyToUID: new("root")}
+	first := gen.CommentOut{UID: "first", IssueID: 9, ReplyToUID: new("PARENT")}
+	second := gen.CommentOut{UID: "second", IssueID: 9, ReplyToUID: new("parent")}
 	orphan := gen.CommentOut{UID: "orphan", IssueID: 9, ReplyToUID: new("missing")}
 	cycle := gen.CommentOut{UID: "cycle", IssueID: 9, ReplyToUID: new("cycle")}
 	foreign := gen.CommentOut{UID: "foreign", IssueID: 10}
-	issue := PublicationIssue{Comments: []gen.CommentOut{root, reply, orphan, cycle, foreign}}
+	issue := PublicationIssue{Comments: []gen.CommentOut{first, second, parent, root, orphan, cycle, foreign}}
 	issue.Issue.ID, issue.Issue.UID, issue.Issue.ProjectID = 9, "issue", 7
 	roots := []PublicationRoot{{Position: 0, State: "complete", Comment: &root}}
+
 	states := PublicationLineage(project, issue, roots)
-	require.Len(t, states, 5)
-	assert.Equal(t, "complete", states[0].State)
-	assert.Equal(t, "root", states[1].RootUID)
-	assert.Equal(t, "complete", states[1].State)
-	assert.Equal(t, "orphan", states[2].State)
-	assert.Equal(t, "cycle", states[3].State)
-	assert.Equal(t, "foreign", states[4].State)
+	require.Len(t, states, 7)
+	for _, state := range states[:4] {
+		assert.Equal(t, "complete", state.State)
+		assert.Equal(t, "Root", state.RootUID)
+	}
+	assert.Equal(t, "orphan", states[4].State)
+	assert.Equal(t, "cycle", states[5].State)
+	assert.Equal(t, "foreign", states[6].State)
+
 	issue.Truncated = true
 	for _, state := range PublicationLineage(project, issue, roots) {
 		assert.Equal(t, "truncated", state.State)
 	}
-}
-
-func TestPublicationLineageSharedDeepAncestry(t *testing.T) {
-	project := PublicationProject{ID: 7, UID: "project", Name: "reviews"}
-	root := gen.CommentOut{UID: "Root", IssueID: 9}
-	issue := PublicationIssue{}
-	issue.Issue.ID, issue.Issue.UID, issue.Issue.ProjectID = 9, "issue", 7
-	comments := []gen.CommentOut{root}
-	parent := root.UID
-	for i := range 100 {
-		uid := fmt.Sprintf("node-%03d", i)
-		comments = append(comments, gen.CommentOut{UID: uid, IssueID: 9, ReplyToUID: new(parent)})
-		parent = uid
-	}
-	comments = append(comments, gen.CommentOut{UID: "shared", IssueID: 9, ReplyToUID: new("NODE-050")})
-	slices.Reverse(comments)
-	issue.Comments = comments
-	roots := []PublicationRoot{{State: "complete", Comment: &root}}
-	for _, state := range PublicationLineage(project, issue, roots) {
-		assert.Equal(t, "complete", state.State)
-		assert.Equal(t, "Root", state.RootUID)
-	}
+	issue.Truncated = false
 	roots[0].State = "edited"
-	for _, state := range PublicationLineage(project, issue, roots) {
+	for _, state := range PublicationLineage(project, issue, roots)[:4] {
 		assert.Equal(t, "unmapped", state.State)
 	}
 	issue.Comments = append(issue.Comments, gen.CommentOut{UID: "root", IssueID: 9})

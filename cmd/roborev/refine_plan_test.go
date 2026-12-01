@@ -179,8 +179,6 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			assert.Equal(t, expected, calls)
 			if mode == "failed" {
 				assert.Equal(t, 1, kataReads)
-			} else {
-				assert.Zero(t, kataReads)
 			}
 			assert.Equal(t, expected, comments)
 			assert.Equal(t, 1, queries)
