@@ -365,12 +365,12 @@ $(CUSTOM_GCL): .custom-gcl.yml
 
 lint: check-golangci-lint $(CUSTOM_GCL)
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
-	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run --fix ./...
+	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
 # Lint Go code without fixing (for CI)
 lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
-	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run ./...
+	TMPDIR="$(GOLANGCI_LINT_TMP)" TMP="$(GOLANGCI_LINT_TMP)" TEMP="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 # Validate Renovate config.
 check-renovate-config:
