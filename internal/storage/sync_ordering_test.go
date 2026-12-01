@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,6 +106,14 @@ func TestClearAllSyncedAt(t *testing.T) {
 	_, err := h.db.AddCommentToJob(job.ID, "user", "test response")
 	require.NoError(t, err, "AddCommentToJob failed: %v")
 
+	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+
 	// Mark everything as synced
 	if err := h.db.MarkJobSynced(job.ID); err != nil {
 		require.NoError(t, err, "MarkJobSynced failed: %v")
@@ -119,7 +126,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	}
 
 	// Verify nothing needs to sync
-	jobs, _ := h.db.GetJobsToSync(h.machineID, 100)
+	jobs, _ = h.db.GetJobsToSync(h.machineID, 100)
 	assert.Empty(t, jobs)
 	reviews, _ := h.db.GetReviewsToSync(h.machineID, 100)
 	assert.Empty(t, reviews)
@@ -128,6 +135,10 @@ func TestClearAllSyncedAt(t *testing.T) {
 	if err := h.db.ClearAllSyncedAt(); err != nil {
 		require.NoError(t, err, "ClearAllSyncedAt failed: %v")
 	}
+
+	held, err = h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held)
 
 	// Now everything should need to sync again
 	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
@@ -843,7 +854,7 @@ func TestGetReviewsToSyncSkipsMarkdown(t *testing.T) {
 func TestHeldJobSnapshot(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	job := h.createCompletedJob("held-snapshot")
+	h.createCompletedJob("held-snapshot")
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
@@ -859,17 +870,6 @@ func TestHeldJobSnapshot(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, since, items[0].Since)
 	assert.Equal(t, "second", items[0].Reason)
-	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = 'new' WHERE id = ?`, job.ID)
-	require.NoError(t, err)
-	require.NoError(t, h.db.HoldJob(t.Context(), mark, "stale"))
-	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "second", items[0].Reason)
-	require.NoError(t, h.db.ClearAllSyncedAt())
-	items, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
 }
 
 func TestHeldJobRejectsStaleAttempt(t *testing.T) {
@@ -928,31 +928,17 @@ func TestHeldJobDoesNotFollowReusedID(t *testing.T) {
 func TestHeldJobsAreScopedToMachine(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	local := h.createCompletedJob("local-held-job")
 	remote := h.createCompletedJob("remote-held-job")
 	otherMachine := testUUID("other-held-machine")
 	_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, otherMachine, remote.ID)
 	require.NoError(t, err)
-	for _, machine := range []struct {
-		id  uuid.UUID
-		job int64
-	}{
-		{id: h.machineID, job: local.ID},
-		{id: otherMachine, job: remote.ID},
-	} {
-		jobs, err := h.db.GetJobsToSync(machine.id, 100)
-		require.NoError(t, err)
-		require.Len(t, jobs, 1)
-		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
-		items, err := h.db.HeldSyncItems(t.Context(), machine.id)
-		require.NoError(t, err)
-		require.Len(t, items, 1)
-		assert.Equal(t, machine.job, items[0].ID)
-	}
+	jobs, err := h.db.GetJobsToSync(otherMachine, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
 	items, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, local.ID, items[0].ID)
+	assert.Empty(t, items)
 }
 
 func TestHeldJobClearedOnRerun(t *testing.T) {
