@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/pkg/client"
 )
 
 func TestKataCommandsThroughRoot(t *testing.T) {
@@ -125,6 +127,65 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 	}
 }
 
+func TestKataShowSelectorQueries(t *testing.T) {
+	var query string
+	var authenticationFailure bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/ping" {
+			fmt.Fprint(w, `{"ok":true,"service":"roborev","version":"test"}`)
+			return
+		}
+		query = r.URL.RawQuery
+		if authenticationFailure {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"status":401,"detail":"authentication\u001b[2J required"}`)
+			return
+		}
+		fmt.Fprint(w, `{"review_uuid":"","document_hash":"","state":"unverified","expired":false,"roots":[],"comments":[{"uid":"c1","body":"evidence","author":"actual","lineage":"orphan","history":"unknown"}]}`)
+	}))
+	defer server.Close()
+	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
+	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+	for _, tc := range []struct {
+		selector, param string
+		issue           bool
+	}{
+		{"11111111-1111-4111-8111-111111111111", "review_uuid", false},
+		{"issue-uid", "issue", false},
+		{"reviews#1234", "issue", false},
+		{"1234", "job_id", false},
+		{"1234", "issue", true},
+	} {
+		root := newRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		args := []string{"--server", server.URL, "kata", "show", tc.selector, "--project", "reviews"}
+		if tc.issue {
+			args = append(args, "--issue")
+		}
+		root.SetArgs(args)
+		require.NoError(t, root.Execute())
+		values, err := url.ParseQuery(query)
+		require.NoError(t, err)
+		assert.Equal(t, tc.selector, values.Get(tc.param))
+		if tc.issue {
+			assert.Empty(t, values.Get("job_id"))
+		}
+		assert.Equal(t, "reviews", values.Get("project"))
+		assert.Contains(t, out.String(), "evidence")
+		assert.Contains(t, out.String(), "lineage: orphan")
+	}
+	authenticationFailure = true
+	root := newRootCmd()
+	root.SetArgs([]string{"--server", server.URL, "kata", "show", "42"})
+	err := root.Execute()
+	require.ErrorIs(t, err, client.ErrKataAuthentication)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.Contains(t, err.Error(), "authentication required")
+}
+
 func TestKataRemoteCommandsRejectedThroughRoot(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.test'\n"), 0o600))
@@ -168,7 +229,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			for _, uid := range commentUIDs.Load().([]string) {
 				comments = append(comments, map[string]any{"uid": uid, "body": "body", "author": "service"})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"uid": "issue-uid", "project": "other", "destination_id": "destination", "reply_teammate": "roborev", "generation": 3, "short_id": "abc1", "qualified_id": "other#abc1", "title": "issue", "body": "body", "status": "open", "labels": []string{}, "comments_complete": commentsComplete.Load(), "comments": comments})
+			_ = json.NewEncoder(w).Encode(map[string]any{"uid": "issue-uid", "project": "other", "destination_id": "destination", "reply_teammate": "roborev", "short_id": "abc1", "qualified_id": "other#abc1", "title": "issue", "body": "body", "status": "open", "labels": []string{}, "comments_complete": commentsComplete.Load(), "comments": comments})
 		case "/api/kata/response":
 			prePostOutput.Store(output.String())
 			posts.Add(1)

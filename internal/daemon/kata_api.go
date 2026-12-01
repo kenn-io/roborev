@@ -228,8 +228,9 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if alias != nil && strings.Contains(ref, "#") {
 		return nil, huma.Error400BadRequest("a qualified issue ref and workspace alias cannot be provided together")
 	}
-	if refProject, _, qualified := strings.Cut(ref, "#"); qualified && project != "" && refProject != project {
-		return nil, huma.Error400BadRequest("qualified issue ref and project disagree")
+	projectName, issueRef, err := kataIssueSelection(ref, project)
+	if err != nil {
+		return nil, err
 	}
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
@@ -239,14 +240,7 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if err != nil {
 		return nil, err
 	}
-	projectName := project
-	issueRef := ref
-	if named, rest, qualified := strings.Cut(ref, "#"); qualified {
-		if named == "" {
-			return nil, huma.Error400BadRequest("empty project in issue reference")
-		}
-		projectName, issueRef = named, rest
-	}
+
 	destination, err := client.ResolvePublicationProject(ctx, projectName)
 	var full kata.PublicationIssue
 	if err == nil {
@@ -262,43 +256,59 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if err != nil {
 		return nil, kataProxyError(err)
 	}
+	if _, envelopeErr := kata.ReadPublicationEnvelope(full.Issue.Metadata); errors.Is(envelopeErr, kata.ErrUnsupportedPublicationVersion) {
+		return nil, kataProxyError(envelopeErr)
+	}
+	result := kataIssueFromPublication(destination, kataDestinationID(client.PublicationEndpoint(), destination.UID), full, nil)
+	result.ReplyTeammate = cfg.ResolvedTeammate()
+	return &KataIssueOutput{Body: result}, nil
+}
+
+func kataIssueSelection(ref, project string) (string, string, error) {
+	ref, project = strings.TrimSpace(ref), strings.TrimSpace(project)
+	if named, rest, qualified := strings.Cut(ref, "#"); qualified {
+		if named == "" || rest == "" || strings.Contains(rest, "#") {
+			return "", "", huma.Error400BadRequest("invalid qualified issue reference")
+		}
+		if project != "" && project != named {
+			return "", "", huma.Error400BadRequest("conflicting project selectors")
+		}
+		return named, rest, nil
+	}
+	if ref == "" {
+		return "", "", huma.Error400BadRequest("empty issue reference")
+	}
+	return project, ref, nil
+}
+
+func kataIssueFromPublication(destination kata.PublicationProject, destinationID string, full kata.PublicationIssue, selectedRoots *[]kata.PublicationRoot) KataIssue {
 	result := kataIssueFromClient(full.Legacy)
 	result.UID = full.Issue.UID
 	result.Project = destination.Name
-	result.ReplyTeammate = cfg.ResolvedTeammate()
 	result.Author, result.Teammate = full.Issue.Author, full.Issue.Teammate
 	result.ProjectUID = destination.UID
-	result.DestinationID = kataDestinationID(client.PublicationEndpoint(), destination.UID)
+	result.DestinationID = destinationID
 	result.Metadata = full.Issue.Metadata
 	result.CommentsComplete = new(!full.Truncated)
 	for _, comment := range full.Comments {
 		result.Comments = append(result.Comments, kataComment(comment))
 	}
-	if err := presentKataEnvelope(&result, full); err != nil {
-		return nil, kataProxyError(err)
-	}
-	return &KataIssueOutput{Body: result}, nil
-}
-
-// presentKataEnvelope adds a readable v1 envelope and its roots to the issue.
-// Ordinary or malformed metadata leaves the issue unannotated, but a
-// recognized future version is refused so its roots are not misreported.
-func presentKataEnvelope(result *KataIssue, full kata.PublicationIssue) error {
-	envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata)
-	if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
-		return err
-	}
-	if err != nil {
-		return nil
-	}
-	result.Envelope = &envelope
-	for _, root := range kata.ReadPublicationRoots(envelope, full) {
-		item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
-		if root.Comment != nil {
-			comment := kataComment(*root.Comment)
-			item.Comment = &comment
+	var roots []kata.PublicationRoot
+	if envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata); err == nil {
+		result.Envelope = &envelope
+		if selectedRoots == nil {
+			roots = kata.ReadPublicationRoots(envelope, full)
 		}
-		result.Roots = append(result.Roots, item)
 	}
-	return nil
+	if selectedRoots != nil {
+		roots = *selectedRoots
+	}
+	result.Roots = kataPublicationBody(&KataPublicationStatus{Roots: roots}).Roots
+	states := kata.PublicationLineage(destination, full, roots)
+	for i := range result.Comments {
+		result.Comments[i].RootUID = states[i].RootUID
+		result.Comments[i].Lineage = states[i].State
+		result.Comments[i].History = "unknown"
+	}
+	return result
 }

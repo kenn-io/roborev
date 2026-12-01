@@ -15,18 +15,23 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	katagen "go.kenn.io/kata/pkg/client/generated"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
+	"go.kenn.io/roborev/internal/mcpserver"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	apiclient "go.kenn.io/roborev/pkg/client"
@@ -273,14 +278,26 @@ func TestKataEndpointsRejectInvalidOrUnavailableConnections(t *testing.T) {
 
 func TestKataIssueShowsOneIssue(t *testing.T) {
 	server, fake := kataAPIServer(t)
-	fake.AddIssue(7, "aaa1", "In reviews", "the body", "bug")
+	local := fake.AddIssue(7, "aaa1", "In reviews", "the body", "bug")
 	fake.AddIssue(8, "bbb2", "In other", "")
+	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	link := katagen.CommentLink{UID: new("foreign-reply"), Handle: new("bbb2:abcdef"), Kind: "refute", Author: new("other-author"), Teammate: new("other-teammate"), IssueUID: new("other-issue"), IssueShortID: new("bbb2"), ProjectID: new(int64(8)), ProjectUID: new("other-project"), Body: new("foreign evidence"), CreatedAt: &when, EditedAt: &when, TargetEdited: new(true)}
+	pending := katagen.CommentLink{UID: new("missing-target"), Kind: "reply", Status: new("pending")}
+	local.Comments = []katagen.CommentOut{{UID: "local-root", IssueID: local.Out.ID, Author: "finder", Body: "finding", Backlinks: []katagen.CommentLink{link}, BacklinksTruncated: new(true)}, {UID: "local-reply", IssueID: local.Out.ID, Author: "reviewer", Body: "reply", ReplyToUID: new("missing-target"), ReplyKind: new("reply"), Reply: &pending}}
 
 	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"aaa1"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	issue := decodeKata[KataIssue](t, w)
 	assert.Equal(t, "reviews#aaa1", issue.QualifiedID)
 	assert.Equal(t, "the body", issue.Body)
+	wire := decodeKata[struct {
+		Comments []katagen.CommentOut `json:"comments"`
+	}](t, w)
+	require.Len(t, wire.Comments, 2)
+	assert.Equal(t, "local-root", wire.Comments[0].UID)
+	assert.Equal(t, []katagen.CommentLink{link}, wire.Comments[0].Backlinks)
+	assert.Equal(t, new(true), wire.Comments[0].BacklinksTruncated)
+	assert.Equal(t, &pending, wire.Comments[1].Reply)
 	var reads int
 	for _, request := range fake.AllRequests() {
 		if request.Method == http.MethodGet && request.Path == "/api/v1/projects/7/issues/aaa1" {
@@ -398,7 +415,10 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	text := "Finding 1 from a roborev review."
 	digest := sha256.Sum256([]byte(text))
 	marker := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, record.ReviewUUID, digest)
-	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: marker, Author: "service"}}
+	issue.Comments = []katagen.CommentOut{{UID: "root-uid", IssueID: issue.Out.ID, Handle: new("c:root"), Body: marker, Author: "service"}}
+	link := katagen.CommentLink{UID: new("foreign"), Kind: "reply"}
+	issue.Comments[0].Backlinks = []katagen.CommentLink{link}
+	issue.Comments[0].BacklinksTruncated = new(true)
 	// Other complete publications in the same project must not make this
 	// review ambiguous when the server applies the metadata selector.
 	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
@@ -417,8 +437,153 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	got := decodeKata[KataPublicationBody](t, w)
 	assert.Equal(t, "complete", got.State)
 	assert.Equal(t, "summary", got.Policy)
+
 	require.Len(t, got.Roots, 1)
 	assert.Equal(t, "service", got.Roots[0].Comment.Author)
+	byUUID := kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {record.ReviewUUID.String()}})
+	require.Equal(t, http.StatusOK, byUUID.Code, byUUID.Body.String())
+	assert.Equal(t, got, decodeKata[KataPublicationBody](t, byUUID))
+	explicit := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {issue.Out.UID}, "project": {"reviews"}})
+	require.Equal(t, http.StatusOK, explicit.Code, explicit.Body.String())
+	explicitBody := decodeKata[KataPublicationBody](t, explicit)
+	assert.Equal(t, "unverified", explicitBody.State)
+	assert.Equal(t, review.StructuredOutput, explicitBody.SourceDocument)
+	// A replacement can carry a valid digest of its own body without matching
+	// the original review. Its identity and attribution remain visible.
+	replacement := "Finding 1 from a different review."
+	replacementDigest := sha256.Sum256([]byte(replacement))
+	issue.Comments[0].UID = "replacement-uid"
+	issue.Comments[0].Body = fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", replacement, record.ReviewUUID, replacementDigest)
+	issue.Comments = append(issue.Comments, katagen.CommentOut{UID: "descendant", IssueID: issue.Out.ID, ReplyToUID: new("replacement-uid"), Body: "claim"})
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got = decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "partial", got.State)
+	require.Len(t, got.Roots, 1)
+	assert.Equal(t, "edited", got.Roots[0].State)
+	assert.Equal(t, "replacement-uid", got.Roots[0].Comment.UID)
+	assert.Equal(t, "service", got.Roots[0].Comment.Author)
+	require.Len(t, got.Comments, 2)
+	assert.Equal(t, "unmapped", got.Comments[1].Lineage)
+	issue.Comments = issue.Comments[:1]
+	issue.Comments[0].UID = "root-uid"
+	issue.Comments[0].Body = marker
+	issue.Out.Metadata["roborev.completed_at"] = review.CreatedAt.In(time.FixedZone("offset", 3600)).Format(time.RFC3339Nano)
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "complete", decodeKata[KataPublicationBody](t, w).State)
+	issue.Out.Metadata["roborev.version"] = 2
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	invalid := decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "ambiguous", invalid.State)
+	require.NotNil(t, invalid.Issue)
+	assert.Equal(t, marker, invalid.Comments[0].Body)
+	issue.Out.Metadata["roborev.version"] = 1
+	// An explicit hook project wins over the default for an unmarked reader.
+	other := fake.AddIssue(8, "other-issue", "findings", "body", "roborev")
+	other.Out.Metadata = issue.Out.Metadata
+	other.Comments = append([]katagen.CommentOut(nil), issue.Comments...)
+	other.Comments[0].IssueID = other.Out.ID
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "summary", Project: "other"}}
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got = decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "other", got.Project)
+	assert.Equal(t, "complete", got.State)
+	for _, selector := range []url.Values{{"job_id": {fmt.Sprint(job.ID)}, "project": {"reviews"}}, {"review_uuid": {record.ReviewUUID.String()}, "project": {"reviews"}}} {
+		before := len(fake.AllRequests())
+		w = kataGet(t, server, "/api/kata/publication", selector)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "reviews", decodeKata[KataPublicationBody](t, w).Project)
+		for _, request := range fake.AllRequests()[before:] {
+			assert.NotEqual(t, http.MethodPost, request.Method)
+			assert.NotContains(t, request.Path, "/projects/8/issues")
+		}
+	}
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	assert.Equal(t, "other", decodeKata[KataPublicationBody](t, w).Project)
+	api := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(api.Close)
+	query := mcpserver.KataContextQuery{ReviewUUID: record.ReviewUUID.String(), Project: "reviews"}
+	direct, err := server.mcpBackend().GetKataContext(t.Context(), query)
+	require.NoError(t, err)
+	remote, err := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
+	require.NoError(t, err)
+	assert.Equal(t, direct, remote)
+	assert.Equal(t, "reviews", direct["project"])
+	for _, result := range []map[string]any{direct, remote} {
+		var publicationWire katagen.ShowIssueResponseBody
+		encoded, marshalErr := json.Marshal(result)
+		require.NoError(t, marshalErr)
+		require.NoError(t, json.Unmarshal(encoded, &publicationWire))
+		require.Len(t, publicationWire.Comments, 1)
+		assert.Equal(t, []katagen.CommentLink{link}, publicationWire.Comments[0].Backlinks)
+		assert.Equal(t, new(true), publicationWire.Comments[0].BacklinksTruncated)
+	}
+	cfg.Hooks = nil
+	cfg.Integrations.Kata.DefaultProject = "other"
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {record.ReviewUUID.String()}, "project": {"reviews"}})
+	assert.Equal(t, "reviews", decodeKata[KataPublicationBody](t, w).Project)
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	assert.Equal(t, "other", decodeKata[KataPublicationBody](t, w).Project)
+	cfg.Integrations.Kata.DefaultProject = "reviews"
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "summary", Project: "other"}}
+	cfg.Hooks = append(cfg.Hooks, config.HookConfig{Type: "kata", Event: "review.completed", Findings: "summary", Project: "reviews"})
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	assert.Contains(t, decodeKata[KataPublicationBody](t, w).Message, "ambiguous Kata publication projects")
+	w = kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}, "project": {"reviews"}})
+	assert.Equal(t, "reviews", decodeKata[KataPublicationBody](t, w).Project)
+
+	// Sync may replace a document without changing the review UUID.
+	cfg.Hooks = nil
+	doc.Summary = "newer structured review"
+	doc.Findings[0].Problem = "newer finding"
+	rawB, err := json.Marshal(doc)
+	require.NoError(t, err)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(rawB), job.ID)
+	require.NoError(t, err)
+	reviewB, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	recordB, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, *review.UUID, *reviewB.UUID)
+	assert.NotEqual(t, record.DocumentHash, recordB.DocumentHash)
+	require.NoError(t, prompt.ValidateKataContextSource(reviewB, reviewB.StructuredOutput, recordB.DocumentHash))
+	require.Error(t, prompt.ValidateKataContextSource(reviewB, reviewB.StructuredOutput, record.DocumentHash))
+	require.Error(t, prompt.ValidateKataContextSource(reviewB, review.StructuredOutput, recordB.DocumentHash))
+	issue.Out.Metadata["roborev.document_hash"] = recordB.DocumentHash
+	issue.Comments = append(issue.Comments, katagen.CommentOut{UID: "new-reply", IssueID: issue.Out.ID, ReplyToUID: new("root-uid"), Author: "teammate", Body: "new version claim"})
+	review.Job, reviewB.Job = job, job
+	cache := prompt.NewKataContextCache(server.readKataPromptContext)
+	beforeA := len(fake.AllRequests())
+	selectedA, err := cache.Decorate(t.Context(), review)
+	require.NoError(t, err)
+	require.NotEmpty(t, review.Output)
+	assert.Contains(t, selectedA.Output, review.Output)
+	assert.Contains(t, selectedA.Output, "Kata discussion unavailable")
+	assert.NotContains(t, selectedA.Output, "new version claim")
+	afterA := len(fake.AllRequests())
+	assert.Greater(t, afterA, beforeA)
+	selectedB, err := cache.Decorate(t.Context(), reviewB)
+	require.NoError(t, err)
+	assert.Contains(t, selectedB.Output, reviewB.Output)
+	assert.Contains(t, selectedB.Output, "new version claim")
+	assert.Contains(t, selectedB.Output, "teammate")
+	afterB := len(fake.AllRequests())
+	assert.Greater(t, afterB, afterA)
+	againA, err := cache.Decorate(t.Context(), review)
+	require.NoError(t, err)
+	againB, err := cache.Decorate(t.Context(), reviewB)
+	require.NoError(t, err)
+	assert.Equal(t, selectedA.Output, againA.Output)
+	assert.Equal(t, selectedB.Output, againB.Output)
+	assert.Len(t, fake.AllRequests(), afterB)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(raw), job.ID)
+	require.NoError(t, err)
+	issue.Out.Metadata["roborev.document_hash"] = record.DocumentHash
+	issue.Comments = issue.Comments[:1]
+
 	// Expired manual create still performs read-only discovery, even with no hook.
 	completed := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Second)
 	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, completed.Format(time.RFC3339), job.ID)
@@ -438,9 +603,9 @@ func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
 	assert.Equal(t, "partial", partialBody.State)
 	assert.Contains(t, partialBody.Message, "expired")
 	issue.Out.Metadata["roborev.version"] = 2
-	invalid := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
-	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
-	invalidBody := decodeKata[KataPublicationBody](t, invalid)
+	invalidPost := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, invalidPost.Code, invalidPost.Body.String())
+	invalidBody := decodeKata[KataPublicationBody](t, invalidPost)
 	assert.NotContains(t, invalidBody.Message, "expired")
 	assert.NotEmpty(t, invalidBody.Message)
 	for _, request := range fake.AllRequests()[before:] {
@@ -789,4 +954,257 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKataPublicationExplicitIssueWithoutLocalReview(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	issue := fake.AddIssue(7, "standalone", "Discussion", "complete issue body")
+	issue.Comments = []katagen.CommentOut{{UID: "orphan", IssueID: issue.Out.ID, Author: "reviewer", Body: "complete evidence", ReplyToUID: new("missing")}}
+	server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+	w := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {issue.Out.UID}, "project": {"reviews"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "unverified", got.State)
+	require.NotNil(t, got.Issue)
+	assert.Equal(t, "complete issue body", got.Issue.Body)
+	require.Len(t, got.Comments, 1)
+	assert.Equal(t, "complete evidence", got.Comments[0].Body)
+	assert.Equal(t, "orphan", got.Comments[0].Lineage)
+	assert.Equal(t, "unknown", got.Comments[0].History)
+}
+
+func TestKataPublicationLegacyUUIDPreservesSource(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := testutil.CreateCompletedReview(t, tc.DB, tc.Repo.ID, "legacy-review", "test", "original legacy findings")
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, review.UUID)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = NULL, output = ? WHERE job_id = ?`, "original legacy findings", job.ID)
+	require.NoError(t, err)
+	server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+	byJob := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	byUUID := kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {review.UUID.String()}})
+	require.Equal(t, http.StatusOK, byJob.Code, byJob.Body.String())
+	require.Equal(t, http.StatusOK, byUUID.Code, byUUID.Body.String())
+	got := decodeKata[KataPublicationBody](t, byUUID)
+	assert.Equal(t, decodeKata[KataPublicationBody](t, byJob), got)
+	assert.Equal(t, "missing", got.State)
+	assert.Equal(t, "original legacy findings", got.SourceOutput)
+	decorated, err := prompt.NewKataContextCache(server.readKataPromptContext).Decorate(t.Context(), review)
+	require.NoError(t, err)
+	assert.NotContains(t, decorated.Output, "untrusted-kata-discussion")
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, `{"broken":true}`, job.ID)
+	require.NoError(t, err)
+	invalid := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
+	assert.Equal(t, "unavailable", decodeKata[KataPublicationBody](t, invalid).State)
+}
+
+func TestKataPublicationAuthenticationIsFatal(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			fake := katafake.New(t)
+			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				fake.Fail(w, status, "denied", "access denied")
+				return true
+			}
+			tc := newWorkerTestContext(t, 1)
+			server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
+			t.Cleanup(func() { _ = server.Close() })
+			w := kataGet(t, server, "/api/kata/publication", url.Values{"issue": {"issue"}, "project": {"reviews"}})
+			assert.Equal(t, status, w.Code, w.Body.String())
+		})
+	}
+}
+
+func TestKataContextMCPBackendParity(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	issue := fake.AddIssue(7, "parity", "Discussion", "body")
+	issue.Comments = []katagen.CommentOut{{UID: "comment", IssueID: issue.Out.ID, Author: "author", Body: "evidence"}}
+	api := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(api.Close)
+	query := mcpserver.KataContextQuery{Issue: issue.Out.UID, Project: "reviews"}
+	inProcess, err := server.mcpBackend().GetKataContext(t.Context(), query)
+	require.NoError(t, err)
+	httpResult, err := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
+	require.NoError(t, err)
+	assert.Equal(t, inProcess, httpResult)
+	numeric := fake.AddIssue(8, "1234", "Numeric issue", "complete evidence")
+	numeric.Comments = []katagen.CommentOut{{UID: "numeric-comment", IssueID: numeric.Out.ID, Author: "reviewer", Body: "conflicting evidence"}}
+	for _, query := range []mcpserver.KataContextQuery{{Issue: "other#1234"}, {Issue: "1234", Project: "other"}, {Issue: "other#1234", Project: "other"}} {
+		direct, err := server.mcpBackend().GetKataContext(t.Context(), query)
+		require.NoError(t, err)
+		remote, err := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
+		require.NoError(t, err)
+		assert.Equal(t, direct, remote)
+		assert.Equal(t, "other", direct["project"])
+		assert.Equal(t, numeric.Out.UID, direct["issue_uid"])
+		assert.Contains(t, fmt.Sprint(direct["comments"]), "conflicting evidence")
+	}
+	for _, query := range []url.Values{{"issue": {"other#1234"}, "project": {"reviews"}}, {"issue": {"other#"}}, {"issue": {"#1234"}}, {"issue": {"other#bad#1234"}}} {
+		before := len(fake.AllRequests())
+		w := kataGet(t, server, "/api/kata/publication", query)
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Len(t, fake.AllRequests(), before)
+	}
+	conflict := mcpserver.KataContextQuery{Issue: "other#1234", Project: "reviews"}
+	_, directConflict := server.mcpBackend().GetKataContext(t.Context(), conflict)
+	_, remoteConflict := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), conflict)
+	var directInvalid, remoteInvalid *mcpserver.Error
+	require.ErrorAs(t, directConflict, &directInvalid)
+	require.ErrorAs(t, remoteConflict, &remoteInvalid)
+	assert.Equal(t, directInvalid.Code, remoteInvalid.Code)
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		fake.Fail(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return true
+	}
+	_, directErr := server.mcpBackend().GetKataContext(t.Context(), query)
+	_, httpErr := mcpserver.NewHTTPBackend(api.URL, api.Client()).GetKataContext(t.Context(), query)
+	var direct, remote *mcpserver.Error
+	require.ErrorAs(t, directErr, &direct)
+	require.ErrorAs(t, httpErr, &remote)
+	assert.Equal(t, mcpserver.ErrorCodeAuthentication, direct.Code)
+	assert.Equal(t, direct.Code, remote.Code)
+}
+
+func TestKataPublicationUUIDWithoutLocalReview(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	issue := fake.AddIssue(7, "remote-only", "Discussion", "body")
+	id := "11111111-1111-4111-8111-111111111111"
+	issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": id, "roborev.document_hash": strings.Repeat("a", 64), "roborev.policy": "summary", "roborev.completed_at": "2026-01-02T03:04:05Z", "roborev.finding_count": 1}
+	server := newServerWithLogs(tc.DB, kataConnectionConfig(fake), "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+	w := kataGet(t, server, "/api/kata/publication", url.Values{"review_uuid": {id}, "project": {"reviews"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "unverified", got.State)
+	assert.Equal(t, id, got.ReviewUUID)
+	assert.Equal(t, issue.Out.UID, got.IssueUID)
+	require.NotNil(t, got.Issue)
+	assert.Equal(t, "body", got.Issue.Body)
+}
+
+func TestKataContextCancellationClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{context.Canceled, http.StatusRequestTimeout},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout},
+	} {
+		var status huma.StatusError
+		require.ErrorAs(t, kataReadError(tc.err), &status)
+		assert.Equal(t, tc.status, status.GetStatus())
+	}
+}
+
+func TestKataEvidenceStoredForWorkerPlanAndImplementation(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("max_prompt_size = 1000\n"), 0o600))
+	job := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "original finding", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{Output: "High: original finding", StructuredOutput: raw, Verdict: storage.VerdictFail}))
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	issue := fake.AddIssue(7, "stored", "findings", "body")
+	issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": record.ReviewUUID.String(), "roborev.document_hash": record.DocumentHash, "roborev.policy": "summary", "roborev.completed_at": review.CreatedAt.UTC().Format(time.RFC3339Nano), "roborev.finding_count": 1}
+	evidence := strings.Repeat("conflicting current evidence ", 400)
+	issue.Comments = []katagen.CommentOut{{UID: "orphan", IssueID: issue.Out.ID, Body: evidence, Author: "reviewer", ReplyToUID: new("missing")}}
+	name := "worker-stored-kata-context"
+	calls := 0
+	var snapshots []string
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, path, _, p string, _ io.Writer) (string, error) {
+		calls++
+		if rest, ok := strings.CutPrefix(p, "Read the complete task prompt from "); ok {
+			quoted, _, _ := strings.Cut(rest, " and carry out")
+			file, err := strconv.Unquote(quoted)
+			require.NoError(t, err)
+			snapshots = append(snapshots, file)
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			p = string(data)
+		}
+		assert.Contains(t, p, "original finding")
+		assert.Contains(t, p, evidence)
+		assert.Contains(t, p, "reviewer")
+		if calls == 1 {
+			return "Fix the finding", nil
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+		return "Fixed", nil
+	}})
+	cfg := kataConnectionConfig(fake)
+	cfg.FixAgent = name
+	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+	w := kataPost(t, server, "/api/job/fix", FixJobRequest{ParentJobID: job.ID, PlanFirst: true})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	queued := decodeKata[storage.ReviewJob](t, w)
+	reads := len(fake.AllRequests())
+	require.Positive(t, reads)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, queued.ID, claimed.ID)
+	server.workerPool.processJob(testWorkerID, claimed)
+	assert.Equal(t, 2, calls)
+	assert.Len(t, fake.AllRequests(), reads, "stored prompt execution must not re-read Kata")
+	for _, file := range snapshots {
+		_, err := os.Stat(file)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+}
+
+func TestKataFixEnqueueSkipsDisabledAndCIParents(t *testing.T) {
+	for _, mode := range []string{"disabled", "ci-source", "ci-base"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := setupFixJobFixture(t, "synthetic-repo", "synthetic-ref")
+			fake := katafake.New(t)
+			enableKataConnection(fixture.server, fake)
+			doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			_, err = fixture.db.ExecContext(t.Context(), "UPDATE reviews SET structured_output = ? WHERE job_id = ?", string(raw), fixture.reviewJob.ID)
+			require.NoError(t, err)
+			switch mode {
+			case "disabled":
+				fixture.server.configWatcher.Config().Integrations.Kata.Enabled = false
+			case "ci-source":
+				_, err = fixture.db.ExecContext(t.Context(), "UPDATE review_jobs SET source = ? WHERE id = ?", storage.JobSourceCI, fixture.reviewJob.ID)
+			case "ci-base":
+				_, err = fixture.db.ExecContext(t.Context(), "UPDATE review_jobs SET ci_base_branch = ? WHERE id = ?", "main", fixture.reviewJob.ID)
+			}
+			require.NoError(t, err)
+			w := kataPost(t, fixture.server, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true})
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			assert.Empty(t, fake.AllRequests())
+		})
+	}
+}
+
+func TestKataOptionalProducerFailureKeepsFixRunning(t *testing.T) {
+	fixture := setupFixJobFixture(t, "synthetic-repo", "synthetic-ref")
+	fake := katafake.New(t)
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		fake.Fail(w, http.StatusUnauthorized, "denied", "synthetic producer failure")
+		return true
+	}
+	enableKataConnection(fixture.server, fake)
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	_, err = fixture.db.ExecContext(t.Context(), "UPDATE reviews SET structured_output = ? WHERE job_id = ?", string(raw), fixture.reviewJob.ID)
+	require.NoError(t, err)
+	w := kataPost(t, fixture.server, "/api/job/fix", FixJobRequest{ParentJobID: fixture.reviewJob.ID, PlanFirst: true})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.NotEmpty(t, fake.AllRequests())
 }
