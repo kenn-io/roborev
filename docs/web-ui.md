@@ -254,6 +254,8 @@ single-value settings it sets; its skip patterns are added to the global ones.
 Its review instructions are also added unless it sets
 `review_guidelines_supersede_global`. A value the daemon rejects, such as an unknown
 reasoning level, leaves the file unchanged and shows the daemon's message.
+Like `roborev config set`, a save rewrites the whole file, so comments and keys
+this version doesn't know are not kept.
 
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
