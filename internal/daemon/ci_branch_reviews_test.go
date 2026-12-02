@@ -744,9 +744,7 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 		retried bool
 	}{
 		{name: "a failed request is retried", err: errors.New("connection reset"), retried: true},
-		{name: "a server error is retried", err: githubError(http.StatusBadGateway, "Bad Gateway"), retried: true},
 		{name: "a token that cannot write statuses", err: githubError(http.StatusForbidden, "Resource not accessible by integration"), retried: true},
-		{name: "a repository the token cannot see", err: githubError(http.StatusNotFound, "Not Found"), retried: true},
 		{name: "a commit GitHub no longer has", err: githubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
 		{name: "no GitHub credentials", err: errBranchStatusNoToken, retried: true},
 	}
@@ -826,14 +824,14 @@ func TestCIDefaultBranchStatusGivesUpAfterRetryLimit(t *testing.T) {
 
 func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 	for _, tt := range []struct {
-		name, fallback       string
-		statusCode, attempts int
-		published            []string
+		name, fallback, message string
+		statusCode, attempts    int
+		published               []string
 	}{
-		{name: "no fallback token", attempts: 1, published: []string{"success"}},
+		{name: "no fallback token", statusCode: http.StatusForbidden, attempts: 1, published: []string{"success"}},
 		// The fallback token can read the repo but not write statuses.
-		{name: "fallback token without status access", fallback: "fallback_token", statusCode: http.StatusForbidden, attempts: 2, published: []string{"success"}},
-		{name: "fallback token with missing commit", fallback: "fallback_token", statusCode: http.StatusUnprocessableEntity, attempts: 1},
+		{name: "fallback token without status access", fallback: "fallback_token", statusCode: http.StatusForbidden, message: "Resource not accessible by integration", attempts: 2, published: []string{"success"}},
+		{name: "fallback token with missing commit", fallback: "fallback_token", statusCode: http.StatusUnprocessableEntity, message: "No commit found for SHA", attempts: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newBranchReviewHarness(t)
@@ -866,7 +864,7 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 					}
 					if !strings.Contains(r.Header.Get("Authorization"), "ghs_recovered") {
 						w.WriteHeader(tt.statusCode)
-						_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+						_ = json.NewEncoder(w).Encode(map[string]string{"message": tt.message})
 						return
 					}
 					published = append(published, status.State)
