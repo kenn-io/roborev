@@ -135,14 +135,15 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		if err := p.Error(); err != nil {
 			return err
 		}
-		// Keep existing blank lines with the next table, not between keys.
+		// Keep comments and blank lines with the next table.
 		for bestEnd > 0 {
 			end := bestEnd - 1
 			if data[end] != '\n' {
 				break
 			}
 			start := bytes.LastIndexByte(data[:end], '\n') + 1
-			if len(bytes.TrimSpace(data[start:end])) != 0 {
+			line := bytes.TrimSpace(data[start:end])
+			if len(line) != 0 && line[0] != '#' {
 				break
 			}
 			bestEnd = start
@@ -280,6 +281,14 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 	}
 	if !hasBudget {
 		if hasCosts {
+			for costsStart > 0 {
+				end := costsStart - 1
+				start := bytes.LastIndexByte(data[:end], '\n') + 1
+				if !bytes.HasPrefix(bytes.TrimSpace(data[start:end]), []byte("#")) {
+					break
+				}
+				costsStart = start
+			}
 			data = slices.Concat(data[:costsStart], []byte("[budget]\n\n"), data[costsStart:])
 		} else {
 			data = append(data, []byte("\n[budget]\n")...)

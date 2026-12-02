@@ -113,7 +113,7 @@ func TestUpdateGlobalFieldsBudgetWithImplicitParent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "[budget]\n")
 	assert.Less(t, bytes.Index(data, []byte("[budget]")), bytes.Index(data, []byte("[budget.agent_costs]")))
-	assert.Contains(t, string(data), "# costs")
+	assert.Contains(t, string(data), "# costs\n[budget.agent_costs]")
 	assert.Contains(t, string(data), "codex = 15 # keep")
 	assert.Contains(t, string(data), "[other]\nvalue = 7")
 	cfg, err := LoadGlobalClientFrom(path)
