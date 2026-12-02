@@ -392,7 +392,7 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			if err != nil {
 				return pendingGoal{}, err
 			}
-			return pendingGoal{hash: snapshot.WatchID(config.ResolveGoalReview(repo).Watch), id: created.ReviewJob.ID}, nil
+			return pendingGoal{hash: snapshot.WatchID(config.ResolveGoalReview(repo).Watch), id: created.ID}, nil
 		},
 		report: s.reportGoalWatchError,
 	})
