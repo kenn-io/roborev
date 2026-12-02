@@ -17,7 +17,7 @@ import (
 // outside `roborev update` (install scripts, manual downloads) leave hooks
 // pointing at a stale binary; repairing at daemon startup self-heals them
 // because the post-upgrade daemon always runs the new binary.
-func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
+func repairRegisteredHooks(ctx context.Context, repos []storage.Repo, repair bool) {
 	// A daemon run from `go run` or a test binary would bake an ephemeral
 	// path into hooks; leave hooks alone in that case.
 	exe, err := os.Executable()
@@ -34,8 +34,20 @@ func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
 		return
 	}
 	for _, repo := range repos {
-		repairRepoHooksAtStartup(ctx, repo.RootPath, resolution.Path)
+		if repair {
+			repairRepoHooksAtStartup(ctx, repo.RootPath, resolution.Path)
+		} else if warning := lostPostCommitWarning(ctx, repo.RootPath); warning != "" {
+			log.Print(warning)
+		}
 	}
+}
+
+func lostPostCommitWarning(ctx context.Context, root string) string {
+	if githook.NotInstalled(ctx, root, "post-commit") &&
+		(!githook.NotInstalled(ctx, root, "post-rewrite") || !githook.NotInstalled(ctx, root, "pre-push")) {
+		return fmt.Sprintf("Warning: post-commit hook in %s is missing or has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", root)
+	}
+	return ""
 }
 
 func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
@@ -44,8 +56,8 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		// Registered repo may have been deleted; nothing to repair.
 		return
 	}
-	if githook.PostCommitLost(ctx, root) {
-		log.Printf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' and follow its instructions for existing hooks", root)
+	if warning := lostPostCommitWarning(ctx, root); warning != "" {
+		log.Print(warning)
 	}
 	if !insideGitDir {
 		// The hooks directory or a hook symlink points outside Git metadata,

@@ -1487,26 +1487,3 @@ fi
 "$ROBOREV" enqueue --quiet 2>/dev/null &
 `
 )
-
-func TestPostCommitLost(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		hooks map[string]string
-		want  bool
-	}{
-		{"none", nil, false},
-		{"post-rewrite", map[string]string{"post-rewrite": "roborev"}, true},
-		{"pre-push", map[string]string{"pre-push": "RoboRev"}, true},
-		{"installed", map[string]string{"post-commit": "roborev", "pre-push": "roborev"}, false},
-		{"unmanaged post-commit", map[string]string{"post-commit": "custom", "pre-push": "roborev"}, true},
-		{"unmanaged companions", map[string]string{"post-rewrite": "custom", "pre-push": "custom"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := testutil.NewTestRepo(t)
-			for name, content := range tc.hooks {
-				require.NoError(t, os.WriteFile(repo.GetHookPath(name), []byte(content), 0o755))
-			}
-			assert.Equal(t, tc.want, PostCommitLost(t.Context(), repo.Root))
-		})
-	}
-}

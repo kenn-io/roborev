@@ -569,12 +569,9 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("Warning: %s", cost.Message)
 	}
 
-	// Repair stale roborev-managed hooks in registered repos (skip in CI
-	// mode where repos are fetch-only and don't need local hooks).
-	if s.ciPoller == nil {
-		if repos, err := s.db.ListRepos(); err == nil {
-			go repairRegisteredHooks(ctx, repos)
-		}
+	// Diagnose registered hooks in CI mode without modifying them.
+	if repos, err := s.db.ListRepos(); err == nil {
+		go repairRegisteredHooks(ctx, repos, s.ciPoller == nil)
 	}
 
 	s.readyOnce.Do(func() { close(s.readyCh) })

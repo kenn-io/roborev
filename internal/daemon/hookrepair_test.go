@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -239,40 +241,125 @@ func captureHookRepairLog(t *testing.T) *bytes.Buffer {
 	return &logs
 }
 
-func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
+func TestLostPostCommitWarning(t *testing.T) {
 	for _, outside := range []bool{false, true} {
-		for _, state := range []string{"companions", "none", "unmanaged", "unmanaged with companion", "installed"} {
+		for _, state := range []string{"post-rewrite", "pre-push", "none", "installed", "unmanaged with companion", "unmanaged", "wrapper"} {
 			t.Run(fmt.Sprintf("outside=%t/%s", outside, state), func(t *testing.T) {
-				logs := captureHookRepairLog(t)
 				repo := testutil.NewTestRepo(t)
 				hooksDir := filepath.Dir(repo.GetHookPath("post-commit"))
 				if outside {
 					hooksDir = t.TempDir()
 					repo.Run("config", "core.hooksPath", hooksDir)
 				}
-				binary := writeFakeBinary(t, "roborev")
 				write := func(name, content string) {
 					t.Helper()
 					require.NoError(t, os.WriteFile(filepath.Join(hooksDir, name), []byte(content), 0o755))
 				}
-				if state == "companions" || state == "unmanaged with companion" || state == "installed" {
-					write("post-rewrite", githook.GeneratePostRewriteWithBinary(binary))
-					write("pre-push", githook.GeneratePrePushWithBinary(binary))
+				if state == "post-rewrite" || state == "unmanaged with companion" || state == "wrapper" {
+					write("post-rewrite", "# roborev\n")
+				}
+				if state == "pre-push" || state == "installed" {
+					write("pre-push", "# RoboRev\n")
 				}
 				if state == "unmanaged" || state == "unmanaged with companion" {
 					write("post-commit", "#!/bin/sh\necho custom\n")
 				}
 				if state == "installed" {
-					write("post-commit", githook.GeneratePostCommitWithBinary(binary))
+					write("post-commit", "# roborev\n")
 				}
-				repairRepoHooksAtStartup(t.Context(), repo.Root, binary)
-				warning := fmt.Sprintf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' and follow its instructions for existing hooks", repo.Root)
-				if state == "companions" || state == "unmanaged with companion" {
-					assert.Contains(t, logs.String(), warning)
-				} else {
-					assert.NotContains(t, logs.String(), "RoboRev post-commit hook is not installed")
+				if state == "wrapper" {
+					if runtime.GOOS == "windows" {
+						t.Skip("shell hook")
+					}
+					marker := filepath.Join(t.TempDir(), "enqueued")
+					stub := filepath.Join(t.TempDir(), "enqueue")
+					require.NoError(t, os.WriteFile(stub, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker)), 0o755))
+					write("post-commit", fmt.Sprintf("#!/bin/sh\n%q\n", stub))
+					require.NoError(t, exec.CommandContext(t.Context(), filepath.Join(hooksDir, "post-commit")).Run())
+					assert.FileExists(t, marker)
 				}
+				want := ""
+				if state == "post-rewrite" || state == "pre-push" || state == "unmanaged with companion" || state == "wrapper" {
+					want = fmt.Sprintf("Warning: post-commit hook in %s is missing or has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
+				}
+				assert.Equal(t, want, lostPostCommitWarning(t.Context(), repo.Root))
 			})
 		}
+	}
+	assert.Empty(t, lostPostCommitWarning(t.Context(), filepath.Join(t.TempDir(), "gone")))
+}
+
+func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
+	logs := captureHookRepairLog(t)
+	repo := testutil.NewTestRepo(t)
+	require.NoError(t, os.WriteFile(repo.GetHookPath("post-rewrite"), []byte("# roborev\n"), 0o755))
+	repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
+	assert.Contains(t, logs.String(), lostPostCommitWarning(t.Context(), repo.Root))
+}
+
+func TestRepairRegisteredHooksWithoutRepair(t *testing.T) {
+	if os.Getenv("ROBOREV_TEST_HOOK_SWEEP") == "1" {
+		var repos []storage.Repo
+		for _, root := range filepath.SplitList(os.Getenv("ROBOREV_TEST_HOOK_REPOS")) {
+			repos = append(repos, storage.Repo{RootPath: root})
+		}
+		repairRegisteredHooks(t.Context(), repos, false)
+		return
+	}
+	self, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(self)
+	require.NoError(t, err)
+	name := "roborev"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binary := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(binary, data, 0o755))
+	oldBinary := writeFakeBinary(t, "roborev")
+	var roots []string
+	snapshots := map[string][]byte{}
+	for i := 0; i < 3; i++ {
+		repo := testutil.NewTestRepo(t)
+		roots = append(roots, repo.Root)
+		hooksDir := filepath.Dir(repo.GetHookPath("post-commit"))
+		if i == 2 {
+			hooksDir = t.TempDir()
+			repo.Run("config", "core.hooksPath", hooksDir)
+		}
+		hooks := map[string]string{"post-rewrite": githook.GeneratePostRewriteWithBinary(oldBinary), "pre-push": githook.GeneratePrePushWithBinary(oldBinary)}
+		if i == 1 {
+			hooks["post-commit"] = githook.GeneratePostCommitWithBinary(oldBinary)
+		}
+		for hook, content := range hooks {
+			path := filepath.Join(hooksDir, hook)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+			snapshots[path] = []byte(content)
+		}
+		if i != 1 {
+			snapshots[filepath.Join(hooksDir, "post-commit")] = nil
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestRepairRegisteredHooksWithoutRepair$")
+	cmd.Env = append(os.Environ(), "ROBOREV_TEST_HOOK_SWEEP=1", "ROBOREV_TEST_HOOK_REPOS="+strings.Join(roots, string(os.PathListSeparator)))
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	for i, root := range roots {
+		warning := lostPostCommitWarning(t.Context(), root)
+		if i == 1 {
+			assert.NotContains(t, string(output), root)
+		} else {
+			require.NotEmpty(t, warning)
+			assert.Contains(t, string(output), warning)
+		}
+	}
+	for path, before := range snapshots {
+		if before == nil {
+			assert.NoFileExists(t, path)
+			continue
+		}
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
 	}
 }
