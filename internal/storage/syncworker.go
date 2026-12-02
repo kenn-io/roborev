@@ -875,6 +875,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	for {
 		w.passError = nil
 		prevJob, prevReview, prevCommentID := cur.job, cur.reviewJob, cur.commentID
+		prevCommentReplayPending := cur.commentReplayPending
 		stats, err := w.pushChangesWithStats(ctx, pool, cur)
 		if err == nil {
 			err = ctx.Err()
@@ -885,6 +886,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		w.syncMu.Release(1)
 		if err != nil {
 			cur.job, cur.reviewJob, cur.commentID = prevJob, prevReview, prevCommentID // replay the interrupted batch
+			cur.commentReplayPending = prevCommentReplayPending
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && (cur.job == prevJob && cur.commentID == prevCommentID || batchFailed) {
@@ -946,10 +948,11 @@ type pushLookup struct {
 // pushCursor lasts one push pass, or the initial passes that resume one another.
 // Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
-	job, reviewJob int64
-	commentID      int64
-	repoIDs        map[string]pushLookup
-	commitIDs      map[pgCommitKey]pushLookup
+	job, reviewJob       int64
+	commentID            int64
+	commentReplayPending bool
+	repoIDs              map[string]pushLookup
+	commitIDs            map[pgCommitKey]pushLookup
 }
 
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
@@ -1035,6 +1038,16 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				}
 			}
 		}
+	}
+	if len(jobs) > 0 && cur.commentID > 0 {
+		cur.commentReplayPending = true
+	}
+	if len(jobs) < syncBatchSize && cur.commentReplayPending {
+		// Some earlier comments may have been skipped while their parent jobs
+		// were still pending. Once this query reaches the end of uploadable jobs,
+		// replay the range; synced rows and exhausted refusals stay out of it.
+		cur.commentID = 0
+		cur.commentReplayPending = false
 	}
 
 	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)

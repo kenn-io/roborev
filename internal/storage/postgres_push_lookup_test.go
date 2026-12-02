@@ -511,25 +511,37 @@ func TestIntegration_SyncNowContinuesPastRefusedCommentPage(t *testing.T) { //no
 }
 
 func TestIntegration_SyncNowUploadsCommentAfterLaterSyncedParent(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
-	env := newIntegrationEnv(t)
-	node := env.setupNode("comment-parent-order", "comment-parent-order-repo", "1h")
-	firstJob, _ := createCompletedReview(t, node.DB, node.Repo.ID, "comment-parent-first", "author", "subject", "prompt", "output")
-	_, err := node.Worker.SyncNow()
-	require.NoError(t, err)
+	for _, alreadySyncedComments := range []int{1, syncBatchSize} {
+		t.Run(fmt.Sprintf("page size %d", alreadySyncedComments), func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			node := env.setupNode("comment-parent-order", "comment-parent-order-repo", "1h")
+			firstJob, _ := createCompletedReview(t, node.DB, node.Repo.ID, "comment-parent-first", "author", "subject", "prompt", "output")
+			_, err := node.Worker.SyncNow()
+			require.NoError(t, err)
 
-	var laterJob *ReviewJob
-	for i := range syncBatchSize + 1 {
-		laterJob, _ = createCompletedReview(t, node.DB, node.Repo.ID, fmt.Sprintf("comment-parent-%02d", i), "author", "subject", "prompt", "output")
+			var laterJob *ReviewJob
+			for i := range syncBatchSize + 1 {
+				laterJob, _ = createCompletedReview(t, node.DB, node.Repo.ID, fmt.Sprintf("comment-parent-%02d", i), "author", "subject", "prompt", "output")
+			}
+			lateParentComment, err := node.DB.AddCommentToJob(laterJob.ID, "user", "comment on later parent")
+			require.NoError(t, err)
+			var firstSyncedCommentID int64
+			for i := range alreadySyncedComments {
+				comment, err := node.DB.AddCommentToJob(firstJob.ID, "user", fmt.Sprintf("comment on synced parent %02d", i))
+				require.NoError(t, err)
+				if i == 0 {
+					firstSyncedCommentID = comment.ID
+				}
+			}
+			assert.Less(t, lateParentComment.ID, firstSyncedCommentID)
+
+			_, err = node.Worker.SyncNow()
+			require.NoError(t, err)
+			var count int
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses
+				WHERE response = 'comment on later parent' OR response LIKE 'comment on synced parent %'`).Scan(&count))
+			assert.Equal(t, alreadySyncedComments+1, count,
+				"advancing past a comment on an already-synced parent must not skip an earlier comment when its parent uploads later")
+		})
 	}
-	lateParentComment, err := node.DB.AddCommentToJob(laterJob.ID, "user", "comment on later parent")
-	require.NoError(t, err)
-	firstParentComment, err := node.DB.AddCommentToJob(firstJob.ID, "user", "comment on synced parent")
-	require.NoError(t, err)
-	assert.Less(t, lateParentComment.ID, firstParentComment.ID)
-
-	_, err = node.Worker.SyncNow()
-	require.NoError(t, err)
-	var count int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses WHERE response IN ('comment on later parent', 'comment on synced parent')`).Scan(&count))
-	assert.Equal(t, 2, count, "advancing past a comment on an already-synced parent must not skip an earlier comment when its parent uploads later")
 }
