@@ -338,7 +338,7 @@
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: var(--space-4);
+    gap: var(--space-6);
   }
 
   .hint {
