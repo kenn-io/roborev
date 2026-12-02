@@ -390,6 +390,7 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			wantStatus:      doctorInfo,
 			wantDetail:      "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
 			wantExtraDetail: "most common (1x): daemon not running",
+			wantSummary:     "post-commit hook failed to queue 1 review in the last 7 days",
 		},
 		{
 			name: "skips without recent queued reviews",
@@ -418,6 +419,12 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 				entry(time.Hour, "/repo", "skip", "rebase in progress"),
 			wantStatus:  doctorInfo,
 			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+		},
+		{
+			name:        "worktree selection without a skip",
+			log:         entry(time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main"),
+			wantStatus:  doctorOK,
+			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
 		},
 		{
 			name: "queued review and skip",

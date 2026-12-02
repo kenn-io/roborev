@@ -124,7 +124,6 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 	}
 	defer f.Close()
 
-	logReadAt := time.Now()
 	cutoff := env.now.Add(-doctorRecentWindow)
 	counts := map[string]int{}
 	total := 0
@@ -147,7 +146,7 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 						total++
 						counts[truncateString(doctorFirstLine(e.Message), 200)]++
 					}
-					if !ts.After(logReadAt) {
+					if !ts.After(time.Now()) {
 						if e.Outcome == "skip" && !ts.Before(lastSkipTime) {
 							lastSkip = truncateString(doctorFirstLine(e.Message), 200)
 							lastSkipTime = ts
