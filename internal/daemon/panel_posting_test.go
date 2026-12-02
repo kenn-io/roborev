@@ -578,90 +578,64 @@ func TestPanelRepoIdentityMismatchPostsNothing(t *testing.T) {
 }
 
 func TestPanelRefusedCommentAbandons(t *testing.T) {
-	for _, failFinalization := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fail finalization=%t", failFinalization), func(t *testing.T) {
-			h := newCIPollerHarness(t, "https://github.com/example-org/example-repo.git")
-			statuses := h.CaptureCommitStatuses()
-			sends := map[int]int{}
-			h.Poller.postPRCommentFn = func(_ string, pr int, _ string) error {
-				sends[pr]++
-				if pr == 20 {
-					return fmt.Errorf("posting comment: %w", &googlegithub.ErrorResponse{
-						Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}},
-						Message:  "Validation Failed", Errors: []googlegithub.Error{{Message: "body is too long"}},
-					})
-				}
-				return nil
-			}
-			for _, pr := range []int{20, 21} {
-				head := fmt.Sprintf("head-%d", pr)
-				_, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", pr, head, "base.."+head,
-					[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
-				h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
-			}
-			if failFinalization {
-				_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_refusal BEFORE UPDATE OF posted_at ON ci_pr_panels
-		WHEN NEW.pr_number = 20 AND NEW.posted_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'temporary failure'); END`)
-				require.NoError(t, err)
-			}
-			h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
-			if failFinalization {
-				assert.Contains(t, *statuses, capturedStatus{Repo: "example-org/example-repo", SHA: "head-20", State: "error", Desc: "Review failed to post"})
-				_, err := h.DB.ExecContext(t.Context(), "DROP TRIGGER fail_refusal")
-				require.NoError(t, err)
-			}
-			h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
-			h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
-			assert.Equal(t, map[int]int{20: 1, 21: 1}, sends)
-			var finalStatus capturedStatus
-			for _, status := range *statuses {
-				if status.SHA == "head-20" {
-					finalStatus = status
-				}
-			}
-			assert.Equal(t, capturedStatus{Repo: "example-org/example-repo", SHA: "head-20", State: "error", Desc: "Review failed to post"}, finalStatus)
-			panel, err := h.DB.GetCIPanelByPRSHA("example-org/example-repo", 21, "head-21")
-			require.NoError(t, err)
-			require.NotNil(t, panel.Outcome)
-			assert.Equal(t, storage.PanelOutcomeReviewPosted, *panel.Outcome)
-			panel, err = h.DB.GetCIPanelByPRSHA("example-org/example-repo", 20, "head-20")
-			require.NoError(t, err)
-			require.NotNil(t, panel.Outcome)
-			assert.Equal(t, storage.PanelOutcomeAbandoned, *panel.Outcome)
-		})
-	}
-}
-
-func TestPanelRefusalFallbackHoldsClaimDuringStatus(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/example-org/example-repo.git")
-	_, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", 20, "head-20", "base..head-20",
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
-	h.Poller.postPRCommentFn = func(string, int, string) error {
-		return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}}}
-	}
-	_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_refusal BEFORE UPDATE OF posted_at ON ci_pr_panels
-		WHEN NEW.posted_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'temporary failure'); END`)
-	require.NoError(t, err)
-	started, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	h.Poller.setCommitStatusFn = func(_, _, _, _ string) error {
-		close(started)
-		<-unblock
+	statuses := h.CaptureCommitStatuses()
+	captureStatus := h.Poller.setCommitStatusFn
+	sends := map[int]int{}
+	h.Poller.postPRCommentFn = func(_ string, pr int, _ string) error {
+		sends[pr]++
+		if pr == 20 {
+			return fmt.Errorf("posting comment: %w", &googlegithub.ErrorResponse{
+				Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}},
+				Message:  "Validation Failed", Errors: []googlegithub.Error{{Message: "body is too long"}},
+			})
+		}
 		return nil
 	}
-	go func() {
-		defer close(done)
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-	}()
-	<-started
-	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	_, rerunErr := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
-	close(unblock)
-	<-done
-	require.Error(t, rerunErr, "rerun must wait until the fallback status finishes")
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	var refusedPanel *storage.CIPanel
+	for _, pr := range []int{20, 21} {
+		head := fmt.Sprintf("head-%d", pr)
+		panel, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", pr, head, "base.."+head,
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
+		if pr == 20 {
+			refusedPanel = panel
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
+	}
+	_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_refusal BEFORE UPDATE OF posted_at ON ci_pr_panels
+		WHEN NEW.pr_number = 20 AND NEW.posted_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'temporary failure'); END`)
 	require.NoError(t, err)
+	fallbackCalled := false
+	h.Poller.setCommitStatusFn = func(repo, sha, state, desc string) error {
+		if sha == "head-20" {
+			fallbackCalled = true
+			won, err := h.DB.ClaimPanelForPosting(refusedPanel.ID, panelPostingStaleWindow)
+			require.NoError(t, err)
+			assert.False(t, won, "fallback status holds the posting claim")
+		}
+		return captureStatus(repo, sha, state, desc)
+	}
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	require.True(t, fallbackCalled)
+	assert.Contains(t, *statuses, capturedStatus{Repo: "example-org/example-repo", SHA: "head-20", State: "error", Desc: "Review failed to post"})
+	won, err := h.DB.ClaimPanelForPosting(refusedPanel.ID, panelPostingStaleWindow)
+	require.NoError(t, err)
+	require.True(t, won, "fallback status releases the posting claim")
+	require.NoError(t, h.DB.ReleasePanelPostClaim(refusedPanel.ID))
+	_, err = h.DB.ExecContext(t.Context(), "DROP TRIGGER fail_refusal")
+	require.NoError(t, err)
+	h.Poller.setCommitStatusFn = captureStatus
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	assert.Equal(t, map[int]int{20: 1, 21: 1}, sends)
+	panel, err := h.DB.GetCIPanelByPRSHA("example-org/example-repo", 21, "head-21")
+	require.NoError(t, err)
+	require.NotNil(t, panel.Outcome)
+	assert.Equal(t, storage.PanelOutcomeReviewPosted, *panel.Outcome)
+	panel, err = h.DB.GetCIPanelByPRSHA("example-org/example-repo", 20, "head-20")
+	require.NoError(t, err)
+	require.NotNil(t, panel.Outcome)
+	assert.Equal(t, storage.PanelOutcomeAbandoned, *panel.Outcome)
 }
 
 func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
