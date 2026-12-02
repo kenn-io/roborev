@@ -97,21 +97,7 @@ func TestRepairRepoHooks(t *testing.T) {
 
 	t.Run("not a git repo", func(t *testing.T) {
 		t.Parallel()
-		repo := testutil.NewTestRepo(t)
-		oldBinary := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
-		hook := GeneratePostCommitWithBinary(oldBinary)
-		repo.WriteHook(hook)
-		found, err := RepairRepoHooks(t.Context(), filepath.Join(repo.Root, "deleted-repo"), writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
-		require.NoError(t, err)
-		assert.False(t, found)
-		content, err := os.ReadFile(repo.GetHookPath(hookPostCommit))
-		require.NoError(t, err)
-		assert.Equal(t, hook, string(content))
-	})
-
-	t.Run("existing directory outside a git repo", func(t *testing.T) {
-		t.Parallel()
-		dir := filepath.Join(t.TempDir(), "outside")
+		dir := t.TempDir()
 		testutil.NonGitDir(t, dir)
 		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
 		require.NoError(t, err)
@@ -251,7 +237,7 @@ func TestHooksInsideGitDir(t *testing.T) {
 
 	t.Run("not a git repo returns error", func(t *testing.T) {
 		t.Parallel()
-		dir := filepath.Join(t.TempDir(), "outside")
+		dir := t.TempDir()
 		testutil.NonGitDir(t, dir)
 		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)

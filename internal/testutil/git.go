@@ -618,7 +618,6 @@ func NewBareTestRepo(t *testing.T) *TestRepo {
 // NonGitDir blocks Git from discovering a repository above dir.
 func NonGitDir(t *testing.T, dir string) {
 	t.Helper()
-	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0o644))
 }
 
