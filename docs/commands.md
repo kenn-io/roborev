@@ -757,9 +757,9 @@ Export documents use `schema_version: 1` and the same stable `database_id`
 contract as review exports. Rows are ordered by finalization. Every non-empty
 export includes an opaque `next_cursor`; pass it to `--cursor` to resume. A
 cursor from a recreated database is rejected with exit code `3`, so callers can
-discard it and backfill from a time window. Other cursor rejections also
-require discarding the cursor.
-Date-only `--until` bounds include the full named UTC day.
+discard it and backfill from a time window. Other cursor rejections also require
+discarding the cursor. Date-only `--until` bounds include the full named UTC
+day.
 
 `--legacy` exports the frozen pre-panel CI era as `legacy_review` pseudopanels,
 grouped from related completed review jobs before the database's first panel
