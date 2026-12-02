@@ -657,7 +657,7 @@ func TestHumaExportCIMetrics(t *testing.T) {
 	// Cursor from a different database → 409.
 	foreign, err := json.Marshal(map[string]any{
 		"version": 2, "database_id": testUUID("other-database"),
-		"posted_at": "2026-07-01T00:00:00Z", "panel_id": 1, "seq": 1,
+		"seq": 1,
 	})
 	require.NoError(t, err)
 	cursor := base64.RawURLEncoding.EncodeToString(foreign)

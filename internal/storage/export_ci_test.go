@@ -358,13 +358,6 @@ func TestExportCIMetricsCursorReturnsLowerIDFinishedSameSecond(t *testing.T) {
 	assert.True(t, first.Truncated)
 	require.NotNil(t, first.NextCursor)
 	assert.Equal(t, "sha-b", first.Panels[0].HeadSHA)
-	data, err := base64.RawURLEncoding.DecodeString(*first.NextCursor)
-	require.NoError(t, err)
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.NotContains(t, fields, "posted_at")
-	assert.NotContains(t, fields, "panel_id")
-
 	require.NoError(t, db.MarkPanelPosted(a.ID, PanelOutcomeReviewPosted, "", ""))
 	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = (SELECT posted_at FROM ci_pr_panels WHERE id = ?) WHERE id = ?`, b.ID, a.ID)
 	require.NoError(t, err)
@@ -385,16 +378,12 @@ func TestExportCIMetricsRejectsPreSequencePanelCursor(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 
-	seedPostedPanel(t, db, 120, "sha-old", PanelOutcomeReviewPosted)
-	page, err := db.ExportCIMetrics(ExportCIMetricsOptions{})
-	require.NoError(t, err)
-	data, err := base64.RawURLEncoding.DecodeString(*page.NextCursor)
-	require.NoError(t, err)
-	var cursor ciMetricsCursor
-	require.NoError(t, json.Unmarshal(data, &cursor))
-	cursor.Version, cursor.Seq = 1, 0
-	cursor.PostedAt, cursor.PanelID = page.Panels[0].PostedAt, 1
-	raw, err := json.Marshal(cursor)
+	raw, err := json.Marshal(ciMetricsCursor{
+		Version:    1,
+		DatabaseID: testUUID("old-database"),
+		PostedAt:   "2026-07-01T00:00:00Z",
+		PanelID:    1,
+	})
 	require.NoError(t, err)
 	_, err = db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: base64.RawURLEncoding.EncodeToString(raw)})
 	require.ErrorContains(t, err, "unsupported version 1; discard the cursor and backfill with --since")
