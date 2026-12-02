@@ -113,6 +113,38 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	assert.True(t, stopped)
 }
 
+func TestUpgradeServerListsQueuedJobPrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	old, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued', prompt = 'Queued review prompt' WHERE id = 9`)
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+	db, err := storage.OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer db.Close()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
+	require.NoError(t, err)
+	defer server.Drain(t.Context())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs?status=queued", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var result struct {
+		Jobs []storage.ReviewJob `json:"jobs"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	require.Len(t, result.Jobs, 1)
+	assert.EqualValues(t, 9, result.Jobs[0].ID)
+	assert.Equal(t, "Queued review prompt", result.Jobs[0].Prompt)
+}
+
 func TestUpgradeServerSearchGroupsLegacyJobs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	testenv.CreateV071Database(t, path)
