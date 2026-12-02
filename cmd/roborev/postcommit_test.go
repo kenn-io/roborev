@@ -265,7 +265,6 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
-			later = repo.CommitFile("later.txt", "later", "later")
 			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 			return
 		}
@@ -274,6 +273,12 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
+	oldHook := testHookAfterBatchPlan
+	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
+	testHookAfterBatchPlan = func() {
+		testHookAfterBatchPlan = oldHook
+		later = repo.CommitFile("later.txt", "later", "later")
+	}
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 	<-requests
@@ -592,6 +597,13 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	old := postCommitBatchLockTimeout
 	postCommitBatchLockTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { postCommitBatchLockTimeout = old })
+
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		repo.CommitFile("second.txt", "second", "second")
+	}
 
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
 	// must fail open to a single-commit review instead of dropping it. No
@@ -1393,6 +1405,12 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	writeRoborevConfig(t, repo, "post_commit_batch_size = 1\nexcluded_branches = [\"other\"]")
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		writeRoborevConfig(t, repo, `excluded_branches = ["main"]`)
+	}
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 

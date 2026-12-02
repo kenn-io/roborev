@@ -668,6 +668,9 @@ func TestPlanPostCommitBatchTracksWindows(t *testing.T) {
 func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
+	head := repo.Run("rev-parse", "HEAD")
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
 
 	var marker string
 	if runtime.GOOS != "windows" {
@@ -675,15 +678,13 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 		require.NoError(t, err)
 		dir := t.TempDir()
 		marker = filepath.Join(dir, "git-called")
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nif [ \"$2\" = refs/heads/main ]; then touch \"$ROBOREV_TEST_MARKER\"; fi\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\ntouch \"$ROBOREV_TEST_MARKER\"\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
 		t.Setenv("ROBOREV_TEST_MARKER", marker)
 		t.Setenv("ROBOREV_TEST_GIT", realGit)
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	decision := planDisabledPostCommitBatch(t.Context(), repo.Dir, path, nil, postCommitBatchDecision{Ready: true}, "main", repo.Run("rev-parse", "HEAD"))
+	decision := planDisabledPostCommitBatch(t.Context(), repo.Dir, path, nil, postCommitBatchDecision{Ready: true}, "main", head)
 	assert.False(t, decision.Enabled)
 	assert.False(t, decision.Track)
 	assert.True(t, decision.Ready)
