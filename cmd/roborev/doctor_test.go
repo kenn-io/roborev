@@ -396,6 +396,20 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: batch pending branch=main commits=3 threshold=5",
 		},
 		{
+			name: "skip timestamps out of order",
+			log: entry(time.Hour, "/repo", "skip", "most recent skip") +
+				entry(2*time.Hour, "/repo", "skip", "older skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: most recent skip",
+		},
+		{
+			name: "skip timestamps tied",
+			log: entry(time.Hour, "/repo", "skip", "first skip") +
+				entry(time.Hour, "/repo", "skip", "last skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: last skip",
+		},
+		{
 			name: "worktree selection is not an enqueue",
 			log: entry(2*time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main") +
 				entry(time.Hour, "/repo", "skip", "rebase in progress"),
