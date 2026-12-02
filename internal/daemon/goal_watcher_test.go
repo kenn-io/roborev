@@ -287,6 +287,8 @@ func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	snapshot, err := goalreview.ParseSnapshot(jobs[0].Prompt)
 	require.NoError(t, err)
 	require.Contains(t, snapshot.Artifacts, goalreview.Artifact{Kind: "spec", Path: "docs/superpowers/specs/feature-design.md", Content: "# Feature\n"})
+	assert.Equal(t, snapshot.ID(), jobs[0].GitRef)
+	assert.Equal(t, goalRetry{id: jobs[0].ID, attempt: 1}, watcher.retries[repo.Path()])
 }
 
 func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
@@ -650,6 +652,7 @@ func TestGoalWatchPendingStartupAndTerminalStates(t *testing.T) {
 					assert.Zero(t, enqueued)
 				}
 				if automatic && (status == storage.JobStatusQueued || status == storage.JobStatusRunning) {
+					assert.Equal(t, goalRetry{id: 1, attempt: 1}, w.retries[checkout.root])
 					job.Status = storage.JobStatusFailed
 					require.NoError(t, w.pollCheckout(t.Context(), checkout))
 					assert.Equal(t, 1, enqueued)
