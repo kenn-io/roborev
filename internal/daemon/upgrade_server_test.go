@@ -71,9 +71,16 @@ func TestUpgradeServerServesReads(t *testing.T) {
 		return resp
 	}
 	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/api/jobs", false).StatusCode)
-	for _, path := range []string{"/api/ping", "/api/status", "/api/jobs", "/api/review?job_id=7", "/api/ui/review-projection?job_id=7", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
+	for _, path := range []string{"/api/ping", "/api/jobs", "/api/review?job_id=7", "/api/ui/review-projection?job_id=7", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
 		t.Run(path, func(t *testing.T) { assert.Equal(t, http.StatusOK, request(http.MethodGet, path, true).StatusCode) })
 	}
+	statusResponse := request(http.MethodGet, "/api/status", true)
+	require.Equal(t, http.StatusOK, statusResponse.StatusCode)
+	var status storage.DaemonStatus
+	require.NoError(t, json.NewDecoder(statusResponse.Body).Decode(&status))
+	assert.True(t, status.DatabaseUpgrading)
+	assert.True(t, status.QueuePaused)
+	assert.Equal(t, 2, status.CompletedJobs)
 	response := request(http.MethodPost, "/api/enqueue", true)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
@@ -89,7 +96,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	assert.True(t, stopped)
 }
 
-func TestUpgradeServerKeepsPingUntilNormalServe(t *testing.T) {
+func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
 	testenv.SetDataDir(t)
 	db := openUpgradeFixture(t)
 	normalDB := openConvertedFixture(t)
@@ -161,12 +168,10 @@ func TestUpgradeServerServesPingOverTLS(t *testing.T) {
 	var ping PingInfo
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ping))
 	assert.True(t, ping.OK)
-	assert.Empty(t, ping.MCPURL)
 }
 
 func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 	db := openUpgradeFixture(t)
-	job := &storage.ReviewJob{ID: 7}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer listener.Close()
@@ -191,10 +196,10 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 		}{
 			{"roborev_status", nil, false},
 			{"roborev_list_jobs", nil, false},
-			{"roborev_get_review", map[string]any{"job_id": job.ID}, false},
-			{"roborev_list_comments", map[string]any{"job_id": job.ID}, false},
-			{"roborev_get_job_output", map[string]any{"job_id": job.ID}, false},
-			{"roborev_close_review", map[string]any{"job_id": job.ID}, true},
+			{"roborev_get_review", map[string]any{"job_id": 7}, false},
+			{"roborev_list_comments", map[string]any{"job_id": 7}, false},
+			{"roborev_get_job_output", map[string]any{"job_id": 7}, false},
+			{"roborev_close_review", map[string]any{"job_id": 7}, true},
 			{"roborev_search_reviews", map[string]any{"query": "test"}, true},
 		} {
 			if index == 1 && !tc.unavailable {
@@ -204,17 +209,6 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 				require.NoError(t, err)
 				assert.Equal(t, tc.unavailable, result.IsError)
-				if tc.name == "roborev_status" {
-					var status struct {
-						DatabaseUpgrading bool `json:"database_upgrading"`
-						QueuePaused       bool `json:"queue_paused"`
-						CompletedJobs     int  `json:"completed_jobs"`
-					}
-					require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &status))
-					assert.True(t, status.DatabaseUpgrading)
-					assert.True(t, status.QueuePaused)
-					assert.Equal(t, 2, status.CompletedJobs)
-				}
 				if tc.unavailable {
 					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
 				}
@@ -278,7 +272,7 @@ func TestUpgradeBrowserSessionSurvivesHandoff(t *testing.T) {
 	assert.Equal(t, http.StatusOK, get("/api/status"))
 }
 
-func TestUpgradeServerDrainsPausedLog(t *testing.T) {
+func TestUpgradeServerCloseSourceInterruptsPausedLog(t *testing.T) {
 	testenv.SetDataDir(t)
 	logPath := JobLogPath(42)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))

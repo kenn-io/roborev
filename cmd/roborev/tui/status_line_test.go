@@ -75,9 +75,12 @@ func TestRenderQueueStatusLineAdaptsToWidth(t *testing.T) {
 	assert.NotContains(narrow, "Closed")
 	assert.Contains(narrow, "Open: 5")
 	assert.Contains(narrow, "~$12.50", "cost is kept longer than Completed/Closed")
-	m.daemonUpgrading = true
-	got := m.renderQueueStatusLine(100, 90, 5)
-	assert.Contains(got, "Upgrading: old data; actions paused")
+}
+
+func TestRenderQueueStatusLineShowsUpgrade(t *testing.T) {
+	t.Parallel()
+	m := model{width: 40, daemonUpgrading: true}
+	assert.Contains(t, m.renderQueueStatusLine(100, 90, 5), "Upgrading: old data; actions paused")
 }
 
 func TestStatusErrorMarksDatabaseUpgradeUntilStatusReturns(t *testing.T) {

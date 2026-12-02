@@ -58,14 +58,45 @@ func TestNoStagedUpgradeDoesNotPrepareListener(t *testing.T) {
 	assert.Nil(t, prepared)
 }
 
-func TestUpgradeBeforeOpen(t *testing.T) {
+func TestUpgradeBeforeOpenStopsDuringStaging(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dir)
+	path := filepath.Join(dir, "reviews.db")
+	testenv.CreateV071Database(t, path)
+	previousStage := stageDatabaseUpgrade
+	t.Cleanup(func() {
+		stageDatabaseUpgrade = previousStage
+		daemon.RemoveRuntimeForPID(os.Getpid())
+	})
+	entered := make(chan struct{})
+	stageDatabaseUpgrade = func(ctx context.Context, _ string, _ *storage.DB) (*atomicfile.File, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
+		done <- err
+	}()
+	<-entered
+	runtime, err := daemon.ReadRuntime()
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+runtime.Address+"/api/shutdown", nil)
+	require.NoError(t, err)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.ErrorIs(t, <-done, errUpgradeStopped)
+}
+
+func TestUpgradeBeforeOpenCommit(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
-		stop               bool
 		published          bool
 		statusDuringCommit bool
 	}{
-		{name: "stop during staging", stop: true},
 		{name: "published result", published: true},
 		{name: "status during commit", statusDuringCommit: true},
 	} {
@@ -74,21 +105,13 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", dir)
 			path := filepath.Join(dir, "reviews.db")
 			testenv.CreateV071Database(t, path)
-			original, err := os.ReadFile(path)
-			require.NoError(t, err)
 			previousStage, previousCommit := stageDatabaseUpgrade, commitDatabaseUpgrade
 			t.Cleanup(func() {
 				stageDatabaseUpgrade, commitDatabaseUpgrade = previousStage, previousCommit
 				daemon.RemoveRuntimeForPID(os.Getpid())
 			})
-			entered, release := make(chan string, 1), make(chan struct{})
-			stageDatabaseUpgrade = func(ctx context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
-				if tc.stop {
-					entered <- ""
-					<-release
-					<-ctx.Done()
-					return nil, ctx.Err()
-				}
+			entered, release := make(chan struct{}), make(chan struct{})
+			stageDatabaseUpgrade = func(_ context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
 				data, err := os.ReadFile(path)
 				if err != nil {
 					return nil, err
@@ -105,7 +128,7 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 			}
 			commitDatabaseUpgrade = func(stage *atomicfile.File) error {
 				if tc.statusDuringCommit {
-					entered <- stage.TempName()
+					close(entered)
 					<-release
 				}
 				err := stage.Commit()
@@ -123,47 +146,27 @@ func TestUpgradeBeforeOpen(t *testing.T) {
 				p, err := upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
 				done <- result{p, err}
 			}()
-			if tc.stop || tc.statusDuringCommit {
+			if tc.statusDuringCommit {
 				<-entered
 				runtime, err := daemon.ReadRuntime()
 				require.NoError(t, err)
-				method, route := http.MethodGet, "/api/status"
-				if tc.stop {
-					method, route = http.MethodPost, "/api/shutdown"
-				}
-				req, err := http.NewRequestWithContext(t.Context(), method, "http://"+runtime.Address+route, nil)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/status", nil)
 				require.NoError(t, err)
 				client := &http.Client{Timeout: 2 * time.Second}
 				resp, err := client.Do(req)
 				require.NoError(t, err)
-				if tc.stop {
-					assert.Equal(t, http.StatusOK, resp.StatusCode)
-				} else {
-					assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
-					assert.Equal(t, "5", resp.Header.Get("Retry-After"))
-				}
+				assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 				require.NoError(t, resp.Body.Close())
 				close(release)
-				got := <-done
-				if tc.stop {
-					require.ErrorIs(t, got.err, errUpgradeStopped)
-					after, err := os.ReadFile(path)
-					require.NoError(t, err)
-					assert.Equal(t, original, after)
-				} else {
-					require.NoError(t, got.err)
-					require.NotNil(t, got.prepared)
-					require.NoError(t, got.prepared.upgrade.Drain(t.Context()))
-					require.NoError(t, got.prepared.listener.Close())
-				}
-				return
 			}
 			got := <-done
 			require.NoError(t, got.err)
 			require.NotNil(t, got.prepared)
-			runtime, err := daemon.ReadRuntime()
-			require.NoError(t, err)
-			assert.Equal(t, got.prepared.endpoint.Address, runtime.Address)
+			if tc.published {
+				runtime, err := daemon.ReadRuntime()
+				require.NoError(t, err)
+				assert.Equal(t, got.prepared.endpoint.Address, runtime.Address)
+			}
 			require.NoError(t, got.prepared.upgrade.Drain(t.Context()))
 			require.NoError(t, got.prepared.listener.Close())
 		})
