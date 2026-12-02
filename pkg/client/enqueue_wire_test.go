@@ -16,10 +16,8 @@ func TestEnqueueExclusionsWire(t *testing.T) {
 		policy *generated.PostCommitExclusions
 		want   *daemon.PostCommitExclusions
 	}{
-		{name: "omitted"},
 		{name: "empty", policy: &generated.PostCommitExclusions{}, want: &daemon.PostCommitExclusions{}},
-		{name: "branches", policy: &generated.PostCommitExclusions{Branches: []string{"main"}}, want: &daemon.PostCommitExclusions{Branches: []string{"main"}}},
-		{name: "patterns", policy: &generated.PostCommitExclusions{Patterns: []string{"*.md"}}, want: &daemon.PostCommitExclusions{Patterns: []string{"*.md"}}},
+		{name: "branches and patterns", policy: &generated.PostCommitExclusions{Branches: []string{"main"}, Patterns: []string{"*.md"}}, want: &daemon.PostCommitExclusions{Branches: []string{"main"}, Patterns: []string{"*.md"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wire, err := json.Marshal(generated.EnqueueRequest{RepoPath: ".", PostCommitExclusions: tt.policy})

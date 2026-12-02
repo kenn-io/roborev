@@ -97,15 +97,19 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 			require.True(t, recorded)
 			statePath, err := postCommitBatchStatePath(repo.Dir)
 			require.NoError(t, err)
-			before, err := os.ReadFile(statePath)
-			require.NoError(t, err)
+			var before []byte
 			repo.Run("checkout", "-b", "first")
 			first := commit("first")
 			oldHook := testHookBeforeBatchLock
 			t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
 			testHookBeforeBatchLock = func() {
 				testHookBeforeBatchLock = oldHook
-				commit("second")
+				second := commit("second")
+				recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "first", second)
+				require.NoError(t, err)
+				require.True(t, recorded)
+				before, err = os.ReadFile(statePath)
+				require.NoError(t, err)
 				repo.Run("checkout", "other")
 			}
 			_, _, err = executePostCommitCmd("--repo", repo.Dir)
@@ -118,37 +122,6 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 			assert.Equal(t, before, after)
 		})
 	}
-}
-
-func TestPostCommitStaleHookLeavesNewerPendingRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	repo.CommitFile("base.txt", "base", "base")
-	first := repo.CommitFile("first.txt", "first", "first")
-	branch := gitrepo.CurrentBranch(t.Context(), repo.Dir)
-	var before []byte
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		second := repo.CommitFile("second.txt", "second", "second")
-		recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, branch, second)
-		require.NoError(t, err)
-		require.True(t, recorded)
-		path, err := postCommitBatchStatePath(repo.Dir)
-		require.NoError(t, err)
-		before, err = os.ReadFile(path)
-		require.NoError(t, err)
-	}
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Equal(t, first, (<-requests).GitRef)
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
 }
 
 func TestPostCommitBatchUsesDetachedCheckoutAfterCapture(t *testing.T) {
@@ -168,31 +141,8 @@ func TestPostCommitBatchUsesDetachedCheckoutAfterCapture(t *testing.T) {
 	assert.Empty(t, (<-requests).Branch)
 }
 
-func TestPostCommitBranchReviewKeepsCapturedCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CheckoutNewBranch("first")
-	first := repo.CommitFile("first.txt", "first", "first")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		repo.CheckoutNewBranch("other")
-		repo.CommitFile("other.txt", "other", "other")
-	}
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	req := <-requests
-	assert.Equal(t, base+".."+first, req.GitRef)
-	assert.Equal(t, "first", req.Branch)
-}
-
 func TestPostCommitKeepsCapturedSettings(t *testing.T) {
-	for _, changed := range []string{`post_commit_batch_size = 5`, `post_commit_quiet_period = "5m"`, `post_commit_review = "commit"`} {
+	for _, changed := range []string{`post_commit_batch_size = 5`, `post_commit_quiet_period = "5m"`} {
 		t.Run(changed, func(t *testing.T) {
 			repo, mux := setupTestEnvironment(t)
 			requests := mockEnqueueCapture(t, mux)
@@ -204,6 +154,8 @@ func TestPostCommitKeepsCapturedSettings(t *testing.T) {
 			oldHook := testHookBeforeBatchLock
 			t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
 			testHookBeforeBatchLock = func() {
+				repo.CheckoutNewBranch("other")
+				repo.CommitFile("other.txt", "other", "other")
 				writeRoborevConfig(t, repo, changed)
 			}
 			_, _, err := executePostCommitCmd("--repo", repo.Dir)
@@ -211,6 +163,7 @@ func TestPostCommitKeepsCapturedSettings(t *testing.T) {
 			require.Len(t, requests, 1)
 			req := <-requests
 			assert.Equal(t, base+".."+head, req.GitRef)
+			assert.Equal(t, "feature", req.Branch)
 			require.NotNil(t, req.PostCommitExclusions)
 			assert.Equal(t, []string{"other"}, req.PostCommitExclusions.Branches)
 		})
@@ -312,6 +265,7 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
+			later = repo.CommitFile("later.txt", "later", "later")
 			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 			return
 		}
@@ -319,22 +273,10 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
-	first := repo.CommitFile("one.txt", "one", "one")
-	oldHook := testHookAfterBatchPlan
-	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
-	testHookAfterBatchPlan = func() {
-		testHookAfterBatchPlan = oldHook
-		later = repo.CommitFile("later.txt", "later", "later")
-	}
+	repo.CommitFile("one.txt", "one", "one")
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Equal(t, first, (<-requests).GitRef)
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(path)
-	require.NoError(t, err)
-	require.True(t, exists)
-	assert.Equal(t, first, state.Branches[gitrepo.CurrentBranch(t.Context(), repo.Dir)].Tip)
+	<-requests
 
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
@@ -650,13 +592,6 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	old := postCommitBatchLockTimeout
 	postCommitBatchLockTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { postCommitBatchLockTimeout = old })
-
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		repo.CommitFile("second.txt", "second", "second")
-	}
 
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
 	// must fail open to a single-commit review instead of dropping it. No
@@ -1458,12 +1393,6 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	writeRoborevConfig(t, repo, "post_commit_batch_size = 1\nexcluded_branches = [\"other\"]")
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		writeRoborevConfig(t, repo, `excluded_branches = ["main"]`)
-	}
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 

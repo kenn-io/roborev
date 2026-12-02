@@ -675,7 +675,7 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 		require.NoError(t, err)
 		dir := t.TempDir()
 		marker = filepath.Join(dir, "git-called")
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nif [ \"$1\" = symbolic-ref ] || [ \"$2\" = refs/heads/main ]; then touch \"$ROBOREV_TEST_MARKER\"; fi\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nif [ \"$2\" = refs/heads/main ]; then touch \"$ROBOREV_TEST_MARKER\"; fi\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
 		t.Setenv("ROBOREV_TEST_MARKER", marker)
 		t.Setenv("ROBOREV_TEST_GIT", realGit)
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
