@@ -96,7 +96,19 @@ func (db *DB) HoldComment(ctx context.Context, id int64, reason string) error {
 	return err
 }
 
-const heldJobsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
+const experimentHoldPrefix = "held:experiment:"
+
+func experimentHoldKey(id string) string { return experimentHoldPrefix + id }
+
+// HoldExperiment records a permanent definition conflict for the current sync target.
+func (db *DB) HoldExperiment(ctx context.Context, id, reason string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO sync_state (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO NOTHING`, experimentHoldKey(id),
+		"0 "+time.Now().UTC().Format(time.RFC3339Nano)+" "+reason)
+	return err
+}
+
+const heldSyncItemsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
  FROM sync_state s CROSS JOIN review_jobs j ON j.uuid = substr(s.key, 10)
  LEFT JOIN commits c ON c.id = j.commit_id
  WHERE s.key >= 'held:job:' AND s.key < 'held:job;' AND j.source_machine_id = ?
@@ -105,6 +117,10 @@ const heldJobsQuery = `SELECT 'job', j.id, COALESCE(c.sha, ''), s.value
  FROM sync_state s CROSS JOIN responses r ON r.uuid = substr(s.key, 14)
  JOIN review_jobs j ON j.id = r.job_id LEFT JOIN commits c ON c.id = j.commit_id
  WHERE s.key >= 'held:comment:' AND s.key < 'held:comment;' AND r.source_machine_id = ?
+	UNION ALL
+	SELECT 'experiment', 0, substr(s.key, 17), s.value
+	FROM sync_state s
+	WHERE substr(s.key, 1, 16) = ?
  ORDER BY 2`
 
 // ResetExhaustedHolds lets a manual sync retry items without losing their failure history.
@@ -118,7 +134,8 @@ func (db *DB) ResetExhaustedHolds(ctx context.Context) error {
 
 // HeldSyncItems returns items refused by PostgreSQL for this machine.
 func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyncItem, error) {
-	rows, err := db.QueryContext(ctx, heldJobsQuery, machineID, machineID)
+	rows, err := db.QueryContext(ctx, heldSyncItemsQuery,
+		machineID, machineID, experimentHoldPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +159,9 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 			return nil, err
 		}
 		item.Reason = reason
-		if sha != "" {
+		if item.Kind == "experiment" {
+			item.Label = sha
+		} else if sha != "" {
 			item.Label = "commit " + git.ShortSHA(sha)
 		}
 		items = append(items, item)

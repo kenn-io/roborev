@@ -87,6 +87,11 @@ func TestSyncStatusHeldItems(t *testing.T) {
 					}
 					response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{Kind: "job", Attempts: attempts, Exhausted: i == 1, ID: int64(i + 1), Label: "commit abc", Reason: "invalid data", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)})
 				}
+				response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{
+					Kind: "experiment", Label: "prompt-v2",
+					Reason: "definition differs from PostgreSQL; use a new experiment ID for future reviews",
+					Since:  time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+				})
 				assert.NoError(t, json.MarshalWrite(w, response.Body))
 			}))
 			var out bytes.Buffer
@@ -95,8 +100,10 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			require.NoError(t, command.Execute())
 			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04, 1 upload attempt, retry pending")
 			assert.Contains(t, out.String(), "Held back: job 2 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped; run 'roborev sync now' after fixing")
+			assert.Contains(t, out.String(), "Held back: experiment prompt-v2 (definition differs from PostgreSQL; use a new experiment ID for future reviews), since Jan 2 15:04")
+			assert.NotContains(t, out.String(), "experiment prompt-v2 (definition differs from PostgreSQL; use a new experiment ID for future reviews), since Jan 2 15:04, 0 upload attempts")
 			if connected {
-				assert.Contains(t, out.String(), "PostgreSQL: connected (2 held back)")
+				assert.Contains(t, out.String(), "PostgreSQL: connected (3 held back)")
 			} else {
 				assert.Contains(t, out.String(), "PostgreSQL: disconnected")
 				assert.NotContains(t, out.String(), "held back)")

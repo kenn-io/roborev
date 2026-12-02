@@ -14,6 +14,10 @@ const (
 	ReviewUnitPanel = "panel"
 )
 
+var errExperimentDefinitionConflict = errors.New("experiment definition conflict")
+
+const experimentDefinitionConflictReason = "definition differs from PostgreSQL; use a new experiment ID for future reviews; assignments under this ID stay on their source machines"
+
 // ExperimentAssignmentInput contains the immutable definition and assignment
 // selected before a review unit is enqueued.
 type ExperimentAssignmentInput struct {
@@ -313,6 +317,10 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 		       d.first_seen_at, d.source_machine_id
 		FROM experiment_definitions d
 		WHERE d.synced_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM sync_state s
+		      WHERE s.key = ? || d.experiment_id
+		  )
 		  AND (d.source_machine_id = ? OR EXISTS (
 		      SELECT 1
 		      FROM experiment_assignments a
@@ -320,7 +328,7 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 		        AND a.source_machine_id = ?
 		        AND a.synced_at IS NULL
 		  ))
-		ORDER BY d.experiment_id`, machineID, machineID)
+		ORDER BY d.experiment_id`, experimentHoldPrefix, machineID, machineID)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +353,11 @@ func (db *DB) GetExperimentAssignmentsToSync(machineID uuid.UUID) ([]SyncableExp
 		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
 		FROM experiment_assignments
 		WHERE source_machine_id = ? AND synced_at IS NULL
-		ORDER BY assigned_at, review_unit_kind, review_unit_uuid`, machineID)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM sync_state s
+		      WHERE s.key = ? || experiment_assignments.experiment_id
+		  )
+		ORDER BY assigned_at, review_unit_kind, review_unit_uuid`, machineID, experimentHoldPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -367,8 +379,11 @@ func (db *DB) GetExperimentAssignmentsToSync(machineID uuid.UUID) ([]SyncableExp
 }
 
 func (db *DB) MarkExperimentDefinitionSynced(id string) error {
-	_, err := db.Exec(`UPDATE experiment_definitions SET synced_at = ? WHERE experiment_id = ?`,
-		time.Now().UTC().Format(time.RFC3339), id)
+	if _, err := db.Exec(`UPDATE experiment_definitions SET synced_at = ? WHERE experiment_id = ?`,
+		time.Now().UTC().Format(time.RFC3339), id); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM sync_state WHERE key = ?`, experimentHoldKey(id))
 	return err
 }
 
@@ -382,6 +397,14 @@ func (db *DB) MarkExperimentAssignmentSynced(assignment SyncableExperimentAssign
 }
 
 func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {
+	var held bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = ?)`,
+		experimentHoldKey(definition.ExperimentID)).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
 	_, err := db.Exec(`
 		INSERT INTO experiment_definitions (
 			experiment_id, definition_hash, definition_json, first_seen_at,
@@ -400,7 +423,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 		return err
 	}
 	if storedHash != definition.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q", definition.ExperimentID)
+		return fmt.Errorf("%w for %q", errExperimentDefinitionConflict, definition.ExperimentID)
 	}
 	return nil
 }
@@ -419,6 +442,16 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM sync_state WHERE key = ?
+	)`, experimentHoldKey(assignment.ExperimentID)).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string
 	err = tx.QueryRowContext(ctx, `

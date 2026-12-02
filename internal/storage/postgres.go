@@ -1100,7 +1100,8 @@ func (p *PgPool) UpsertExperimentDefinition(ctx context.Context, definition Sync
 		return err
 	}
 	if storedHash != definition.DefinitionHash {
-		return fmt.Errorf("%w: experiment definition conflict for %q", errSyncRowRejected, definition.ExperimentID)
+		return fmt.Errorf("%w: %w for %q", errSyncRowRejected,
+			errExperimentDefinitionConflict, definition.ExperimentID)
 	}
 	return nil
 }

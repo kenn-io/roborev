@@ -115,9 +115,13 @@ func TestClearAllSyncedAt(t *testing.T) {
 	assert.Equal(t, heldJob.ID, jobs[0].ID)
 	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
 	require.NoError(t, h.db.HoldComment(t.Context(), responseID.ID, "refused"))
+	require.NoError(t, h.db.HoldExperiment(t.Context(), "prompt-v2", "definition conflict"))
 	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, held, 2)
+	require.Len(t, held, 3)
+	assert.Equal(t, "experiment", held[0].Kind)
+	assert.Equal(t, "prompt-v2", held[0].Label)
+	assert.Equal(t, "definition conflict", held[0].Reason)
 
 	// Mark the remaining job and both reviews as synced.
 	require.NoError(t, h.db.MarkJobSynced(heldJob.ID))
@@ -1006,20 +1010,34 @@ func TestResetExhaustedHolds(t *testing.T) {
 	for range maxJobSyncRefusals {
 		require.NoError(t, h.db.HoldComment(t.Context(), comment.ID, "comment refusal"))
 	}
+	const experimentKey = "held:experiment:example"
+	const experimentValue = "3 2025-01-01T00:00:00Z definition conflict"
+	require.NoError(t, h.db.SetSyncState(experimentKey, experimentValue))
+	const reviewKey = "held:review:example"
+	const reviewValue = "3000-01-01T00:00:00Z refusal"
+	require.NoError(t, h.db.SetSyncState(reviewKey, reviewValue))
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, before, 3)
-	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
-	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
+	require.Len(t, before, 4)
 	want := heldItemsByKindID(before)
 	for _, key := range []heldSyncItemKey{{"job", jobs[0].ID}, {"comment", comment.ID}} {
 		item := want[key]
+		require.Equal(t, maxJobSyncRefusals, item.Attempts, key)
 		require.True(t, item.Exhausted, key)
 		item.Attempts, item.Exhausted = 0, false
 		want[key] = item
 	}
+	experiment := want[heldSyncItemKey{"experiment", 0}]
+	assert.Equal(t, "example", experiment.Label)
+	assert.Equal(t, 3, experiment.Attempts)
+	assert.True(t, experiment.Exhausted)
+	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
+	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
 	assert.Equal(t, want, heldItemsByKindID(after))
+	reviewAfter, err := h.db.GetSyncState(reviewKey)
+	require.NoError(t, err)
+	assert.Equal(t, reviewValue, reviewAfter)
 }
 
 type heldSyncItemKey struct {

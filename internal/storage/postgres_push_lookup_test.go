@@ -693,3 +693,187 @@ func TestIntegration_InitialSyncResumesInterruptedCommentReplay(t *testing.T) { 
 		SELECT count(*) FROM roborev.responses WHERE response = 'comment on later parent'`).Scan(&delivered))
 	assert.Equal(t, 1, delivered, "the resumed initial sync must replay from the start of the interrupted range")
 }
+
+func TestIntegration_HeldCommentsIgnoreOutage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("comments-outage.db")
+	repo, err := db.GetOrCreateRepo("/test/repo", "comments-outage")
+	require.NoError(t, err)
+	job, _ := createCompletedReview(t, db, repo.ID, "outage", "author", "subject", "prompt", "output")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	_, err = db.AddCommentToJob(job.ID, "user", "comment")
+	require.NoError(t, err)
+	env.Pool.pool.Close()
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.Error(t, worker.passError)
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	pending, err := db.GetCommentsToSync(machineID, 10)
+	require.NoError(t, err)
+	assert.Len(t, pending, 1)
+}
+
+func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	localDB := env.openDB("experiment-local.db")
+	peerDB := env.openDB("experiment-peer.db")
+	localMachine, err := localDB.GetMachineID()
+	require.NoError(t, err)
+	peerMachine, err := peerDB.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), localMachine, "local"))
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), peerMachine, "peer"))
+
+	peerRepo, err := peerDB.GetOrCreateRepo("/test/experiment-peer", "experiment-peer-repo")
+	require.NoError(t, err)
+	peerJob, peerReview := createCompletedReview(t, peerDB, peerRepo.ID,
+		"experiment-peer-sha", "author", "subject", "prompt", "peer output")
+	peerComment, err := peerDB.AddCommentToJob(peerJob.ID, "peer", "peer comment")
+	require.NoError(t, err)
+	peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
+	_, err = peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+
+	definition := SyncableExperimentDefinition{
+		ExperimentID: "prompt-v2", DefinitionHash: "peer-hash",
+		DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: time.Now().UTC(),
+		// A restored backup can reuse the local machine ID even though the
+		// conflicting definition came from another copy of that machine.
+		SourceMachineID: localMachine,
+	}
+	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), definition))
+	peerAssignment := SyncableExperimentAssignment{
+		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: *peerJob.UUID,
+		ExperimentID: definition.ExperimentID, Arm: "experiment",
+		SubjectHash: "peer-subject", EffectiveConfigHash: "peer-config",
+		EffectiveConfigJSON: `{"agent":"codex"}`, AssignedAt: time.Now().UTC(),
+		SourceMachineID: peerMachine,
+	}
+	require.NoError(t, env.Pool.UpsertExperimentAssignment(t.Context(), peerAssignment))
+
+	localRepo, err := localDB.GetOrCreateRepo("/test/experiment-local", "experiment-local-repo")
+	require.NoError(t, err)
+	localDefinition := definition
+	localDefinition.DefinitionHash = "local-hash"
+	localDefinition.SourceMachineID = localMachine
+	require.NoError(t, localDB.UpsertPulledExperimentDefinition(localDefinition))
+	localExperimentJob, err := localDB.EnqueueJob(EnqueueOpts{
+		RepoID: localRepo.ID, GitRef: "experiment-local", Agent: "codex",
+		Experiment: &ExperimentAssignmentInput{
+			ExperimentID:   localDefinition.ExperimentID,
+			DefinitionHash: localDefinition.DefinitionHash,
+			DefinitionJSON: localDefinition.DefinitionJSON, Arm: "experiment",
+			SubjectHash: "local-subject", EffectiveConfigHash: "local-config",
+			EffectiveConfigJSON: `{"agent":"codex"}`,
+		},
+	})
+	require.NoError(t, err)
+	localJob, localReview := createCompletedReview(t, localDB, localRepo.ID,
+		"experiment-unrelated-sha", "author", "subject", "prompt", "local output")
+	localComment, err := localDB.AddCommentToJob(localJob.ID, "local", "local comment")
+	require.NoError(t, err)
+	require.NoError(t, localDB.ClearAllSyncedAt())
+	worker := NewSyncWorker(localDB, config.SyncConfig{})
+
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, localJob.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NotNil(t, localReview.UUID)
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.reviews WHERE uuid = $1`, *localReview.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NotNil(t, localComment.UUID)
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.responses WHERE uuid = $1`, *localComment.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM review_jobs WHERE uuid = ?`, peerJob.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM reviews WHERE uuid = ?`, *peerReview.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM responses WHERE uuid = ?`, peerComment.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM experiment_definitions WHERE experiment_id = ? AND synced_at IS NULL`,
+		localDefinition.ExperimentID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ? AND synced_at IS NULL`,
+		localExperimentJob.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
+		localExperimentJob.UUID).Scan(&count))
+	assert.Zero(t, count)
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ?`,
+		peerAssignment.ReviewUnitUUID).Scan(&count))
+	assert.Zero(t, count)
+
+	held, err := localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, "experiment", held[0].Kind)
+	assert.Equal(t, "prompt-v2", held[0].Label)
+	assert.Equal(t, experimentDefinitionConflictReason, held[0].Reason)
+	assert.Zero(t, held[0].Attempts)
+}
+
+func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("experiment-pull-only.db")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerDB := env.openDB("experiment-pull-only-peer.db")
+	peerMachine, err := peerDB.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "local"))
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), peerMachine, "peer"))
+
+	local := SyncableExperimentDefinition{
+		ExperimentID: "pull-only", DefinitionHash: "local-hash",
+		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(),
+		SourceMachineID: peerMachine,
+	}
+	require.NoError(t, db.UpsertPulledExperimentDefinition(local))
+	remote := local
+	remote.DefinitionHash = "peer-hash"
+	remote.SourceMachineID = peerMachine
+	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remote))
+	assignment := SyncableExperimentAssignment{
+		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("pull-only-job"),
+		ExperimentID: remote.ExperimentID, Arm: "experiment", SubjectHash: "subject",
+		EffectiveConfigHash: "config", EffectiveConfigJSON: `{}`,
+		AssignedAt: time.Now().UTC(), SourceMachineID: peerMachine,
+	}
+	require.NoError(t, env.Pool.UpsertExperimentAssignment(t.Context(), assignment))
+
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, "experiment", held[0].Kind)
+	assert.Equal(t, remote.ExperimentID, held[0].Label)
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ?`, assignment.ReviewUnitUUID).Scan(&count))
+	assert.Zero(t, count)
+}

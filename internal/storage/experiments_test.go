@@ -187,6 +187,55 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 	assert.Equal(t, original.EffectiveConfigHash, assignments[0].EffectiveConfigHash)
 }
 
+func TestHeldExperimentDoesNotChangeAfterRepeatedHold(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "experiment-held-first-seen")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	definition := SyncableExperimentDefinition{
+		ExperimentID: "prompt-v2", DefinitionHash: "definition",
+		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(), SourceMachineID: machineID,
+	}
+	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+	_, err = db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, GitRef: "held-experiment", Agent: "codex",
+		Experiment: &ExperimentAssignmentInput{
+			ExperimentID: definition.ExperimentID, DefinitionHash: definition.DefinitionHash,
+			DefinitionJSON: definition.DefinitionJSON, Arm: "experiment",
+			SubjectHash: "subject", EffectiveConfigHash: "config",
+			EffectiveConfigJSON: `{}`,
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.ClearAllSyncedAt())
+	require.NoError(t, db.HoldExperiment(t.Context(), "prompt-v2", "first reason"))
+	first, err := db.GetSyncState(experimentHoldKey("prompt-v2"))
+	require.NoError(t, err)
+	require.NoError(t, db.HoldExperiment(t.Context(), "prompt-v2", "later reason"))
+	second, err := db.GetSyncState(experimentHoldKey("prompt-v2"))
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+
+	items, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "experiment", items[0].Kind)
+	assert.Zero(t, items[0].ID)
+	assert.Equal(t, "prompt-v2", items[0].Label)
+	assert.Equal(t, "first reason", items[0].Reason)
+	assert.Zero(t, items[0].Attempts)
+	definitions, err := db.GetExperimentDefinitionsToSync(machineID)
+	require.NoError(t, err)
+	assert.Empty(t, definitions)
+	assignmentsToSync, err := db.GetExperimentAssignmentsToSync(machineID)
+	require.NoError(t, err)
+	assert.Empty(t, assignmentsToSync)
+	require.NoError(t, db.MarkExperimentDefinitionSynced(definition.ExperimentID))
+	items, err = db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
 func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignment(t *testing.T) {
 	t.Parallel()
 	db, repo := setupDBAndRepo(t, "experiment-definition-dependency")

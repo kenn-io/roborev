@@ -1,7 +1,7 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2026-10-16
+last_edited: 2026-12-01
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
@@ -73,10 +73,18 @@ rest.
 
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
-read after a quiet period shows the previous ping. The command also lists jobs
-and comments PostgreSQL rejected, the reason, and when each first failed. After
-three refusals, sync stops retrying the item until `roborev sync now` or a sync
-target change. Rerunning a job also releases that job's hold.
+read after a quiet period shows the previous ping. The command lists jobs,
+comments, and experiment definitions that could not sync. It shows why RoboRev
+held each item and when it first did so. After three refusals, sync stops
+retrying a job or comment until `roborev sync now` or a sync target change.
+Rerunning a job also releases its hold.
+
+Experiment definitions are immutable by ID. When a definition differs from
+PostgreSQL, RoboRev holds that experiment and its assignments, then continues
+syncing unrelated work. `roborev sync status` names the experiment and tells you
+to use a new ID for future reviews. Existing assignments stay on their source
+machines; changing the sync target clears the hold and lets both sides sync
+again against the new database.
 
 `Pending push` counts every unsynced job, review, and comment, including held
 items. The held-item list shows which ones have stopped retrying.

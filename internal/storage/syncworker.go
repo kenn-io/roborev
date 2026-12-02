@@ -1010,6 +1010,14 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	for _, definition := range definitions {
 		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
+			if errors.Is(err, errExperimentDefinitionConflict) {
+				if holdErr := w.db.HoldExperiment(ctx, definition.ExperimentID,
+					experimentDefinitionConflictReason); holdErr != nil {
+					return stats, fmt.Errorf("hold experiment definition %s: %w",
+						definition.ExperimentID, holdErr)
+				}
+				continue
+			}
 			return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
 		}
 		if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
@@ -1280,6 +1288,16 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 	for _, definition := range definitions {
 		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+			if errors.Is(err, errExperimentDefinitionConflict) {
+				if holdErr := w.db.HoldExperiment(ctx, definition.ExperimentID,
+					experimentDefinitionConflictReason); holdErr != nil {
+					return stats, fmt.Errorf("hold experiment definition %s: %w",
+						definition.ExperimentID, holdErr)
+				}
+				log.Printf("Sync: held experiment %s: %s",
+					definition.ExperimentID, experimentDefinitionConflictReason)
+				continue
+			}
 			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
 		}
 	}

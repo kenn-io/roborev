@@ -72,6 +72,11 @@ func syncStatusCmd() *cobra.Command {
 			cmd.Printf("Pending push: %s jobs, %s reviews, %s comments\n",
 				formatCount(status.PendingPush.Jobs), formatCount(status.PendingPush.Reviews), formatCount(status.PendingPush.Comments))
 			for _, item := range status.HeldBack {
+				if item.Kind == "experiment" {
+					cmd.Printf("Held back: experiment %s (%s), since %s\n",
+						item.Label, item.Reason, item.Since.Local().Format("Jan 2 15:04"))
+					continue
+				}
 				detail := item.Reason
 				if item.Label != "" {
 					detail = item.Label + ": " + detail
