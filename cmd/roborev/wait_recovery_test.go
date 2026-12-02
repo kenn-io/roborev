@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/storage"
+)
+
+// The daemon restarts mid-wait (an update, a crash, a service restart). Its
+// startup requeues the running job, so the review still finishes. `roborev
+// wait` and `roborev review --wait` give up on the first failed poll.
+func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
+	setupFastPolling(t)
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			switch polls.Add(1) {
+			case 1:
+				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+			case 2:
+				w.WriteHeader(http.StatusServiceUnavailable) // daemon restarting
+			default:
+				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			}
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	patchServerAddr(t, server.URL)
+
+	cmd := &cobra.Command{}
+	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
+	require.NoError(t, err, "one failed poll should not end the wait")
+	assert.GreaterOrEqual(t, int(polls.Load()), 3)
+}
+
+func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+	}))
+	defer server.Close()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestWaitForJobRecoversReviewFetch(t *testing.T) {
+	var reviews atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+		case "/api/review":
+			if reviews.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+		}
+	}))
+	defer server.Close()
+	cmd := &cobra.Command{}
+	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
+	assert.EqualValues(t, 2, reviews.Load())
+}
+
+func TestReviewWaitRecoversFailedPoll(t *testing.T) {
+	setupFastPolling(t)
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	mockEnqueueQueued(mux, "abc123")
+	var polls atomic.Int32
+	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		handleJobsDone(w, r, storage.JobStatusDone)
+	})
+	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "Found an issue", VerdictBool: new(0)})
+	})
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
+	requireExitCode(t, err, 1)
+	assert.EqualValues(t, 2, polls.Load())
+}
+
+func TestGoalReviewWaitRecoversFailedPoll(t *testing.T) {
+	setupFastPolling(t)
+	repo, mux := setupTestEnvironment(t)
+	mockEnqueueQueued(mux, "abc123")
+	var polls atomic.Int32
+	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		handleJobsDone(w, r, storage.JobStatusDone)
+	})
+	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
+		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", VerdictBool: new(0)})
+	})
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "test"}, false, true, true, false, nil, nil)
+	requireExitCode(t, err, 1)
+	assert.EqualValues(t, 2, polls.Load())
+}
