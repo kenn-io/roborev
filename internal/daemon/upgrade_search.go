@@ -53,7 +53,11 @@ func (s *upgradeSearcher) build(ctx context.Context) error {
 		}
 		docs := make([]searchdoc.Document, 0, len(sources))
 		for _, source := range sources {
-			docs = append(docs, searchdoc.Render(source))
+			doc := searchdoc.Render(source)
+			if doc.GroupKey == "" {
+				doc.GroupKey = doc.DocKey
+			}
+			docs = append(docs, doc)
 			after = source.ReviewID
 		}
 		if _, err := index.RefreshMirrorPage(ctx, docs, nil); err != nil {

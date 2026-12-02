@@ -4577,7 +4577,7 @@ func (s *Server) jobOutputResponse(job *storage.ReviewJob) JobOutputResponse {
 	if s.workerPool != nil {
 		lines = s.workerPool.GetJobOutput(job.ID)
 	}
-	if len(lines) == 0 && jobStatusHasPersistedOutput(job.Status) {
+	if len(lines) == 0 && (jobStatusHasPersistedOutput(job.Status) || (s.workerPool == nil && job.Status == storage.JobStatusRunning)) {
 		normalizerAgent := agent.CanonicalName(job.Agent)
 		if review, reviewErr := s.db.GetReviewByJobID(job.ID); reviewErr == nil && review.Agent != "" {
 			normalizerAgent = agent.CanonicalName(review.Agent)
@@ -4626,6 +4626,16 @@ func (s *Server) humaJobOutput(
 		hctx.SetHeader("Content-Type", "application/x-ndjson")
 		writer := hctx.BodyWriter()
 		if job.Status != storage.JobStatusRunning || s.workerPool == nil {
+			if job.Status == storage.JobStatusRunning {
+				for _, line := range s.jobOutputResponse(job).Lines {
+					if !writeHumaNDJSON(writer, map[string]any{
+						"type": "line", "ts": line.Timestamp.Format(time.RFC3339Nano),
+						"text": line.Text, "line_type": line.Type,
+					}) {
+						return
+					}
+				}
+			}
 			writeHumaNDJSON(writer, map[string]any{
 				"type":   "complete",
 				"status": string(job.Status),

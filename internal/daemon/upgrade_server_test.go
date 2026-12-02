@@ -113,12 +113,48 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	assert.True(t, stopped)
 }
 
-func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
+func TestUpgradeServerSearchGroupsLegacyJobs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	testenv.CreateV071Database(t, path)
 	old, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = 7;
+	_, err = old.ExecContext(t.Context(), `INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (10, 9, 'test', 'Review it', 'No issues found.');
+INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, panel_run_uuid, panel_role) VALUES (11, 1, 'a', 'test', 'done', 'panel-one', 'member'), (12, 1, 'a', 'test', 'done', 'panel-one', 'synthesis');
+INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 11, 'test', 'Review it', 'No issues found.'), (12, 12, 'test', 'Review it', 'No issues found.')`)
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+	db, err := storage.OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer db.Close()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
+	require.NoError(t, err)
+	defer server.Drain(t.Context())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/search?q=issues&mode=lexical&state=all&limit=20", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var results storage.SearchResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&results))
+	require.Len(t, results.Hits, 3)
+	ids := []int64{results.Hits[0].JobID, results.Hits[1].JobID, results.Hits[2].JobID}
+	assert.Contains(t, ids, int64(7))
+	assert.Contains(t, ids, int64(9))
+}
+
+func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
+	testenv.SetDataDir(t)
+	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+	require.NoError(t, os.WriteFile(JobLogPath(7), []byte("saved output\n"), 0o600))
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	old, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', started_at = '2025-01-01T00:00:00Z' WHERE id = 7;
 		DELETE FROM reviews WHERE job_id = 7`)
 	require.NoError(t, err)
 	require.NoError(t, old.Close())
@@ -131,6 +167,15 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
 	require.NoError(t, err)
 	defer server.Drain(t.Context())
+	snapshotReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/output?job_id=7", nil)
+	require.NoError(t, err)
+	snapshot, err := http.DefaultClient.Do(snapshotReq)
+	require.NoError(t, err)
+	defer snapshot.Body.Close()
+	var output JobOutputResponse
+	require.NoError(t, json.NewDecoder(snapshot.Body).Decode(&output))
+	require.Len(t, output.Lines, 1)
+	assert.Equal(t, "saved output", output.Lines[0].Text)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/output?job_id=7&stream=1", nil)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
@@ -138,9 +183,26 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var event map[string]any
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+	decoder := json.NewDecoder(resp.Body)
+	require.NoError(t, decoder.Decode(&event))
+	assert.Equal(t, "line", event["type"])
+	assert.Equal(t, "saved output", event["text"])
+	require.NoError(t, decoder.Decode(&event))
 	assert.Equal(t, "complete", event["type"])
 	assert.Equal(t, "running", event["status"])
+	stale := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(JobLogPath(7), stale, stale))
+	snapshot, err = http.DefaultClient.Do(snapshotReq)
+	require.NoError(t, err)
+	defer snapshot.Body.Close()
+	require.NoError(t, json.NewDecoder(snapshot.Body).Decode(&output))
+	assert.Empty(t, output.Lines)
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	event = nil
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+	assert.Equal(t, "complete", event["type"])
 }
 
 func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
