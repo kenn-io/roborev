@@ -884,17 +884,9 @@ func (s *Server) stopOnce0() error {
 
 	// Stop hook runner
 	if s.hookRunner != nil {
-<<<<<<< ours
 		s.hookRunner.Shutdown()
-||||||| base
-		s.hookRunner.WaitUntilIdle()
-		s.hookRunner.Stop()
-=======
-		s.hookRunner.cancelPublications()
-		s.hookRunner.WaitUntilIdle()
-		s.hookRunner.Stop()
->>>>>>> theirs
 	}
+
 	if s.syncWorker != nil {
 		if err := s.syncWorker.FinalPush(); err != nil {
 			log.Printf("Final sync push error: %v", err)
