@@ -143,7 +143,7 @@ func (db *DB) exportCIMetricsPanels(opts ExportCIMetricsOptions, cursor *ciMetri
 	args = append(args, opts.Limit+1)
 
 	query := `
-		SELECT cp.id, cp.posted_seq, cp.github_repo, cp.pr_number, cp.head_sha,
+		SELECT cp.posted_seq, cp.github_repo, cp.pr_number, cp.head_sha,
 		       cp.created_at, cp.posted_at, cp.first_attempt_at,
 		       cp.attempt_count, COALESCE(cp.outcome, '` + PanelOutcomeUnknown + `'),
 		       cp.panel_run_uuid,
@@ -168,7 +168,7 @@ func (db *DB) exportCIMetricsPanels(opts ExportCIMetricsOptions, cursor *ciMetri
 	}
 	var pending []pendingPanel
 	for rows.Next() {
-		_, seq, panel, runUUID, err := scanCIMetricsRow(rows)
+		seq, panel, runUUID, err := scanCIMetricsRow(rows)
 		if err != nil {
 			return ExportCIMetricsPage{}, err
 		}
@@ -499,12 +499,12 @@ func (db *DB) legacyUnitJobs(repoID int64, gitRef, eraEnd string) ([]ExportCIPan
 }
 
 // scanCIMetricsRow scans one ci_pr_panels export row and maps its nullable
-// SQL columns onto an ExportCIPanel. It returns the panel ID, sequence, and
+// SQL columns onto an ExportCIPanel. It returns the sequence and
 // panel_run_uuid alongside the populated panel so the caller can page and
 // join review_jobs without re-touching sql.Null* locals.
-func scanCIMetricsRow(rows *sql.Rows) (int64, int64, ExportCIPanel, uuid.UUID, error) {
+func scanCIMetricsRow(rows *sql.Rows) (int64, ExportCIPanel, uuid.UUID, error) {
 	var (
-		id, seq        int64
+		seq            int64
 		panel          ExportCIPanel
 		createdAt      sql.NullString
 		postedAt       sql.NullString
@@ -514,10 +514,10 @@ func scanCIMetricsRow(rows *sql.Rows) (int64, int64, ExportCIPanel, uuid.UUID, e
 		synthAgent     sql.NullString
 		synthModel     sql.NullString
 	)
-	if err := rows.Scan(&id, &seq, &panel.GithubRepo, &panel.PRNumber, &panel.HeadSHA,
+	if err := rows.Scan(&seq, &panel.GithubRepo, &panel.PRNumber, &panel.HeadSHA,
 		&createdAt, &postedAt, &firstAttemptAt, &attemptCount, &panel.Outcome,
 		&runUUID, &synthAgent, &synthModel); err != nil {
-		return 0, 0, ExportCIPanel{}, uuid.Nil(), fmt.Errorf("scan ci metrics row: %w", err)
+		return 0, ExportCIPanel{}, uuid.Nil(), fmt.Errorf("scan ci metrics row: %w", err)
 	}
 	if createdAt.Valid {
 		panel.PanelCreatedAt = formatExportTime(parseSQLiteTime(createdAt.String))
@@ -538,7 +538,7 @@ func scanCIMetricsRow(rows *sql.Rows) (int64, int64, ExportCIPanel, uuid.UUID, e
 	if synthModel.Valid && synthModel.String != "" {
 		panel.SynthesisModel = &synthModel.String
 	}
-	return id, seq, panel, runUUID, nil
+	return seq, panel, runUUID, nil
 }
 
 func (db *DB) exportCIPanelJobs(panelRunUUID uuid.UUID) ([]ExportCIPanelJob, error) {
@@ -700,9 +700,6 @@ func (db *DB) resolveCIMetricsCursor(cursor string, legacy bool) (*ciMetricsCurs
 		return nil, fmt.Errorf("validate ci metrics cursor: %w", err)
 	}
 	if count == 0 {
-		if !legacy {
-			return nil, fmt.Errorf("%w: seq %d", ErrExportCursorNotFound, decoded.Seq)
-		}
 		return nil, fmt.Errorf("%w: posted_at %q panel_id %d",
 			ErrExportCursorNotFound, decoded.PostedAt, decoded.PanelID)
 	}

@@ -65,26 +65,18 @@ func migrateCIPanelPostedSequence(ctx context.Context, db *DB) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	if !exists {
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE ci_pr_panels ADD COLUMN posted_seq INTEGER`); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE ci_pr_panels SET posted_seq = ranked.seq
-			FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY datetime(posted_at), id) AS seq
-			      FROM ci_pr_panels WHERE posted_at IS NOT NULL) ranked
-			WHERE ci_pr_panels.id = ranked.id`); err != nil {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE ci_pr_panels ADD COLUMN posted_seq INTEGER`); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_ci_panels_posted_seq ON ci_pr_panels(posted_seq)`); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE ci_pr_panels SET posted_seq = ranked.seq
+		FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY datetime(posted_at), id) AS seq
+		      FROM ci_pr_panels WHERE posted_at IS NOT NULL) ranked
+		WHERE ci_pr_panels.id = ranked.id`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which

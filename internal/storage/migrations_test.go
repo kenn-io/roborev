@@ -394,7 +394,7 @@ func TestMigrationBackfillsPanelPostedSequence(t *testing.T) {
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
 	_, err = db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (id, github_repo, pr_number, head_sha, panel_run_uuid, posted_at) VALUES
 		(1, 'o/r', 1, 'a', 'a', '2026-07-01 10:00:01'),
-		(2, 'o/r', 2, 'b', 'b', '2026-07-01T10:00:00Z'),
+		(2, 'o/r', 2, 'b', 'b', '2026-07-01 10:00:00'),
 		(3, 'o/r', 3, 'c', 'c', '2026-07-01 10:00:00'),
 		(4, 'o/r', 4, 'd', 'd', NULL)`)
 	require.NoError(t, err)
