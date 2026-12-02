@@ -2292,6 +2292,12 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	} else if classification.CooldownFor > 0 {
 		resumeAt = now.Add(classification.CooldownFor)
 	}
+	wp.agentCooldownsMu.RLock()
+	memoryReset := wp.agentLimitResets[agent.CanonicalName(agentName)]
+	wp.agentCooldownsMu.RUnlock()
+	if memoryReset.After(now) && memoryReset.After(resumeAt) {
+		resumeAt = memoryReset
+	}
 	// Provider-limit state must survive a canceled attempt's terminal transition.
 	resetCtx := context.WithoutCancel(ctx)
 	storedReset, err := wp.db.LimitWaitUntil(resetCtx, agentName)
@@ -2315,13 +2321,15 @@ func (wp *WorkerPool) cooldownAgentForLimit(
 	if wp.testHookBeforeLimitCooldownPublish != nil {
 		wp.testHookBeforeLimitCooldownPublish()
 	}
-	wp.publishAgentLimitCooldown(agentName, expiry, resumeAt)
+	if publishedReset, published := wp.publishAgentLimitCooldown(agentName, expiry, resumeAt); published {
+		resumeAt, usableReset = publishedReset, true
+	}
 	return resumeAt, usableReset
 }
 
 // publishAgentLimitCooldown keeps a concurrent quota failure without a reset
 // from replacing a shorter provider reset in the shared in-memory cooldown.
-func (wp *WorkerPool) publishAgentLimitCooldown(name string, expiry, resetAt time.Time) {
+func (wp *WorkerPool) publishAgentLimitCooldown(name string, expiry, resetAt time.Time) (time.Time, bool) {
 	name = agent.CanonicalName(name)
 	now := time.Now()
 	expiry = wp.clampAgentCooldownExpiry(expiry, now)
@@ -2341,6 +2349,8 @@ func (wp *WorkerPool) publishAgentLimitCooldown(name string, expiry, resetAt tim
 		expiry = reset
 	}
 	wp.agentCooldowns[name] = expiry
+	resetAt = wp.agentLimitResets[name]
+	return resetAt, resetAt.After(now)
 }
 
 func (wp *WorkerPool) failOrRetryInnerLocked(

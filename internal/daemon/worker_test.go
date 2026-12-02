@@ -4796,8 +4796,8 @@ func TestConcurrentQuotaFailureKeepsShorterSavedResetCooldown(t *testing.T) {
 
 	releaseOnce.Do(func() { close(releaseNoReset) })
 	noReset := <-noResetResult
-	assert.False(noReset.usable, "the failure without a usable reset stays non-retryable")
-	assert.True(noReset.resumeAt.IsZero())
+	assert.True(noReset.usable, "a concurrently published reset is usable before deferral")
+	assert.WithinDuration(reset, noReset.resumeAt, time.Second)
 	tc.Pool.agentCooldownsMu.RLock()
 	expiry := tc.Pool.agentCooldowns[agentName]
 	tc.Pool.agentCooldownsMu.RUnlock()
@@ -4870,6 +4870,37 @@ func TestFailOrRetryInner_QuotaResetSaveFailureKeepsMemoryCooldown(t *testing.T)
 	assert.Zero(t, deferred.RetryCount)
 	require.NotNil(t, deferred.RetryNotBefore)
 	assert.WithinDuration(t, reset, *deferred.RetryNotBefore, time.Second)
+}
+
+func TestAlreadyRunningQuotaReviewUsesMemoryResetAfterSaveFailure(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.AgentQuotaCooldown = "5m"
+	tc.reconfigurePool(cfg)
+	first := tc.createAndClaimJobWithAgent(t, "memory-reset-first", testWorkerID, "codex")
+	second := tc.createAndClaimJobWithAgent(t, "memory-reset-second", "worker-second", "codex")
+	reset := time.Now().Add(time.Hour).UTC()
+	tc.Pool.classify = func(name, message string) agent.LimitClassification {
+		classification := agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: name, Message: message}
+		if message == "quota with reset" {
+			classification.ResetAt = reset
+		}
+		return classification
+	}
+	_, err := tc.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_agent_limit_insert BEFORE INSERT ON sync_state
+		WHEN NEW.key = 'agent_limit_until:codex'
+		BEGIN SELECT RAISE(ABORT, 'reset write failed'); END`)
+	require.NoError(t, err)
+
+	tc.Pool.failOrRetryInner(testWorkerID, first, "codex", "quota with reset", true)
+	tc.Pool.failOrRetryInner("worker-second", second, "codex", "quota without reset", true)
+
+	for _, job := range []*storage.ReviewJob{first, second} {
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(t, 1, updated.RetryCount)
+		require.NotNil(t, updated.RetryNotBefore)
+		assert.WithinDuration(t, reset, *updated.RetryNotBefore, time.Second)
+	}
 }
 
 func TestFailOrRetryInner_QuotaPreservesLongResetDeadline(t *testing.T) {
