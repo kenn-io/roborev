@@ -106,7 +106,7 @@ func TestUpdateGlobalFieldsBudgetFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0600))
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
 			budget := BudgetConfig{Enabled: true, DailyLimitCents: 100, ReserveFloorCents: 20, AgentCosts: BudgetAgentCosts{"other": 5}}
 			require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget, "prompt_retention_days": 30}))
 			data, err := os.ReadFile(path)
@@ -124,7 +124,7 @@ func TestUpdateGlobalFieldsBudgetFormats(t *testing.T) {
 func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	original := "review_guidelines = '''\nKeep this\n# final line'''\n[other]\nvalue = 1\n"
-	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	require.NoError(t, UpdateGlobalFields(path, map[string]any{"prompt_retention_days": 30}))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)

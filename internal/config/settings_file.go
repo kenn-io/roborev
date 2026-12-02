@@ -270,7 +270,6 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 			anchor = len(data)
 			if anchor > 0 && data[anchor-1] != '\n' {
 				data = append(data, '\n')
-				anchor++
 			}
 			data = append(data, []byte("[budget]\n")...)
 			anchor = len(data)
