@@ -3265,9 +3265,6 @@ components:
           items:
             type: string
           type: array
-      required:
-        - branches
-        - patterns
       type: object
     PostCommitScheduleRequest:
       additionalProperties: false

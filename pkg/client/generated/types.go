@@ -3159,12 +3159,8 @@ func (p PingInfo) Validate() error {
 }
 
 type PostCommitExclusions struct {
-	Branches []string `json:"branches" validate:"required"`
-	Patterns []string `json:"patterns" validate:"required"`
-}
-
-func (p PostCommitExclusions) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+	Branches []string `json:"branches,omitempty"`
+	Patterns []string `json:"patterns,omitempty"`
 }
 
 type PostCommitScheduleRequest struct {

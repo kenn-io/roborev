@@ -16,7 +16,7 @@ import (
 )
 
 type EnqueueRequest struct {
-	PostCommitExclusions *PostCommitExclusions   `json:"post_commit_exclusions,omitempty"`
+	PostCommitExclusions *PostCommitExclusions   `json:"post_commit_exclusions,omitzero"`
 	ReviewSettings       *SuppliedReviewSettings `json:"review_settings,omitempty"` // Authoritative policy for review_prompt; ignores repository configuration
 	SpecFile             *string                 `json:"spec_file,omitempty"`
 	PlanFile             *string                 `json:"plan_file,omitempty"`
@@ -47,8 +47,8 @@ type EnqueueRequest struct {
 }
 
 type PostCommitExclusions struct {
-	Branches []string `json:"branches"`
-	Patterns []string `json:"patterns"`
+	Branches []string `json:"branches,omitempty"`
+	Patterns []string `json:"patterns,omitempty"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.

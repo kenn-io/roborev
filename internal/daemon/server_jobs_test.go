@@ -3473,8 +3473,11 @@ func TestPostCommitUsesCapturedExclusions(t *testing.T) {
 	})
 	w = httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), `"skipped":true`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response EnqueueSkippedResponse
+	testutil.DecodeJSON(t, w, &response)
+	assert.True(t, response.Skipped)
+	assert.Equal(t, `branch "feature" is excluded from reviews`, response.Reason)
 }
 
 func TestHandleListJobsByIDWithArchivedReview(t *testing.T) {

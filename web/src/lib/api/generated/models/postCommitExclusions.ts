@@ -3,6 +3,6 @@
  */
 
 export interface PostCommitExclusions {
-  branches: string[];
-  patterns: string[];
+  branches?: string[];
+  patterns?: string[];
 }
