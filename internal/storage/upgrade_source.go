@@ -11,8 +11,9 @@ import (
 	"sync"
 	"uuid"
 
-	"go.kenn.io/roborev/pkg/structuredreview"
 	"modernc.org/sqlite"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 var registerUpgradeReviewFunction = sync.OnceValue(func() error {
