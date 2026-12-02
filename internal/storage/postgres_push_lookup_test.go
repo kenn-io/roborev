@@ -5,7 +5,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -478,7 +477,7 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	assert.True(t, held[0].Exhausted)
 	assert.Equal(t, 3, held[0].Attempts)
 	assert.Equal(t, since, held[0].Since)
-	uploadable, err := nodeA.DB.uploadableComments(machineID, 0, 0, math.MaxInt64, 100)
+	uploadable, err := nodeA.DB.uploadableComments(machineID, 0, 100)
 	require.NoError(t, err)
 	assert.Empty(t, uploadable)
 	_, err = nodeA.DB.ExecContext(t.Context(), `UPDATE responses SET response = 'fixed comment' WHERE id = ?`, pending[0].ID)

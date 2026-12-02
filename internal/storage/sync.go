@@ -68,7 +68,7 @@ func setSyncState(ctx context.Context, store experimentStore, key, value string)
 type HeldSyncItem struct {
 	Attempts  int       `json:"attempts"`
 	Exhausted bool      `json:"exhausted"`
-	Kind      string    `json:"kind"`
+	Kind      string    `json:"kind" doc:"Kind of item held during PostgreSQL sync"`
 	ID        int64     `json:"id"`
 	Label     string    `json:"label"`
 	Reason    string    `json:"reason"`
@@ -1053,11 +1053,10 @@ var commentsToSyncQuery = fmt.Sprintf(commentsToSyncSelect, "responses r") + `
 		ORDER BY r.id
 		LIMIT ?`
 
-var uploadableCommentsQuery = fmt.Sprintf(commentsToSyncSelect, "responses r INDEXED BY idx_responses_job_id") + `
-		AND (r.job_id, r.id) > (?, ?)
-		AND r.job_id <= ?
+var uploadableCommentsQuery = fmt.Sprintf(commentsToSyncSelect, "responses r INDEXED BY idx_responses_sync") + `
+		AND r.id > ?
 		AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= ?)
-		ORDER BY r.job_id, r.id
+		ORDER BY r.id
 		LIMIT ?`
 
 // GetCommentsToSync returns locally created comments whose parent job has synced.
@@ -1065,8 +1064,8 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 	return db.commentsToSync(commentsToSyncQuery, machineID, limit)
 }
 
-func (db *DB) uploadableComments(machineID uuid.UUID, afterJobID, afterCommentID, throughJobID int64, limit int) ([]SyncableResponse, error) {
-	return db.commentsToSync(uploadableCommentsQuery, machineID, afterJobID, afterCommentID, throughJobID, maxJobSyncRefusals, limit)
+func (db *DB) uploadableComments(machineID uuid.UUID, afterCommentID int64, limit int) ([]SyncableResponse, error) {
+	return db.commentsToSync(uploadableCommentsQuery, machineID, afterCommentID, maxJobSyncRefusals, limit)
 }
 
 func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, error) {

@@ -765,6 +765,33 @@ func TestGetCommentsToSync_LegacyCommentsExcluded(t *testing.T) {
 	assert.False(t, foundLegacyResp, "Expected legacy response (job_id IS NULL) to be EXCLUDED from sync")
 }
 
+func TestUploadableCommentsPageByResponseIDAcrossJobs(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+
+	lowJob := h.createCompletedJob("low-job-comment-order")
+	highJob := h.createCompletedJob("high-job-comment-order")
+	require.NoError(t, h.db.MarkJobSynced(lowJob.ID))
+	require.NoError(t, h.db.MarkJobSynced(highJob.ID))
+
+	first, err := h.db.AddCommentToJob(highJob.ID, "user", "first response ID")
+	require.NoError(t, err)
+	second, err := h.db.AddCommentToJob(lowJob.ID, "user", "second response ID")
+	require.NoError(t, err)
+	assert.Greater(t, highJob.ID, lowJob.ID)
+	assert.Less(t, first.ID, second.ID)
+
+	page, err := h.db.uploadableComments(h.machineID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	assert.Equal(t, []int64{first.ID, second.ID}, []int64{page[0].ID, page[1].ID})
+
+	page, err = h.db.uploadableComments(h.machineID, first.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, second.ID, page[0].ID)
+}
+
 func TestGetJobsToSync_IncludesSkipped(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -830,7 +857,7 @@ func TestSyncQueriesSeekPastCursor(t *testing.T) {
 	}{
 		{"jobs", jobsToSyncQuery, "j", "idx_review_jobs_sync_pending", "id>?", []any{h.machineID, 25, 25}},
 		{"reviews", reviewsToSyncQuery, "r", "idx_reviews_sync_pending", "job_id>? AND job_id<?", []any{h.machineID, 25, 50, h.machineID, h.machineID, 25}},
-		{"comments", uploadableCommentsQuery, "r", "idx_responses_job_id", "job_id>?", []any{h.machineID, 25, 30, 50, maxJobSyncRefusals, 25}},
+		{"comments", uploadableCommentsQuery, "r", "idx_responses_sync", "rowid>?", []any{h.machineID, 25, maxJobSyncRefusals, 25}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := h.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+tc.query, tc.args...)
