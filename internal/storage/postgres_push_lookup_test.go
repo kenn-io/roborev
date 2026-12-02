@@ -764,6 +764,10 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 	localDefinition.DefinitionHash = "local-hash"
 	localDefinition.SourceMachineID = localMachine
 	require.NoError(t, localDB.UpsertPulledExperimentDefinition(localDefinition))
+	var definitionSyncedAt string
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
+		localDefinition.ExperimentID).Scan(&definitionSyncedAt))
 	localExperimentJob, err := localDB.EnqueueJob(EnqueueOpts{
 		RepoID: localRepo.ID, GitRef: "experiment-local", Agent: "codex",
 		Experiment: &ExperimentAssignmentInput{
@@ -779,15 +783,24 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 		"experiment-unrelated-sha", "author", "subject", "prompt", "local output")
 	localComment, err := localDB.AddCommentToJob(localJob.ID, "local", "local comment")
 	require.NoError(t, err)
-	require.NoError(t, localDB.ClearAllSyncedAt())
 	worker := NewSyncWorker(localDB, config.SyncConfig{})
 
 	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
 	require.NoError(t, err)
+	var syncedAtAfterPush string
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
+		localDefinition.ExperimentID).Scan(&syncedAtAfterPush))
+	assert.Equal(t, definitionSyncedAt, syncedAtAfterPush)
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
+		localExperimentJob.UUID).Scan(&count))
+	assert.Zero(t, count, "a pending assignment must wait while its definition conflicts")
+
 	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
 	require.NoError(t, err)
 
-	var count int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, localJob.UUID).Scan(&count))
 	assert.Equal(t, 1, count)
@@ -809,10 +822,11 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 		`SELECT count(*) FROM responses WHERE uuid = ?`, peerComment.UUID).Scan(&count))
 	assert.Equal(t, 1, count)
 
+	var syncedAtAfterPull string
 	require.NoError(t, localDB.QueryRowContext(t.Context(),
-		`SELECT count(*) FROM experiment_definitions WHERE experiment_id = ? AND synced_at IS NULL`,
-		localDefinition.ExperimentID).Scan(&count))
-	assert.Equal(t, 1, count)
+		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
+		localDefinition.ExperimentID).Scan(&syncedAtAfterPull))
+	assert.Equal(t, definitionSyncedAt, syncedAtAfterPull)
 	require.NoError(t, localDB.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ? AND synced_at IS NULL`,
 		localExperimentJob.UUID).Scan(&count))

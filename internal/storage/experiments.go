@@ -316,19 +316,20 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 		SELECT d.experiment_id, d.definition_hash, d.definition_json,
 		       d.first_seen_at, d.source_machine_id
 		FROM experiment_definitions d
-		WHERE d.synced_at IS NULL
+		WHERE (
+		      (d.synced_at IS NULL AND d.source_machine_id = ?)
+		      OR EXISTS (
+		          SELECT 1 FROM experiment_assignments a
+		          WHERE a.experiment_id = d.experiment_id
+		            AND a.source_machine_id = ?
+		            AND a.synced_at IS NULL
+		      )
+		  )
 		  AND NOT EXISTS (
 		      SELECT 1 FROM sync_state s
 		      WHERE s.key = ? || d.experiment_id
 		  )
-		  AND (d.source_machine_id = ? OR EXISTS (
-		      SELECT 1
-		      FROM experiment_assignments a
-		      WHERE a.experiment_id = d.experiment_id
-		        AND a.source_machine_id = ?
-		        AND a.synced_at IS NULL
-		  ))
-		ORDER BY d.experiment_id`, experimentHoldPrefix, machineID, machineID)
+		ORDER BY d.experiment_id`, machineID, machineID, experimentHoldPrefix)
 	if err != nil {
 		return nil, err
 	}
