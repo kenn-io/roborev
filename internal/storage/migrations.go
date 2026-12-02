@@ -56,6 +56,7 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "rubric digest", migrateRubricDigest},
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which
@@ -340,5 +341,14 @@ func migrateSearchChanges(ctx context.Context, db *DB) error {
 		INSERT INTO search_changes(job_id) VALUES (OLD.job_id);
 	END;
 	`)
+	return err
+}
+
+func migrateRubricDigest(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "rubric_sha256")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN rubric_sha256 TEXT`)
 	return err
 }
