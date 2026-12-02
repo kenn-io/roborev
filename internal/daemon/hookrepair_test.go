@@ -230,15 +230,20 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 	})
 }
 
-func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
+func captureHookRepairLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var logs bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
+	return &logs
+}
 
+func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
 	for _, outside := range []bool{false, true} {
 		for _, state := range []string{"companions", "none", "unmanaged", "unmanaged with companion", "installed"} {
 			t.Run(fmt.Sprintf("outside=%t/%s", outside, state), func(t *testing.T) {
+				logs := captureHookRepairLog(t)
 				repo := testutil.NewTestRepo(t)
 				hooksDir := filepath.Dir(repo.GetHookPath("post-commit"))
 				if outside {
@@ -260,9 +265,8 @@ func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
 				if state == "installed" {
 					write("post-commit", githook.GeneratePostCommitWithBinary(binary))
 				}
-				logs.Reset()
 				repairRepoHooksAtStartup(t.Context(), repo.Root, binary)
-				warning := fmt.Sprintf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+				warning := fmt.Sprintf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' and follow its instructions for existing hooks", repo.Root)
 				if state == "companions" || state == "unmanaged with companion" {
 					assert.Contains(t, logs.String(), warning)
 				} else {
