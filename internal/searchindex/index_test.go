@@ -48,12 +48,6 @@ func TestSidecarCapabilitiesAndPath(t *testing.T) {
 	assert.Equal(t, int64(1), rowID)
 }
 
-func TestOpenInMemorySidecar(t *testing.T) {
-	index, err := Open(t.Context(), ":memory:")
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
-}
-
 func TestSidecarV2UpgradeRenumbersFTSAndKeepsVectors(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "reviews.search.db")

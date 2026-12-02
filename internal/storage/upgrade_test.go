@@ -128,6 +128,13 @@ func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 			} else {
 				testenv.CreateV071Database(t, path)
 			}
+			if !tc.oldest && !tc.panel {
+				raw, err := sql.Open("sqlite", path)
+				require.NoError(t, err)
+				_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued', prompt = 'Queued review prompt' WHERE id = 9`)
+				require.NoError(t, err)
+				require.NoError(t, raw.Close())
+			}
 			if tc.panel {
 				raw, err := sql.Open("sqlite", path)
 				require.NoError(t, err)
@@ -167,12 +174,17 @@ INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_ro
 				jobs, err := db.ListJobs("", "", 10, 0)
 				require.NoError(t, err)
 				require.Len(t, jobs, 2)
+				queued, err := db.ListJobs("queued", "", 10, 0)
+				require.NoError(t, err)
+				require.Len(t, queued, 1)
+				assert.EqualValues(t, 9, queued[0].ID)
+				assert.Equal(t, "Queued review prompt", queued[0].Prompt)
 				review, err := db.GetReviewByCommitSHA("abc123")
 				require.NoError(t, err)
 				assert.Contains(t, review.Output, "No issues found.")
 				stats, err := db.CountJobStats("", "")
 				require.NoError(t, err)
-				assert.Equal(t, 2, stats.Done)
+				assert.Equal(t, 1, stats.Done)
 				repos, total, err := db.ListReposWithReviewCounts()
 				require.NoError(t, err)
 				assert.Len(t, repos, 2)

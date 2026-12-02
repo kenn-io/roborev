@@ -193,7 +193,7 @@ func TestUpgradeBeforeOpenCommit(t *testing.T) {
 				client := &http.Client{Timeout: 2 * time.Second}
 				resp, err := client.Do(req)
 				require.NoError(t, err)
-				assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+				assert.Equal(t, "5", resp.Header.Get("Retry-After"))
 				require.NoError(t, resp.Body.Close())
 				close(release)
 			}

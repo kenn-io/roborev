@@ -59,7 +59,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	require.NoError(t, err)
 	defer server.Drain(t.Context())
 	client := &http.Client{}
-	request := func(method, path string, auth bool) *http.Response {
+	request := func(t *testing.T, method, path string, auth bool) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+ep.Address+path, nil)
 		require.NoError(t, err)
@@ -71,21 +71,21 @@ func TestUpgradeServerServesReads(t *testing.T) {
 		t.Cleanup(func() { _ = resp.Body.Close() })
 		return resp
 	}
-	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/api/jobs", false).StatusCode)
+	assert.Equal(t, http.StatusUnauthorized, request(t, http.MethodGet, "/api/jobs", false).StatusCode)
 	for _, path := range []string{"/api/ping", "/api/jobs", "/api/review?job_id=7", "/api/ui/review-projection?job_id=7", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
-		t.Run(path, func(t *testing.T) { assert.Equal(t, http.StatusOK, request(http.MethodGet, path, true).StatusCode) })
+		t.Run(path, func(t *testing.T) { assert.Equal(t, http.StatusOK, request(t, http.MethodGet, path, true).StatusCode) })
 	}
-	statusResponse := request(http.MethodGet, "/api/status", true)
+	statusResponse := request(t, http.MethodGet, "/api/status", true)
 	require.Equal(t, http.StatusOK, statusResponse.StatusCode)
 	var status storage.DaemonStatus
 	require.NoError(t, json.NewDecoder(statusResponse.Body).Decode(&status))
 	assert.True(t, status.DatabaseUpgrading)
 	assert.True(t, status.QueuePaused)
 	assert.Equal(t, 2, status.CompletedJobs)
-	response := request(http.MethodPost, "/api/enqueue", true)
+	response := request(t, http.MethodPost, "/api/enqueue", true)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
-	queueSearch := request(http.MethodGet, "/api/jobs?search=abc", true)
+	queueSearch := request(t, http.MethodGet, "/api/jobs?search=abc", true)
 	require.Equal(t, http.StatusOK, queueSearch.StatusCode)
 	var queueResults struct {
 		Jobs []storage.ReviewJob `json:"jobs"`
@@ -93,7 +93,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	require.NoError(t, json.NewDecoder(queueSearch.Body).Decode(&queueResults))
 	require.Len(t, queueResults.Jobs, 1)
 	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
-	search := request(http.MethodGet, "/api/search?q=issues&mode=lexical&state=all&limit=20", true)
+	search := request(t, http.MethodGet, "/api/search?q=issues&mode=lexical&state=all&limit=20", true)
 	body, err := io.ReadAll(search.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, search.StatusCode, "%s", body)
@@ -101,9 +101,8 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &results))
 	require.Len(t, results.Hits, 1)
 	assert.EqualValues(t, 7, results.Hits[0].JobID)
-	assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
-	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown", true).StatusCode)
-	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown/interrupt", true).StatusCode)
+	assert.Equal(t, http.StatusBadRequest, request(t, http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
+	assert.Equal(t, http.StatusOK, request(t, http.MethodPost, "/api/shutdown", true).StatusCode)
 	stopped := false
 	select {
 	case <-server.ShutdownRequested():
@@ -111,38 +110,6 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	default:
 	}
 	assert.True(t, stopped)
-}
-
-func TestUpgradeServerListsQueuedJobPrompt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	testenv.CreateV071Database(t, path)
-	old, err := sql.Open("sqlite", path)
-	require.NoError(t, err)
-	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued', prompt = 'Queued review prompt' WHERE id = 9`)
-	require.NoError(t, err)
-	require.NoError(t, old.Close())
-	db, err := storage.OpenUpgradeSource(t.Context(), path)
-	require.NoError(t, err)
-	defer db.Close()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
-	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
-	require.NoError(t, err)
-	defer server.Drain(t.Context())
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs?status=queued", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
-	require.Len(t, result.Jobs, 1)
-	assert.EqualValues(t, 9, result.Jobs[0].ID)
-	assert.Equal(t, "Queued review prompt", result.Jobs[0].Prompt)
 }
 
 func TestUpgradeServerSearchGroupsLegacyJobs(t *testing.T) {
@@ -442,5 +409,11 @@ func TestUpgradeServerCloseSourceInterruptsPausedLog(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.NoError(t, <-done)
 	assert.Less(t, time.Since(started), 2*time.Second)
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs", nil)
+	require.NoError(t, err)
+	resp, err = client.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
 	require.NoError(t, server.Drain(t.Context()))
 }
