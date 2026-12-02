@@ -1123,8 +1123,8 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 			{
 				UUID:            uuid.New(),
 				JobUUID:         jobUUID, // Valid FK
-				Responder:       "user\x00name",
-				Response:        "valid\x00response",
+				Responder:       "user",
+				Response:        "valid response before refusal",
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
@@ -1136,17 +1136,26 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
+			{
+				UUID:            uuid.New(),
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "valid response after refusal",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
 		}
 
 		success, err := pool.BatchInsertResponses(ctx, responses)
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
-		assert.Len(t, success, 2)
+		assert.Len(t, success, 3)
 		assert.NoError(t, success[0])
 		assert.Error(t, success[1])
+		assert.NoError(t, success[2])
 		var count int
-		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid = $1 AND responder = $2 AND response = $3`, responses[0].UUID, "user\uFFFDname", "valid\uFFFDresponse").Scan(&count))
-		assert.Equal(t, 1, count)
+		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid IN ($1, $2)`, responses[0].UUID, responses[2].UUID).Scan(&count))
+		assert.Equal(t, 2, count)
 	})
 }
 

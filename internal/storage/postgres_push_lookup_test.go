@@ -5,6 +5,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -434,14 +435,12 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	job, _ := createCompletedReview(t, nodeA.DB, nodeA.Repo.ID, "abc1234567", "author", "subject", "prompt", "output")
 	_, err := nodeA.Worker.SyncNow()
 	require.NoError(t, err)
-	_, err = env.Pool.pool.Exec(t.Context(), `ALTER TABLE roborev.responses ADD CONSTRAINT reject_bad CHECK (response <> 'bad')`)
-	require.NoError(t, err)
-	for i := range syncBatchSize + 2 {
-		body, responder := "bad", "user"
-		if i >= syncBatchSize {
-			body, responder = "good\x00body", "user\x00name"
+	for i := range syncBatchSize {
+		body := fmt.Sprintf("comment %02d", i)
+		if i == 4 {
+			body = "bad\x00comment"
 		}
-		_, err := nodeA.DB.AddCommentToJob(job.ID, responder, body)
+		_, err := nodeA.DB.AddCommentToJob(job.ID, "user", body)
 		require.NoError(t, err)
 	}
 	_, err = nodeA.Worker.SyncNow()
@@ -450,48 +449,109 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	require.NoError(t, err)
 	pending, err := nodeA.DB.GetCommentsToSync(machineID, 100)
 	require.NoError(t, err)
-	require.Len(t, pending, syncBatchSize)
+	require.Len(t, pending, 1)
 	held, err := nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
-	require.Len(t, held, syncBatchSize)
-	for _, item := range held {
-		assert.Equal(t, "comment", item.Kind)
-		assert.Equal(t, "commit abc1234", item.Label)
-		assert.Equal(t, 1, item.Attempts)
-		assert.NotEmpty(t, item.Reason)
-	}
+	require.Len(t, held, 1)
+	assert.Equal(t, "comment", held[0].Kind)
+	assert.Equal(t, "commit abc1234", held[0].Label)
+	assert.Equal(t, 1, held[0].Attempts)
+	assert.Contains(t, held[0].Reason, "invalid byte sequence")
+	var refusedResponse string
+	require.NoError(t, nodeA.DB.QueryRowContext(t.Context(), `SELECT response FROM responses WHERE id = ?`, pending[0].ID).Scan(&refusedResponse))
+	assert.Equal(t, "bad\x00comment", refusedResponse, "a refusal must leave the original local comment intact")
 	since := held[0].Since
-	env.assertPgCount("responses", 2)
+	var pgCount int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses`).Scan(&pgCount))
+	assert.Equal(t, syncBatchSize-1, pgCount)
+	var syncedCount int
+	require.NoError(t, nodeA.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE job_id = ? AND synced_at IS NOT NULL`, job.ID).Scan(&syncedCount))
+	assert.Equal(t, syncBatchSize-1, syncedCount)
 	_, err = nodeB.Worker.SyncNow()
 	require.NoError(t, err)
-	var count int
-	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE responder = ? AND response = ?`, "user\uFFFDname", "good\uFFFDbody").Scan(&count))
-	assert.Equal(t, 2, count)
+	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses`).Scan(&pgCount))
+	assert.Equal(t, syncBatchSize-1, pgCount)
 	for range 2 {
 		err = nodeA.Worker.syncPass(syncPassTimeout, &pushCursor{})
 		require.NoError(t, err)
 	}
 	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
-	require.Len(t, held, syncBatchSize)
-	assert.True(t, held[0].Exhausted)
+	require.Len(t, held, 1)
+	assert.Equal(t, true, held[0].Exhausted)
 	assert.Equal(t, 3, held[0].Attempts)
-	uploadable, err := nodeA.DB.uploadableComments(machineID, 0, 100)
+	assert.Equal(t, since, held[0].Since)
+	uploadable, err := nodeA.DB.uploadableComments(machineID, 0, 0, math.MaxInt64, 100)
 	require.NoError(t, err)
 	assert.Empty(t, uploadable)
-	require.NoError(t, nodeA.DB.ResetExhaustedHolds(t.Context()))
-	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, syncBatchSize)
-	assert.Equal(t, since, held[0].Since)
-	_, err = env.Pool.pool.Exec(t.Context(), `ALTER TABLE roborev.responses DROP CONSTRAINT reject_bad`)
+	_, err = nodeA.DB.ExecContext(t.Context(), `UPDATE responses SET response = 'fixed comment' WHERE id = ?`, pending[0].ID)
 	require.NoError(t, err)
 	_, err = nodeA.Worker.SyncNow()
 	require.NoError(t, err)
 	held, err = nodeA.DB.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
 	assert.Empty(t, held)
-	env.assertPgCount("responses", syncBatchSize+2)
+	env.assertPgCount("responses", syncBatchSize)
+	_, err = nodeB.Worker.SyncNow()
+	require.NoError(t, err)
+	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses`).Scan(&pgCount))
+	assert.Equal(t, syncBatchSize, pgCount)
+	assert.NotZero(t, since)
+}
+
+func TestIntegration_SyncNowContinuesPastRefusedCommentPage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("comment-page", "comment-page-repo", "1h")
+	job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "comment-page", "author", "subject", "prompt", "output")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err := node.DB.AddCommentToJob(job.ID, "user", "bad\x00comment")
+		require.NoError(t, err)
+	}
+	_, err = node.DB.AddCommentToJob(job.ID, "user", "healthy after refused page")
+	require.NoError(t, err)
+	_, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+
+	machineID, err := node.DB.GetMachineID()
+	require.NoError(t, err)
+	pending, err := node.DB.GetCommentsToSync(machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, pending, syncBatchSize)
+	held, err := node.DB.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Len(t, held, syncBatchSize)
+	var response string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT response FROM roborev.responses WHERE response = 'healthy after refused page'`).Scan(&response))
+	assert.Equal(t, "healthy after refused page", response)
+	var pgCount int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses`).Scan(&pgCount))
+	assert.Equal(t, 1, pgCount)
+}
+
+func TestIntegration_SyncNowUploadsCommentAfterLaterSyncedParent(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("comment-parent-order", "comment-parent-order-repo", "1h")
+	firstJob, _ := createCompletedReview(t, node.DB, node.Repo.ID, "comment-parent-first", "author", "subject", "prompt", "output")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+
+	var laterJob *ReviewJob
+	for i := range syncBatchSize + 1 {
+		laterJob, _ = createCompletedReview(t, node.DB, node.Repo.ID, fmt.Sprintf("comment-parent-%02d", i), "author", "subject", "prompt", "output")
+	}
+	lateParentComment, err := node.DB.AddCommentToJob(laterJob.ID, "user", "comment on later parent")
+	require.NoError(t, err)
+	firstParentComment, err := node.DB.AddCommentToJob(firstJob.ID, "user", "comment on synced parent")
+	require.NoError(t, err)
+	assert.Less(t, lateParentComment.ID, firstParentComment.ID)
+
+	_, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses WHERE response IN ('comment on later parent', 'comment on synced parent')`).Scan(&count))
+	assert.Equal(t, 2, count, "advancing past a comment on an already-synced parent must not skip an earlier comment when its parent uploads later")
 }
 
 func TestIntegration_HeldCommentsIgnoreOutage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema

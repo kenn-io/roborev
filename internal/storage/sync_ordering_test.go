@@ -103,16 +103,17 @@ func TestClearAllSyncedAt(t *testing.T) {
 	job := h.createCompletedJob("clear-test-sha")
 
 	// Add a response
-	_, err := h.db.AddCommentToJob(job.ID, "user", "test response")
+	responseID, err := h.db.AddCommentToJob(job.ID, "user", "test response")
 	require.NoError(t, err, "AddCommentToJob failed: %v")
 
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
+	require.NoError(t, h.db.HoldComment(t.Context(), responseID.ID, "refused"))
 	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, held, 1)
+	require.Len(t, held, 2)
 
 	// Mark everything as synced
 	if err := h.db.MarkJobSynced(job.ID); err != nil {

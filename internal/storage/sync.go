@@ -1037,7 +1037,7 @@ type SyncableResponse struct {
 	CreatedAt       time.Time
 }
 
-const commentsToSyncQuery = `
+const commentsToSyncSelect = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
@@ -1047,8 +1047,17 @@ const commentsToSyncQuery = `
 		AND r.uuid IS NOT NULL
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
-		AND j.synced_at IS NOT NULL
+		AND j.synced_at IS NOT NULL`
+
+const commentsToSyncQuery = commentsToSyncSelect + `
 		ORDER BY r.id
+		LIMIT ?`
+
+const uploadableCommentsQuery = commentsToSyncSelect + `
+		AND (r.job_id > ? OR (r.job_id = ? AND r.id > ?))
+		AND r.job_id <= ?
+		AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= ?)
+		ORDER BY r.job_id, r.id
 		LIMIT ?`
 
 // GetCommentsToSync returns locally created comments whose parent job has synced.
@@ -1056,9 +1065,8 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 	return db.commentsToSync(commentsToSyncQuery, machineID, limit)
 }
 
-func (db *DB) uploadableComments(machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
-	query := strings.Replace(commentsToSyncQuery, "ORDER BY r.id", `AND r.id > ? AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= `+strconv.Itoa(maxJobSyncRefusals)+`) ORDER BY r.id`, 1)
-	return db.commentsToSync(query, machineID, afterID, limit)
+func (db *DB) uploadableComments(machineID uuid.UUID, afterJobID, afterCommentID, throughJobID int64, limit int) ([]SyncableResponse, error) {
+	return db.commentsToSync(uploadableCommentsQuery, machineID, afterJobID, afterJobID, afterCommentID, throughJobID, maxJobSyncRefusals, limit)
 }
 
 func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, error) {
@@ -1093,9 +1101,7 @@ func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, err
 
 // MarkCommentSynced updates the synced_at timestamp for a comment
 func (db *DB) MarkCommentSynced(responseID int64) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(`UPDATE responses SET synced_at = ? WHERE id = ?`, now, responseID)
-	return err
+	return db.MarkCommentsSynced([]int64{responseID})
 }
 
 // MarkCommentsSynced updates the synced_at timestamp for multiple comments
@@ -1118,10 +1124,13 @@ func (db *DB) MarkCommentsSynced(responseIDs []int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM sync_state WHERE key IN (SELECT 'held:comment:' || uuid FROM responses WHERE id IN (`+strings.Join(placeholders, ",")+`))`, args[1:]...); err != nil {
+	if _, err := tx.Exec(query, args...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(query, args...); err != nil {
+	deleteHolds := `DELETE FROM sync_state WHERE key IN (
+		SELECT 'held:comment:' || uuid FROM responses WHERE id IN (` + strings.Join(placeholders, ",") + `)
+	)`
+	if _, err := tx.Exec(deleteHolds, args[1:]...); err != nil {
 		return err
 	}
 	return tx.Commit()
