@@ -141,7 +141,11 @@ func (p *PgPool) migrateLegacyReviewsBatch(ctx context.Context, after *uuid.UUID
 		if decodeErr != nil {
 			if errors.Is(decodeErr, structuredreview.ErrUnknownMember) ||
 				errors.Is(decodeErr, structuredreview.ErrNewerSchemaVersion) {
-				if hasStructuredOutput || hasReviewSchemaVersion(u.raw) {
+				if hasStructuredOutput {
+					continue
+				}
+				if hasReviewSchemaVersion(u.raw) {
+					updates = append(updates, u)
 					continue
 				}
 				raw, err := json.Marshal(structuredreview.Document{

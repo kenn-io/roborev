@@ -98,12 +98,13 @@ func TestIntegration_UnreadableReviewDoesNotBlockLaterPulls(t *testing.T) { //no
 func TestIntegration_MaintenancePreservesUnreadableAndHistoricalReviews(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
 	assert := assert.New(t)
 	env := newIntegrationEnv(t)
+	localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "legacy-json-local")
 	peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "legacy-json-peer")
 	_, review := createCompletedReview(t, peerDB, peerRepo.ID,
 		"legacy-json-review", "author", "subject", "prompt", "initial output")
-	_, futureReview := createCompletedReview(t, peerDB, peerRepo.ID,
+	futureJob, futureReview := createCompletedReview(t, peerDB, peerRepo.ID,
 		"future-json-review", "author", "subject", "prompt", "initial output")
-	_, unreadableReview := createCompletedReview(t, peerDB, peerRepo.ID,
+	unreadableJob, unreadableReview := createCompletedReview(t, peerDB, peerRepo.ID,
 		"unreadable-maintenance-review", "author", "subject", "prompt", "initial output")
 	peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
 	_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
@@ -140,17 +141,60 @@ func TestIntegration_MaintenancePreservesUnreadableAndHistoricalReviews(t *testi
 	legacy, ok := document["legacy"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(historicalJSON, legacy["markdown"])
-	var futureOutput string
+	var futureOutput, futureStructuredOutput string
 	var futureStructuredOutputIsNull bool
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT output, structured_output IS NULL
-		FROM roborev.reviews WHERE uuid = $1`, *futureReview.UUID).Scan(&futureOutput, &futureStructuredOutputIsNull))
-	assert.Equal(futureJSON, futureOutput)
-	assert.True(futureStructuredOutputIsNull, "maintenance must leave newer output-only JSON untouched")
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT output, structured_output IS NULL, structured_output::text
+		FROM roborev.reviews WHERE uuid = $1`, *futureReview.UUID).Scan(
+		&futureOutput, &futureStructuredOutputIsNull, &futureStructuredOutput))
+	assert.Empty(futureOutput)
+	assert.False(futureStructuredOutputIsNull)
+	assert.JSONEq(futureJSON, futureStructuredOutput,
+		"maintenance must preserve newer output-only JSON as a structured document")
 	var retainedUnreadableDocument string
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
 		`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *unreadableReview.UUID).Scan(&retainedUnreadableDocument))
 	assert.JSONEq(originalUnreadableDocument, retainedUnreadableDocument,
 		"maintenance must preserve unreadable structured output")
+
+	worker := NewSyncWorker(localDB, config.SyncConfig{})
+	firstPass, err := worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	assert.Equal(1, firstPass.Reviews, "only the historical review should import before upgrading")
+	held, err := localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	heldIDs := make([]int64, len(held))
+	for i := range held {
+		heldIDs[i] = held[i].ID
+	}
+	assert.ElementsMatch([]int64{futureJob.ID, unreadableJob.ID}, heldIDs)
+
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = jsonb_set(
+			jsonb_set(structured_output, '{schema_version}', '4'::jsonb, true),
+			'{summary}', to_jsonb('upgraded future summary'::text)),
+		updated_at = clock_timestamp() WHERE uuid = $1`, *futureReview.UUID)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = structured_output - 'risk_score', updated_at = clock_timestamp()
+		WHERE uuid = $1`, *unreadableReview.UUID)
+	require.NoError(t, err)
+	for _, jobUUID := range []uuid.UUID{*futureJob.UUID, *unreadableJob.UUID} {
+		_, err = localDB.ExecContext(t.Context(), `UPDATE sync_state
+			SET value = json_set(value, '$.reader_version', 'previous-reader') WHERE key = ?`, reviewHoldKey(jobUUID))
+		require.NoError(t, err)
+	}
+	require.NoError(t, localDB.SetSyncState(SyncStateLastReviewCursor,
+		formatTimestampIDCursor(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), 1_000_000)))
+	retried, err := worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	assert.Equal(2, retried.Reviews, "held reviews must retry after the upgrade even when the cursor is past them")
+	held, err = localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	assert.Empty(held)
+	localReview, err := localDB.GetReviewByJobID(futureJob.ID)
+	require.NoError(t, err)
+	require.NotNil(t, localReview)
+	assert.Equal("upgraded future summary", localReview.StructuredOutput["summary"])
 }
 
 func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
