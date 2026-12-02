@@ -481,6 +481,7 @@ func (db *DB) MarkPanelPosted(id int64, outcome, status, description string) err
 	res, err := tx.Exec(`
 		UPDATE ci_pr_panels
 		SET posted_at = datetime('now'), posting_claimed_at = NULL,
+		    posted_seq = (SELECT COALESCE(MAX(posted_seq), 0) + 1 FROM ci_pr_panels),
 		    final_status_state = ?, final_status_description = ?,
 		    outcome = ?,
 		    first_attempt_at = (

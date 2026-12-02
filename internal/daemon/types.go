@@ -301,7 +301,7 @@ type ExportCIMetricsInput struct {
 	Since  string `query:"since" doc:"Inclusive posted_at lower bound (RFC3339 or YYYY-MM-DD)"`
 	Until  string `query:"until" doc:"Exclusive posted_at upper bound (RFC3339 or YYYY-MM-DD; date-only means through that UTC day)"`
 	Limit  int    `query:"limit" default:"500" doc:"Maximum panels in this page"`
-	Cursor string `query:"cursor" doc:"Opaque next_cursor from a previous page. Resumes strictly after its (posted_at, panel_id) position; mutually exclusive with since."`
+	Cursor string `query:"cursor" doc:"Opaque next_cursor from a previous page; mutually exclusive with since. Panel exports follow finalization order, including panels posted later in the cursor's second."`
 	Legacy bool   `query:"legacy" doc:"Export the frozen pre-panel ci_pr_reviews era instead of panel runs. Cursors are namespaced to this mode and cannot be reused across modes."`
 }
 

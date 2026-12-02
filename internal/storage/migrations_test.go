@@ -385,3 +385,26 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 		assert.Equal(t, want[i], origin)
 	}
 }
+
+func TestMigrationBackfillsPanelPostedSequence(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	_, err := db.ExecContext(t.Context(), schema)
+	require.NoError(t, err)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (id, github_repo, pr_number, head_sha, panel_run_uuid, posted_at) VALUES
+		(1, 'o/r', 1, 'a', 'a', '2026-07-01 10:00:01'),
+		(2, 'o/r', 2, 'b', 'b', '2026-07-01T10:00:00Z'),
+		(3, 'o/r', 3, 'c', 'c', '2026-07-01 10:00:00'),
+		(4, 'o/r', 4, 'd', 'd', NULL)`)
+	require.NoError(t, err)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for id, want := range map[int]int{1: 3, 2: 1, 3: 2} {
+		var seq int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT posted_seq FROM ci_pr_panels WHERE id = ?`, id).Scan(&seq))
+		assert.Equal(t, want, seq)
+	}
+	var seq sql.NullInt64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT posted_seq FROM ci_pr_panels WHERE id = 4`).Scan(&seq))
+	assert.False(t, seq.Valid)
+}

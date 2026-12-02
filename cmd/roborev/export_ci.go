@@ -40,10 +40,9 @@ Export finalized CI panel runs (terminal outcome, first-attempt and posting
 timestamps, attempt count, and per-panel member/synthesis jobs) as a JSON
 document, for external turnaround-time tracking.
 
-Rows are ordered by posted_at, panel_id ascending. Use --cursor with the
-next_cursor value from a previous export to resume strictly after that
-position. --cursor cannot be used with --since; --until and --limit still
-apply.
+Rows are ordered by finalization. Use --cursor with the next_cursor value
+from a previous export to resume. --cursor cannot be used with --since;
+--until and --limit still apply.
 
 Cursor tokens are opaque and versioned. Export documents include
 database_id; a cursor from a different database is rejected with exit code

@@ -20,7 +20,7 @@ export type ExportCiMetricsParams = {
    */
   limit?: number;
   /**
-   * Opaque next_cursor from a previous page. Resumes strictly after its (posted_at, panel_id) position; mutually exclusive with since.
+   * Opaque next_cursor from a previous page; mutually exclusive with since. Panel exports follow finalization order, including panels posted later in the cursor's second.
    */
   cursor?: string;
   /**

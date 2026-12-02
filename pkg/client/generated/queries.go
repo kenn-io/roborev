@@ -99,7 +99,7 @@ type ExportCiMetricsQuery struct {
 	// Limit Maximum panels in this page
 	Limit *int64 `json:"limit,omitempty"`
 
-	// Cursor Opaque next_cursor from a previous page. Resumes strictly after its (posted_at, panel_id) position; mutually exclusive with since.
+	// Cursor Opaque next_cursor from a previous page; mutually exclusive with since. Panel exports follow finalization order, including panels posted later in the cursor's second.
 	Cursor *string `json:"cursor,omitempty"`
 
 	// Legacy Export the frozen pre-panel ci_pr_reviews era instead of panel runs. Cursors are namespaced to this mode and cannot be reused across modes.

@@ -56,6 +56,35 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "CI panel posting sequence", migrateCIPanelPostedSequence},
+}
+
+// migrateCIPanelPostedSequence gives existing posted panels a stable order.
+func migrateCIPanelPostedSequence(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "ci_pr_panels", "posted_seq")
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if !exists {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE ci_pr_panels ADD COLUMN posted_seq INTEGER`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ci_pr_panels SET posted_seq = ranked.seq
+			FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY datetime(posted_at), id) AS seq
+			      FROM ci_pr_panels WHERE posted_at IS NOT NULL) ranked
+			WHERE ci_pr_panels.id = ranked.id`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_ci_panels_posted_seq ON ci_pr_panels(posted_seq)`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which

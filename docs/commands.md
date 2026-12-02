@@ -732,7 +732,7 @@ roborev export ci-metrics --legacy
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
 | `--until <time>` | Exclusive `posted_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
+| `--cursor <opaque>` | Resume from a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum panels to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel runs |
 
@@ -754,11 +754,11 @@ when the daemon starts. If the source rows have already been deleted, the panel
 remains exportable with outcome `unknown` and unavailable fields set to `null`.
 
 Export documents use `schema_version: 1` and the same stable `database_id`
-contract as review exports. Rows are ordered by `(posted_at, panel_id)`
-ascending. Every non-empty export includes an opaque `next_cursor`; pass it to
-`--cursor` to resume strictly after the last panel. A cursor from a recreated
-database is rejected with exit code `3`, so callers can discard it and backfill
-from a time window. Other cursor rejections also require discarding the cursor.
+contract as review exports. Rows are ordered by finalization. Every non-empty
+export includes an opaque `next_cursor`; pass it to `--cursor` to resume. A
+cursor from a recreated database is rejected with exit code `3`, so callers can
+discard it and backfill from a time window. Other cursor rejections also
+require discarding the cursor.
 Date-only `--until` bounds include the full named UTC day.
 
 `--legacy` exports the frozen pre-panel CI era as `legacy_review` pseudopanels,
