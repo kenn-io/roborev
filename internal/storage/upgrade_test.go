@@ -276,4 +276,9 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.diff, diff)
 	}
+	jobs, err := source.ListJobs("", "", 10, 0, WithJobType(JobTypeRange))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.EqualValues(t, 5, jobs[0].ID)
+	assert.Equal(t, JobTypeRange, jobs[0].JobType)
 }
