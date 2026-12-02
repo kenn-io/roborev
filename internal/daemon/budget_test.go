@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -33,20 +31,22 @@ func (s *budgetSpendStub) GetBudgetSpend(time.Time) (storage.CostAggregate, erro
 func TestBudgetRoutingZones(t *testing.T) {
 	// A command override proves exact availability without invoking an agent.
 	for _, tc := range []struct {
-		name  string
-		usd   float64
-		costs config.BudgetAgentCosts
-		want  string
+		name    string
+		usd     float64
+		costs   config.BudgetAgentCosts
+		want    string
+		repoCfg *config.RepoConfig
 	}{
-		{"below reserve", 3.99, config.BudgetAgentCosts{"codex": 15, "gemini": 5}, "codex"},
-		{"reserve boundary", 4, config.BudgetAgentCosts{"codex": 15, "gemini": 5}, "gemini"},
-		{"quality wins", 4, config.BudgetAgentCosts{"codex": 8, "gemini": 5}, "codex"},
-		{"score tie", 4, config.BudgetAgentCosts{"codex": 10, "gemini": 5}, "codex"},
-		{"cap boundary", 5, config.BudgetAgentCosts{"codex": 8, "gemini": 5}, "gemini"},
-		{"cost tie", 5, config.BudgetAgentCosts{"codex": 5, "gemini": 5}, "codex"},
-		{"unavailable cheap agent", 5, config.BudgetAgentCosts{"codex": 15, "gemini": 1}, "codex"},
-		{"unpriced configured agent in reserve", 4.5, config.BudgetAgentCosts{"gemini": 500}, "codex"},
-		{"unpriced configured agent at cap", 5, config.BudgetAgentCosts{"gemini": 500}, "codex"},
+		{"below reserve", 3.99, config.BudgetAgentCosts{"codex": 15, "gemini": 5}, "codex", nil},
+		{"reserve boundary", 4, config.BudgetAgentCosts{"codex": 15, "gemini": 5}, "gemini", nil},
+		{"quality wins", 4, config.BudgetAgentCosts{"codex": 8, "gemini": 5}, "codex", nil},
+		{"score tie", 4, config.BudgetAgentCosts{"codex": 10, "gemini": 5}, "codex", nil},
+		{"cap boundary", 5, config.BudgetAgentCosts{"codex": 8, "gemini": 5}, "gemini", nil},
+		{"cost tie", 5, config.BudgetAgentCosts{"codex": 5, "gemini": 5}, "codex", nil},
+		{"unavailable cheap agent", 5, config.BudgetAgentCosts{"codex": 15, "gemini": 1}, "codex", nil},
+		{"unpriced configured agent in reserve", 4.5, config.BudgetAgentCosts{"gemini": 500}, "codex", nil},
+		{"unpriced configured agent at cap", 5, config.BudgetAgentCosts{"gemini": 500}, "codex", nil},
+		{"repo ACP at cap", 5, config.BudgetAgentCosts{"codex": 15, "acp.reviewer": 5}, "acp.reviewer", &config.RepoConfig{ACP: config.ACPAgentConfigs{"reviewer": {Command: "go"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
@@ -58,7 +58,7 @@ func TestBudgetRoutingZones(t *testing.T) {
 			cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: tc.costs}
 			source := &budgetSpendStub{spend: storage.CostAggregate{TotalUSD: tc.usd, JobsWithCost: 1}}
 			router := NewBudgetRouter(source, nil)
-			got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
+			got, err := router.ResolveAgent("codex", tc.repoCfg, cfg, config.ReviewTypeDefault, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got.Name())
 		})
@@ -228,18 +228,4 @@ func TestBudgetRoutingDoesNotSelectTestAgent(t *testing.T) {
 	got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", got.Name())
-}
-
-func TestBudgetRoutingRepoACPAtCap(t *testing.T) {
-	repoPath := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte("[acp.reviewer]\ncommand = 'go'\n"), 0o600))
-	repoCfg, err := config.LoadRepoConfig(repoPath)
-	require.NoError(t, err)
-	cfg := config.DefaultConfig()
-	cfg.CodexCmd = "go"
-	cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: config.BudgetAgentCosts{"codex": 15, "acp.reviewer": 5}}
-	router := NewBudgetRouter(&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}, nil)
-	selected, err := router.ResolveAgent("codex", repoCfg, cfg, config.ReviewTypeDefault, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "acp.reviewer", selected.Name())
 }

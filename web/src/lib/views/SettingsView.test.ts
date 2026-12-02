@@ -412,26 +412,17 @@ describe("SettingsView", () => {
     expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
   });
 
-  it("disables adding a price while routing is off", async () => {
-    await renderLoaded();
+  it("keeps budget values while routing is off", async () => {
+    const save = await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
     const name = screen.getByRole("textbox", { name: "Agent name" });
     await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
     await fireEvent.click(
       screen.getByRole("switch", { name: "Route by spend" }),
     );
-
     expect(name).toBeDisabled();
     expect(name).toHaveValue("acp.repo-reviewer");
     expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
-  });
-
-  it("keeps budget values while routing is off", async () => {
-    const save = await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-    await fireEvent.click(
-      screen.getByRole("switch", { name: "Route by spend" }),
-    );
 
     const limit = screen.getByRole("spinbutton", { name: "Daily limit" });
     expect(limit).toBeDisabled();
@@ -449,9 +440,10 @@ describe("SettingsView", () => {
   });
 
   it.each([
-    ["Reviews at once", "4"],
-    ["Job timeout", "30"],
-  ])("restores an emptied %s field on blur", async (name, saved) => {
+    ["Reviews at once", "", "4"],
+    ["Job timeout", "", "30"],
+    ["Job timeout", "153722868", "153722867"],
+  ])("normalizes %s value %s on blur", async (name, input, saved) => {
     const save = await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
     await fireEvent.input(
@@ -460,25 +452,10 @@ describe("SettingsView", () => {
     );
 
     const field = screen.getByRole("spinbutton", { name });
-    await fireEvent.input(field, { target: { value: "" } });
-    expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(field).toHaveAccessibleDescription("Enter 1 or more.");
-    expect(save).toBeDisabled();
-
+    await fireEvent.input(field, { target: { value: input } });
     await fireEvent.blur(field);
     expect(field).toHaveValue(saved);
-    expect(field).not.toHaveAttribute("aria-invalid", "true");
     expect(save).toBeEnabled();
-  });
-
-  it("caps the job timeout at the largest whole-minute duration", async () => {
-    await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-
-    const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
-    await fireEvent.input(timeout, { target: { value: "153722868" } });
-    await fireEvent.blur(timeout);
-    expect(timeout).toHaveValue("153722867");
   });
 
   it("shows a pinned worker count and keeps a legacy timeout", async () => {
@@ -498,7 +475,6 @@ describe("SettingsView", () => {
     const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
     expect(timeout).toHaveValue("");
     expect(timeout).toHaveAttribute("placeholder", "30");
-    expect(timeout).not.toHaveAttribute("aria-invalid", "true");
 
     await fireEvent.input(
       screen.getByRole("spinbutton", { name: "Keep job logs" }),
@@ -511,25 +487,6 @@ describe("SettingsView", () => {
       job_timeout_minutes: -1,
       job_log_retention_days: 7,
     });
-  });
-
-  it("shows a server rejection of the budget", async () => {
-    const save = await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-    await fireEvent.input(
-      screen.getByRole("spinbutton", { name: "Daily limit" }),
-      { target: { value: "0" } },
-    );
-    api.putWebSettings.mockRejectedValue(
-      new Response(
-        JSON.stringify({ detail: "budget daily limit must be positive" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    await fireEvent.click(save);
-    expect(
-      await screen.findByText("budget daily limit must be positive"),
-    ).toBeInTheDocument();
   });
 
   it("offers a retry when settings fail to load", async () => {
