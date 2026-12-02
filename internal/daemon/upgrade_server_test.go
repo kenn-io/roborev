@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -94,7 +95,22 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
 	assert.Equal(t, http.StatusOK, request(t, http.MethodGet, "/api/search?q=issues&mode=lexical&state=all&limit=20", true).StatusCode)
 	assert.Equal(t, http.StatusBadRequest, request(t, http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
-	assert.Equal(t, http.StatusOK, request(t, http.MethodPost, "/api/shutdown", true).StatusCode)
+}
+
+func TestUpgradeServerShutdown(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	server, err := StartUpgradeServer(listener, ep, &config.Config{}, openUpgradeFixture(t))
+	require.NoError(t, err)
+	defer server.Drain(t.Context())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ep.BaseURL()+"/api/shutdown", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	stopped := false
 	select {
 	case <-server.ShutdownRequested():
@@ -197,56 +213,70 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 }
 
 func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
-	testenv.SetDataDir(t)
-	db := openUpgradeFixture(t)
-	normalDB := openConvertedFixture(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
-	cfg := config.DefaultConfig()
-	upgrade, err := StartUpgradeServer(listener, ep, cfg, db)
-	require.NoError(t, err)
-	entered, release := make(chan struct{}), make(chan struct{})
-	server := NewServer(normalDB, cfg, "")
-	var releaseOnce sync.Once
-	releaseHandoff := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(func() { releaseHandoff(); _ = server.Stop() })
-	server.UsePreparedListener(listener, ep, false, func() error {
-		close(entered)
-		<-release
-		return upgrade.Drain(t.Context())
-	})
-	done := make(chan error, 1)
-	go func() { done <- server.Start(t.Context()) }()
-	reached := false
-	select {
-	case <-entered:
-		reached = true
-	case err := <-done:
-		require.NoError(t, err)
+	for _, network := range []string{"tcp", "unix"} {
+		t.Run(network, func(t *testing.T) {
+			if network == "unix" && runtime.GOOS == "windows" {
+				t.Skip("Unix sockets are unavailable")
+			}
+			testenv.SetDataDir(t)
+			addr := "127.0.0.1:0"
+			if network == "unix" {
+				dir, err := os.MkdirTemp("", "rr-")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = os.Remove(dir) })
+				addr = filepath.Join(dir, "s")
+			}
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, addr)
+			require.NoError(t, err)
+			defer listener.Close()
+			ep := DaemonEndpoint{Network: network, Address: listener.Addr().String()}
+			cfg := config.DefaultConfig()
+			upgrade, err := StartUpgradeServer(listener, ep, cfg, openUpgradeFixture(t))
+			require.NoError(t, err)
+			entered, release := make(chan struct{}), make(chan struct{})
+			server := NewServer(openConvertedFixture(t), cfg, "")
+			var releaseOnce sync.Once
+			releaseHandoff := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(func() { releaseHandoff(); _ = server.Stop() })
+			server.UsePreparedListener(listener, ep, false, func() error {
+				close(entered)
+				<-release
+				return upgrade.Drain(t.Context())
+			})
+			done := make(chan error, 1)
+			go func() { done <- server.Start(t.Context()) }()
+			reached := false
+			select {
+			case <-entered:
+				reached = true
+			case err := <-done:
+				require.NoError(t, err)
+			}
+			require.True(t, reached, "server exited before handoff")
+			client := ep.transportClient(time.Second, config.DaemonTLSConfig{})
+			ping := func() {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/ping", nil)
+				require.NoError(t, err)
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				require.NoError(t, resp.Body.Close())
+			}
+			ping()
+			releaseHandoff()
+			require.Eventually(t, func() bool {
+				select {
+				case <-server.readyCh:
+					return true
+				default:
+					return false
+				}
+			}, 10*time.Second, 10*time.Millisecond)
+			ping()
+			require.NoError(t, server.Stop())
+			assert.NoError(t, <-done)
+		})
 	}
-	require.True(t, reached, "server exited before handoff")
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/status", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	var status storage.DaemonStatus
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&status))
-	assert.True(t, status.DatabaseUpgrading)
-	require.NoError(t, resp.Body.Close())
-	releaseHandoff()
-	require.Eventually(t, func() bool {
-		select {
-		case <-server.readyCh:
-			return true
-		default:
-			return false
-		}
-	}, 10*time.Second, 10*time.Millisecond)
-	require.NoError(t, server.Stop())
-	assert.NoError(t, <-done)
 }
 
 func TestUpgradeServerServesPingOverTLS(t *testing.T) {

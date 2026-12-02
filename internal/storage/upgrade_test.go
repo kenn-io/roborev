@@ -203,16 +203,16 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 	path, raw := openLegacyContentDB(t)
 	repo := createRepo(t, raw, t.TempDir())
 	cases := []struct {
-		id                                                   int
-		status, jobPrompt, reviewPrompt, archivePrompt, want string
+		id                                                         int
+		status, jobPrompt, reviewPrompt, archivePrompt, want, diff string
 	}{
-		{1, "done", "", "review prompt", "", "review prompt"},
-		{2, "done", "", "", "archive prompt", "archive prompt"},
-		{3, "queued", "queued prompt", "", "old prompt", "queued prompt"},
-		{4, "running", "", "", "old prompt", ""},
+		{1, "done", "", "review prompt", "", "review prompt", ""},
+		{2, "done", "", "", "archive prompt", "archive prompt", ""},
+		{3, "queued", "queued prompt", "", "old prompt", "queued prompt", "first diff"},
+		{4, "running", "", "", "old prompt", "", "second diff"},
 	}
 	for _, tc := range cases {
-		_, err := raw.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt) VALUES (?, ?, 'abc', 'test', ?, ?)`, tc.id, repo.ID, tc.status, tc.jobPrompt)
+		_, err := raw.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt, diff_content) VALUES (?, ?, 'abc', 'test', ?, ?, ?)`, tc.id, repo.ID, tc.status, tc.jobPrompt, tc.diff)
 		require.NoError(t, err)
 		if tc.reviewPrompt != "" {
 			_, err = raw.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, prompt, output) VALUES (?, 'test', ?, 'output')`, tc.id, tc.reviewPrompt)
@@ -223,6 +223,11 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
+	// A failed migration may leave stale and missing rows in this table.
+	_, err := raw.ExecContext(t.Context(), `CREATE TABLE job_content (job_id INTEGER PRIMARY KEY, prompt BLOB, diff_content BLOB, patch BLOB)`)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt, diff_content) VALUES (3, zstd_compress('stale prompt'), zstd_compress('stale diff'))`)
+	require.NoError(t, err)
 	require.NoError(t, raw.Close())
 	source, err := OpenUpgradeSource(t.Context(), path)
 	require.NoError(t, err)
@@ -231,34 +236,7 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 		job, err := source.GetJobByID(int64(tc.id))
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, job.Prompt)
-	}
-}
-
-func TestUpgradeSourceReadsPartiallyCopiedContent(t *testing.T) {
-	t.Parallel()
-	path, raw := openLegacyContentDB(t)
-	repo := createRepo(t, raw, t.TempDir())
-	_, err := raw.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt, diff_content) VALUES
-		(1, ?, 'a', 'test', 'queued', 'first prompt', 'first diff'),
-		(2, ?, 'b', 'test', 'queued', 'second prompt', 'second diff')`, repo.ID, repo.ID)
-	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), `CREATE TABLE job_content (job_id INTEGER PRIMARY KEY, prompt BLOB, diff_content BLOB, patch BLOB)`)
-	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt, diff_content) VALUES (1, zstd_compress('stale prompt'), zstd_compress('stale diff'))`)
-	require.NoError(t, err)
-	require.NoError(t, raw.Close())
-
-	source, err := OpenUpgradeSource(t.Context(), path)
-	require.NoError(t, err)
-	defer source.Close()
-	for _, tc := range []struct {
-		id           int64
-		prompt, diff string
-	}{{1, "first prompt", "first diff"}, {2, "second prompt", "second diff"}} {
-		job, err := source.GetJobByID(tc.id)
-		require.NoError(t, err)
-		assert.Equal(t, tc.prompt, job.Prompt)
-		diff, err := source.GetJobDiffContent(tc.id)
+		diff, err := source.GetJobDiffContent(int64(tc.id))
 		require.NoError(t, err)
 		assert.Equal(t, tc.diff, diff)
 	}
