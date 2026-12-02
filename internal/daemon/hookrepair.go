@@ -40,7 +40,7 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		return
 	}
 	if githook.PostCommitLost(ctx, root) {
-		log.Printf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", root)
+		log.Printf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' to install", root)
 	}
 	if !insideGitDir {
 		// The hooks directory or a hook symlink points outside Git metadata,

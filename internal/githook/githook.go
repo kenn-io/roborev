@@ -129,29 +129,22 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	content, err := os.ReadFile(
-		filepath.Join(hooksDir, hookName),
-	)
-	if err != nil {
-		return os.IsNotExist(err)
-	}
-	return !strings.Contains(
-		strings.ToLower(string(content)), "roborev",
-	)
+	installed, err := hookInstalledInDir(hooksDir, hookName)
+	return !installed && (err == nil || os.IsNotExist(err))
 }
 
 // PostCommitLost reports a missing roborev post-commit hook when a companion remains.
 func PostCommitLost(ctx context.Context, repoPath string) bool {
-	if !NotInstalled(ctx, repoPath, "post-commit") {
-		return false
-	}
 	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
 	if err != nil {
 		return false
 	}
+	installed, err := hookInstalledInDir(hooksDir, "post-commit")
+	if installed || (err != nil && !os.IsNotExist(err)) {
+		return false
+	}
 	for _, name := range []string{"post-rewrite", "pre-push"} {
-		content, err := os.ReadFile(filepath.Join(hooksDir, name))
-		if err == nil && strings.Contains(strings.ToLower(string(content)), "roborev") {
+		if installed, _ := hookInstalledInDir(hooksDir, name); installed {
 			return true
 		}
 	}
@@ -171,24 +164,20 @@ func Missing(ctx context.Context, repoPath, hookName string) bool {
 // MissingInDir checks whether hooksDir has roborev installed in post-commit
 // but is missing the named hook.
 func MissingInDir(hooksDir, hookName string) bool {
-	pcContent, err := os.ReadFile(
-		filepath.Join(hooksDir, "post-commit"),
-	)
-	if err != nil {
+	installed, _ := hookInstalledInDir(hooksDir, "post-commit")
+	if !installed {
 		return false
 	}
-	if !strings.Contains(
-		strings.ToLower(string(pcContent)), "roborev",
-	) {
-		return false
-	}
+	installed, err := hookInstalledInDir(hooksDir, hookName)
+	return !installed && (err == nil || os.IsNotExist(err))
+}
+
+func hookInstalledInDir(hooksDir, hookName string) (bool, error) {
 	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
 	if err != nil {
-		return os.IsNotExist(err)
+		return false, err
 	}
-	return !strings.Contains(
-		strings.ToLower(string(content)), "roborev",
-	)
+	return strings.Contains(strings.ToLower(string(content)), "roborev"), nil
 }
 
 // ResolveRoborevPath returns the roborev path to bake into git hooks.

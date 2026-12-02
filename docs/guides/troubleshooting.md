@@ -101,7 +101,7 @@ A healthy hook contains a `roborev enqueue` call. You should see something like:
 roborev enqueue --quiet 2>/dev/null
 ```
 
-If the file is missing, run `roborev hook install` to create it. The daemon logs a warning at startup when a registered repo retains a roborev post-rewrite or pre-push hook but has lost its post-commit hook; run `roborev init` to restore it.
+If the file is missing, run `roborev hook install` to create it. The daemon logs a warning at startup when a registered repo retains a roborev post-rewrite or pre-push hook but its post-commit hook is absent or lacks roborev; run `roborev init` to restore it.
 
 ### Check the daemon is running
 

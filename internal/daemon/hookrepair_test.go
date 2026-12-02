@@ -237,7 +237,7 @@ func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(previous) })
 
 	for _, outside := range []bool{false, true} {
-		for _, state := range []string{"companions", "none", "unmanaged", "installed"} {
+		for _, state := range []string{"companions", "none", "unmanaged", "unmanaged with companion", "installed"} {
 			t.Run(fmt.Sprintf("outside=%t/%s", outside, state), func(t *testing.T) {
 				repo := testutil.NewTestRepo(t)
 				hooksDir := filepath.Dir(repo.GetHookPath("post-commit"))
@@ -250,11 +250,11 @@ func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
 					t.Helper()
 					require.NoError(t, os.WriteFile(filepath.Join(hooksDir, name), []byte(content), 0o755))
 				}
-				if state == "companions" || state == "installed" {
+				if state == "companions" || state == "unmanaged with companion" || state == "installed" {
 					write("post-rewrite", githook.GeneratePostRewriteWithBinary(binary))
 					write("pre-push", githook.GeneratePrePushWithBinary(binary))
 				}
-				if state == "unmanaged" {
+				if state == "unmanaged" || state == "unmanaged with companion" {
 					write("post-commit", "#!/bin/sh\necho custom\n")
 				}
 				if state == "installed" {
@@ -262,11 +262,11 @@ func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
 				}
 				logs.Reset()
 				repairRepoHooksAtStartup(t.Context(), repo.Root, binary)
-				warning := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
-				if state == "companions" {
+				warning := fmt.Sprintf("Warning: RoboRev post-commit hook is not installed in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+				if state == "companions" || state == "unmanaged with companion" {
 					assert.Contains(t, logs.String(), warning)
 				} else {
-					assert.NotContains(t, logs.String(), "missing post-commit hook")
+					assert.NotContains(t, logs.String(), "RoboRev post-commit hook is not installed")
 				}
 			})
 		}
