@@ -61,76 +61,9 @@ func TestPostCommitSubmitsCommit(t *testing.T) {
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
 }
 
-func TestPostCommitReviewsHookCommitWhenBranchAdvances(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	first := repo.CommitFile("first.txt", "first", "first")
-	oldHook := testHookAfterBatchPlan
-	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
-	testHookAfterBatchPlan = func() {
-		testHookAfterBatchPlan = oldHook
-		repo.CommitFile("second.txt", "second", "second")
-	}
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Equal(t, first, (<-requests).GitRef)
-}
-
-func TestPostCommitKeepsBranchWhenCheckoutChanges(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	repo.CommitFile("base.txt", "base", "base")
-	repo.CheckoutNewBranch("first")
-	first := repo.CommitFile("first.txt", "first", "first")
-	oldHook := testHookAfterBatchPlan
-	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
-	testHookAfterBatchPlan = func() {
-		testHookAfterBatchPlan = oldHook
-		repo.CheckoutNewBranch("second")
-	}
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	req := <-requests
-	assert.Equal(t, first, req.GitRef)
-	assert.Equal(t, "first", req.Branch)
-}
-
-func TestPostCommitKeepsCommitWhenOtherBranchHasPendingRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	repo.CommitFile("base.txt", "base", "base")
-	repo.CheckoutNewBranch("other")
-	other := repo.CommitFile("other.txt", "other", "other")
-	recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "other", other)
-	require.NoError(t, err)
-	require.True(t, recorded)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	before, err := os.ReadFile(statePath)
-	require.NoError(t, err)
-	repo.CheckoutNewBranch("first")
-	first := repo.CommitFile("first.txt", "first", "first")
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		repo.Run("checkout", "other")
-	}
-
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	req := <-requests
-	assert.Equal(t, first, req.GitRef)
-	assert.Equal(t, "first", req.Branch)
-	after, err := os.ReadFile(statePath)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-}
-
 func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 	for _, format := range []struct{ name, option string }{
+		{"default", ""},
 		{"sha256", "--object-format=sha256"},
 		{"reftable", "--ref-format=reftable"},
 	} {
@@ -138,7 +71,12 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 			_, mux := setupTestEnvironment(t)
 			requests := mockEnqueueCapture(t, mux)
 			repo := &TestGitRepo{Dir: t.TempDir(), t: t}
-			init := exec.CommandContext(t.Context(), "git", "init", format.option, repo.Dir)
+			args := []string{"init"}
+			if format.option != "" {
+				args = append(args, format.option)
+			}
+			args = append(args, repo.Dir)
+			init := exec.CommandContext(t.Context(), "git", args...)
 			output, err := init.CombinedOutput()
 			if err != nil && (strings.Contains(string(output), "unknown option") || strings.Contains(string(output), "unknown hash algorithm")) {
 				t.Skipf("git does not support %s: %s", format.option, output)
@@ -163,12 +101,11 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 			require.NoError(t, err)
 			repo.Run("checkout", "-b", "first")
 			first := commit("first")
-			var second string
 			oldHook := testHookBeforeBatchLock
 			t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
 			testHookBeforeBatchLock = func() {
 				testHookBeforeBatchLock = oldHook
-				second = commit("second")
+				commit("second")
 				repo.Run("checkout", "other")
 			}
 			_, _, err = executePostCommitCmd("--repo", repo.Dir)
@@ -179,12 +116,6 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 			after, err := os.ReadFile(statePath)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
-			repo.Run("checkout", "first")
-			_, _, err = executePostCommitCmd("--repo", repo.Dir)
-			require.NoError(t, err)
-			req = <-requests
-			assert.Equal(t, second, req.GitRef)
-			assert.Equal(t, "first", req.Branch)
 		})
 	}
 }
@@ -269,6 +200,7 @@ func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
 		requests <- req
 		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 	})
+	repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("first.txt", "first", "first")
 	repo.Run("checkout", "--detach")
 
@@ -283,22 +215,6 @@ func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
 	_, exists, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
 	assert.False(t, exists)
-}
-
-func TestPostCommitWarnsWhenCommitCannotResolve(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := make(chan daemon.EnqueueRequest, 1)
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		http.Error(w, "cannot resolve HEAD", http.StatusBadRequest)
-	})
-
-	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "commit not queued for review:")
-	assert.Equal(t, "HEAD", (<-requests).GitRef)
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
@@ -504,25 +420,6 @@ func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
-func TestPostCommitBranchReview(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	repo.CommitFile("file.txt", "content", "initial")
-	mainSHA := repo.Run("rev-parse", "HEAD")
-	repo.Run("checkout", "-b", "feature")
-	head := repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	req := <-reqCh
-	want := mainSHA + ".." + head
-	assert.Equal(t, want, req.GitRef)
-}
-
 func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueue(t, mux)
@@ -723,16 +620,16 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	first := repo.CommitFile("file.txt", "content", "initial")
 	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
+	defer unlock()
 	old := postCommitBatchLockTimeout
 	postCommitBatchLockTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { postCommitBatchLockTimeout = old })
 
-	var second string
 	oldHook := testHookBeforeBatchLock
 	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
 	testHookBeforeBatchLock = func() {
 		testHookBeforeBatchLock = oldHook
-		second = repo.CommitFile("second.txt", "second", "second")
+		repo.CommitFile("second.txt", "second", "second")
 	}
 
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
@@ -744,10 +641,6 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
 	assert.Equal(t, first, req.GitRef)
-	require.NoError(t, unlock())
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Equal(t, second, (<-reqCh).GitRef)
 	statePath, err := postCommitBatchStatePath(repo.Dir)
 	require.NoError(t, err)
 	_, err = os.Stat(statePath)

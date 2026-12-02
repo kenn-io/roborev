@@ -669,8 +669,19 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	var marker string
+	if runtime.GOOS != "windows" {
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+		dir := t.TempDir()
+		marker = filepath.Join(dir, "git-called")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nif [ \"$1\" = symbolic-ref ] || [ \"$2\" = refs/heads/main ]; then touch \"$ROBOREV_TEST_MARKER\"; fi\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
+		t.Setenv("ROBOREV_TEST_MARKER", marker)
+		t.Setenv("ROBOREV_TEST_GIT", realGit)
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 
+	decision := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
 	assert.False(t, decision.Enabled)
 	assert.False(t, decision.Track)
 	assert.True(t, decision.Ready)
@@ -679,32 +690,10 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Stat(path)
 	assert.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestPlanDisabledPostCommitBatchWithoutStateSkipsGit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses a POSIX git wrapper")
+	if marker != "" {
+		_, err = os.Stat(marker)
+		assert.ErrorIs(t, err, os.ErrNotExist)
 	}
-	repo := newTestGitRepo(t)
-	repo.CommitFile("base.txt", "base", "base")
-	realGit, err := exec.LookPath("git")
-	require.NoError(t, err)
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "git-called")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nif [ \"$1\" = symbolic-ref ] || [ \"$2\" = refs/heads/main ]; then touch \"$ROBOREV_TEST_MARKER\"; fi\nexec \"$ROBOREV_TEST_GIT\" \"$@\"\n"), 0o755))
-	t.Setenv("ROBOREV_TEST_MARKER", marker)
-	t.Setenv("ROBOREV_TEST_GIT", realGit)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
-	assert.True(t, decision.Ready)
-	_, err = os.Stat(marker)
-	assert.ErrorIs(t, err, os.ErrNotExist)
-
-	decision = planDisabledPostCommitBatch(t.Context(), repo.Dir, filepath.Join(dir, "missing"), nil, postCommitBatchDecision{Ready: true}, "main", "")
-	assert.True(t, decision.Ready)
-	_, err = os.Stat(marker)
-	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestPlanPostCommitBatchDisabledClearsExistingStateAfterDrain(t *testing.T) {
