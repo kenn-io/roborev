@@ -49,8 +49,12 @@ func lostPostCommitWarning(ctx context.Context, root string) string {
 	hooksDir, err := gitrepo.HooksPath(ctx, root)
 	if err == nil && githook.NotInstalledInDir(hooksDir, "post-commit") &&
 		(githook.ManagedInDir(hooksDir, "post-rewrite") || githook.ManagedInDir(hooksDir, "pre-push")) {
-		if _, err := os.Stat(filepath.Join(hooksDir, "post-commit")); os.IsNotExist(err) {
+		hookPath := filepath.Join(hooksDir, "post-commit")
+		if _, err := os.Lstat(hookPath); os.IsNotExist(err) {
 			return fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", root)
+		}
+		if _, err := os.Stat(hookPath); os.IsNotExist(err) {
+			return fmt.Sprintf("Warning: post-commit hook in %s is a dangling symlink -- commits are not queued for review when made; restore the hook-manager target directory or repair the link, then run 'roborev init'", root)
 		}
 		return fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", root)
 	}

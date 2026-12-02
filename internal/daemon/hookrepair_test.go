@@ -277,6 +277,19 @@ func TestLostPostCommitWarning(t *testing.T) {
 	}
 }
 
+func TestLostPostCommitWarningDanglingSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	repo := testutil.NewTestRepo(t)
+	require.NoError(t, os.WriteFile(repo.GetHookPath("post-rewrite"), []byte(githook.GeneratePostRewriteWithBinary("roborev")), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone", "post-commit"), repo.GetHookPath("post-commit")))
+	warning := lostPostCommitWarning(t.Context(), repo.Root)
+	assert.Contains(t, warning, "dangling symlink")
+	assert.Contains(t, warning, "not queued for review")
+	assert.NotContains(t, warning, "missing post-commit hook")
+}
+
 func TestLostPostCommitWarningUnreadableCompanion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file permissions do not restrict reads on Windows")
@@ -300,7 +313,7 @@ func TestLostPostCommitWarningUserHookMentionsRoborev(t *testing.T) {
 			custom := "#!/bin/sh\n# roborev is reviewed manually\necho custom\n"
 			require.NoError(t, os.WriteFile(path, []byte(custom), 0o755))
 			if uninstall {
-				require.NoError(t, githook.InstallAllWithOptions(filepath.Dir(path), githook.InstallOptions{BinaryPath: "roborev"}))
+				require.NoError(t, githook.InstallAllWithOptions(filepath.Dir(path), githook.InstallOptions{BinaryPath: writeFakeBinary(t, "roborev")}))
 				for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
 					require.NoError(t, githook.Uninstall(repo.GetHookPath(name)))
 				}
@@ -416,6 +429,7 @@ func TestServerStartRepairsRegisteredHooks(t *testing.T) {
 	cmd.Env = append(os.Environ(), "ROBOREV_TEST_START_HOOK_REPO="+repo.Root)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
-	want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", repo.Root)
+	// Startup registration stores forward-slash paths.
+	want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", filepath.ToSlash(repo.Root))
 	assert.Contains(t, string(output), want)
 }
