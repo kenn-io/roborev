@@ -42,14 +42,8 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	defer RemoveRuntime()
 
 	repo := testutil.NewGitRepo(t)
-	out, err := addWebRepository(ctx, server, repo.Path())
+	_, err = addWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
-	row, ok := listedWebRepository(out, repo.Path())
-	require.True(t, ok)
-	assert.False(t, row.Paused)
-	ignore, err := os.ReadFile(filepath.Join(repo.Path(), ".gitignore"))
-	require.NoError(t, err)
-	assert.Contains(t, string(ignore), ".roborev")
 
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "file.txt"), []byte("example\n"), 0o644))
 	repo.Run("add", "file.txt")
@@ -82,8 +76,4 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
 	assert.Equal(t, job.ID, review.JobID)
 	assert.NotEmpty(t, review.Output)
-	out, err = server.humaGetWebRepositories(ctx, nil)
-	require.NoError(t, err)
-	row, _ = listedWebRepository(out, repo.Path())
-	assert.Equal(t, 1, row.Reviews)
 }

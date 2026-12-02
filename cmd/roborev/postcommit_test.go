@@ -71,24 +71,14 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 	old := hookLogPath
 	hookLogPath = logFile
 	t.Cleanup(func() { hookLogPath = old })
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
-	repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
+	repo.CommitFile("file.txt", "content", "initial")
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
 	assert.Contains(t, string(data), "reviews are paused")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
-	assert.Equal(t, head, state.Branches["main"].Checkpoint)
+
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {

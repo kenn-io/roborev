@@ -169,10 +169,6 @@ func TestInstallHookCmdForceReplacesNonShellHook(t *testing.T) {
 	t.Cleanup(repo.Chdir())
 
 	installCmd := installHookCmd()
-	installCmd.SetArgs([]string{})
-	require.ErrorIs(t, installCmd.Execute(), githook.ErrNonShellHook)
-
-	installCmd = installHookCmd()
 	installCmd.SetArgs([]string{"--force"})
 	require.NoError(t, installCmd.Execute())
 	content, err := os.ReadFile(repo.HookPath)

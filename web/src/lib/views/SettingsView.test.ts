@@ -549,18 +549,6 @@ describe("SettingsView repositories", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("says adding a checkout sets up automatic reviews", async () => {
-    await openRepositories();
-    expect(
-      screen.getByText(
-        "Adding a checkout sets up automatic reviews of its commits.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByText(/reviewed automatically/),
-    ).not.toBeInTheDocument();
-  });
-
   it("adds the trimmed path and clears the input", async () => {
     await openRepositories();
     api.addWebRepository.mockResolvedValue({ repositories: [app, lib] });

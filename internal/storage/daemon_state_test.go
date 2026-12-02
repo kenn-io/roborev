@@ -86,6 +86,17 @@ func TestQueuePauseStateDefaultsAndPersists(t *testing.T) {
 	paused, err = reopened.IsQueuePaused()
 	require.NoError(t, err)
 	assert.False(t, paused)
+	t.Run("unknown repo review state", func(t *testing.T) {
+		db := openTestDB(t)
+		defer db.Close()
+		path := t.TempDir()
+		_, err := db.ExecContext(t.Context(), `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, repoReviewStatePrefix+normalizeRepoPathBestEffort(path), "unknown")
+		require.NoError(t, err)
+		_, err = db.RepoReviewState(t.Context(), path)
+		require.ErrorContains(t, err, "unknown repo review state")
+		_, err = db.RepoReviewStates(t.Context())
+		require.ErrorContains(t, err, "unknown repo review state")
+	})
 }
 
 func TestAnalysisScheduleRetryRoundTrip(t *testing.T) {
