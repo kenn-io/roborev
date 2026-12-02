@@ -236,6 +236,7 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 	p.Reset(data)
 	var table []string
 	hasBudget, hasCosts := false, false
+	costsStart := 0
 	for p.NextExpression() {
 		expr := p.Expression()
 		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
@@ -245,7 +246,10 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 				table = append(table, string(iter.Node().Data))
 			}
 			hasBudget = hasBudget || slices.Equal(table, []string{"budget"})
-			hasCosts = hasCosts || slices.Equal(table, []string{"budget", "agent_costs"})
+			if slices.Equal(table, []string{"budget", "agent_costs"}) {
+				hasCosts = true
+				costsStart = bytes.LastIndexByte(data[:expr.Raw.Offset], '\n') + 1
+			}
 			continue
 		}
 		if expr.Kind != unstable.KeyValue {
@@ -275,7 +279,11 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 		values["budget.agent_costs."+name] = cost
 	}
 	if !hasBudget {
-		data = append(data, []byte("\n[budget]\n")...)
+		if hasCosts {
+			data = slices.Concat(data[:costsStart], []byte("[budget]\n\n"), data[costsStart:])
+		} else {
+			data = append(data, []byte("\n[budget]\n")...)
+		}
 	}
 	if !hasCosts && len(budget.AgentCosts) > 0 {
 		data = append(data, []byte("\n[budget.agent_costs]\n")...)

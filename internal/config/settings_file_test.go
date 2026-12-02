@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -98,6 +99,29 @@ func TestUpdateGlobalFieldsAddsBudgetTables(t *testing.T) {
 	budget := BudgetConfig{DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 12}}
 	require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
 	cfg, err := LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, budget, cfg.Budget)
+}
+
+func TestUpdateGlobalFieldsBudgetWithImplicitParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := "# costs\n[budget.agent_costs]\ncodex = 12 # keep\n[other]\nvalue = 7\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	budget := BudgetConfig{Enabled: true, DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 15}}
+	require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "[budget]\n")
+	assert.Less(t, bytes.Index(data, []byte("[budget]")), bytes.Index(data, []byte("[budget.agent_costs]")))
+	assert.Contains(t, string(data), "# costs")
+	assert.Contains(t, string(data), "codex = 15 # keep")
+	assert.Contains(t, string(data), "[other]\nvalue = 7")
+	cfg, err := LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, budget, cfg.Budget)
+	budget.DailyLimitCents = 200
+	require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
+	cfg, err = LoadGlobalClientFrom(path)
 	require.NoError(t, err)
 	assert.Equal(t, budget, cfg.Budget)
 }
