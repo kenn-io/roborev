@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -226,4 +228,47 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "post-rewrite")
 	})
+}
+
+func TestRepairRepoHooksWarnsWhenPostCommitLost(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	for _, outside := range []bool{false, true} {
+		for _, state := range []string{"companions", "none", "unmanaged", "installed"} {
+			t.Run(fmt.Sprintf("outside=%t/%s", outside, state), func(t *testing.T) {
+				repo := testutil.NewTestRepo(t)
+				hooksDir := filepath.Dir(repo.GetHookPath("post-commit"))
+				if outside {
+					hooksDir = t.TempDir()
+					repo.Run("config", "core.hooksPath", hooksDir)
+				}
+				binary := writeFakeBinary(t, "roborev")
+				write := func(name, content string) {
+					t.Helper()
+					require.NoError(t, os.WriteFile(filepath.Join(hooksDir, name), []byte(content), 0o755))
+				}
+				if state == "companions" || state == "installed" {
+					write("post-rewrite", githook.GeneratePostRewriteWithBinary(binary))
+					write("pre-push", githook.GeneratePrePushWithBinary(binary))
+				}
+				if state == "unmanaged" {
+					write("post-commit", "#!/bin/sh\necho custom\n")
+				}
+				if state == "installed" {
+					write("post-commit", githook.GeneratePostCommitWithBinary(binary))
+				}
+				logs.Reset()
+				repairRepoHooksAtStartup(t.Context(), repo.Root, binary)
+				warning := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+				if state == "companions" {
+					assert.Contains(t, logs.String(), warning)
+				} else {
+					assert.NotContains(t, logs.String(), "missing post-commit hook")
+				}
+			})
+		}
+	}
 }

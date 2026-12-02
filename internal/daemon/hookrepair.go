@@ -39,6 +39,9 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 		// Registered repo may have been deleted; nothing to repair.
 		return
 	}
+	if githook.PostCommitLost(ctx, root) {
+		log.Printf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", root)
+	}
 	if !insideGitDir {
 		// The hooks directory or a hook symlink points outside Git metadata,
 		// or a symlink cannot be resolved. Leave user-managed files alone.

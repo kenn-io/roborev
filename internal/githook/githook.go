@@ -140,6 +140,24 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	)
 }
 
+// PostCommitLost reports a missing roborev post-commit hook when a companion remains.
+func PostCommitLost(ctx context.Context, repoPath string) bool {
+	if !NotInstalled(ctx, repoPath, "post-commit") {
+		return false
+	}
+	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	for _, name := range []string{"post-rewrite", "pre-push"} {
+		content, err := os.ReadFile(filepath.Join(hooksDir, name))
+		if err == nil && strings.Contains(strings.ToLower(string(content)), "roborev") {
+			return true
+		}
+	}
+	return false
+}
+
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {
