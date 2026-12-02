@@ -1230,6 +1230,39 @@ func TestIntegration_FinalPush(t *testing.T) { //nolint:paralleltest // shares t
 	env.assertPgCount("reviews", jobCount)
 }
 
+func TestIntegration_FinalPushContinuesAfterRefusedComments(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("finalpush-refused-comments.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "finalpush-refused-comments")
+	require.NoError(t, err)
+	job, err := tryCreateCompletedReviewWithoutCommit(t.Context(), db, repo.ID)
+	require.NoError(t, err)
+	worker := startSyncWorkerNoSync(t, db, env.pgURL, "finalpush-refused-comments", "1h")
+	_, err = worker.SyncNow()
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err := db.AddCommentToJob(job.ID, "user", "bad\x00comment")
+		require.NoError(t, err)
+	}
+	_, err = db.AddCommentToJob(job.ID, "user", "healthy after refused comments")
+	require.NoError(t, err)
+
+	require.NoError(t, worker.FinalPush())
+	var response string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT response FROM roborev.responses WHERE response = 'healthy after refused comments'`).Scan(&response))
+	assert.Equal(t, "healthy after refused comments", response)
+	var synced int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses
+		WHERE job_id = ? AND synced_at IS NOT NULL`, job.ID).Scan(&synced))
+	assert.Equal(t, 1, synced)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Len(t, held, syncBatchSize)
+}
+
 func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 

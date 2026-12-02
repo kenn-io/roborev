@@ -357,6 +357,8 @@ func (w *SyncWorker) FinalPush() error {
 	var totalJobs, totalReviews, totalResponses int
 	cur := pushCursor{}
 	for {
+		prevJob, prevReviewJob := cur.job, cur.reviewJob
+		prevCommentJob, prevCommentID := cur.commentJob, cur.commentID
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
@@ -366,8 +368,11 @@ func (w *SyncWorker) FinalPush() error {
 		totalReviews += stats.Reviews
 		totalResponses += stats.Responses
 
-		// If no items were pushed this round, we're done
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
+		// Refused rows can advance an upload cursor without uploading anything.
+		// Keep scanning while a cursor moves so later healthy rows reach PostgreSQL.
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 &&
+			cur.job == prevJob && cur.reviewJob == prevReviewJob &&
+			cur.commentJob == prevCommentJob && cur.commentID == prevCommentID {
 			break
 		}
 	}
