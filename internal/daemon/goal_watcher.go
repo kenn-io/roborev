@@ -25,8 +25,8 @@ type goalWatchInput struct {
 	snapshot goalreview.Snapshot
 }
 
-// A capture of 2,001 issues and 1,999 edges took under 0.5 seconds; two
-// minutes leaves room for slower repositories while bounding a stalled step.
+// Capturing 2,001 issues and 1,999 links from compact Kata list results took
+// 85.0 and 76.7 seconds in two runs. The step limit is two minutes.
 var goalWatchTimeout = 2 * time.Minute
 
 func goalWatchStep(ctx context.Context, label string, fn func(context.Context) error) error {
