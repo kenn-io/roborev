@@ -1034,7 +1034,6 @@
     flex-direction: column;
     gap: var(--space-1);
     min-width: 0;
-    max-width: 20rem;
   }
 
   .costs__name {

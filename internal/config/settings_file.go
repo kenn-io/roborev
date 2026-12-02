@@ -12,6 +12,7 @@ import (
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/roborev/internal/agentname"
 )
 
 // UpdateGlobalFields edits settings while retaining the rest of the file.
@@ -32,39 +33,24 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 	parser.Reset(original)
 	var body bytes.Buffer
 	added := maps.Clone(values)
-	last := 0
-	var table []string
+	last, inTable := 0, false
 	for parser.NextExpression() {
 		expr := parser.Expression()
 		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
-			var parts []string
-			keys := expr.Key()
-			for keys.Next() {
-				parts = append(parts, string(keys.Node().Data))
-			}
-			table = parts
+			inTable = true
 			continue
 		}
-		if expr.Kind != unstable.KeyValue {
+		if inTable || expr.Kind != unstable.KeyValue {
 			continue
 		}
 		keys := expr.Key()
-		var parts []string
-		var keyNode *unstable.Node
-		for keys.Next() {
-			keyNode = keys.Node()
-			parts = append(parts, string(keyNode.Data))
+		keys.Next()
+		keyNode := keys.Node()
+		key := string(keyNode.Data)
+		if keys.Next() {
+			continue
 		}
-		path := append(slices.Clone(table), parts...)
-		key := ""
-		var value any
-		var ok bool
-		for candidate, v := range values {
-			if slices.Equal(path, settingsKeyParts(candidate)) {
-				key, value, ok = candidate, v, true
-				break
-			}
-		}
+		value, ok := values[key]
 		if !ok {
 			continue
 		}
@@ -74,7 +60,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 			delete(added, key)
 			continue
 		}
-		encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: value})
+		encoded, err := tomlv2.Marshal(map[string]any{key: value})
 		if err != nil {
 			return err
 		}
@@ -154,6 +140,18 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 	}
 	old, _ := decoded["budget"].(map[string]any)
 	costs, _ := old["agent_costs"].(map[string]any)
+	spelling := make(map[string]string, len(costs))
+	for name := range costs {
+		spelling[agentname.Canonical(name)] = name
+	}
+	updatedCosts := make(BudgetAgentCosts, len(budget.AgentCosts))
+	for name, cost := range budget.AgentCosts {
+		if existing, ok := spelling[agentname.Canonical(name)]; ok {
+			name = existing
+		}
+		updatedCosts[name] = cost
+	}
+	budget.AgentCosts = updatedCosts
 	updates := map[string]any{"budget.enabled": budget.Enabled, "budget.daily_limit_cents": budget.DailyLimitCents, "budget.reserve_floor_cents": budget.ReserveFloorCents}
 	for name := range costs {
 		updates["budget.agent_costs."+name] = nil

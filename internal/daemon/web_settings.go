@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -77,8 +78,7 @@ type WebSettingsInput struct {
 type WebSettingsOutput struct{ Body WebSettings }
 
 func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
-	costs := map[string]int{}
-	maps.Copy(costs, cfg.Budget.AgentCosts)
+	costs := canonicalBudgetCosts(cfg.Budget.AgentCosts)
 	update := WebSettingsUpdate{
 		MaxWorkers: cfg.MaxWorkers, JobTimeoutMinutes: cfg.JobTimeoutMinutes,
 		PromptRetentionDays: max(cfg.PromptRetentionDays, 0), JobLogRetentionDays: max(cfg.JobLogRetentionDays, 0),
@@ -97,6 +97,14 @@ func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
 	data, _ := json.Marshal(update)
 	update.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
 	return update
+}
+
+func canonicalBudgetCosts(costs config.BudgetAgentCosts) config.BudgetAgentCosts {
+	result := make(config.BudgetAgentCosts, len(costs))
+	for name, cost := range costs {
+		result[agentname.Canonical(name)] = cost
+	}
+	return result
 }
 
 func webSettingsFromConfig(cfg *config.Config) WebSettings {
@@ -244,7 +252,10 @@ func applyWebSettings(cfg *config.Config, update WebSettingsUpdate) (map[string]
 		field.Set(reflect.ValueOf(v))
 	}
 	budget := config.BudgetConfig(update.Budget)
-	if cfg.Budget.Enabled != budget.Enabled || cfg.Budget.DailyLimitCents != budget.DailyLimitCents || cfg.Budget.ReserveFloorCents != budget.ReserveFloorCents || !maps.Equal(cfg.Budget.AgentCosts, budget.AgentCosts) {
+	if err := budget.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.Budget.Enabled != budget.Enabled || cfg.Budget.DailyLimitCents != budget.DailyLimitCents || cfg.Budget.ReserveFloorCents != budget.ReserveFloorCents || !maps.Equal(canonicalBudgetCosts(cfg.Budget.AgentCosts), canonicalBudgetCosts(budget.AgentCosts)) {
 		fields["budget"] = budget
 		cfg.Budget = budget
 	}

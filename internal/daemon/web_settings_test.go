@@ -295,6 +295,43 @@ func TestWebSettingsLimits(t *testing.T) {
 	assert.Equal(t, 1, saved.JobLogRetentionDays)
 }
 
+func TestWebSettingsBudgetAliases(t *testing.T) {
+	server, path := settingsTestServer(t)
+	original := "[budget.agent_costs]\nclaude = 12 # keep\ncodex = 5\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, config.BudgetAgentCosts{"claude-code": 12, "codex": 5}, settings.Budget.AgentCosts)
+	settings.MaxWorkers = 2
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "claude = 12 # keep")
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Budget.AgentCosts["codex"] = 6
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "claude = 12 # keep")
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Budget.AgentCosts["claude-code"] = 15
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, config.BudgetAgentCosts{"claude": 15, "codex": 6}, cfg.Budget.AgentCosts)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "claude = 15 # keep")
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Budget.AgentCosts["claude"] = 15
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+}
+
 func TestWebSettingsPinnedWorkers(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	WithPinnedMaxWorkers(8)(server)

@@ -277,6 +277,17 @@ describe("SettingsView", () => {
     expect(save).toBeDisabled();
   });
 
+  it("shows the canonical agent's saved price", async () => {
+    const settings = makeSettings();
+    settings.budget.agent_costs["claude-code"] = 12;
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    expect(screen.getByRole("spinbutton", { name: "claude-code" })).toHaveValue(
+      "0.12",
+    );
+  });
+
   it("saves limits, budget prices in cents, and retention", async () => {
     const save = await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));

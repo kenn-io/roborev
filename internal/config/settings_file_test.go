@@ -121,6 +121,31 @@ func TestUpdateGlobalFieldsBudgetFormats(t *testing.T) {
 	}
 }
 
+func TestUpdateGlobalFieldsBudgetAlias(t *testing.T) {
+	for _, tc := range []struct{ name, original, alias, future string }{
+		{"block", "[budget]\nfuture_option = 'keep'\n[budget.agent_costs]\nclaude = 12 # keep\ncodex = 5\n", "claude = 15 # keep", "future_option = 'keep'"},
+		{"dotted", "budget.future_option = 'keep'\nbudget.agent_costs.claude = 12 # keep\nbudget.agent_costs.codex = 5\n", "budget.agent_costs.claude = 15 # keep", "budget.future_option = 'keep'"},
+		{"inline", "budget = { future_option = 'keep', agent_costs = { claude = 12, codex = 5 } }\n", "claude = 15", "future_option = 'keep'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			budget := BudgetConfig{AgentCosts: BudgetAgentCosts{"claude-code": 15, "codex": 5}}
+			require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), tc.alias)
+			assert.Contains(t, string(data), tc.future)
+			assert.NotContains(t, string(data), "claude-code")
+			delete(budget.AgentCosts, "claude-code")
+			require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
+			cfg, err := LoadGlobalClientFrom(path)
+			require.NoError(t, err)
+			assert.Equal(t, BudgetAgentCosts{"codex": 5}, cfg.Budget.AgentCosts)
+		})
+	}
+}
+
 func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	original := "review_guidelines = '''\nKeep this\n# final line'''\n[other]\nvalue = 1\n"
