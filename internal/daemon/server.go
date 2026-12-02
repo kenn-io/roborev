@@ -51,90 +51,91 @@ import (
 
 // Server is the HTTP API server for the daemon
 type Server struct {
-	settingsMu              sync.Mutex
-	authKey                 string                 // Immutable startup credential.
-	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
-	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
-	db                      *storage.DB
-	configWatcher           *ConfigWatcher
-	broadcaster             Broadcaster
-	workerPool              *WorkerPool
-	search                  reviewSearcher
-	searchReconciler        searchReconciler
-	searchNow               func() time.Time
-	autoDesignScanMu        sync.Mutex
-	autoDesignScanAt        time.Time
-	autoDesignScanEnabled   bool
-	autoDesignScanRunning   bool
-	autoDesignScanStopped   bool
-	autoDesignScanDBWG      sync.WaitGroup
-	searchMu                sync.Mutex
-	searchCancel            context.CancelFunc
-	searchSubscriberID      int
-	searchWG                sync.WaitGroup
-	agentHealth             *agentHealthCache
-	searchStopped           bool
-	httpServer              *http.Server
-	remoteServer            *http.Server
-	remoteCancel            context.CancelFunc
-	browserMu               sync.Mutex
-	browserServer           *http.Server
-	browserListener         net.Listener
-	browserRuntime          *BrowserRuntimeInfo
-	browserStopping         bool
-	allowWebCompilationStub bool
-	webDevOrigin            string
-	syncWorker              *storage.SyncWorker
-	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
-	ciPoller                *CIPoller
-	hookRunner              *HookRunner
-	errorLog                *ErrorLog
-	activityLog             *ActivityLog
-	releaseNotesClient      *github.Client
-	releaseNotesNow         func() time.Time
-	telemetry               telemetry.Client
-	telemetryOnce           sync.Once
-	telemetryStop           chan struct{}
-	setupFinishedWake       chan struct{}
-	setupFinishedClaimed    atomic.Bool
-	setupWorkerMu           sync.Mutex
-	setupWorkerCancel       context.CancelFunc
-	setupWorkerDone         chan struct{}
-	appOpened               telemetry.AppOpenedLimiter // daily product-event limits; outlives each capture handler
-	agentActivityGate       chan struct{}
-	agentActivityNow        func() time.Time
-	startTime               time.Time
-	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
-	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
-	endpoint                DaemonEndpoint
-	alternateEndpoint       *DaemonEndpoint
-	socketActivated         bool // true if started via systemd socket activation
-	stopOnce                sync.Once
-	stopErr                 error
-	sweepMu                 sync.Mutex         // protects sweepCancel and sweepDone
-	sweepCancel             context.CancelFunc // cancels the panel sweep goroutine on Stop
-	sweepDone               chan struct{}
-	shutdownCh              chan struct{} // closed when /api/shutdown is requested
-	shutdownOnce            sync.Once
-	readyCh                 chan struct{} // closed after Start publishes runtime metadata and finishes startup
-	readyOnce               sync.Once
-	shutdownDrainMu         sync.Mutex
-	shutdownDraining        bool
-	updateDrain             *updateDrainLease
-	updateCoordinator       *updateDrainCoordinator
-	agentHookState          *agenthook.StateStore
-	agentHookStateErr       error
-	scheduleMu              sync.Mutex
-	scheduleRetryMu         sync.Mutex
-	scheduledRepoMu         sync.Mutex
-	scheduleCancel          context.CancelFunc
-	scheduleDone            chan struct{}
-	goalWatchMu             sync.Mutex
-	goalWatchCancel         context.CancelFunc
-	goalWatchDone           chan struct{}
-	postCommitScheduler     *postCommitScheduler
-	goalGate                *goalGate
-	hookBinary              func() (string, error) // roborev path baked into hooks; tests replace it
+	settingsMu                sync.Mutex
+	testBeforePostCommitCheck func()
+	authKey                   string                 // Immutable startup credential.
+	daemonTLS                 config.DaemonTLSConfig // Immutable startup TLS settings.
+	tcpTLS                    bool                   // The TCP API listener requires mutual TLS.
+	db                        *storage.DB
+	configWatcher             *ConfigWatcher
+	broadcaster               Broadcaster
+	workerPool                *WorkerPool
+	search                    reviewSearcher
+	searchReconciler          searchReconciler
+	searchNow                 func() time.Time
+	autoDesignScanMu          sync.Mutex
+	autoDesignScanAt          time.Time
+	autoDesignScanEnabled     bool
+	autoDesignScanRunning     bool
+	autoDesignScanStopped     bool
+	autoDesignScanDBWG        sync.WaitGroup
+	searchMu                  sync.Mutex
+	searchCancel              context.CancelFunc
+	searchSubscriberID        int
+	searchWG                  sync.WaitGroup
+	agentHealth               *agentHealthCache
+	searchStopped             bool
+	httpServer                *http.Server
+	remoteServer              *http.Server
+	remoteCancel              context.CancelFunc
+	browserMu                 sync.Mutex
+	browserServer             *http.Server
+	browserListener           net.Listener
+	browserRuntime            *BrowserRuntimeInfo
+	browserStopping           bool
+	allowWebCompilationStub   bool
+	webDevOrigin              string
+	syncWorker                *storage.SyncWorker
+	syncEnabledAtStart        bool // [sync] needs a restart; reloads leave the worker as started
+	ciPoller                  *CIPoller
+	hookRunner                *HookRunner
+	errorLog                  *ErrorLog
+	activityLog               *ActivityLog
+	releaseNotesClient        *github.Client
+	releaseNotesNow           func() time.Time
+	telemetry                 telemetry.Client
+	telemetryOnce             sync.Once
+	telemetryStop             chan struct{}
+	setupFinishedWake         chan struct{}
+	setupFinishedClaimed      atomic.Bool
+	setupWorkerMu             sync.Mutex
+	setupWorkerCancel         context.CancelFunc
+	setupWorkerDone           chan struct{}
+	appOpened                 telemetry.AppOpenedLimiter // daily product-event limits; outlives each capture handler
+	agentActivityGate         chan struct{}
+	agentActivityNow          func() time.Time
+	startTime                 time.Time
+	endpointMu                sync.Mutex // protects endpoint (written by Start, read by Stop)
+	mcpEnabled                bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
+	endpoint                  DaemonEndpoint
+	alternateEndpoint         *DaemonEndpoint
+	socketActivated           bool // true if started via systemd socket activation
+	stopOnce                  sync.Once
+	stopErr                   error
+	sweepMu                   sync.Mutex         // protects sweepCancel and sweepDone
+	sweepCancel               context.CancelFunc // cancels the panel sweep goroutine on Stop
+	sweepDone                 chan struct{}
+	shutdownCh                chan struct{} // closed when /api/shutdown is requested
+	shutdownOnce              sync.Once
+	readyCh                   chan struct{} // closed after Start publishes runtime metadata and finishes startup
+	readyOnce                 sync.Once
+	shutdownDrainMu           sync.Mutex
+	shutdownDraining          bool
+	updateDrain               *updateDrainLease
+	updateCoordinator         *updateDrainCoordinator
+	agentHookState            *agenthook.StateStore
+	agentHookStateErr         error
+	scheduleMu                sync.Mutex
+	scheduleRetryMu           sync.Mutex
+	scheduledRepoMu           sync.Mutex
+	scheduleCancel            context.CancelFunc
+	scheduleDone              chan struct{}
+	goalWatchMu               sync.Mutex
+	goalWatchCancel           context.CancelFunc
+	goalWatchDone             chan struct{}
+	postCommitScheduler       *postCommitScheduler
+	goalGate                  *goalGate
+	hookBinary                func() (string, error) // roborev path baked into hooks; tests replace it
 }
 
 const dailyTelemetryInterval = 24 * time.Hour
@@ -3451,6 +3452,9 @@ func (s *Server) humaEnqueue(
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
 	}
 	if req.Source == storage.JobSourcePostCommit {
+		if s.testBeforePostCommitCheck != nil {
+			s.testBeforePostCommitCheck()
+		}
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
 		state, err := s.db.RepoReviewState(ctx, repoRoot)

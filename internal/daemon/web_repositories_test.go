@@ -157,6 +157,49 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	assert.False(row.Paused)
 }
 
+func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
+	for _, panel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panel=%v", panel), func(t *testing.T) {
+			server, ctx := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			if panel {
+				repo.WriteFile(".roborev.toml", panelTOML)
+			}
+			sha := repo.CommitFile("a.txt", "a", "first")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			server.testBeforePostCommitCheck = func() {
+				setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
+			}
+			response := postCommitEnqueue(t, server, repo, sha)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "paused")
+			jobs, err := server.db.ListJobs("", "", 0, 0)
+			require.NoError(t, err)
+			assert.Empty(t, jobs)
+		})
+	}
+}
+
+func TestPostCommitPausedAfterRemoveAndReadd(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	_, err := addWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	input := &WebRepositoryRemoveInput{}
+	input.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, input)
+	require.NoError(t, err)
+	state, err := server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
+	require.NoError(t, err)
+	assert.True(t, state.Body.Paused)
+	_, err = addWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	state, err = server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
+	require.NoError(t, err)
+	assert.False(t, state.Body.Paused)
+}
+
 func TestWebRepositoriesResponseOmitsReviewCount(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)

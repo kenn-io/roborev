@@ -71,6 +71,35 @@ func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
 	assert.Empty(t, requests)
 }
 
+func TestPostCommitQuietTimerAfterPausedCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	paused := false
+	mux.HandleFunc("/api/post-commit/paused", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]bool{"paused": paused})
+	})
+	var scheduled daemon.PostCommitScheduleRequest
+	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&scheduled))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 3
+post_commit_quiet_period = "5m"`)
+	repo.CommitFile("base", "base", "base")
+	repo.CommitFile("one", "one", "one")
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	require.NotEmpty(t, scheduled.Head)
+	paused = true
+	repo.CommitFile("two", "two", "two")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	paused = false
+	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush", "--flush-branch", scheduled.Branch, "--quiet-head", scheduled.Head)
+	require.NoError(t, err)
+	assert.Empty(t, requests)
+}
+
 func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 	for _, trigger := range []string{"count", "push"} {
 		t.Run(trigger, func(t *testing.T) {
