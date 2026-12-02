@@ -4924,6 +4924,26 @@ func TestFailCooldownOrFailover_ResetExpiringAfterReadDefersWithoutRetry(t *test
 	})
 }
 
+func TestAgentLimitSnapshot_ResetExpiringDuringReadStillDefersWithoutRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "reset-expires-during-read", testWorkerID, "codex")
+		reset := time.Now().Add(time.Second)
+		require.NoError(t, tc.DB.RecordAgentLimitUntil(t.Context(), "codex", reset))
+		tc.Pool.testHookAfterLimitRead = func() {
+			time.Sleep(2 * time.Second)
+		}
+
+		limit := tc.Pool.agentLimitSnapshot(t.Context(), "codex")
+		assert.True(t, limit.active())
+		tc.Pool.failCooldownOrFailoverContext(t.Context(), testWorkerID, job, "codex", "agent reset elapsed", limit)
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Zero(t, updated.RetryCount)
+		require.NotNil(t, updated.RetryNotBefore)
+		assert.False(t, updated.RetryNotBefore.After(time.Now()))
+	})
+}
+
 func TestFailCooldownOrFailover_ResetExpiringAfterInitialCheckStillRequeues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)

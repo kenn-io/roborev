@@ -982,6 +982,7 @@ func TestQuotaWaitForCIBranchReview(t *testing.T) {
 	require.NoError(t, err)
 	h.pool.agentCooldownsMu.Lock()
 	delete(h.pool.agentCooldowns, agent.CanonicalName(job.Agent))
+	delete(h.pool.agentLimitResets, agent.CanonicalName(job.Agent))
 	h.pool.agentCooldownsMu.Unlock()
 	_, err = h.db.ExecContext(t.Context(), `UPDATE sync_state SET value = ? WHERE key = ?`,
 		time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano), "agent_limit_until:"+agent.CanonicalName(job.Agent))

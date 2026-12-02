@@ -2948,23 +2948,23 @@ func (wp *WorkerPool) isAgentCoolingDown(name string) bool {
 }
 
 func (wp *WorkerPool) agentLimitActive(ctx context.Context, name string) bool {
+	checkedAt := time.Now()
 	if wp.isAgentCoolingDown(name) {
 		return true
 	}
-	until, err := wp.agentLimitResetUntil(ctx, name)
+	until, err := wp.agentLimitResetUntil(ctx, name, checkedAt)
 	if err != nil {
 		log.Printf("Error loading quota deadline for %s: %v", name, err)
 	}
-	return until.After(time.Now())
+	return until.After(checkedAt)
 }
 
-func (wp *WorkerPool) agentLimitResetUntil(ctx context.Context, name string) (time.Time, error) {
+func (wp *WorkerPool) agentLimitResetUntil(ctx context.Context, name string, checkedAt time.Time) (time.Time, error) {
 	name = agent.CanonicalName(name)
-	now := time.Now()
 	wp.agentCooldownsMu.RLock()
 	until := wp.agentLimitResets[name]
 	wp.agentCooldownsMu.RUnlock()
-	if !until.After(now) {
+	if !until.After(checkedAt) {
 		until = time.Time{}
 	}
 	stored, err := wp.db.LimitWaitUntil(ctx, name)
@@ -2974,8 +2974,11 @@ func (wp *WorkerPool) agentLimitResetUntil(ctx context.Context, name string) (ti
 	if stored.After(until) {
 		until = stored
 	}
-	if !until.After(time.Now()) {
+	if !until.After(checkedAt) {
 		until = time.Time{}
+	}
+	if wp.testHookAfterLimitRead != nil {
+		wp.testHookAfterLimitRead()
 	}
 	return until, nil
 }
@@ -3020,7 +3023,7 @@ func (limit agentLimitSnapshot) active() bool {
 func (wp *WorkerPool) agentLimitSnapshot(ctx context.Context, name string) agentLimitSnapshot {
 	checkedAt := time.Now()
 	coolingDown := wp.isAgentCoolingDown(name)
-	resetAt, err := wp.agentLimitResetUntil(ctx, name)
+	resetAt, err := wp.agentLimitResetUntil(ctx, name, checkedAt)
 	if err != nil {
 		log.Printf("Error loading quota deadline for %s: %v", name, err)
 	}
@@ -3035,15 +3038,12 @@ func (wp *WorkerPool) failCooldownOrFailoverContext(ctx context.Context, workerI
 	until := limit.resetAt
 	if !until.After(limit.checkedAt) {
 		var err error
-		until, err = wp.agentLimitResetUntil(context.WithoutCancel(ctx), agentName)
+		until, err = wp.agentLimitResetUntil(context.WithoutCancel(ctx), agentName, checkedAt)
 		if err != nil {
 			log.Printf("[%s] Error loading quota deadline: %v", workerID, err)
 		}
 		if !until.After(checkedAt) {
 			until = time.Time{}
-		}
-		if wp.testHookAfterLimitRead != nil {
-			wp.testHookAfterLimitRead()
 		}
 	}
 	wp.runAttemptTransition(workerID, job, func() {
