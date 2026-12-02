@@ -18,8 +18,8 @@ GET /api/export/reviews the `reviews/items/document/oneOf[#/components/schemas/S
 # shipped in a release; each PR now reports peak_hour_runs instead.
 GET /api/summary removed the required property `ci/hot_prs` from the response with the `200` status
 
-# The browser settings form and daemon ship together. A full update must carry
-# the limits so saving another setting cannot erase them.
+# The settings endpoint entered main after v0.77.0 and is unreleased. These
+# fields define its first released request contract.
 PUT /api/ui/settings added the new required request property `budget`
 PUT /api/ui/settings added the new required request property `job_log_retention_days`
 PUT /api/ui/settings added the new required request property `job_timeout_minutes`
