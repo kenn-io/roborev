@@ -6,6 +6,7 @@ export interface HeldSyncItem {
   attempts: number;
   exhausted: boolean;
   id: number;
+  /** Kind of item held during PostgreSQL sync */
   kind: string;
   label: string;
   reason: string;
