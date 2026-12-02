@@ -506,14 +506,14 @@ func planDisabledPostCommitBatch(
 	if branch == "" {
 		return decision
 	}
-	head, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+branch)
-	if err != nil || (want != "" && head != want) {
-		return decision
-	}
 	if pathErr != nil {
 		return decision
 	}
 	if _, err := os.Stat(statePath); err != nil {
+		return decision
+	}
+	head, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+branch)
+	if err != nil || (want != "" && head != want) {
 		return decision
 	}
 	state, exists, err := loadPostCommitBatchState(statePath)

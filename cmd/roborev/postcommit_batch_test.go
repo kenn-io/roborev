@@ -681,6 +681,23 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestPlanDisabledPostCommitBatchWithoutStateSkipsGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses a POSIX git wrapper")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "git-called")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\ntouch \"$ROBOREV_TEST_MARKER\"\n"), 0o755))
+	t.Setenv("ROBOREV_TEST_MARKER", marker)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	decision := planDisabledPostCommitBatch(t.Context(), dir, filepath.Join(dir, "missing"), nil, postCommitBatchDecision{Ready: true}, "main", "")
+
+	assert.True(t, decision.Ready)
+	_, err := os.Stat(marker)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestPlanPostCommitBatchDisabledClearsExistingStateAfterDrain(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("base.txt", "base", "base")
