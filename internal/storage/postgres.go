@@ -960,7 +960,7 @@ func lockUnreadableRemoteReviewContent(ctx context.Context, tx pgx.Tx, reviews [
 		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR SHARE`, jobUUIDs); err != nil {
 		return err
 	}
-	reviewRows, err := tx.Query(ctx, `SELECT uuid, structured_output FROM reviews
+	reviewRows, err := tx.Query(ctx, `SELECT uuid, output, structured_output FROM reviews
 		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR UPDATE`, reviewUUIDs)
 	if err != nil {
 		return err
@@ -968,12 +968,20 @@ func lockUnreadableRemoteReviewContent(ctx context.Context, tx pgx.Tx, reviews [
 	defer reviewRows.Close()
 	for reviewRows.Next() {
 		var id uuid.UUID
+		var output string
 		var raw []byte
-		if err := reviewRows.Scan(&id, &raw); err != nil {
+		if err := reviewRows.Scan(&id, &output, &raw); err != nil {
 			return err
+		}
+		hasStructuredOutput := len(raw) > 0
+		if !hasStructuredOutput {
+			raw = []byte(output)
 		}
 		_, err := structuredreview.Decode(jsontext.Value(raw))
 		if !errors.Is(err, structuredreview.ErrUnknownMember) && !errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
+			continue
+		}
+		if !hasStructuredOutput && !hasReviewSchemaVersion(jsontext.Value(raw)) {
 			continue
 		}
 		for i := range reviews {

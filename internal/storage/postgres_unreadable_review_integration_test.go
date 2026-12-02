@@ -43,8 +43,10 @@ func TestIntegration_UnreadableReviewDoesNotBlockLaterPulls(t *testing.T) { //no
 	require.NoError(t, err)
 	require.NoError(t, peerWorker.passError)
 	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-		structured_output = structured_output || '{"risk_score":0.9}'::jsonb,
-		updated_at = clock_timestamp() WHERE uuid = $1`, *firstReview.UUID)
+		structured_output = CASE WHEN uuid = $1
+			THEN structured_output || '{"risk_score":0.9}'::jsonb ELSE structured_output END,
+		updated_at = CASE WHEN uuid = $1 THEN statement_timestamp() - interval '1 second'
+			ELSE statement_timestamp() END WHERE uuid IN ($1, $2)`, *firstReview.UUID, *secondReview.UUID)
 	require.NoError(t, err)
 
 	worker := NewSyncWorker(localDB, config.SyncConfig{})
@@ -152,12 +154,15 @@ func TestIntegration_MaintenancePreservesUnreadableAndHistoricalReviews(t *testi
 }
 
 func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
+	const outputOnlyFutureDocument = `{"schema_version":5,"summary":{"text":"future summary"},"verdict":"pass","findings":[]}`
 	for _, tc := range []struct {
 		name       string
 		holdReview bool
+		outputOnly bool
 	}{
 		{name: "unknown member without local hold"},
 		{name: "newer schema after hold", holdReview: true},
+		{name: "output-only newer schema without local hold", outputOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newIntegrationEnv(t)
@@ -173,7 +178,12 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 			_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
 			require.NoError(t, err)
 
-			if tc.holdReview {
+			if tc.outputOnly {
+				_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+					structured_output = NULL, output = $2, verdict_bool = true,
+					reviewed_file_count = 42, excluded_file_count = 7,
+					updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID, outputOnlyFutureDocument)
+			} else if tc.holdReview {
 				_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
 					structured_output = jsonb_set(
 						structured_output || '{"risk_score":0.9}'::jsonb,
@@ -188,9 +198,13 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 					updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
 			}
 			require.NoError(t, err)
-			var remoteDocument string
+			var remoteDocument, remoteOutput string
+			var remoteStructuredOutputIsNull bool
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
+				`SELECT COALESCE(structured_output::text, ''), structured_output IS NULL, output
+				FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
+				&remoteDocument, &remoteStructuredOutputIsNull, &remoteOutput))
+			assert.Equal(t, tc.outputOnly, remoteStructuredOutputIsNull)
 			if tc.holdReview {
 				_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
 				require.NoError(t, err)
@@ -221,13 +235,22 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 
 			var gotDocument, gotOutput string
 			var gotClosed bool
+			var gotStructuredOutputIsNull bool
 			var gotReviewed, gotExcluded int
 			var updatedBy uuid.UUID
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT structured_output::text, output,
-				closed, reviewed_file_count, excluded_file_count, updated_by_machine_id
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT COALESCE(structured_output::text, ''),
+				structured_output IS NULL, output, closed, reviewed_file_count, excluded_file_count,
+				updated_by_machine_id
 				FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
-				&gotDocument, &gotOutput, &gotClosed, &gotReviewed, &gotExcluded, &updatedBy))
-			assert.JSONEq(t, remoteDocument, gotDocument)
+				&gotDocument, &gotStructuredOutputIsNull, &gotOutput, &gotClosed, &gotReviewed, &gotExcluded, &updatedBy))
+			if tc.outputOnly {
+				assert.Empty(t, gotDocument)
+				assert.True(t, gotStructuredOutputIsNull)
+				assert.Equal(t, remoteOutput, gotOutput)
+			} else {
+				assert.JSONEq(t, remoteDocument, gotDocument)
+				assert.False(t, gotStructuredOutputIsNull)
+			}
 			if tc.holdReview {
 				assert.Equal(t, "remote content", gotOutput)
 			}
