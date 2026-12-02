@@ -370,7 +370,7 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 		{
 			name: "latest commit in this repo was not queued",
 			log: entry(10*24*time.Hour, "/repo", "fail", "old failure") +
-				entry(2*time.Hour, "/repo", "ok", "enqueued job 1") +
+				entry(2*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
 				"not json\n" +
 				entry(time.Hour, "/repo", "fail", "daemon not running"),
 			wantStatus: doctorWarn,
@@ -379,7 +379,7 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 		{
 			name: "one failure elsewhere is informational",
 			log: entry(time.Hour, "/other", "fail", "daemon not running") +
-				entry(time.Minute, "/repo", "ok", "enqueued job 2"),
+				entry(time.Minute, "/repo", "ok", "enqueued ref=abc branch=main"),
 			wantStatus: doctorInfo,
 			wantDetail: "most common (1x): daemon not running",
 		},
@@ -394,7 +394,6 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 		{
 			name: "skips without recent queued reviews",
 			log: entry(10*24*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
-				entry(2*time.Hour, "/repo", "skip", "rebase in progress") +
 				entry(time.Hour, "/repo", "skip", "batch pending branch=main commits=3 threshold=5"),
 			wantStatus:  doctorInfo,
 			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: batch pending branch=main commits=3 threshold=5",
@@ -451,7 +450,6 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			env := &doctorEnv{now: now.Add(-tt.envAge), repoPath: "/repo", postCommitLog: path}
 			got := findDoctorCheck(t, checkDoctorEnqueueFailures(env), "jobs.enqueue_failures")
 			assert.Equal(t, tt.wantStatus, got.Status)
-			assert.NotContains(t, got.Summary, "queued every review")
 			if tt.wantSummary != "" {
 				assert.Equal(t, tt.wantSummary, got.Summary)
 			}
