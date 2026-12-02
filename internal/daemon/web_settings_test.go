@@ -439,3 +439,19 @@ func TestWebSettingsTimeoutAppliesToWorker(t *testing.T) {
 	server.workerPool.processJob(testWorkerID, job)
 	assert.InDelta(t, (2 * time.Minute).Seconds(), remaining.Seconds(), 5)
 }
+
+func TestWebSettingsSavesRepoACPPrice(t *testing.T) {
+	server, _ := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	for _, known := range settings.Agents {
+		assert.NotEqual(t, "acp.reviewer", known.Name)
+	}
+	settings.Budget.AgentCosts["acp.reviewer"] = 5
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, 5, settings.Budget.AgentCosts["acp.reviewer"])
+}

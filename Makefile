@@ -198,7 +198,7 @@ test:
 	go test ./...
 
 test-settings:
-	go test ./internal/config ./internal/daemon -run '^(TestUpdateGlobalFields.*|TestWebSettings.*|TestWorkerPoolResizesWhileRunning)$$'
+	go test ./internal/config ./internal/daemon -run '^(TestUpdateGlobalFields.*|TestWebSettings.*|TestBudgetRoutingRepoACPAtCap|TestWorkerPoolResizesWhileRunning)$$'
 
 test-agent-setup:
 	go test ./cmd/roborev ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'

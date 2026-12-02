@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -226,4 +228,18 @@ func TestBudgetRoutingDoesNotSelectTestAgent(t *testing.T) {
 	got, err := router.ResolveAgent("codex", nil, cfg, config.ReviewTypeDefault, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "codex", got.Name())
+}
+
+func TestBudgetRoutingRepoACPAtCap(t *testing.T) {
+	repoPath := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte("[acp.reviewer]\ncommand = 'go'\n"), 0o600))
+	repoCfg, err := config.LoadRepoConfig(repoPath)
+	require.NoError(t, err)
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "go"
+	cfg.Budget = config.BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: config.BudgetAgentCosts{"codex": 15, "acp.reviewer": 5}}
+	router := NewBudgetRouter(&budgetSpendStub{spend: storage.CostAggregate{TotalUSD: 5, JobsWithCost: 1}}, nil)
+	selected, err := router.ResolveAgent("codex", repoCfg, cfg, config.ReviewTypeDefault, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "acp.reviewer", selected.Name())
 }
