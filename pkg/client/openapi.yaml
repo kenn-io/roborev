@@ -1552,7 +1552,10 @@ components:
         plan_file:
           type: string
         post_commit_exclusions:
-          $ref: "#/components/schemas/PostCommitExclusions"
+          allOf:
+            - $ref: "#/components/schemas/PostCommitExclusions"
+          x-oapi-codegen-extra-tags:
+            json: post_commit_exclusions,omitzero
         provider:
           type: string
         reasoning:

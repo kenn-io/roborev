@@ -1336,7 +1336,7 @@ type EnqueueRequest struct {
 	OutputPrefix         *string                 `json:"output_prefix,omitempty"`
 	Panel                *string                 `json:"panel,omitempty"`
 	PlanFile             *string                 `json:"plan_file,omitempty"`
-	PostCommitExclusions *PostCommitExclusions   `json:"post_commit_exclusions,omitempty"`
+	PostCommitExclusions *PostCommitExclusions   `json:"post_commit_exclusions,omitzero"`
 	Provider             *string                 `json:"provider,omitempty"`
 	Reasoning            *string                 `json:"reasoning,omitempty"`
 	RepoPath             string                  `json:"repo_path" validate:"required"`

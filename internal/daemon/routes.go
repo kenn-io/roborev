@@ -454,6 +454,15 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 				"503": errorSchema,
 			})
 		})
+	// An explicit empty policy overrides repository exclusions. Preserve its
+	// presence when generated clients encode requests with JSON v2.
+	enqueueProperties := api.OpenAPI().Components.Schemas.Map()["EnqueueRequest"].Properties
+	enqueueProperties["post_commit_exclusions"] = &huma.Schema{
+		AllOf: []*huma.Schema{enqueueProperties["post_commit_exclusions"]},
+		Extensions: map[string]any{
+			"x-oapi-codegen-extra-tags": map[string]string{"json": "post_commit_exclusions,omitzero"},
+		},
+	}
 
 	huma.Post(api, "/api/jobs/batch", s.humaBatchJobs,
 		func(o *huma.Operation) {
