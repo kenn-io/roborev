@@ -202,6 +202,10 @@ func TestCIPanelCappedPublicationPreservesOmissionNotice(t *testing.T) {
 	t.Setenv("GH_TOKEN", "test-token")
 	var published string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprint(w, `[]`)
+			return
+		}
 		assert.Equal(t, http.MethodPost, r.Method)
 		var payload struct {
 			Body string `json:"body"`
@@ -233,7 +237,9 @@ func TestCIPanelCappedPublicationPreservesOmissionNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 	h.Poller.postPanelComment(panel, members)
-	assert.LessOrEqual(t, len(published), reviewpkg.MaxCommentLen)
+	marker := "\n" + ghpkg.RunMarker(panel.PanelRunUUID.String())
+	require.True(t, strings.HasSuffix(published, marker))
+	assert.LessOrEqual(t, len(strings.TrimSuffix(published, marker)), reviewpkg.MaxCommentLen)
 	assert.True(t, utf8.ValidString(published))
 	assert.True(t, strings.HasPrefix(published, ghpkg.CommentMarker+"\n"))
 	assert.Contains(t, published, fmt.Sprintf("1 more finding in the full review: `roborev show --job %d`", synth.ID))
@@ -322,14 +328,14 @@ func TestCICommentRemembersID(t *testing.T) {
 			}))
 			defer api.Close()
 			h.Poller.githubAPIURL = api.URL
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "first"))
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "first"))
 			require.Len(t, requests, pages+1)
 			for _, request := range requests[:pages] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
 			}
 			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[pages])
 			requests = nil
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "second"))
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "second"))
 			updated, err := h.Poller.updateExistingPRComment("acme/api", 7, "clean")
 			require.NoError(t, err)
 			require.True(t, updated)
@@ -337,7 +343,7 @@ func TestCICommentRemembersID(t *testing.T) {
 			requests = nil
 			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
 			h.Poller.githubAPIURL = api.URL
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "restart"))
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "restart"))
 			require.Len(t, requests, pages+1)
 			for _, request := range requests[:pages] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
@@ -345,8 +351,8 @@ func TestCICommentRemembersID(t *testing.T) {
 			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[pages])
 			requests = nil
 			comments = nil
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "replacement"))
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "next"))
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "replacement"))
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "next"))
 			require.Len(t, requests, pages+3)
 			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[0])
 			for _, request := range requests[1 : pages+1] {
@@ -356,15 +362,18 @@ func TestCICommentRemembersID(t *testing.T) {
 			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100+1), requests[pages+2])
 			requests = nil
 			h.Cfg.CI.UpsertComments = false
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "new"))
-			h.Cfg.CI.UpsertComments = true
-			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "after toggle"))
-			require.Len(t, requests, pages+3)
-			assert.Equal(t, "POST /repos/acme/api/issues/7/comments", requests[0])
-			for _, request := range requests[1 : pages+2] {
-				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "new"))
+			require.NotEmpty(t, requests)
+			assert.Equal(t, "POST /repos/acme/api/issues/7/comments", requests[len(requests)-1])
+			for _, request := range requests {
+				assert.NotContains(t, request, "PATCH ")
 			}
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100+2), requests[pages+2])
+			requests = nil
+			h.Cfg.CI.UpsertComments = true
+			require.NoError(t, h.Poller.postPRComment("acme/api", 7, "00000000-0000-0000-0000-000000000001", "after toggle"))
+			require.NotEmpty(t, requests)
+			assert.Equal(t, "GET /repos/acme/api/issues/7/comments", requests[0])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100+2), requests[len(requests)-1])
 		})
 	}
 }
@@ -403,4 +412,51 @@ func TestCIPanelCommentTruncationDropsFold(t *testing.T) {
 	assert.Contains(t, got, panelCommentTruncSuffix)
 	assert.Contains(t, got, "Reviewers:")
 	assert.LessOrEqual(t, len(got), reviewpkg.MaxCommentLen)
+}
+
+func TestCIPanelCommentRecovery(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/example-org/project-a.git")
+	t.Setenv("GH_TOKEN", "test-token")
+	statuses := h.CaptureCommitStatuses()
+	var bodies []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			comments := make([]map[string]any, 0, len(bodies))
+			for i, body := range bodies {
+				comments = append(comments, map[string]any{"id": i + 1, "body": body})
+			}
+			assert.NoError(t, json.NewEncoder(w).Encode(comments))
+		case http.MethodPost:
+			var payload struct{ Body string }
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			bodies = append(bodies, payload.Body)
+			if len(bodies) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":2}`)
+		}
+	}))
+	defer api.Close()
+	h.Poller.githubAPIURL = api.URL
+	h.Poller.postPRCommentFn = nil
+	panel, synth, _ := h.seedCIPanelRun(t, "example-org/project-a", 7, "head-a", "base..head-a", []jobSpec{{Agent: "test", Status: "done", Output: "A finding."}})
+	h.completeSynthesisWithReview(t, synth.ID, "A finding.")
+	_, err := h.DB.ExecContext(t.Context(), `UPDATE repos SET identity = ? WHERE id = ?`, api.URL+"/example-org/project-a.git", synth.RepoID)
+	require.NoError(t, err)
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/project-a")
+	assert.False(t, h.panelPostedAt(t, panel.ID))
+	require.Len(t, bodies, 1)
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/project-a")
+	require.Len(t, bodies, 1)
+	assert.Contains(t, bodies[0], ghpkg.RunMarker(panel.PanelRunUUID.String()))
+	stored, err := h.DB.GetCIPanelByRunUUID(panel.PanelRunUUID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Outcome)
+	assert.Equal(t, "review_posted", *stored.Outcome)
+	require.NotEmpty(t, *statuses)
+	assert.Equal(t, "success", (*statuses)[len(*statuses)-1].State)
 }

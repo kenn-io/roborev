@@ -128,7 +128,7 @@ type CIPoller struct {
 	mergeBaseFn         func(string, string, string) (string, error)
 	loadRepoConfigFn    func(string) (ciRepoConfigSource, error)
 	buildReviewPromptFn func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error)
-	postPRCommentFn     func(string, int, string) error
+	postPRCommentFn     func(string, int, string, string) error
 	setCommitStatusFn   func(ghRepo, sha, state, description string) error
 	setBranchStatusFn   func(ghRepo, sha, state, description string) error
 	setSkippedCheckFn   func(ghRepo, sha, summary string) error
@@ -2919,7 +2919,7 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 			outcome = storage.PanelOutcomeReviewSuppressed
 		}
 	} else {
-		err = p.callPostPRComment(row.GithubRepo, row.PRNumber, publication.body)
+		err = p.callPostPRComment(row.GithubRepo, row.PRNumber, row.PanelRunUUID.String(), publication.body)
 	}
 	if err != nil {
 		p.handlePanelPostError(row, err)
@@ -3889,11 +3889,11 @@ func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef s
 	)
 }
 
-func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
+func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, runUUID, body string) error {
 	if p.postPRCommentFn != nil {
-		return p.postPRCommentFn(ghRepo, prNumber, body)
+		return p.postPRCommentFn(ghRepo, prNumber, runUUID, body)
 	}
-	return p.postPRComment(ghRepo, prNumber, body)
+	return p.postPRComment(ghRepo, prNumber, runUUID, body)
 }
 
 func (p *CIPoller) callSetCommitStatus(ghRepo, sha, state, description string) error {
@@ -4585,8 +4585,8 @@ func formatCost(tokenUsage string) string {
 // postPRComment posts a roborev comment on a GitHub PR.
 // When upsert_comments is enabled (per-repo > global > false),
 // it finds and patches an existing marker comment; otherwise it
-// always creates a new comment.
-func (p *CIPoller) postPRComment(ghRepo string, prNumber int, body string) error {
+// creates one comment per panel run.
+func (p *CIPoller) postPRComment(ghRepo string, prNumber int, runUUID, body string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	client, err := p.githubClientForRepo(ghRepo)
@@ -4609,7 +4609,7 @@ func (p *CIPoller) postPRComment(ghRepo string, prNumber int, body string) error
 	p.mu.Lock()
 	delete(p.prCommentIDs, key)
 	p.mu.Unlock()
-	return client.CreatePRComment(ctx, ghRepo, prNumber, body)
+	return client.CreatePRCommentForRun(ctx, ghRepo, prNumber, runUUID, body)
 }
 
 // updateExistingPRComment cleans up a stale marker without creating a comment.

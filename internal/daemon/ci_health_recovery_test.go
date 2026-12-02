@@ -314,7 +314,7 @@ func TestCIHealthKeepsRecoveryThroughPublication(t *testing.T) {
 	_, ci := readCIHealth(t, server)
 	require.NotNil(t, ci.Recovery, "completed output still waits for automatic publication")
 	posted := false
-	h.Poller.postPRCommentFn = func(string, int, string) error {
+	h.Poller.postPRCommentFn = func(string, int, string, string) error {
 		posted = true
 		health, ci := readCIHealth(t, server)
 		assert.False(t, health.Healthy)

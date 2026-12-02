@@ -583,7 +583,7 @@ func TestPanelPermanentPostErrorAbandons(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	statuses := h.CaptureCommitStatuses()
-	h.Poller.postPRCommentFn = func(string, int, string) error {
+	h.Poller.postPRCommentFn = func(string, int, string, string) error {
 		return &googlegithub.ErrorResponse{
 			Response: &http.Response{StatusCode: http.StatusNotFound},
 			Message:  "Not Found",

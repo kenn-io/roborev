@@ -20,6 +20,10 @@ const CommentMarker = review.CommentMarker
 // FindExistingComment searches for an existing roborev comment on the
 // given PR. It returns the comment ID if found, or 0 if no match exists.
 func (c *Client) FindExistingComment(ctx context.Context, ghRepo string, prNumber int) (int64, error) {
+	return c.findCommentWith(ctx, ghRepo, prNumber, CommentMarker, false)
+}
+
+func (c *Client) findCommentWith(ctx context.Context, ghRepo string, prNumber int, marker string, first bool) (int64, error) {
 	owner, repo, err := parseRepo(ghRepo)
 	if err != nil {
 		return 0, err
@@ -40,7 +44,10 @@ func (c *Client) FindExistingComment(ctx context.Context, ghRepo string, prNumbe
 			return 0, err
 		}
 		for _, comment := range comments {
-			if strings.Contains(comment.GetBody(), CommentMarker) {
+			if strings.Contains(comment.GetBody(), marker) {
+				if first {
+					return comment.GetID(), nil
+				}
 				lastID = comment.GetID()
 			}
 		}
@@ -62,6 +69,26 @@ func prepareBody(body string) string {
 // creates a new comment (no find/patch).
 func (c *Client) CreatePRComment(ctx context.Context, ghRepo string, prNumber int, body string) error {
 	_, err := c.createPreparedComment(ctx, ghRepo, prNumber, prepareBody(body))
+	return err
+}
+
+// RunMarker identifies a panel run in a comment.
+func RunMarker(uuid string) string {
+	return "<!-- roborev-panel-run:" + uuid + " -->"
+}
+
+// CreatePRCommentForRun adopts an existing comment for this run or creates it.
+func (c *Client) CreatePRCommentForRun(ctx context.Context, ghRepo string, prNumber int, runUUID, body string) error {
+	marker := RunMarker(runUUID)
+	id, err := c.findCommentWith(ctx, ghRepo, prNumber, marker, true)
+	if err != nil {
+		return fmt.Errorf("find panel run comment: %w", err)
+	}
+	if id != 0 {
+		log.Printf("found existing comment for panel run %s", runUUID)
+		return nil
+	}
+	_, err = c.createPreparedComment(ctx, ghRepo, prNumber, prepareBody(body)+"\n"+marker)
 	return err
 }
 

@@ -29,6 +29,7 @@ type commentAPIServer struct {
 
 	listCount       int
 	listIssueStatus int
+	issuePages      map[string][]*googlegithub.IssueComment
 	createStatus    int
 	patchStatus     int
 	patchStatusByID map[int64]int
@@ -58,9 +59,9 @@ func (s *commentAPIServer) handler(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.Method == http.MethodGet && path == "/repos/owner/repo/issues/1/comments":
-		s.writeIssueComments(w, 1)
+		s.writeIssueComments(w, r, 1)
 	case r.Method == http.MethodGet && path == "/repos/owner/repo/issues/17/comments":
-		s.writeIssueComments(w, 17)
+		s.writeIssueComments(w, r, 17)
 	case r.Method == http.MethodPost && path == "/repos/owner/repo/issues/1/comments":
 		s.captureCreate(w, r)
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/repos/owner/repo/issues/comments/"):
@@ -76,8 +77,16 @@ func (s *commentAPIServer) handler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *commentAPIServer) writeIssueComments(w http.ResponseWriter, prNumber int) {
+func (s *commentAPIServer) writeIssueComments(w http.ResponseWriter, r *http.Request, prNumber int) {
 	s.listCount++
+	if s.issuePages != nil {
+		page := r.URL.Query().Get("page")
+		if page == "" {
+			w.Header().Set("Link", "<http://"+r.Host+r.URL.Path+"?page=2>; rel=\"next\"")
+		}
+		assert.NoError(s.t, json.NewEncoder(w).Encode(s.issuePages[page]))
+		return
+	}
 	if s.listIssueStatus != 0 {
 		w.WriteHeader(s.listIssueStatus)
 		_, _ = w.Write([]byte(`{"message":"list failed"}`))
@@ -454,4 +463,29 @@ func TestUpdateExistingPRComment(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreatePRCommentForRun(t *testing.T) {
+	api := newCommentAPIServer(t)
+	api.issuePages = map[string][]*googlegithub.IssueComment{
+		"":  {issueComment(1, CommentMarker, "alice", "User", ""), issueComment(4, RunMarker("run-b"), "alice", "User", "")},
+		"2": {issueComment(2, RunMarker("run-a"), "alice", "User", "")},
+	}
+	server := httptest.NewServer(http.HandlerFunc(api.handler))
+	defer server.Close()
+	client := newTestGitHubClient(t, "token", server)
+	require.NoError(t, client.CreatePRCommentForRun(t.Context(), "owner/repo", 1, "run-a", "review"))
+	assert.Empty(t, api.createdBodies)
+	api.listCount = 0
+	require.NoError(t, client.CreatePRCommentForRun(t.Context(), "owner/repo", 1, "run-b", "review"))
+	assert.Equal(t, 1, api.listCount)
+	body := strings.Repeat("x", review.MaxCommentLen-len(CommentMarker)-1)
+	require.NoError(t, client.CreatePRCommentForRun(t.Context(), "owner/repo", 1, "run-c", body))
+	require.Len(t, api.createdBodies, 1)
+	assert.Equal(t, CommentMarker+"\n"+body+"\n"+RunMarker("run-c"), api.createdBodies[0])
+	api.issuePages = nil
+	api.listIssueStatus = http.StatusBadRequest
+	api.createdBodies = nil
+	require.Error(t, client.CreatePRCommentForRun(t.Context(), "owner/repo", 1, "run-d", "review"))
+	assert.Empty(t, api.createdBodies)
 }

@@ -156,7 +156,7 @@ type capturedComment struct {
 
 func (h *ciPollerHarness) CaptureComments() *[]capturedComment {
 	var captured []capturedComment
-	h.Poller.postPRCommentFn = func(repo string, pr int, body string) error {
+	h.Poller.postPRCommentFn = func(repo string, pr int, _ string, body string) error {
 		captured = append(captured, capturedComment{repo, pr, body})
 		return nil
 	}
@@ -1437,7 +1437,7 @@ func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {
 		}
 		releasePost := make(chan struct{})
 		postStarted := make(chan struct{})
-		h.Poller.postPRCommentFn = func(repo string, pr int, body string) error {
+		h.Poller.postPRCommentFn = func(repo string, pr int, _ string, body string) error {
 			if pr == 91 {
 				close(postStarted)
 				<-releasePost
