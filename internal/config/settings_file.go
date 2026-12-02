@@ -15,6 +15,9 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
+// ErrUnsupportedBudgetFormat means a budget edit needs block tables.
+var ErrUnsupportedBudgetFormat = errors.New("budget settings require [budget] and [budget.agent_costs] block tables")
+
 // UpdateGlobalFields edits settings while retaining the rest of the file.
 func UpdateGlobalFields(path string, values map[string]any) error {
 	if len(values) == 0 {
@@ -262,7 +265,7 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 			parts = append(parts, string(iter.Node().Data))
 		}
 		if len(table) == 0 && len(parts) > 0 && parts[0] == "budget" || slices.Equal(table, []string{"budget"}) && len(parts) > 0 && (len(parts) > 1 || parts[0] == "agent_costs") {
-			return nil, nil, errors.New("budget settings require block tables")
+			return nil, nil, ErrUnsupportedBudgetFormat
 		}
 	}
 	if err := p.Error(); err != nil {

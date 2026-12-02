@@ -350,6 +350,29 @@ func TestWebSettingsTimeoutDurationBound(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
+func TestWebSettingsRejectsUnsupportedBudgetFormat(t *testing.T) {
+	for _, original := range []string{
+		"budget = { enabled = false, agent_costs = { codex = 12 } }\n",
+		"budget.enabled = false\nbudget.agent_costs.codex = 12\n",
+	} {
+		t.Run(original, func(t *testing.T) {
+			server, path := settingsTestServer(t)
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+			var settings WebSettings
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+			settings.Budget.DailyLimitCents = 100
+			settings.JobLogRetentionDays = 3
+			response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "budget settings require")
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, original, string(after))
+		})
+	}
+}
+
 func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
 	server, path := settingsTestServer(t)
 	cfg, err := config.LoadGlobalClientFrom(path)
