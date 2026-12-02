@@ -332,6 +332,20 @@ func TestWebSettingsBudgetAliases(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 }
 
+func TestWebSettingsAddsPriceBeforeBudgetTable(t *testing.T) {
+	server, path := settingsTestServer(t)
+	require.NoError(t, os.WriteFile(path, []byte("[budget.agent_costs]\ncodex = 3\n[budget]\nenabled = false\n"), 0o600))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.Budget.AgentCosts["gemini"] = 5
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, config.BudgetAgentCosts{"codex": 3, "gemini": 5}, cfg.Budget.AgentCosts)
+}
+
 func TestWebSettingsPinnedWorkers(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	WithPinnedMaxWorkers(8)(server)

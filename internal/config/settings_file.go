@@ -229,7 +229,7 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 			expr := parser.Expression()
 			if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
 				table = nodeKeys(expr)
-				if slices.Equal(table, parts[:len(parts)-1]) || (len(parts) == 3 && slices.Equal(table, []string{"budget"})) {
+				if slices.Equal(table, parts[:len(parts)-1]) || (len(parts) == 3 && len(prefix) != 1 && slices.Equal(table, []string{"budget"})) {
 					anchor = settingsLineEnd(data, settingsKeyEnd(expr))
 					prefix = parts[len(table):]
 				}
