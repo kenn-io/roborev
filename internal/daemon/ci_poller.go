@@ -2668,8 +2668,15 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 // finalizePanelStatus records comment delivery and the final status intent
 // together, so a failed status write never requires another PR comment.
 func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) bool {
+	return p.finalizePanelStatusWithFailure(row, outcome, state, description, nil)
+}
+
+func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome, state, description string, onFailure func()) bool {
 	if err := p.db.MarkPanelPosted(row.ID, outcome, state, description); err != nil {
 		log.Printf("CI poller: error finalizing panel %d: %v", row.ID, err)
+		if onFailure != nil {
+			onFailure()
+		}
 		p.releasePanelClaim(row.ID)
 		return false
 	}
@@ -3076,12 +3083,12 @@ func (p *CIPoller) setPanelPostErrorStatus(row *storage.CIPanel) {
 }
 
 func (p *CIPoller) finalizeRefusedPanel(row *storage.CIPanel) {
-	if p.finalizePanelStatus(row, storage.PanelOutcomeAbandoned, "error", "Review failed to post") {
+	if p.finalizePanelStatusWithFailure(row, storage.PanelOutcomeAbandoned, "error", "Review failed to post", func() {
+		p.setPanelPostErrorStatus(row)
+	}) {
 		p.mu.Lock()
 		delete(p.refusedPanelPosts, row.ID)
 		p.mu.Unlock()
-	} else {
-		p.setPanelPostErrorStatus(row)
 	}
 }
 

@@ -632,6 +632,38 @@ func TestPanelRefusedCommentAbandons(t *testing.T) {
 	}
 }
 
+func TestPanelRefusalFallbackHoldsClaimDuringStatus(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/example-org/example-repo.git")
+	_, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", 20, "head-20", "base..head-20",
+		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
+	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
+	h.Poller.postPRCommentFn = func(string, int, string) error {
+		return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}}}
+	}
+	_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_refusal BEFORE UPDATE OF posted_at ON ci_pr_panels
+		WHEN NEW.posted_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'temporary failure'); END`)
+	require.NoError(t, err)
+	started, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	h.Poller.setCommitStatusFn = func(_, _, _, _ string) error {
+		close(started)
+		<-unblock
+		return nil
+	}
+	go func() {
+		defer close(done)
+		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+	}()
+	<-started
+	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	_, rerunErr := server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	close(unblock)
+	<-done
+	require.Error(t, rerunErr, "rerun must wait until the fallback status finishes")
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: synth.ID}})
+	require.NoError(t, err)
+}
+
 func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
 	for name, postErr := range map[string]error{
 		"timeout":      context.DeadlineExceeded,
