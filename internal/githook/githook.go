@@ -140,6 +140,16 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	)
 }
 
+// Installed reports whether the named hook can be read and contains roborev.
+func Installed(ctx context.Context, repoPath, hookName string) bool {
+	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
+	return err == nil && strings.Contains(strings.ToLower(string(content)), "roborev")
+}
+
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {

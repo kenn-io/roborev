@@ -46,7 +46,7 @@ func repairRegisteredHooks(ctx context.Context, repos []storage.Repo, repair boo
 
 func lostPostCommitWarning(ctx context.Context, root string) string {
 	if githook.NotInstalled(ctx, root, "post-commit") &&
-		(!githook.NotInstalled(ctx, root, "post-rewrite") || !githook.NotInstalled(ctx, root, "pre-push")) {
+		(githook.Installed(ctx, root, "post-rewrite") || githook.Installed(ctx, root, "pre-push")) {
 		hooksDir, err := gitrepo.HooksPath(ctx, root)
 		if err == nil {
 			if _, err := os.Stat(filepath.Join(hooksDir, "post-commit")); os.IsNotExist(err) {

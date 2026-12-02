@@ -273,6 +273,21 @@ func TestLostPostCommitWarning(t *testing.T) {
 	}
 }
 
+func TestLostPostCommitWarningUnreadableCompanion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file permissions do not restrict reads on Windows")
+	}
+	repo := testutil.NewTestRepo(t)
+	path := repo.GetHookPath("post-rewrite")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho custom\n"), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	_, err := os.ReadFile(path)
+	if err == nil {
+		t.Skip("file permissions do not restrict reads for this user")
+	}
+	assert.Empty(t, lostPostCommitWarning(t.Context(), repo.Root))
+}
+
 func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 	var logs bytes.Buffer
 	previous := log.Writer()
