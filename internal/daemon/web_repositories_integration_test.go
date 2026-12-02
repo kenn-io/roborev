@@ -52,14 +52,17 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	// The hook runs the built roborev binary as a subprocess, which synctest
 	// can't observe.
 	var job storage.ReviewJob
-	require.Eventually(t, func() bool {
+	if !assert.Eventually(t, func() bool {
 		jobs, err := server.db.ListJobs("", "", 0, 0)
 		if err != nil || len(jobs) != 1 {
 			return false
 		}
 		job = jobs[0]
 		return true
-	}, 30*time.Second, 50*time.Millisecond)
+	}, 30*time.Second, 50*time.Millisecond) {
+		data, err := os.ReadFile(filepath.Join(dataDir, "post-commit.log"))
+		t.Fatalf("hook log: %s (read error: %v)", data, err)
+	}
 	assert.Equal(t, storage.JobSourcePostCommit, job.Source)
 
 	claimed, err := server.db.ClaimJob(testWorkerID)

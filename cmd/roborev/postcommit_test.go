@@ -337,6 +337,36 @@ func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 	assert.Empty(t, requests, "batch must enqueue exactly once")
 }
 
+func TestPostCommitBatchSkipsPausedCommits(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	paused := true
+	mux.HandleFunc("/api/post-commit/paused", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]bool{"paused": paused})
+	})
+	repo.CommitFile("base.txt", "base", "base")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
+	for _, name := range []string{"one", "two"} {
+		repo.CommitFile(name, name, name)
+		_, _, err := executePostCommitCmd("--repo", repo.Dir)
+		require.NoError(t, err)
+	}
+	pausedHead := repo.Run("rev-parse", "HEAD")
+	paused = false
+	repo.CommitFile("three", "three", "three")
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Empty(t, requests)
+	repo.CommitFile("four", "four", "four")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	head := repo.CommitFile("five", "five", "five")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	require.Len(t, requests, 1)
+	assert.Equal(t, pausedHead+".."+head, (<-requests).GitRef)
+}
+
 func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	t *testing.T,
 ) {

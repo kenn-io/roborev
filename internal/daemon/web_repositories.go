@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/githook"
@@ -87,7 +87,7 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 }
 
 // humaAddWebRepository installs hooks in a checkout and registers it. Any
-// failure puts the hooks and Git config back as they were and registers
+// failure puts the hooks back as they were and registers
 // nothing.
 func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryAddInput) (*WebRepositoriesOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
@@ -115,41 +115,41 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	roots := []string{checkoutRoot}
-	if filepath.Clean(mainRoot) != filepath.Clean(checkoutRoot) {
-		roots = append(roots, mainRoot)
+	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
-	for _, root := range roots {
-		if err := githook.PrepareRepoInstall(ctx, root); err != nil {
-			switch {
-			case errors.Is(err, githook.ErrHooksOutsideGit):
-				return nil, huma.Error409Conflict("This checkout uses a custom Git hooks folder. To set up automatic reviews, run roborev init in a terminal in this checkout.")
-			case errors.Is(err, githook.ErrNonShellHook):
-				return nil, huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
-			}
-			return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+	mainHooks, err := gitrepo.HooksPath(ctx, mainRoot)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+	}
+	outsideMessage := "This checkout uses a custom Git hooks folder. To set up automatic reviews, run roborev init in a terminal in this checkout."
+	checkoutHooksPath := strings.TrimSpace(string(checkoutHooks))
+	if !filepath.IsAbs(checkoutHooksPath) {
+		checkoutHooksPath = filepath.Join(checkoutRoot, checkoutHooksPath)
+	}
+	if filepath.Clean(checkoutHooksPath) != filepath.Clean(mainHooks) {
+		return nil, huma.Error409Conflict(outsideMessage)
+	}
+	if err := githook.PrepareRepoInstall(ctx, mainRoot); err != nil {
+		switch {
+		case errors.Is(err, githook.ErrHooksOutsideGit):
+			return nil, huma.Error409Conflict(outsideMessage)
+		case errors.Is(err, githook.ErrNonShellHook):
+			return nil, huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
 		}
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
 	binary, err := s.hookBinary()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
 	}
-	var undos []func() error
-	for _, root := range roots {
-		var undo func() error
-		undo, err = githook.InstallRepoWithUndo(ctx, root, githook.InstallOptions{BinaryPath: binary})
-		if undo != nil {
-			undos = append(undos, undo)
-		}
-		if err != nil {
-			break
-		}
-	}
+	undo, err := githook.InstallRepoWithUndo(ctx, mainRoot, githook.InstallOptions{BinaryPath: binary})
 	if err == nil {
 		_, err = s.registerRepoPath(ctx, mainRoot)
 	}
 	if err != nil {
-		for _, undo := range slices.Backward(undos) {
+		if undo != nil {
 			err = errors.Join(err, undo())
 		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("add repository: %v", err))

@@ -17,40 +17,6 @@ var ErrHooksOutsideGit = errors.New("hooks directory is outside the git director
 
 var repoHookNames = []string{"post-commit", "post-rewrite", "pre-push"}
 
-// repoHooksPath respects worktree-specific relative paths, which Git resolves
-// against that checkout rather than the main checkout.
-func repoHooksPath(ctx context.Context, root string) (string, error) {
-	out, err := runner.Output(ctx, root, "config", "--worktree", "--get", "core.hooksPath")
-	if err == nil {
-		path := gitrepo.NormalizePath(string(out))
-		if path != "" && !filepath.IsAbs(path) && path[0] != '~' {
-			checkout, err := gitrepo.Root(ctx, root)
-			if err != nil {
-				return "", err
-			}
-			return filepath.Join(checkout, path), nil
-		}
-	}
-	return gitrepo.HooksPath(ctx, root)
-}
-
-func normalizeRepoHooksPath(ctx context.Context, root string) error {
-	out, err := runner.Output(ctx, root, "config", "--worktree", "--get", "core.hooksPath")
-	if err == nil {
-		path := gitrepo.NormalizePath(string(out))
-		if path != "" && !filepath.IsAbs(path) && path[0] != '~' {
-			checkout, err := gitrepo.Root(ctx, root)
-			if err != nil {
-				return err
-			}
-			_, err = runner.Output(ctx, root, "config", "--worktree", "core.hooksPath", filepath.Join(checkout, path))
-			return err
-		}
-		return nil
-	}
-	return gitrepo.EnsureAbsoluteHooksPath(ctx, root)
-}
-
 // PrepareRepoInstall reports, without writing anything, whether InstallRepo
 // would write outside the checkout's git directories or meet a hook it can't
 // extend. It returns ErrHooksOutsideGit or an error wrapping ErrNonShellHook.
@@ -62,7 +28,7 @@ func PrepareRepoInstall(ctx context.Context, root string) error {
 	if !inside {
 		return ErrHooksOutsideGit
 	}
-	dir, err := repoHooksPath(ctx, root)
+	dir, err := gitrepo.HooksPath(ctx, root)
 	if err != nil {
 		return fmt.Errorf("get hooks path: %w", err)
 	}
@@ -151,24 +117,16 @@ func restoreHookFile(state hookFileSnapshot) error {
 }
 
 // InstallRepoWithUndo runs InstallRepo and returns an undo that puts back the
-// Git config and hook files it changed and removes directories it created.
+// hook files it changed and removes directories it created.
 // The caller invokes undo when installation or a later setup step fails. Undo
 // leaves alone, and reports, a file someone else changed after the install.
 // A file that can't be recorded fails the call before anything is written.
 func InstallRepoWithUndo(ctx context.Context, root string, opts InstallOptions) (func() error, error) {
-	dir, err := repoHooksPath(ctx, root)
+	dir, err := gitrepo.HooksPath(ctx, root)
 	if err != nil {
 		return nil, fmt.Errorf("get hooks path: %w", err)
 	}
-	common, err := gitCommonDir(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	gitDir, err := gitrepo.GitDir(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	paths := []string{filepath.Join(common, "config"), filepath.Join(gitDir, "config.worktree")}
+	var paths []string
 	for _, name := range repoHookNames {
 		paths = append(paths, filepath.Join(dir, name))
 	}
@@ -193,7 +151,10 @@ func InstallRepoWithUndo(ctx context.Context, root string, opts InstallOptions) 
 		}
 	}
 
-	installErr := InstallRepo(ctx, root, opts)
+	installErr := os.MkdirAll(dir, 0o755)
+	if installErr == nil {
+		installErr = InstallAllWithOptions(dir, opts)
+	}
 	after := make([]hookFileSnapshot, len(before))
 	recorded := make([]bool, len(before))
 	for i, file := range before {

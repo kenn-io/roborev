@@ -3239,19 +3239,6 @@ func (s *Server) humaEnqueue(
 		)
 	}
 
-	if req.Source == storage.JobSourcePostCommit {
-		state, err := s.db.RepoReviewState(ctx, repoRoot)
-		if err != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
-		}
-		if state != "" {
-			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
-				Skipped: true,
-				Reason:  "reviews are paused for this repository",
-			})
-		}
-	}
-
 	var worktreePath string
 	if filepath.Clean(checkoutRoot) != filepath.Clean(repoRoot) {
 		worktreePath = filepath.Clean(checkoutRoot)
@@ -3463,6 +3450,21 @@ func (s *Server) humaEnqueue(
 	if req.HoldSynthesis && panelName == "" {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
 	}
+	if req.Source == storage.JobSourcePostCommit {
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+		state, err := s.db.RepoReviewState(ctx, repoRoot)
+		if err != nil {
+			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		}
+		if state != "" {
+			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+				Skipped: true,
+				Reason:  "reviews are paused for this repository",
+			})
+		}
+	}
+
 	if panelName != "" {
 		return s.enqueuePanelRun(ctx, panelRunInputs{
 			descriptor:     descriptor,

@@ -2,13 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -47,7 +48,7 @@ func setWebRepositoryPaused(t *testing.T, ctx context.Context, server *Server, r
 
 func listedWebRepository(out *WebRepositoriesOutput, root string) (WebRepository, bool) {
 	for _, repo := range out.Body.Repositories {
-		if repo.RootPath == root {
+		if filepath.ToSlash(repo.RootPath) == filepath.ToSlash(root) {
 			return repo, true
 		}
 	}
@@ -182,7 +183,9 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
-	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", []byte(`{"repo_path":"`+repo.Path()+`"}`))
+	body, err := json.Marshal(map[string]string{"repo_path": repo.Path()})
+	require.NoError(t, err)
+	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
@@ -191,118 +194,44 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 
 func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 	for _, separate := range []bool{false, true} {
-		name := "default hooks"
-		if separate {
-			name = "worktree hooks"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("separate=%v", separate), func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
-			logPath := filepath.Join(t.TempDir(), "commits.log")
-			t.Setenv("ROBOREV_TEST_COMMIT_LOG", logPath)
-			binary := filepath.Join(t.TempDir(), "roborev")
-			require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> \"$ROBOREV_TEST_COMMIT_LOG\"\n"), 0o755))
-			server.hookBinary = func() (string, error) { return binary, nil }
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("a.txt", "a\n", "first")
 			linked := filepath.Join(t.TempDir(), "linked")
 			repo.Run("worktree", "add", "-b", "feature", linked)
 			if separate {
-				hooks := filepath.Join(repo.Path(), ".git", "worktrees", "linked", "hooks")
 				repo.Run("config", "extensions.worktreeConfig", "true")
+				hooks := filepath.Join(repo.Path(), ".git", "worktrees", "linked", "hooks")
 				relative, err := filepath.Rel(linked, hooks)
 				require.NoError(t, err)
 				runGitIn(t, linked, "config", "--worktree", "core.hooksPath", relative)
 			}
 			out, err := addWebRepository(ctx, server, linked)
+			if separate {
+				assert.Equal(t, http.StatusConflict, errorStatus(err))
+				return
+			}
 			require.NoError(t, err)
 			_, ok := listedWebRepository(out, repo.Path())
 			assert.True(t, ok)
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
-			if separate {
-				assert.FileExists(t, filepath.Join(repo.Path(), ".git", "worktrees", "linked", "hooks", "post-commit"))
-				require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), "main.txt"), []byte("main\n"), 0o644))
-				runGitIn(t, repo.Path(), "add", "main.txt")
-				runGitIn(t, repo.Path(), "commit", "-m", "main commit")
-				require.NoError(t, os.WriteFile(filepath.Join(linked, "linked.txt"), []byte("linked\n"), 0o644))
-				runGitIn(t, linked, "add", "linked.txt")
-				runGitIn(t, linked, "commit", "-m", "linked commit")
-				log, err := os.ReadFile(logPath)
-				require.NoError(t, err)
-				assert.ElementsMatch(t, []string{repo.Path(), linked}, strings.Fields(string(log)))
-			}
 		})
 	}
 }
 
-func TestWebRepositoriesLinkedWorktreePreflightsBoth(t *testing.T) {
+func TestWebRepositoriesLinkedWorktreeRollback(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a\n", "first")
 	linked := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "-b", "feature", linked)
-	hooks := filepath.Join(repo.Path(), ".git", "worktrees", "linked", "hooks")
-	repo.Run("config", "extensions.worktreeConfig", "true")
-	runGitIn(t, linked, "config", "--worktree", "core.hooksPath", hooks)
-	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\nprint('existing')\n")
-	before := checkoutFiles(t, repo.Path())
-	_, err := addWebRepository(ctx, server, linked)
-	assert.Equal(t, http.StatusConflict, errorStatus(err))
-	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
-	assert.NoFileExists(t, filepath.Join(hooks, "post-commit"))
-	repos, err := server.db.ListRepos()
+	_, err := server.db.ExecContext(ctx, `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
 	require.NoError(t, err)
-	assert.Empty(t, repos)
-}
-
-func TestWebRepositoriesLinkedWorktreeRollback(t *testing.T) {
-	for _, name := range []string{"default hooks", "relative worktree hooks", "second install fails"} {
-		t.Run(name, func(t *testing.T) {
-			if name == "second install fails" && os.Geteuid() == 0 {
-				t.Skip("root ignores file permissions")
-			}
-			server, ctx := repositoriesTestServer(t)
-			repo := testutil.NewGitRepo(t)
-			repo.CommitFile("a.txt", "a\n", "first")
-			linked := filepath.Join(t.TempDir(), "linked")
-			repo.Run("worktree", "add", "-b", "feature", linked)
-			hooks := filepath.Join(repo.Path(), ".git", "worktrees", "linked", "hooks")
-			configPath := filepath.Join(repo.Path(), ".git", "worktrees", "linked", "config.worktree")
-			var configBefore []byte
-			if name != "default hooks" {
-				repo.Run("config", "extensions.worktreeConfig", "true")
-				path := hooks
-				if name == "relative worktree hooks" {
-					var err error
-					path, err = filepath.Rel(linked, hooks)
-					require.NoError(t, err)
-				}
-				runGitIn(t, linked, "config", "--worktree", "core.hooksPath", path)
-				var err error
-				configBefore, err = os.ReadFile(configPath)
-				require.NoError(t, err)
-			}
-			if name == "second install fails" {
-				repo.WriteNamedHook("post-rewrite", "#!/bin/sh\necho existing\n")
-				require.NoError(t, os.Chmod(repo.GetHookPath("post-rewrite"), 0o555))
-			} else {
-				_, err := server.db.ExecContext(ctx, `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
-				require.NoError(t, err)
-			}
-			before := checkoutFiles(t, repo.Path())
-			_, err := addWebRepository(ctx, server, linked)
-			assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
-			assert.Equal(t, before, checkoutFiles(t, repo.Path()))
-			if name != "default hooks" {
-				configAfter, err := os.ReadFile(configPath)
-				require.NoError(t, err)
-				assert.Equal(t, configBefore, configAfter)
-				assert.NoDirExists(t, hooks)
-			}
-			repos, err := server.db.ListRepos()
-			require.NoError(t, err)
-			assert.Empty(t, repos)
-		})
-	}
+	before := checkoutFiles(t, repo.Path())
+	_, err = addWebRepository(ctx, server, linked)
+	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {
@@ -434,5 +363,5 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.Contains(t, recorder.Body.String(), repo.Path())
+	assert.Contains(t, filepath.ToSlash(recorder.Body.String()), filepath.ToSlash(repo.Path()))
 }

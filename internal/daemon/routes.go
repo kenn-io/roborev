@@ -455,6 +455,13 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Tags = []string{"daemon"}
 		})
 
+	huma.Get(api, "/api/post-commit/paused", s.humaPostCommitPaused,
+		func(o *huma.Operation) {
+			o.OperationID = "get-post-commit-paused"
+			o.Summary = "Check whether automatic commit reviews are paused"
+			o.Tags = []string{"jobs"}
+		})
+
 	huma.Post(api, "/api/post-commit/schedule", s.humaPostCommitSchedule,
 		func(o *huma.Operation) {
 			o.OperationID = "schedule-post-commit"

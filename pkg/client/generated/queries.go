@@ -342,6 +342,14 @@ func (l ListJobsQuery) Validate() error {
 	return errors
 }
 
+type GetPostCommitPausedQuery struct {
+	RepoPath string `json:"repo_path" validate:"required"`
+}
+
+func (g GetPostCommitPausedQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+}
+
 type ListReposQuery struct {
 	// Branch Filter to repos with jobs on this branch
 	Branch *string `json:"branch,omitempty"`

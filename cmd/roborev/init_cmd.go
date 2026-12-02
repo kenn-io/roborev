@@ -76,6 +76,16 @@ func initCmd() *cobra.Command {
 			}
 
 			// 5. Install hooks
+			if err := gitrepo.EnsureAbsoluteHooksPath(ctx, root); err != nil {
+				return fmt.Errorf("normalize hooks path: %w", err)
+			}
+			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			if err != nil {
+				return fmt.Errorf("get hooks path: %w", err)
+			}
+			if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+				return fmt.Errorf("create hooks directory: %w", err)
+			}
 			binaryResolution, err := githook.ResolveRoborevPath(hookBinary)
 			if err != nil {
 				return fmt.Errorf("resolve hook binary: %w", err)
@@ -83,7 +93,7 @@ func initCmd() *cobra.Command {
 			if binaryResolution.Notice != "" {
 				fmt.Printf("  %s\n", binaryResolution.Notice)
 			}
-			if err := githook.InstallRepo(ctx, root, githook.InstallOptions{
+			if err := githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{
 				BinaryPath: binaryResolution.Path,
 			}); err != nil {
 				if githook.HasRealErrors(err) {
