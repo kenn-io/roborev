@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1427,11 +1428,14 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		}
 
 		for _, r := range reviews {
-			if err := w.pullReview(ctx, session, r); err != nil {
+			stored, err := w.pullReviewChanged(ctx, session, r)
+			if err != nil {
 				// Don't advance cursor if any upsert fails - we'll retry next sync
 				return stats, fmt.Errorf("pull review %s: %w", r.UUID, err)
 			}
-			stats.Reviews++
+			if stored {
+				stats.Reviews++
+			}
 		}
 
 		if err := session.commit(ctx); err != nil {
@@ -1495,6 +1499,41 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		if len(responses) < 100 {
 			break
+		}
+	}
+
+	heldReviews, err := w.db.heldReviewsToRetry(ctx)
+	if err != nil {
+		return stats, fmt.Errorf("list held reviews to retry: %w", err)
+	}
+	if len(heldReviews) > 0 {
+		jobUUIDs := make([]uuid.UUID, 0, len(heldReviews))
+		for _, held := range heldReviews {
+			jobUUIDs = append(jobUUIDs, held.JobUUID)
+		}
+		reviews, err := pool.PullReviewsForJobs(ctx, machineID, jobUUIDs)
+		if err != nil {
+			return stats, fmt.Errorf("retry held reviews: %w", &syncSourceError{err})
+		}
+		byJob := make(map[uuid.UUID]PulledReview, len(reviews))
+		for _, review := range reviews {
+			byJob[review.JobUUID] = review
+		}
+		for _, held := range heldReviews {
+			review, ok := byJob[held.JobUUID]
+			if !ok {
+				continue
+			}
+			stored, err := w.pullReviewChanged(ctx, session, review)
+			if err != nil {
+				return stats, fmt.Errorf("retry held review %s: %w", review.UUID, err)
+			}
+			if err := session.commit(ctx); err != nil {
+				return stats, fmt.Errorf("save held review %s: %w", review.UUID, err)
+			}
+			if stored {
+				stats.Reviews++
+			}
 		}
 	}
 
@@ -1613,11 +1652,19 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 }
 
 func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
+	_, err := w.pullReviewChanged(ctx, s, review)
+	return err
+}
+
+func (w *SyncWorker) pullReviewChanged(ctx context.Context, s *pullSession, review PulledReview) (bool, error) {
 	if err := s.begin(ctx, false); err != nil {
-		return err
+		return false, err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
-	return s.finishRow(ctx, changed, err)
+	if err := s.finishRow(ctx, changed, err); err != nil {
+		return false, err
+	}
+	return changed, nil
 }
 
 func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {

@@ -3,6 +3,7 @@ package structuredreview
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
+	t.Run("unknown member", func(t *testing.T) {
+		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"pass","findings":[],"risk_score":0.7}`))
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrUnknownMember))
+	})
+	t.Run("newer schema version", func(t *testing.T) {
+		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":"s","verdict":"pass","findings":[]}`))
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrNewerSchemaVersion))
+	})
+	t.Run("ordinary invalid document", func(t *testing.T) {
+		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"perhaps","findings":[]}`))
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, ErrUnknownMember))
+		assert.False(t, errors.Is(err, ErrNewerSchemaVersion))
+	})
+}
 
 func TestDecodeReadsVersion3Findings(t *testing.T) {
 	doc, err := Decode(jsontext.Value(`{

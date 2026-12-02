@@ -160,3 +160,11 @@ func (s *pullSession) queryRow(ctx context.Context, query string, args ...any) *
 	// Unprepared, the same query reports its failure from Scan.
 	return s.conn.QueryRowContext(ctx, query, args...)
 }
+
+func (s *pullSession) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return s.exec(ctx, query, args...)
+}
+
+func (s *pullSession) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.queryRow(ctx, query, args...)
+}

@@ -53,6 +53,13 @@ import (
 // working.
 const SchemaVersion = 4
 
+var (
+	// ErrUnknownMember identifies a document member this reader does not know.
+	ErrUnknownMember = errors.New("structured review has an unknown member")
+	// ErrNewerSchemaVersion identifies a document written with a later schema.
+	ErrNewerSchemaVersion = errors.New("structured review uses a newer schema version")
+)
+
 // Kind values tell a proven fault apart from a suggestion. Every finding from
 // a reviewing agent has one.
 const (
@@ -434,6 +441,10 @@ func Decode(raw jsontext.Value) (Document, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	var wire documentWire
 	if err := json.UnmarshalDecode(dec, &wire, json.RejectUnknownMembers(true)); err != nil {
+		var semantic *json.SemanticError
+		if errors.As(err, &semantic) && errors.Is(semantic.Err, json.ErrUnknownName) {
+			return Document{}, fmt.Errorf("%w: %w", ErrUnknownMember, err)
+		}
 		return Document{}, fmt.Errorf("decode structured review: %w", err)
 	}
 	if err := ensureEOF(dec); err != nil {
@@ -488,6 +499,9 @@ func Decode(raw jsontext.Value) (Document, error) {
 			)
 		}
 	default:
+		if result.SchemaVersion > SchemaVersion {
+			return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, result.SchemaVersion)
+		}
 		return Document{}, fmt.Errorf(
 			"unsupported structured review schema_version %d",
 			result.SchemaVersion,

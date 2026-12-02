@@ -74,10 +74,15 @@ rest.
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
 read after a quiet period shows the previous ping. The command lists jobs,
-comments, and experiment definitions that could not sync. It shows why RoboRev
-held each item and when it first did so. After three refusals, sync stops
-retrying a job or comment until `roborev sync now` or a sync target change.
-Rerunning a job also releases its hold.
+comments, experiment definitions, and reviews that could not sync. It shows why
+RoboRev held each item and when it first did so. After three refusals, sync
+stops retrying a job or comment until `roborev sync now` or a sync target
+change. Rerunning a job also releases its hold.
+
+When a review uses a field this RoboRev version does not understand, pulls keep
+moving and `sync status` lists the review as needing a newer RoboRev. The daemon
+retries that review after you upgrade, without replaying unrelated review
+history.
 
 Experiment definitions are immutable by ID. When a definition differs from
 PostgreSQL, RoboRev holds that experiment and its assignments, then continues

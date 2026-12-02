@@ -1780,6 +1780,9 @@ func (db *DB) ReenqueueJobWithRequest(
 	if err != nil {
 		return 0, false, err
 	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sync_state WHERE key = (SELECT 'held:review:' || uuid FROM review_jobs WHERE id = ?)`, jobID); err != nil {
+		return 0, false, err
+	}
 
 	now := time.Now()
 	// PostgreSQL stores microseconds. Advance beyond the stored attempt at
