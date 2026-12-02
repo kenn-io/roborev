@@ -85,7 +85,14 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	response := request(http.MethodPost, "/api/enqueue", true)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
-	assert.Equal(t, http.StatusOK, request(http.MethodGet, "/api/jobs?search=abc", true).StatusCode)
+	queueSearch := request(http.MethodGet, "/api/jobs?search=abc", true)
+	require.Equal(t, http.StatusOK, queueSearch.StatusCode)
+	var queueResults struct {
+		Jobs []storage.ReviewJob `json:"jobs"`
+	}
+	require.NoError(t, json.NewDecoder(queueSearch.Body).Decode(&queueResults))
+	require.Len(t, queueResults.Jobs, 1)
+	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
 	search := request(http.MethodGet, "/api/search?q=issues&mode=lexical", true)
 	require.Equal(t, http.StatusOK, search.StatusCode)
 	var results storage.SearchResponse
@@ -282,6 +289,13 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 				assert.Equal(t, tc.unavailable, result.IsError)
 				if tc.unavailable {
 					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
+				} else if tc.name == "roborev_search_reviews" {
+					data, err := json.Marshal(result.StructuredContent)
+					require.NoError(t, err)
+					var found storage.SearchResponse
+					require.NoError(t, json.Unmarshal(data, &found))
+					require.Len(t, found.Hits, 1)
+					assert.EqualValues(t, 7, found.Hits[0].JobID)
 				}
 			})
 		}
