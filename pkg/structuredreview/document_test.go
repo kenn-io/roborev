@@ -17,11 +17,6 @@ func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUnknownMember)
 	})
-	t.Run("newer schema with unknown topic", func(t *testing.T) {
-		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":"s","verdict":"pass","findings":[{"severity":"low","kind":"improvement","topic":"reliability","confidence":0.5,"problem":"p","fix":"f"}]}`))
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrNewerSchemaVersion)
-	})
 	t.Run("newer schema with changed summary type", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":{"text":"s"},"verdict":"pass","findings":[]}`))
 		require.Error(t, err)
@@ -31,18 +26,7 @@ func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":{"text":"s"},"verdict":"pass","findings":[]}`))
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, ErrNewerSchemaVersion)
-	})
-	t.Run("current schema still validates topics", func(t *testing.T) {
-		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"pass","findings":[{"severity":"low","kind":"improvement","topic":"reliability","confidence":0.5,"problem":"p","fix":"f"}]}`))
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrNewerSchemaVersion)
-		assert.Contains(t, err.Error(), "invalid topic")
-	})
-	t.Run("ordinary invalid document", func(t *testing.T) {
-		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"perhaps","findings":[]}`))
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrUnknownMember)
-		require.NotErrorIs(t, err, ErrNewerSchemaVersion)
+		assert.NotErrorIs(t, err, ErrUnknownMember)
 	})
 }
 

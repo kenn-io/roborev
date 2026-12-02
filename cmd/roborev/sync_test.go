@@ -117,23 +117,22 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSyncStatusSingleHeldReview(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		response := daemon.SyncStatusOutput{}
-		response.Body.Enabled = true
-		response.Body.HeldBack = []storage.HeldSyncItem{{
-			Kind: "review", ID: 5, Reason: "schema_version 5", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
-		}}
-		assert.NoError(t, json.MarshalWrite(w, response.Body))
-	}))
-	var out bytes.Buffer
-	command := syncStatusCmd()
-	command.SetOut(&out)
-	command.SetArgs([]string{})
-	require.NoError(t, command.Execute())
-	assert.Contains(t, out.String(), "1 review needs a newer RoboRev")
-	assert.Contains(t, out.String(), "Held back: review job 5 (schema_version 5), since Jan 2 15:04")
+	t.Run("single held review", func(t *testing.T) {
+		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			response := daemon.SyncStatusOutput{}
+			response.Body.Enabled = true
+			response.Body.HeldBack = []storage.HeldSyncItem{{
+				Kind: "review", ID: 5, Reason: "schema_version 5", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
+			}}
+			assert.NoError(t, json.MarshalWrite(w, response.Body))
+		}))
+		var out bytes.Buffer
+		command := syncStatusCmd()
+		command.SetOut(&out)
+		command.SetArgs([]string{})
+		require.NoError(t, command.Execute())
+		assert.Contains(t, out.String(), "1 review needs a newer RoboRev")
+		assert.Contains(t, out.String(), "Held back: review job 5 (schema_version 5), since Jan 2 15:04")
+	})
 }

@@ -754,7 +754,7 @@ func TestIntegrationLegacyResolveConcurrentUpload(t *testing.T) { //nolint:paral
 	resolve := make(chan error, 1)
 	upload := make(chan error, 1)
 	go func() { resolve <- pool.ResolveLegacyReview(ctx, id, raw) }()
-	// The upload's content-preservation check waits on the review row lock.
+	// Conversion waits for the review row lock held by this transaction.
 	waitCondition(t, 10*time.Second, "conversion waiting for review", func() (bool, error) {
 		var waiting bool
 		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT 1 FROM reviews WHERE uuid%FOR UPDATE%')`).Scan(&waiting)
@@ -765,6 +765,7 @@ func TestIntegrationLegacyResolveConcurrentUpload(t *testing.T) { //nolint:paral
 	go func() {
 		upload <- pool.UpsertReview(ctx, SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: raw})
 	}()
+	// The upload's content-preservation check waits on the review row lock.
 	waitCondition(t, 10*time.Second, "upload waiting for review", func() (bool, error) {
 		var waiting bool
 		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT uuid, structured_output FROM reviews%')`).Scan(&waiting)

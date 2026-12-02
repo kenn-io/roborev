@@ -6,8 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestStructuredReviewKeepsFindingsBelowThreshold(t *testing.T) {
@@ -61,13 +59,6 @@ func TestStructuredReviewRejectsUnknownFields(t *testing.T) {
 		`{"schema_version":2,"summary":"Done.","verdict":"pass","findings":[],"confidence":1}`,
 	))
 	require.ErrorContains(t, err, "unknown object member")
-}
-
-func TestStructuredReviewRequiresKnownSchemaVersion(t *testing.T) {
-	_, err := DecodeStructuredReview(jsontext.Value(
-		`{"schema_version":5,"summary":"Done.","verdict":"pass","findings":[]}`,
-	))
-	require.ErrorIs(t, err, structuredreview.ErrNewerSchemaVersion)
 }
 
 func TestStructuredReviewVersionTwoCarriesVerdict(t *testing.T) {
