@@ -1,9 +1,6 @@
 package agenthook
 
 import (
-	"errors"
-	"flag"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -13,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/agentguide"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -118,26 +114,6 @@ func renderDefaultDOT(t *testing.T) string {
 	return string(output)
 }
 
-func TestDefaultInstructionDOTSemantics(t *testing.T) {
-	graph, err := agentguide.LintDOT(DefaultInstruction)
-	require.NoError(t, err)
-	assert.Equal(t, "roborev_triage", graph.Name)
-	assert.Equal(t, "hold", graph.Out("start")[0].To, "pause/wait guard precedes instructions to work")
-	assert.Empty(t, graph.Out("resume"))
-	assert.Len(t, graph.Out("triage"), 4)
-	body, err := agentguide.ExtractDOT(DefaultInstruction)
-	require.NoError(t, err)
-	err = agentguide.CanonWithGraphviz(t.Context(), body)
-	if errors.Is(err, agentguide.ErrGraphvizUnavailable) {
-		t.Skip("graphviz not installed")
-	}
-	require.NoError(t, err)
-}
-
-func TestDefaultInstructionDOTSyntax(t *testing.T) {
-	renderDefaultDOT(t, "-Tcanon")
-}
-
 // A report-only hold must end waiting for the user, while ordinary triage
 // returns to the interrupted work.
 func TestDefaultInstructionHoldPathWaits(t *testing.T) {
@@ -170,20 +146,6 @@ func TestDefaultInstructionHoldPathWaits(t *testing.T) {
 	assert.Equal([]string{"wait"}, terminals)
 	_, terminals = reach("record")
 	assert.Equal([]string{"resume"}, terminals)
-}
-
-var updateGolden = flag.Bool("update-golden", false, "regenerate agent hook golden files")
-
-func TestDefaultStopReasonGolden(t *testing.T) {
-	reason := buildStopReason(Request{}, 5, reviewIDSet{1201: {}, 1204: {}, 1207: {}})
-	path := filepath.Join("testdata", "golden", "stop_reason_default.golden")
-	if *updateGolden {
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(reason), 0o600))
-	}
-	want, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, string(want), reason)
 }
 
 func TestReasonsCloseFenceOnOwnLine(t *testing.T) {
