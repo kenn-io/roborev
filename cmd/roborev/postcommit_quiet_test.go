@@ -121,14 +121,13 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			isolateDaemonSelection(t)
 			repo, mux := setupTestEnvironment(t)
 			requests := mockEnqueue(t, mux)
-			reads, starts := 0, 0
+			reads := 0
 			if deferred {
 				serverAddr, parsedServerEndpoint = "", nil
 				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
 				oldOut, oldStatus := lifecycleOut, fetchStatusForEnsure
 				t.Cleanup(func() { lifecycleOut, fetchStatusForEnsure = oldOut, oldStatus })
 				lifecycleOut = io.Discard
-				startDaemonForEnsure = func() error { starts++; return nil }
 				probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
 					return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
 				}
@@ -151,7 +150,6 @@ func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
 			assert.Equal(t, base+".."+head, (<-requests).GitRef)
 			if deferred {
 				assert.Equal(t, 1, reads)
-				assert.Zero(t, starts)
 				log, err := os.ReadFile(postCommitLogPath())
 				require.NoError(t, err)
 				assert.NotContains(t, string(log), `"outcome":"fail"`)

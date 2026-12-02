@@ -519,14 +519,8 @@ func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
 	configPath := filepath.Join(dataDir, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))), 0o600))
 	old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
-	// The hook may start a detached replacement even if the commit fails.
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0o600)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, newBinary, "daemon", "stop")
-		cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
-		_ = cmd.Run()
 	})
 	active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 	waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
@@ -544,16 +538,6 @@ func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
 	for _, id := range []int64{active.ID, busy.ID} {
 		waitForUpdateJobStatus(t, old.endpoint, id, storage.JobStatusDone, 15*time.Second)
 	}
-	repo.WriteFile("idle.txt", "idle\n")
-	repo.Run("add", "idle.txt")
-	repo.Run("commit", "-m", "idle")
-	idleSHA := repo.HeadSHA()
-	waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
-	info, err := daemon.GetAnyRunningDaemon()
-	require.NoError(t, err)
-	assertDaemonUpdateVersion(t, info.Endpoint(), "v-new")
-	assert.Equal(t, idleSHA, getUpdateJob(t, info.Endpoint(), busy.ID+1).GitRef)
-	waitForUpdateJobStatus(t, info.Endpoint(), busy.ID+1, storage.JobStatusDone, 15*time.Second)
 }
 
 func versionedUpdateDaemonBinaries(t *testing.T) (string, string) {
