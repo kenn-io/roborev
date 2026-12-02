@@ -187,7 +187,6 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 	}
 	slices.Sort(names)
 	assert.Equal([]string{
-		"roborev.skills",
 		"roborev_add_comment",
 		"roborev_close_review",
 		"roborev_complete_fix",
@@ -198,6 +197,7 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 		"roborev_list_jobs",
 		"roborev_list_repos",
 		"roborev_search_reviews",
+		"roborev_skills",
 		"roborev_snooze",
 		"roborev_status",
 	}, names)
