@@ -77,6 +77,7 @@ func TestUpgradeFingerprintDetectsSourceChanges(t *testing.T) {
 }
 
 func TestUpgradeSourceListJobsPages(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	testenv.CreateV071Database(t, path)
 	db, err := OpenUpgradeSource(t.Context(), path)
@@ -105,6 +106,7 @@ func TestUpgradeSourceListJobsPages(t *testing.T) {
 }
 
 func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		oldest bool

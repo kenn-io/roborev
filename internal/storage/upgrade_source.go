@@ -154,7 +154,7 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 	if id == "" {
 		wrapped.upgradeID = uuid.New()
 	} else {
-		wrapped.upgradeID, err = uuid.Parse(id)
+		wrapped.upgradeID, err = uuid.Parse(id) //nolint:forbidigo // sync_state TEXT value boundary.
 		if err != nil {
 			pool.Close()
 			return nil, err
