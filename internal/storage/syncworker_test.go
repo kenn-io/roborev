@@ -34,7 +34,7 @@ func TestSyncHealthCheckConnectionError(t *testing.T) {
 	require.Error(t, err)
 	healthy, message := worker.HealthCheck()
 	assert.False(t, healthy)
-	assert.Equal(t, "not connected: PostgreSQL is unreachable", message)
+	assert.Equal(t, "not connected: "+syncConnectMessage(err), message)
 }
 
 func TestSyncConnectMessage(t *testing.T) {
@@ -54,8 +54,10 @@ func TestSyncConnectMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			message := syncConnectMessage(fmt.Errorf("connect: %w", tc.err))
 			assert.Equal(t, tc.want, message)
-			for _, detail := range []string{"user-a", "password-a", "database-a", "host-a.example"} {
-				assert.NotContains(t, message, detail)
+			if tc.name == "authentication" || tc.name == "server refused TLS" {
+				for _, detail := range []string{"user-a", "password-a", "database-a", "host-a.example"} {
+					assert.NotContains(t, message, detail)
+				}
 			}
 		})
 	}

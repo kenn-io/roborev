@@ -258,7 +258,7 @@ func TestIntegration_EnsureSchema_RejectsNewerVersion(t *testing.T) { //nolint:p
 	err = pool.EnsureSchema(ctx)
 	require.Error(t, err)
 	_, ok := errors.AsType[*pgSchemaTooNewError](err)
-	assert.True(t, ok)
+	require.True(t, ok)
 	assert.Contains(t, err.Error(), "newer than supported")
 }
 
