@@ -1282,7 +1282,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
 
-	definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
+	definitions, err := pool.PullExperimentDefinitions(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}

@@ -379,11 +379,8 @@ func (db *DB) GetExperimentAssignmentsToSync(machineID uuid.UUID) ([]SyncableExp
 }
 
 func (db *DB) MarkExperimentDefinitionSynced(id string) error {
-	if _, err := db.Exec(`UPDATE experiment_definitions SET synced_at = ? WHERE experiment_id = ?`,
-		time.Now().UTC().Format(time.RFC3339), id); err != nil {
-		return err
-	}
-	_, err := db.Exec(`DELETE FROM sync_state WHERE key = ?`, experimentHoldKey(id))
+	_, err := db.Exec(`UPDATE experiment_definitions SET synced_at = ? WHERE experiment_id = ?`,
+		time.Now().UTC().Format(time.RFC3339), id)
 	return err
 }
 

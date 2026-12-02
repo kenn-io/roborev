@@ -849,12 +849,14 @@ func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:p
 	local := SyncableExperimentDefinition{
 		ExperimentID: "pull-only", DefinitionHash: "local-hash",
 		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(),
-		SourceMachineID: peerMachine,
+		// A restored copy can reuse the original source machine ID, which
+		// makes the normal peer-definition filter hide this conflict.
+		SourceMachineID: machineID,
 	}
 	require.NoError(t, db.UpsertPulledExperimentDefinition(local))
 	remote := local
 	remote.DefinitionHash = "peer-hash"
-	remote.SourceMachineID = peerMachine
+	remote.SourceMachineID = machineID
 	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remote))
 	assignment := SyncableExperimentAssignment{
 		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("pull-only-job"),

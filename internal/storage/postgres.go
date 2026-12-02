@@ -1171,12 +1171,13 @@ func (p *PgPool) UpsertExperimentAssignment(ctx context.Context, assignment Sync
 	})
 }
 
-func (p *PgPool) PullExperimentDefinitions(ctx context.Context, excludeMachineID uuid.UUID) ([]SyncableExperimentDefinition, error) {
+func (p *PgPool) PullExperimentDefinitions(ctx context.Context) ([]SyncableExperimentDefinition, error) {
+	// A restored database can reuse a source machine ID while holding a
+	// different definition, so compare definitions from every source.
 	rows, err := p.pool.Query(ctx, `
 		SELECT experiment_id, definition_hash, definition_json, first_seen_at, source_machine_id
 		FROM experiment_definitions
-		WHERE source_machine_id != $1
-		ORDER BY experiment_id`, excludeMachineID)
+		ORDER BY experiment_id`)
 	if err != nil {
 		return nil, err
 	}

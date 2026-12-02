@@ -233,6 +233,10 @@ func TestHeldExperimentDoesNotChangeAfterRepeatedHold(t *testing.T) {
 	require.NoError(t, db.MarkExperimentDefinitionSynced(definition.ExperimentID))
 	items, err = db.HeldSyncItems(t.Context(), machineID)
 	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, db.ClearAllSyncedAt())
+	items, err = db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
 	assert.Empty(t, items)
 }
 
