@@ -35,7 +35,7 @@ func TestUpgradeStageKeepsSourceReadableAndPublishes(t *testing.T) {
 	require.NoError(t, source.Close())
 	require.NoError(t, CheckpointUpgradeSource(t.Context(), path))
 	require.NoError(t, stage.Commit())
-	upgraded, err := Open(path)
+	upgraded, err := OpenReadOnly(path)
 	require.NoError(t, err)
 	defer upgraded.Close()
 	upgradedID, err := upgraded.GetDatabaseID()
@@ -198,5 +198,41 @@ INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_ro
 				require.Error(t, err)
 			}
 		})
+	}
+}
+
+func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
+	t.Parallel()
+	path, raw := openLegacyContentDB(t)
+	repo := createRepo(t, raw, t.TempDir())
+	cases := []struct {
+		id                                                   int
+		status, jobPrompt, reviewPrompt, archivePrompt, want string
+	}{
+		{1, "done", "", "review prompt", "", "review prompt"},
+		{2, "done", "", "", "archive prompt", "archive prompt"},
+		{3, "queued", "queued prompt", "", "old prompt", "queued prompt"},
+		{4, "running", "", "", "old prompt", ""},
+	}
+	for _, tc := range cases {
+		_, err := raw.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt) VALUES (?, ?, 'abc', 'test', ?, ?)`, tc.id, repo.ID, tc.status, tc.jobPrompt)
+		require.NoError(t, err)
+		if tc.reviewPrompt != "" {
+			_, err = raw.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, prompt, output) VALUES (?, 'test', ?, 'output')`, tc.id, tc.reviewPrompt)
+			require.NoError(t, err)
+		}
+		if tc.archivePrompt != "" {
+			_, err = raw.ExecContext(t.Context(), `INSERT INTO legacy_reviews (job_id, agent, prompt, output, created_at, closed, migration_error) VALUES (?, 'test', ?, 'output', datetime('now'), 0, 'pending')`, tc.id, tc.archivePrompt)
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, raw.Close())
+	source, err := OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer source.Close()
+	for _, tc := range cases {
+		job, err := source.GetJobByID(int64(tc.id))
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, job.Prompt)
 	}
 }

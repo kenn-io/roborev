@@ -106,14 +106,34 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 			if err != nil {
 				return nil, err
 			}
+			prompt, diff := "NULL", "NULL"
 			if _, ok := jobs["prompt"]; ok {
-				diff := "NULL"
-				if _, ok := jobs["diff_content"]; ok {
-					diff = "zstd_compress(diff_content)"
-				}
-				ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT id AS job_id, zstd_compress(prompt) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM main.review_jobs`)
-				continue
+				prompt = "old.prompt"
 			}
+			if _, ok := jobs["diff_content"]; ok {
+				diff = "zstd_compress(old.diff_content)"
+			}
+			reviews, _, err := upgradeColumns(ctx, source.DB, "reviews")
+			if err != nil {
+				return nil, err
+			}
+			archive, _, err := upgradeColumns(ctx, source.DB, "legacy_reviews")
+			if err != nil {
+				return nil, err
+			}
+			archiveExpr := "NULL"
+			if _, ok := archive["prompt"]; ok {
+				archiveExpr = `(SELECT l.prompt FROM main.legacy_reviews l WHERE l.job_id = j.id AND l.prompt != '' ORDER BY l.archive_id DESC LIMIT 1)`
+			}
+			promptExpr := legacyJobPromptExpr(archiveExpr)
+			reviewExpr := `(SELECT NULLIF(rv.prompt, '') FROM reviews rv WHERE rv.job_id = j.id)`
+			oldReviewExpr := "NULL"
+			if _, ok := reviews["prompt"]; ok {
+				oldReviewExpr = `(SELECT NULLIF(rv.prompt, '') FROM main.reviews rv WHERE rv.job_id = j.id)`
+			}
+			promptExpr = strings.ReplaceAll(promptExpr, reviewExpr, oldReviewExpr)
+			ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT j.id AS job_id, zstd_compress(`+promptExpr+`) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM (SELECT review_jobs.*, `+prompt+` AS prompt FROM review_jobs JOIN main.review_jobs old ON old.id = review_jobs.id) j JOIN main.review_jobs old ON old.id = j.id`)
+			continue
 		}
 		var selectCols []string
 		for _, c := range cols {
