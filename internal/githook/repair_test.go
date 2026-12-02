@@ -3,6 +3,7 @@ package githook
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -17,6 +18,31 @@ func writeExecutableFile(t *testing.T, path string) string {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
 	return path
+}
+
+func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	hooks := map[string]string{
+		hookPostCommit:  GeneratePostCommitWithBinary("old-roborev"),
+		hookPostRewrite: GeneratePostRewriteWithBinary("old-roborev"),
+		hookPrePush:     GeneratePrePushWithBinary("old-roborev"),
+	}
+	for name, hook := range hooks {
+		repo.WriteNamedHook(name, hook)
+	}
+	tmpDir := filepath.Join(repo.Root, "tmp")
+	require.NoError(t, os.Mkdir(tmpDir, 0o755))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^(TestRepairRepoHooks|TestHooksInsideGitDir)$")
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	for name, hook := range hooks {
+		content, err := os.ReadFile(repo.GetHookPath(name))
+		require.NoError(t, err)
+		assert.Equal(t, hook, string(content), name)
+	}
 }
 
 func TestRepairRepoHooks(t *testing.T) {
