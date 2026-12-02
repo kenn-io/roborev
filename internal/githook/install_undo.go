@@ -17,7 +17,7 @@ var ErrHooksOutsideGit = errors.New("hooks directory is outside the git director
 
 var repoHookNames = []string{"post-commit", "post-rewrite", "pre-push"}
 
-// PrepareRepoInstall reports, without writing anything, whether InstallRepo
+// PrepareRepoInstall reports, without writing anything, whether installation
 // would write outside the checkout's git directories or meet a hook it can't
 // extend. It returns ErrHooksOutsideGit or an error wrapping ErrNonShellHook.
 func PrepareRepoInstall(ctx context.Context, root string) error {
@@ -68,9 +68,6 @@ func snapshotDirect(path string) (hookFileSnapshot, error) {
 		state.link, err = os.Readlink(path)
 		return state, err
 	}
-	if !info.Mode().IsRegular() {
-		return hookFileSnapshot{}, fmt.Errorf("%s is not a regular file", path)
-	}
 	state.data, err = os.ReadFile(path)
 	return state, err
 }
@@ -116,7 +113,7 @@ func restoreHookFile(state hookFileSnapshot) error {
 	return os.Chmod(state.path, mode)
 }
 
-// InstallRepoWithUndo runs InstallRepo and returns an undo that puts back the
+// InstallRepoWithUndo installs hooks and returns an undo that puts back the
 // hook files it changed and removes directories it created.
 // The caller invokes undo when installation or a later setup step fails. Undo
 // leaves alone, and reports, a file someone else changed after the install.
@@ -146,9 +143,6 @@ func InstallRepoWithUndo(ctx context.Context, root string, opts InstallOptions) 
 			return nil, err
 		}
 		createdDirs = append(createdDirs, current)
-		if filepath.Dir(current) == current {
-			break
-		}
 	}
 
 	installErr := os.MkdirAll(dir, 0o755)
@@ -156,19 +150,16 @@ func InstallRepoWithUndo(ctx context.Context, root string, opts InstallOptions) 
 		installErr = InstallAllWithOptions(dir, opts)
 	}
 	after := make([]hookFileSnapshot, len(before))
-	recorded := make([]bool, len(before))
 	for i, file := range before {
 		after[i], err = snapshotDirect(file.path)
 		if err != nil {
 			installErr = errors.Join(installErr, err)
-			continue
 		}
-		recorded[i] = true
 	}
 	undo := func() error {
 		var errs []error
 		for i, file := range before {
-			if !recorded[i] || sameHookFile(file, after[i]) {
+			if sameHookFile(file, after[i]) {
 				continue
 			}
 			current, err := snapshotDirect(file.path)

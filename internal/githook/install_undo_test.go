@@ -20,7 +20,7 @@ func testHookBinary(t *testing.T) string {
 	return binary
 }
 
-func TestInstallRepoWithUndoRestoresHooksAndConfig(t *testing.T) {
+func TestInstallRepoWithUndoRestoresHooks(t *testing.T) {
 	t.Run("failed upgrade", func(t *testing.T) {
 		repo := testutil.NewTestRepo(t)
 		original := "#!/bin/sh\n# roborev post-commit hook v1 - auto-reviews every commit\nroborev enqueue --quiet 2>/dev/null\n"

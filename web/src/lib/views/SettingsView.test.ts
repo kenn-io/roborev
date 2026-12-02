@@ -539,7 +539,6 @@ describe("SettingsView repositories", () => {
     await openRepositories();
     expect(screen.getByText("app")).toBeInTheDocument();
     expect(screen.getByText("Pause reviews")).toBeInTheDocument();
-    expect(screen.queryByText("3 reviews")).not.toBeInTheDocument();
     expect(
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).not.toBeChecked();

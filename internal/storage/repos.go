@@ -449,10 +449,6 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
-	_, err = tx.Exec(`DELETE FROM daemon_state WHERE key = ? AND key != (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
-	if err != nil {
-		return fmt.Errorf("clear destination repo review state: %w", err)
-	}
 	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
 	if err != nil {
 		return fmt.Errorf("move repo review state: %w", err)

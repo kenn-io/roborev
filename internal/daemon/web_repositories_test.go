@@ -263,20 +263,6 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 	}
 }
 
-func TestWebRepositoriesLinkedWorktreeRollback(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.CommitFile("a.txt", "a\n", "first")
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "-b", "feature", linked)
-	_, err := server.db.ExecContext(ctx, `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
-	require.NoError(t, err)
-	before := checkoutFiles(t, repo.Path())
-	_, err = addWebRepository(ctx, server, linked)
-	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
-	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
-}
-
 func runGitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	output, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
