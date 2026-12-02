@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -1023,7 +1024,17 @@ func TestFindChildGitRepos(t *testing.T) {
 }
 
 func TestFindChildGitReposHintPaths(t *testing.T) {
-	parent := t.TempDir()
+	repo := testutil.NewTestRepo(t)
+	hooks := map[string]string{
+		"post-commit":  githook.GeneratePostCommitWithBinary("old-roborev"),
+		"post-rewrite": githook.GeneratePostRewriteWithBinary("old-roborev"),
+		"pre-push":     githook.GeneratePrePushWithBinary("old-roborev"),
+	}
+	for name, hook := range hooks {
+		repo.WriteNamedHook(name, hook)
+	}
+	parent := filepath.Join(repo.Root, "parent")
+	require.NoError(t, os.Mkdir(parent, 0o755))
 	testutil.NonGitDir(t, parent)
 
 	repoDir := filepath.Join(parent, "my-repo")
@@ -1036,6 +1047,11 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 	errMsg := err.Error()
 	expectedPath := filepath.Join(parent, "my-repo")
 	assert.Contains(t, errMsg, expectedPath, "Hint should contain full path %q, got: %s", expectedPath, errMsg)
+	for name, hook := range hooks {
+		content, err := os.ReadFile(repo.GetHookPath(name))
+		require.NoError(t, err)
+		assert.Equal(t, hook, string(content), name)
+	}
 }
 
 func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
