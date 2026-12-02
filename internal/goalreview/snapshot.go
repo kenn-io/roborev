@@ -56,7 +56,7 @@ func Capture(ctx context.Context, root string, selection Selection, client kata.
 				return Snapshot{}, fmt.Errorf("empty Kata project binding")
 			}
 			snapshot.Project = binding.Project
-			snapshot.Issues, err = client.List(ctx, kata.ListOpts{Status: "open", Unlimited: true})
+			snapshot.Issues, err = kata.ListBoundProject(ctx, client, binding.Project, kata.ListOpts{Status: "open", Unlimited: true})
 			if err != nil {
 				return Snapshot{}, err
 			}

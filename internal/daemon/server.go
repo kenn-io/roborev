@@ -212,7 +212,7 @@ func newServerWithLogs(
 	configWatcher := NewConfigWatcher(configPath, cfg, broadcaster, activityLog)
 
 	// Create hook runner to fire hooks on review events
-	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default())
+	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default(), db)
 
 	releaseNotesOptions := []github.ClientOptionsFunc{
 		github.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}),
@@ -251,6 +251,7 @@ func newServerWithLogs(
 	}
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
+	s.workerPool.readKataContext = s.readKataPromptContext
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
 	})
@@ -427,6 +428,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Start worker pool before advertising availability.
 	s.workerPool.Start()
+	s.hookRunner.startKataRecovery()
 	s.startSearch(ctx)
 	s.startAutoDesignRepoScan()
 
@@ -881,6 +883,7 @@ func (s *Server) stopOnce0() error {
 
 	// Stop hook runner
 	if s.hookRunner != nil {
+		s.hookRunner.cancelPublications()
 		s.hookRunner.WaitUntilIdle()
 		s.hookRunner.Stop()
 	}
@@ -4041,6 +4044,17 @@ func (s *Server) humaFixJob(
 				http.StatusBadRequest,
 				ErrorResponse{Error: "parent job has no review to fix"},
 			)
+		}
+		{
+			review.Job = parentJob
+			cache := prompt.NewKataContextCache(s.readKataPromptContext)
+			review, err = cache.Decorate(ctx, review)
+			if err != nil {
+				if status, ok := errors.AsType[huma.StatusError](err); ok {
+					return nil, status
+				}
+				return nil, kataReadError(err)
+			}
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
