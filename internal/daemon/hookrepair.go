@@ -50,7 +50,7 @@ func lostPostCommitWarning(ctx context.Context, root string) string {
 	if err == nil && githook.NotInstalledInDir(hooksDir, "post-commit") &&
 		(githook.ManagedInDir(hooksDir, "post-rewrite") || githook.ManagedInDir(hooksDir, "pre-push")) {
 		if _, err := os.Stat(filepath.Join(hooksDir, "post-commit")); os.IsNotExist(err) {
-			return fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", root)
+			return fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", root)
 		}
 		return fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", root)
 	}

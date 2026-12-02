@@ -10,12 +10,15 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -263,7 +266,7 @@ func TestLostPostCommitWarning(t *testing.T) {
 				}
 				want := ""
 				if state == "post-rewrite" || state == "pre-push" {
-					want = fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", repo.Root)
+					want = fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
 				} else if state == "unmanaged with companion" {
 					want = fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
 				}
@@ -320,7 +323,7 @@ func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 				repo.Run("config", "core.hooksPath", hooksDir)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-rewrite"), []byte(githook.GeneratePostRewriteWithBinary("roborev")), 0o755))
-			want := fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", repo.Root)
+			want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
 			logs.Reset()
 			repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
 			assert.Contains(t, logs.String(), want)
@@ -369,4 +372,49 @@ func TestRepairRegisteredHooksWithoutRepair(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, before, after)
 	}
+}
+
+func TestServerStartRepairsRegisteredHooks(t *testing.T) {
+	if root := os.Getenv("ROBOREV_TEST_START_HOOK_REPO"); root != "" {
+		testenv.SetDataDir(t)
+		db, _ := testutil.OpenTestDBWithDir(t)
+		_, err := db.GetOrCreateRepo(root)
+		require.NoError(t, err)
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.Web.Enabled = false
+		server := NewServer(db, cfg, "")
+		errCh := make(chan error, 1)
+		go func() { errCh <- server.Start(t.Context()) }()
+		t.Cleanup(func() { stopTestServer(t, server, errCh) })
+		select {
+		case <-server.readyCh:
+		case err := <-errCh:
+			t.Fatalf("server exited before startup: %v", err)
+		}
+		// The startup sweep runs asynchronously and invokes Git to repair hooks.
+		require.Eventually(t, func() bool {
+			content, err := os.ReadFile(filepath.Join(root, ".git", "hooks", "post-rewrite"))
+			return err == nil && !strings.Contains(string(content), "old-binary")
+		}, 5*time.Second, 10*time.Millisecond)
+		return
+	}
+	self, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(self)
+	require.NoError(t, err)
+	name := "roborev"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binary := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(binary, data, 0o755))
+	repo := testutil.NewTestRepo(t)
+	require.NoError(t, os.WriteFile(repo.GetHookPath("post-rewrite"), []byte(githook.GeneratePostRewriteWithBinary("old-binary")), 0o755))
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestServerStartRepairsRegisteredHooks$")
+	cmd.Env = append(os.Environ(), "ROBOREV_TEST_START_HOOK_REPO="+repo.Root)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+	assert.Contains(t, string(output), want)
 }
