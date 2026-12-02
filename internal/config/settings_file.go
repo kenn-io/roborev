@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
@@ -96,22 +95,21 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 	}
 	body.Write(original[last:])
 	data := body.Bytes()
-	// Insert dotted keys in their nearest existing table. This also works when
-	// another dotted key has already created the parent table implicitly.
+	// Insert each new key at the end of its table, or before the first table
+	// for a root key; prepareBudgetSettings has added any missing budget table.
 	keys := make([]string, 0, len(added))
 	for key, value := range added {
 		if value != nil {
 			keys = append(keys, key)
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		parts := settingsKeyParts(key)
 		var p unstable.Parser
 		p.Reset(data)
-		var table, best []string
-		end := len(data)
-		bestEnd := end
+		var table []string
+		bestEnd := len(data)
 		for p.NextExpression() {
 			expr := p.Expression()
 			if expr.Kind != unstable.Table && expr.Kind != unstable.ArrayTable {
@@ -126,14 +124,11 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 				}
 				next = append(next, string(iter.Node().Data))
 			}
-			if slices.Equal(table, best) {
+			if slices.Equal(table, parts[:len(parts)-1]) {
 				bestEnd = start
+				break
 			}
 			table = next
-			if len(table) < len(parts) && slices.Equal(parts[:len(table)], table) && len(table) > len(best) {
-				best = slices.Clone(table)
-				bestEnd = len(data)
-			}
 		}
 		if err := p.Error(); err != nil {
 			return err
@@ -151,7 +146,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 			}
 			bestEnd = start
 		}
-		encoded, err := settingsAssignment(parts[len(best):], added[key])
+		encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: added[key]})
 		if err != nil {
 			return err
 		}
@@ -205,22 +200,6 @@ func settingsKeyParts(key string) []string {
 		return []string{"budget", "agent_costs", name}
 	}
 	return strings.Split(key, ".")
-}
-
-func settingsAssignment(parts []string, value any) ([]byte, error) {
-	var names []string
-	for _, part := range parts {
-		key, err := tomlv2.Marshal(map[string]any{part: 1})
-		if err != nil {
-			return nil, err
-		}
-		names = append(names, strings.TrimSpace(string(key[:bytes.IndexByte(key, '=')])))
-	}
-	encoded, err := tomlv2.Marshal(map[string]any{"value": value})
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte(strings.Join(names, ".")+" = "), encoded[bytes.IndexByte(encoded, '=')+2:]...), nil
 }
 
 // prepareBudgetSettings limits budget edits to block tables and expands the
