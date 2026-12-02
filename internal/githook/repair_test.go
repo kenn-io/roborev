@@ -34,10 +34,11 @@ func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
 	require.NoError(t, os.Mkdir(tmpDir, 0o755))
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^(TestRepairRepoHooks|TestHooksInsideGitDir)$")
+	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^TestRepairRepoHooks$")
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+	assert.Contains(t, string(output), "--- PASS: TestRepairRepoHooks/not_a_git_repo")
 	for name, hook := range hooks {
 		content, err := os.ReadFile(repo.GetHookPath(name))
 		require.NoError(t, err)

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func setupConfigFile(t *testing.T) string {
@@ -604,7 +603,7 @@ func TestRepoRoot(t *testing.T) {
 
 	t.Run("ignores gitdir file with missing target", func(t *testing.T) {
 		parent := t.TempDir()
-		testutil.NonGitDir(t, parent)
+		require.NoError(t, os.WriteFile(filepath.Join(parent, ".git"), []byte("gitdir: missing\n"), 0o644))
 		nested := filepath.Join(parent, "nested")
 		require.NoError(t, os.Mkdir(nested, 0o755))
 
