@@ -91,6 +91,18 @@ func upgradeColumns(ctx context.Context, db *sql.DB, table string) (map[string]u
 
 func quoteUpgradeIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
+func upgradeLegacyJobTypeExpr(jobs map[string]upgradeColumn) string {
+	diff := "NULL"
+	if jobs["diff_content"].name != "" {
+		diff = `"diff_content"`
+	}
+	// Match the baseline migration's backfill order.
+	return `CASE WHEN git_ref = 'dirty' OR ` + diff + ` IS NOT NULL THEN 'dirty'
+		WHEN git_ref LIKE '%..%' AND commit_id IS NULL THEN 'range'
+		WHEN commit_id IS NULL AND git_ref != 'dirty' AND git_ref NOT LIKE '%..%' AND git_ref != '' THEN 'task'
+		ELSE 'review' END`
+}
+
 func upgradeLegacyPromptExpr(archiveExpr string, reviews map[string]upgradeColumn) string {
 	prompt := "NULL"
 	if reviews["prompt"].name != "" {
@@ -173,6 +185,9 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 						expr = "COALESCE(" + expr + ", " + c.defaultValue.String + ")"
 					}
 				}
+				if c.name == "job_type" && jobs[c.name].name == "" {
+					expr = upgradeLegacyJobTypeExpr(jobs)
+				}
 				jobProjection = append(jobProjection, expr+" AS "+quoteUpgradeIdent(c.name))
 			}
 			prompt, diff := "NULL", "NULL"
@@ -213,6 +228,9 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 				if c.notNull && !previous.notNull && c.defaultValue.Valid {
 					expr = "COALESCE(" + expr + ", " + c.defaultValue.String + ")"
 				}
+			}
+			if table == "review_jobs" && c.name == "job_type" && len(old) > 0 && old[c.name].name == "" {
+				expr = upgradeLegacyJobTypeExpr(old)
 			}
 			if table == "reviews" && c.name == "closed" && old["closed"].name == "" && old["addressed"].name != "" {
 				expr = `COALESCE("addressed", 0)`

@@ -199,6 +199,37 @@ INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_ro
 	})
 }
 
+func TestUpgradeSourceInfersLegacyJobTypes(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	setupOldSchemaDB(t, path, legacyReviewJobSchema, legacyReviewJobSeed+`
+		ALTER TABLE review_jobs ADD COLUMN diff_content TEXT;
+		ALTER TABLE review_jobs ADD COLUMN source_machine_id TEXT;
+		CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT);
+		INSERT INTO sync_state VALUES ('machine_id', '00000000-0000-4000-8000-000000000001');
+		INSERT INTO review_jobs (id, repo_id, commit_id, git_ref, status, prompt, diff_content, source_machine_id) VALUES
+			(2, 1, NULL, 'dirty', 'done', 'dirty prompt', NULL, NULL),
+			(3, 1, NULL, 'a..b', 'done', 'range prompt', NULL, NULL),
+			(4, 1, NULL, 'task', 'done', 'task prompt', NULL, '00000000-0000-4000-8000-000000000002'),
+			(5, 1, 1, 'abc123', 'done', 'diff prompt', '', NULL);
+		INSERT INTO reviews (job_id, agent, prompt, output) VALUES (4, 'test', 'review prompt', 'output');`)
+	source, err := OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer source.Close()
+	for jobType, ids := range map[string][]int64{"review": {1}, "dirty": {5, 2}, "range": {3}, "task": {4}} {
+		jobs, err := source.ListJobs("", "", 10, 0, WithJobType(jobType))
+		require.NoError(t, err)
+		var got []int64
+		for _, job := range jobs {
+			got = append(got, job.ID)
+		}
+		assert.Equal(t, ids, got, jobType)
+	}
+	job, err := source.GetJobByID(4)
+	require.NoError(t, err)
+	assert.Equal(t, "task prompt", job.Prompt)
+}
+
 func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 	t.Parallel()
 	path, raw := openLegacyContentDB(t)
