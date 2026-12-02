@@ -1123,7 +1123,7 @@ func (db *DB) MarkCommentsSynced(responseIDs []int64) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(query, args...); err != nil {
 		return err
 	}

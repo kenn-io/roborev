@@ -344,16 +344,6 @@ func setupMigrationEnv(t *testing.T) *MigrationTestEnv {
 	return env
 }
 
-func countSuccesses(success []bool) int {
-	count := 0
-	for _, ok := range success {
-		if ok {
-			count++
-		}
-	}
-	return count
-}
-
 func TestIntegration_EnsureSchema_MigratesLegacyTables(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	// This test verifies that tables in public schema are migrated to roborev
 	ctx := t.Context()
@@ -1149,10 +1139,10 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		success, err := pool.BatchInsertResponses(ctx, responses)
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
-		assert.Len(t, success, 3)
-		assert.NoError(t, success[0])
-		assert.Error(t, success[1])
-		assert.NoError(t, success[2])
+		require.Len(t, success, 3)
+		require.NoError(t, success[0])
+		require.Error(t, success[1])
+		require.NoError(t, success[2])
 		var count int
 		require.NoError(t, pool.pool.QueryRow(ctx, `SELECT count(*) FROM responses WHERE uuid IN ($1, $2)`, responses[0].UUID, responses[2].UUID).Scan(&count))
 		assert.Equal(t, 2, count)
