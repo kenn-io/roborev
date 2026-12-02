@@ -51,8 +51,10 @@ type ServerInfo struct {
 type APIOption func(*apiSettings)
 
 type apiSettings struct {
-	timeout    time.Duration
-	httpClient *http.Client
+	timeout        time.Duration
+	httpClient     *http.Client
+	noWorkspace    bool
+	workspaceAlias *ProjectAlias
 }
 
 // WithTimeout sets the per-request deadline.
@@ -62,6 +64,18 @@ func WithTimeout(d time.Duration) APIOption { return func(s *apiSettings) { s.ti
 // Its timeout and redirect policy are overridden.
 func WithHTTPClient(c *http.Client) APIOption { return func(s *apiSettings) { s.httpClient = c } }
 
+// WithProxyWorkspace ignores the daemon's working directory and selects the
+// caller's registered workspace alias, if any, before the configured default.
+func WithProxyWorkspace(alias *ProjectAlias) APIOption {
+	return func(s *apiSettings) {
+		s.noWorkspace = true
+		if alias != nil {
+			selection := *alias
+			s.workspaceAlias = &selection
+		}
+	}
+}
+
 // APIClient implements Client over Kata's HTTP API, using the configured
 // connection. Only the daemon builds one: it holds the credential. It resolves
 // a committed workspace alias without registering it; an unbound workspace
@@ -69,6 +83,8 @@ func WithHTTPClient(c *http.Client) APIOption { return func(s *apiSettings) { s.
 type APIClient struct {
 	tr             *transport
 	workdir        string
+	noWorkspace    bool
+	workspaceAlias *ProjectAlias
 	defaultProject string
 }
 
@@ -100,7 +116,7 @@ func NewAPIClient(workdir string, cfg config.KataIntegrationConfig, opts ...APIO
 		return nil, err
 	}
 	return &APIClient{
-		tr: tr, workdir: workdir,
+		tr: tr, workdir: workdir, noWorkspace: settings.noWorkspace, workspaceAlias: settings.workspaceAlias,
 		defaultProject: strings.TrimSpace(cfg.DefaultProject),
 	}, nil
 }
@@ -201,30 +217,37 @@ func (c *APIClient) projectID(ctx context.Context, name string) (int64, error) {
 }
 
 func (c *APIClient) selectProject(ctx context.Context, project string) (int64, string, ServerInfo, error) {
-	var selected workspaceProject
+	var alias *gen.AliasInput
 	if project == "" {
-		var err error
-		selected, err = discoverWorkspace(c.workdir)
-		if err != nil && !errors.Is(err, ErrNoBinding) {
-			return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
-		}
-		project = selected.name
-		if errors.Is(err, ErrNoBinding) {
+		switch {
+		case c.workspaceAlias != nil:
+			alias = &gen.AliasInput{Identity: c.workspaceAlias.Identity, Kind: c.workspaceAlias.Kind}
+		case c.noWorkspace:
+			// The daemon's proxy endpoints use this: the daemon's own
+			// directory says nothing about the caller's repository. The caller
+			// may provide its registered alias with WithProxyWorkspace.
 			project = c.defaultProject
+		default:
+			binding, err := WorkspaceBinding(ctx, c.workdir)
+			if err != nil && !errors.Is(err, ErrNoBinding) {
+				return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+			}
+			if errors.Is(err, ErrNoBinding) {
+				project = c.defaultProject
+			} else {
+				project = binding.Project
+				alias = &gen.AliasInput{Identity: binding.Alias.Identity, Kind: binding.Alias.Kind}
+			}
 		}
 	}
-	if project == "" {
+	if project == "" && alias == nil {
 		return 0, "", ServerInfo{}, ErrNoBinding
 	}
 	info, err := c.Info(ctx)
 	if err != nil {
 		return 0, "", info, err
 	}
-	if selected.name != "" {
-		alias, err := workspaceAlias(ctx, selected)
-		if err != nil {
-			return 0, "", info, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
-		}
+	if alias != nil {
 		var resolved gen.ProjectResolveBody
 		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
 			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
@@ -268,7 +291,13 @@ func (c *APIClient) listPage(ctx context.Context, path string, query url.Values)
 // project. Unlimited reads the complete set, page by page on servers that
 // support cursors.
 func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
-	path, _, info, err := c.issuesPath(ctx, "")
+	return c.ListProject(ctx, "", opts)
+}
+
+// ListProject is List for a named project; an empty name selects the bound or
+// default project.
+func (c *APIClient) ListProject(ctx context.Context, project string, opts ListOpts) ([]Issue, error) {
+	path, _, info, err := c.issuesPath(ctx, project)
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +398,11 @@ func splitRef(ref string) (project, id string, err error) {
 		return "", "", err
 	}
 	return project, id, nil
+}
+
+// ShowInProject keeps the selection used to interpret a reference.
+func (c *APIClient) ShowInProject(ctx context.Context, project, ref string) (Issue, error) {
+	return c.Show(ctx, project+"#"+ref)
 }
 
 // Show returns one issue by short ID, UID, or project#short ID.

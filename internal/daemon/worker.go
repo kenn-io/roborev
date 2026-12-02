@@ -905,7 +905,7 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 		WithStructuredOutput(reviewJobUsesStructuredOutput(job))
 	if !job.IsCIReview() {
 		builder = builder.WithKataClient(
-			kata.NewCLIClient(checkout.resolvedConfigRepoPath()),
+			kata.NewFromConfig(checkout.resolvedConfigRepoPath(), cfg),
 		)
 	}
 	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
