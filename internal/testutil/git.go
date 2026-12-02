@@ -615,6 +615,13 @@ func NewBareTestRepo(t *testing.T) *TestRepo {
 	}
 }
 
+// NonGitDir blocks Git from discovering a repository above dir.
+func NonGitDir(t *testing.T, dir string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0o644))
+}
+
 // InitTestGitRepo initializes a git repository with a commit in the given directory.
 // Creates the directory if it doesn't exist, runs git init, configures user, creates
 // a test file, and makes an initial commit.

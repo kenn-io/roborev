@@ -83,6 +83,15 @@ func TestRepairRepoHooks(t *testing.T) {
 		assert.Equal(t, hook, string(content))
 	})
 
+	t.Run("existing directory outside a git repo", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(t.TempDir(), "outside")
+		testutil.NonGitDir(t, dir)
+		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
 	t.Run("repairs one hook when the other is unmanaged", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.NewTestRepo(t)
@@ -216,7 +225,9 @@ func TestHooksInsideGitDir(t *testing.T) {
 
 	t.Run("not a git repo returns error", func(t *testing.T) {
 		t.Parallel()
-		_, err := HooksInsideGitDir(t.Context(), filepath.Join(t.TempDir(), "missing"))
+		dir := filepath.Join(t.TempDir(), "outside")
+		testutil.NonGitDir(t, dir)
+		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)
 	})
 }
