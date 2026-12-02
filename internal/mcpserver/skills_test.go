@@ -69,7 +69,6 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	index := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "roborev_skills" })
 	require.NotEqual(t, -1, index)
 	tool := tools.Tools[index]
-	assert.Regexp(`^[a-zA-Z0-9_-]{1,64}$`, "mcp_roborev_"+tool.Name)
 	require.NotNil(t, tool.Annotations)
 	assert.True(tool.Annotations.ReadOnlyHint)
 	assert.True(tool.Annotations.IdempotentHint)

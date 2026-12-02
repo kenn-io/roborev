@@ -183,6 +183,7 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 	require.NoError(checkToolCatalogBudget(t, tools))
 	var names []string
 	for _, tool := range tools.Tools {
+		assert.Regexp(`^[a-zA-Z0-9_-]{1,64}$`, "mcp_roborev_"+tool.Name)
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
