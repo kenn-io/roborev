@@ -2,6 +2,7 @@
   import {
     Button,
     Notice,
+    NumberInput,
     SelectDropdown,
     SettingsLayout,
     SettingsSection,
@@ -33,6 +34,11 @@
   let { editable }: Props = $props();
 
   type WorkflowKey = "review" | "fix" | "analysis";
+  type RequiredLimit = "max_workers" | "job_timeout_minutes";
+  type LimitKey =
+    | RequiredLimit
+    | "prompt_retention_days"
+    | "job_log_retention_days";
 
   interface Draft {
     revision: string;
@@ -45,12 +51,25 @@
     exclude_patterns: string;
     review_min_severity: string;
     auto_close_passing_reviews: boolean;
+    limits: Record<LimitKey, number | null>;
+    budget_enabled: boolean;
+    daily_limit: number | null;
+    reserve_floor: number | null;
+    agent_costs: Record<string, number | null>;
   }
+
+  const requiredLimits: RequiredLimit[] = [
+    "max_workers",
+    "job_timeout_minutes",
+  ];
+  // The largest whole-minute count a Go time.Duration holds.
+  const maxTimeoutMinutes = 153722867;
 
   const runtime = getAppRuntime();
   const categories: SettingsCategory[] = [
     { id: "agents", label: "Agents" },
     { id: "reviews", label: "Reviews" },
+    { id: "limits", label: "Limits" },
   ];
   const workflows: { key: WorkflowKey; label: string }[] = [
     { key: "review", label: "Reviews" },
@@ -88,14 +107,37 @@
   const dirty = $derived(
     settings !== null &&
       draft !== null &&
-      JSON.stringify(toUpdate(draft)) !==
-        JSON.stringify(toUpdate(toDraft(settings))),
+      JSON.stringify(toUpdate(draft, settings)) !==
+        JSON.stringify(toUpdate(toDraft(settings), settings)),
   );
   const agentOptions = $derived.by(() =>
     settings === null ? [] : agentChoices(settings, "Default"),
   );
   const backupOptions = $derived.by(() =>
     settings === null ? [] : agentChoices(settings, "None"),
+  );
+  // A changed worker count or timeout must be positive. An empty field
+  // keeps a saved value of zero or less.
+  const limitErrors = $derived.by(() => {
+    const errors: Partial<Record<RequiredLimit, string>> = {};
+    if (draft === null || settings === null) return errors;
+    for (const key of requiredLimits) {
+      const value = draft.limits[key];
+      if (value === null ? settings[key] > 0 : value < 1)
+        errors[key] = "Enter 1 or more.";
+    }
+    return errors;
+  });
+  const invalid = $derived(Object.keys(limitErrors).length > 0);
+  const pricedAgents = $derived.by(() =>
+    settings === null
+      ? []
+      : [
+          ...new Set([
+            ...settings.agents.map((agent) => agent.name),
+            ...Object.keys(settings.budget.agent_costs),
+          ]),
+        ].sort(),
   );
 
   load();
@@ -117,11 +159,45 @@
       exclude_patterns: value.exclude_patterns.join("\n"),
       review_min_severity: value.review_min_severity,
       auto_close_passing_reviews: value.auto_close_passing_reviews,
+      // An empty field stands for a value of zero or less in the file.
+      limits: {
+        max_workers: value.max_workers > 0 ? value.max_workers : null,
+        job_timeout_minutes:
+          value.job_timeout_minutes > 0 ? value.job_timeout_minutes : null,
+        prompt_retention_days: value.prompt_retention_days,
+        job_log_retention_days: value.job_log_retention_days,
+      },
+      budget_enabled: value.budget.enabled,
+      daily_limit: value.budget.daily_limit_cents / 100,
+      reserve_floor: value.budget.reserve_floor_cents / 100,
+      agent_costs: Object.fromEntries(
+        Object.entries(value.budget.agent_costs).map(([name, cents]) => [
+          name,
+          cents / 100,
+        ]),
+      ),
     };
   }
 
-  function toUpdate(value: Draft): WebSettingsUpdate {
+  // An empty worker or timeout field saves the file's value, so a legacy
+  // value of zero or less is kept; an empty retention keeps everything.
+  function toUpdate(value: Draft, base: WebSettings): WebSettingsUpdate {
+    const agentCosts: Record<string, number> = {};
+    for (const [name, cost] of Object.entries(value.agent_costs)) {
+      if (cost !== null) agentCosts[name] = toCents(cost);
+    }
     return {
+      max_workers: value.limits.max_workers ?? base.max_workers,
+      job_timeout_minutes:
+        value.limits.job_timeout_minutes ?? base.job_timeout_minutes,
+      prompt_retention_days: value.limits.prompt_retention_days ?? 0,
+      job_log_retention_days: value.limits.job_log_retention_days ?? 0,
+      budget: {
+        enabled: value.budget_enabled,
+        daily_limit_cents: toCents(value.daily_limit ?? 0),
+        reserve_floor_cents: toCents(value.reserve_floor ?? 0),
+        agent_costs: agentCosts,
+      },
       revision: value.revision,
       review: { ...value.review },
       fix: { ...value.fix },
@@ -186,8 +262,9 @@
   }
 
   function save(): void {
-    if (draft === null || !dirty || locked) return;
-    const body = toUpdate(draft);
+    if (draft === null || settings === null || !dirty || invalid || locked)
+      return;
+    const body = toUpdate(draft, settings);
     saving = true;
     saveError = null;
     saved = false;
@@ -236,7 +313,22 @@
       (override) => override.key !== key,
     );
   }
+
+  function toCents(dollars: number): number {
+    return Math.round(dollars * 100);
+  }
+
+  // Leaving an emptied field restores its saved positive value.
+  function restoreLimit(key: RequiredLimit): void {
+    if (draft === null || settings === null) return;
+    if (draft.limits[key] === null && settings[key] > 0)
+      draft.limits[key] = settings[key];
+  }
 </script>
+
+{#snippet dollar()}<span class="unit">$</span>{/snippet}
+{#snippet minutes()}<span class="unit">min</span>{/snippet}
+{#snippet days()}<span class="unit">days</span>{/snippet}
 
 {#if draft !== null && settings !== null}
   <SettingsLayout {categories} bind:active>
@@ -356,6 +448,208 @@
             </div>
           {/if}
         </SettingsSection>
+      {:else if draft !== null && id === "limits"}
+        {@const pinned = settings?.pinned_max_workers ?? 0}
+        {@const workersHint =
+          pinned > 0
+            ? "settings-workers-hint"
+            : limitErrors.max_workers
+              ? "settings-workers-error"
+              : undefined}
+        <SettingsSection title="Jobs">
+          <div class="row">
+            <span class="row__text">
+              <label class="field__label" for="settings-workers"
+                >Reviews at once</label
+              >
+              {#if pinned > 0}
+                <span class="hint" id="settings-workers-hint"
+                  >Fixed by <code>--workers</code> when the daemon started.</span
+                >
+              {:else if limitErrors.max_workers}
+                <span class="hint hint--error" id="settings-workers-error"
+                  >{limitErrors.max_workers}</span
+                >
+              {/if}
+            </span>
+            <NumberInput
+              class="number"
+              id="settings-workers"
+              ariaDescribedby={workersHint}
+              value={pinned > 0 ? pinned : draft.limits.max_workers}
+              min={1}
+              invalid={pinned === 0 && limitErrors.max_workers !== undefined}
+              disabled={locked || pinned > 0}
+              oninput={(workers) => {
+                if (draft !== null) draft.limits.max_workers = workers;
+              }}
+              onblur={() => restoreLimit("max_workers")}
+            />
+          </div>
+          <div class="row">
+            <span class="row__text">
+              <label class="field__label" for="settings-timeout"
+                >Job timeout</label
+              >
+              {#if limitErrors.job_timeout_minutes}
+                <span class="hint hint--error" id="settings-timeout-error"
+                  >{limitErrors.job_timeout_minutes}</span
+                >
+              {/if}
+            </span>
+            <NumberInput
+              class="number"
+              id="settings-timeout"
+              ariaDescribedby={limitErrors.job_timeout_minutes
+                ? "settings-timeout-error"
+                : undefined}
+              value={draft.limits.job_timeout_minutes}
+              min={1}
+              max={maxTimeoutMinutes}
+              placeholder="30"
+              invalid={limitErrors.job_timeout_minutes !== undefined}
+              disabled={locked}
+              suffix={minutes}
+              oninput={(timeout) => {
+                if (draft !== null) draft.limits.job_timeout_minutes = timeout;
+              }}
+              onblur={() => restoreLimit("job_timeout_minutes")}
+            />
+          </div>
+        </SettingsSection>
+        <SettingsSection
+          title="Daily budget"
+          description="Spend is estimated from recorded job costs and resets at midnight UTC."
+        >
+          <div class="row">
+            <span class="row__text">
+              <span class="field__label">Route by spend</span>
+              <span class="hint"
+                >Eligible reviews move to cheaper priced agents near the limit;
+                reviews never stop.</span
+              >
+            </span>
+            <Toggle
+              ariaLabel="Route by spend"
+              disabled={locked}
+              bind:checked={draft.budget_enabled}
+            />
+          </div>
+          <div class="row">
+            <label class="field__label" for="settings-daily-limit"
+              >Daily limit</label
+            >
+            <NumberInput
+              class="number"
+              id="settings-daily-limit"
+              value={draft.daily_limit}
+              min={0}
+              step={0.01}
+              disabled={locked || !draft.budget_enabled}
+              prefix={dollar}
+              oninput={(limit) => {
+                if (draft !== null) draft.daily_limit = limit;
+              }}
+            />
+          </div>
+          <div class="row">
+            <span class="row__text">
+              <label class="field__label" for="settings-reserve">Reserve</label>
+              <span class="hint"
+                >Cheaper agents start being weighed this far below the limit.</span
+              >
+            </span>
+            <NumberInput
+              class="number"
+              id="settings-reserve"
+              value={draft.reserve_floor}
+              min={0}
+              step={0.01}
+              disabled={locked || !draft.budget_enabled}
+              prefix={dollar}
+              oninput={(reserve) => {
+                if (draft !== null) draft.reserve_floor = reserve;
+              }}
+            />
+          </div>
+          <div class="costs">
+            <span class="row__text">
+              <span class="field__label" id="settings-costs">Cost per job</span>
+              <span class="hint"
+                >A job switches only when its agent and a cheaper one both have
+                a price.</span
+              >
+            </span>
+            <ul class="costs__list" aria-labelledby="settings-costs">
+              {#each pricedAgents as name (name)}
+                <li class="costs__item">
+                  <label class="costs__name" for={`settings-cost-${name}`}
+                    >{name}</label
+                  >
+                  <NumberInput
+                    class="number"
+                    id={`settings-cost-${name}`}
+                    value={draft.agent_costs[name] ?? null}
+                    min={0}
+                    step={0.01}
+                    placeholder="No price"
+                    disabled={locked || !draft.budget_enabled}
+                    prefix={dollar}
+                    oninput={(cost) => {
+                      if (draft !== null) draft.agent_costs[name] = cost;
+                    }}
+                  />
+                </li>
+              {/each}
+            </ul>
+          </div>
+        </SettingsSection>
+        <SettingsSection
+          title="Retention"
+          description="0 keeps forever. Cleanup runs hourly, so a change applies on its next pass."
+        >
+          <div class="row">
+            <span class="row__text">
+              <label class="field__label" for="settings-prompt-retention"
+                >Keep prompts</label
+              >
+              <span class="hint"
+                >Removes prompts of finished review and range jobs. Review
+                results, prompts supplied with a job, and prompts not yet synced
+                are kept.</span
+              >
+            </span>
+            <NumberInput
+              class="number"
+              id="settings-prompt-retention"
+              value={draft.limits.prompt_retention_days}
+              min={0}
+              disabled={locked}
+              suffix={days}
+              oninput={(retention) => {
+                if (draft !== null)
+                  draft.limits.prompt_retention_days = retention;
+              }}
+            />
+          </div>
+          <div class="row">
+            <label class="field__label" for="settings-log-retention"
+              >Keep job logs</label
+            >
+            <NumberInput
+              class="number"
+              id="settings-log-retention"
+              value={draft.limits.job_log_retention_days}
+              min={0}
+              disabled={locked}
+              suffix={days}
+              oninput={(retention) => {
+                if (draft !== null)
+                  draft.limits.job_log_retention_days = retention;
+              }}
+            />
+          </div>
+        </SettingsSection>
       {:else if draft !== null}
         <SettingsSection title="Reviews">
           <div class="field">
@@ -444,7 +738,7 @@
           surface="solid"
           tone="info"
           busy={saving}
-          disabled={!dirty || !editable}
+          disabled={!dirty || invalid || !editable}
           onclick={save}
         />
       </div>
@@ -601,6 +895,10 @@
     line-height: 1.45;
   }
 
+  .hint--error {
+    color: var(--accent-red);
+  }
+
   .hint code {
     font-family: var(--font-mono);
     font-size: 0.95em;
@@ -652,6 +950,54 @@
     flex-direction: column;
     gap: var(--space-1);
     min-width: 0;
+  }
+
+  .row :global(.number),
+  .costs__item :global(.number) {
+    flex: none;
+    width: 8.5rem;
+  }
+
+  .row :global(.number input),
+  .costs__item :global(.number input) {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .unit {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+  }
+
+  .costs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--border-muted);
+  }
+
+  .costs__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-6);
+  }
+
+  .costs__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .costs__name {
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
   }
 
   .footer {

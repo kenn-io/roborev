@@ -36,6 +36,17 @@ function makeSettings(): WebSettings {
     review_min_severity: "",
     auto_close_passing_reviews: false,
     overrides: [],
+    max_workers: 4,
+    job_timeout_minutes: 30,
+    prompt_retention_days: 0,
+    job_log_retention_days: 14,
+    budget: {
+      enabled: true,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    },
+    pinned_max_workers: 0,
     agents: [
       { name: "codex", available: true },
       { name: "claude-code", available: true },
@@ -264,6 +275,154 @@ describe("SettingsView", () => {
       screen.getByRole("textbox", { name: "Reviews default model" }),
     ).toBeDisabled();
     expect(save).toBeDisabled();
+  });
+
+  it("saves limits, budget prices in cents, and retention", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toHaveValue("4");
+    await fireEvent.input(workers, { target: { value: "300" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Daily limit" }),
+      { target: { value: "7.25" } },
+    );
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "codex" }), {
+      target: { value: "" },
+    });
+    const claude = screen.getByRole("spinbutton", { name: "claude-code" });
+    expect(claude).toHaveAttribute("placeholder", "No price");
+    await fireEvent.input(claude, { target: { value: "0.15" } });
+    const prompts = screen.getByRole("spinbutton", { name: "Keep prompts" });
+    expect(prompts).toHaveValue("0");
+    await fireEvent.input(prompts, { target: { value: "90" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "" } },
+    );
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 300,
+      job_timeout_minutes: 30,
+      prompt_retention_days: 90,
+      job_log_retention_days: 0,
+      budget: {
+        enabled: true,
+        daily_limit_cents: 725,
+        reserve_floor_cents: 100,
+        agent_costs: { "acp.reviewer": 5, "claude-code": 15 },
+      },
+    });
+  });
+
+  it("keeps budget values while routing is off", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Route by spend" }),
+    );
+
+    const limit = screen.getByRole("spinbutton", { name: "Daily limit" });
+    expect(limit).toBeDisabled();
+    expect(limit).toHaveValue("5");
+    expect(screen.getByRole("spinbutton", { name: "codex" })).toBeDisabled();
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget).toEqual({
+      enabled: false,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    });
+  });
+
+  it.each([
+    ["Reviews at once", "4"],
+    ["Job timeout", "30"],
+  ])("restores an emptied %s field on blur", async (name, saved) => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "7" } },
+    );
+
+    const field = screen.getByRole("spinbutton", { name });
+    await fireEvent.input(field, { target: { value: "" } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription("Enter 1 or more.");
+    expect(save).toBeDisabled();
+
+    await fireEvent.blur(field);
+    expect(field).toHaveValue(saved);
+    expect(field).not.toHaveAttribute("aria-invalid", "true");
+    expect(save).toBeEnabled();
+  });
+
+  it("caps the job timeout at the largest whole-minute duration", async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
+    await fireEvent.input(timeout, { target: { value: "153722868" } });
+    await fireEvent.blur(timeout);
+    expect(timeout).toHaveValue("153722867");
+  });
+
+  it("shows a pinned worker count and keeps a legacy timeout", async () => {
+    const initial = makeSettings();
+    initial.pinned_max_workers = 2;
+    initial.job_timeout_minutes = -1;
+    api.getWebSettings.mockResolvedValue(initial);
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toBeDisabled();
+    expect(workers).toHaveValue("2");
+    expect(workers).toHaveAccessibleDescription(
+      "Fixed by --workers when the daemon started.",
+    );
+    const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
+    expect(timeout).toHaveValue("");
+    expect(timeout).toHaveAttribute("placeholder", "30");
+    expect(timeout).not.toHaveAttribute("aria-invalid", "true");
+
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "7" } },
+    );
+    api.putWebSettings.mockResolvedValue(initial);
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 4,
+      job_timeout_minutes: -1,
+      job_log_retention_days: 7,
+    });
+  });
+
+  it("shows a server rejection of the budget", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Daily limit" }),
+      { target: { value: "0" } },
+    );
+    api.putWebSettings.mockRejectedValue(
+      new Response(
+        JSON.stringify({ detail: "budget daily limit must be positive" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await fireEvent.click(save);
+    expect(
+      await screen.findByText("budget daily limit must be positive"),
+    ).toBeInTheDocument();
   });
 
   it("offers a retry when settings fail to load", async () => {
