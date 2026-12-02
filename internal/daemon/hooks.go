@@ -61,20 +61,19 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 	if logger == nil {
 		logger = log.Default()
 	}
-<<<<<<< ours
 	subID, queue := broadcaster.SubscribeQueue("")
 	shellCtx, cancelShell := context.WithCancel(context.Background())
 
 	hr := &HookRunner{
-		cfgGetter:          cfgGetter,
-		broadcaster:        broadcaster,
-		logger:             logger,
-		subID:              subID,
-		stopCh:             make(chan struct{}),
-		idleCh:             make(chan chan struct{}),
-		shellCtx:           shellCtx,
-		cancelShell:        cancelShell,
-		shutdownGrace:      5 * time.Second,
+		cfgGetter:     cfgGetter,
+		broadcaster:   broadcaster,
+		logger:        logger,
+		subID:         subID,
+		stopCh:        make(chan struct{}),
+		idleCh:        make(chan chan struct{}),
+		shellCtx:      shellCtx,
+		cancelShell:   cancelShell,
+		shutdownGrace: 5 * time.Second,
 	}
 	hr.publicationCtx, hr.cancelPublications = context.WithCancel(context.Background())
 	hr.startupCh = make(chan struct{}, 1)
@@ -85,17 +84,6 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		hr.publisher = newKataPublisher(databases[0], cfgGetter)
 	}
 	go hr.listen(queue)
-	hr.newKataClient = hr.defaultKataClient
-
-	// The runner is a lifecycle root; it has no caller context at construction.
-	hr.publicationCtx, hr.cancelPublications = context.WithCancel(context.Background())
-	hr.startupCh = make(chan struct{}, 1)
-	hr.doneCh = make(chan struct{})
-	hr.manualKataCh = make(chan kataManualRequest)
-	if len(databases) != 0 && databases[0] != nil {
-		hr.publisher = newKataPublisher(databases[0], cfgGetter)
-	}
-	go hr.listen(eventCh)
 
 	return hr
 }
