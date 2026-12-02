@@ -27,7 +27,18 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "before the daemon reported completion")
 	assert.ErrorContains(t, err, "roborev sync status")
-	assert.NotContains(t, out, "Sync completed")
+	assert.Equal(t, "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n", out)
+}
+
+func TestSyncNowFailsWithoutCompletionAfterPull(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"pull","total_jobs":1}`)
+		assert.NoError(t, err)
+	}))
+	var err error
+	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+	require.ErrorContains(t, err, "before the daemon reported completion")
+	assert.Equal(t, "\rPulled: 1 jobs, 0 reviews, 0 comments     \n", out)
 }
 
 func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
