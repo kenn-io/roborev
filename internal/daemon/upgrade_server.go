@@ -207,7 +207,7 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 		shutdown := r.URL.Path == "/api/shutdown" || r.URL.Path == "/api/shutdown/interrupt"
 		passthrough := shutdown || r.URL.Path == "/api/ping"
 		// Unregistered GET paths reach the retry handler; other methods stop here.
-		write := r.Method != http.MethodGet && !shutdown && !(cfg.MCP.Enabled && r.URL.Path == mcpserver.HTTPPath)
+		write := r.Method != http.MethodGet && !shutdown && (!cfg.MCP.Enabled || r.URL.Path != mcpserver.HTTPPath)
 		if write || (r.URL.Path == "/api/jobs" && r.URL.Query().Get("search") != "") {
 			upgradeRetry(w)
 			return

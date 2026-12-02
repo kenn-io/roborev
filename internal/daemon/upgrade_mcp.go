@@ -13,6 +13,7 @@ type upgradeMCPBackend struct{ mcpBackend }
 func upgradeUnavailable() error {
 	return mcpserver.NewError(mcpserver.ErrorCodeUnavailable, "Database upgrade in progress. Try again shortly.")
 }
+
 func (b upgradeMCPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
 	out, err := b.server.humaUpgradeStatus(ctx, &GetStatusInput{})
 	if err != nil {
@@ -20,9 +21,11 @@ func (b upgradeMCPBackend) Status(ctx context.Context) (*storage.DaemonStatus, e
 	}
 	return &out.Body, nil
 }
+
 func (upgradeMCPBackend) Search(context.Context, mcpserver.SearchQuery) (storage.SearchResponse, error) {
 	return storage.SearchResponse{}, upgradeUnavailable()
 }
+
 func (upgradeMCPBackend) AddComment(context.Context, mcpserver.AddCommentInput) (*storage.Response, error) {
 	return nil, upgradeUnavailable()
 }
@@ -30,4 +33,5 @@ func (upgradeMCPBackend) CloseReview(context.Context, int64) error { return upgr
 func (upgradeMCPBackend) Snooze(context.Context, mcpserver.SnoozeInput) (mcpserver.SnoozeOutput, error) {
 	return mcpserver.SnoozeOutput{}, upgradeUnavailable()
 }
+
 func (upgradeMCPBackend) CompleteFix(context.Context, uuid.UUID) error { return upgradeUnavailable() }
