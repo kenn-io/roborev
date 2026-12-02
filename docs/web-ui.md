@@ -249,6 +249,8 @@ file (`~/.roborev/config.toml`, or the file passed to
 - **Reviews** sets the review instructions, the files to skip, the lowest
     severity that fails a review, and whether passing reviews close by
     themselves.
+- **Limits** sets concurrent reviews, job timeout, daily spend routing, and how
+    long prompts and job logs are kept. Retention runs hourly.
 
 **Save** writes the file and the daemon applies it before answering, so the next
 review uses the new values. A repository's `.roborev.toml` still wins for the
