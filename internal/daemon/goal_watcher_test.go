@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -313,6 +314,109 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 	assert.Equal(t, []string{snapshot.WatchID([]string{"goal"})}, pending)
 }
 
+func TestGoalWatchRetriesSlowCheckoutWithLongerTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var deadlines []time.Duration
+		var visited, queued []string
+		watcher := newGoalWatcher(goalWatchDeps{
+			checkouts: func(context.Context) ([]goalCheckout, error) {
+				return []goalCheckout{{root: "slow"}, {root: "healthy"}}, nil
+			},
+			inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
+				visited = append(visited, checkout.root)
+				if checkout.root == "slow" {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					deadlines = append(deadlines, time.Until(deadline))
+					select {
+					case <-time.After(3 * time.Minute):
+					case <-ctx.Done():
+						return goalWatchInput{}, ctx.Err()
+					}
+				}
+				return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
+			},
+			completed: func(string, []string) (string, error) { return "", nil },
+			pending:   func(string, []string) ([]string, error) { return nil, nil },
+			enqueue: func(_ context.Context, checkout goalCheckout, _ goalreview.Snapshot) (string, error) {
+				queued = append(queued, checkout.root)
+				return "admitted", nil
+			},
+			report: func(string, error) {},
+		})
+		watcher.poll(t.Context())
+		assert.Equal(t, []string{"healthy"}, queued)
+		watcher.poll(t.Context())
+		assert.Contains(t, queued, "slow")
+		watcher.poll(t.Context())
+		assert.Equal(t, []time.Duration{2 * time.Minute, 4 * time.Minute, 2 * time.Minute}, deadlines)
+		assert.Equal(t, []string{"slow", "healthy", "slow", "healthy", "slow", "healthy"}, visited)
+	})
+}
+
+func TestGoalWatchCapsAndResetsRepeatedTimeouts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var deadlines []time.Duration
+		healthyVisits := 0
+		hang := true
+		watcher := newGoalWatcher(goalWatchDeps{
+			checkouts: func(context.Context) ([]goalCheckout, error) {
+				return []goalCheckout{{root: "stuck"}, {root: "healthy"}}, nil
+			},
+			inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
+				if checkout.root == "healthy" {
+					healthyVisits++
+				} else {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					deadlines = append(deadlines, time.Until(deadline))
+					if hang {
+						<-ctx.Done()
+						return goalWatchInput{}, ctx.Err()
+					}
+				}
+				return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
+			},
+			completed: func(string, []string) (string, error) { return "", nil },
+			pending:   func(string, []string) ([]string, error) { return nil, nil },
+			enqueue:   func(context.Context, goalCheckout, goalreview.Snapshot) (string, error) { return "admitted", nil },
+			report:    func(string, error) {},
+		})
+		for range 6 {
+			watcher.poll(t.Context())
+		}
+		hang = false
+		watcher.poll(t.Context())
+		watcher.poll(t.Context())
+		assert.Equal(t, []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute, 30 * time.Minute, 2 * time.Minute}, deadlines)
+		assert.Equal(t, 8, healthyVisits)
+	})
+}
+
+func TestGoalWatchInitialTimeoutRespectsJobLimit(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"), []byte("job_timeout_minutes = 1\n"), 0o600))
+	watcher := server.newGoalWatcher()
+	synctest.Test(t, func(t *testing.T) {
+		var deadlines []time.Duration
+		watcher.deps.checkouts = func(context.Context) ([]goalCheckout, error) {
+			return []goalCheckout{{root: "stuck", configRoot: root}}, nil
+		}
+		watcher.deps.inspect = func(ctx context.Context, _ goalCheckout) (goalWatchInput, error) {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			deadlines = append(deadlines, time.Until(deadline))
+			<-ctx.Done()
+			return goalWatchInput{}, ctx.Err()
+		}
+		watcher.deps.report = func(string, error) {}
+		watcher.poll(t.Context())
+		watcher.poll(t.Context())
+		assert.Equal(t, []time.Duration{time.Minute, time.Minute}, deadlines)
+	})
+}
+
 func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 	oldTimeout := goalWatchTimeout
 	goalWatchTimeout = 50 * time.Millisecond
@@ -358,7 +462,7 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 func TestGoalWatchParentDeadlineIsNotReportedAsStepTimeout(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	err := goalWatchStep(ctx, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+	err, _ := goalWatchStep(ctx, goalWatchTimeout, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.NotContains(t, err.Error(), "gave up")
 }

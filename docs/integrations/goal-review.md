@@ -175,8 +175,10 @@ too. If a requested worktree disappears before execution, its frozen review runs
 in the main checkout using the main checkout's configuration.
 
 Every 30 seconds, the daemon checks registered repository configuration. The
-watcher gives up on a checkout's listing or review step after two minutes,
-reports the path, and retries on the next pass. Disabled repositories skip Git
+watcher gives up on a checkout listing after two minutes. A review step starts
+with a timeout of up to two minutes; each timeout doubles the next attempt's
+limit, up to `job_timeout_minutes`. Success resets the limit. The watcher
+reports the path and retries on the next pass. Disabled repositories skip Git
 worktree discovery and Kata capture. Each enabled checkout captures its
 artifacts and open Kata graph, then compares the selected watched content with
 its last review. Enqueueing reuses that capture.

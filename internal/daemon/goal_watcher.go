@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,17 +27,17 @@ type goalWatchInput struct {
 }
 
 // Capturing 2,001 issues and 1,999 links from compact Kata list results took
-// 85.0 and 76.7 seconds in two runs. The step limit is two minutes.
+// 85.0 and 76.7 seconds in two runs. The initial step limit is two minutes.
 var goalWatchTimeout = 2 * time.Minute
 
-func goalWatchStep(ctx context.Context, label string, fn func(context.Context) error) error {
-	stepCtx, cancel := withWallClockTimeout(ctx, goalWatchTimeout)
+func goalWatchStep(ctx context.Context, timeout time.Duration, label string, fn func(context.Context) error) (error, bool) {
+	stepCtx, cancel := withWallClockTimeout(ctx, timeout)
 	defer cancel()
 	err := fn(stepCtx)
 	if err != nil && ctx.Err() == nil && errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%s: gave up after %s", label, goalWatchTimeout)
+		return fmt.Errorf("%s: gave up after %s", label, timeout), true
 	}
-	return err
+	return err, false
 }
 
 type goalCheckout struct {
@@ -51,15 +52,17 @@ type goalWatchDeps struct {
 	completed func(string, []string) (string, error)
 	enqueue   func(context.Context, goalCheckout, goalreview.Snapshot) (string, error)
 	report    func(string, error)
+	timeout   func(goalCheckout) time.Duration
 }
 type goalWatcher struct {
 	deps         goalWatchDeps
 	fingerprints map[string]string
 	errors       map[string]string
+	timeouts     map[string]time.Duration
 }
 
 func newGoalWatcher(deps goalWatchDeps) *goalWatcher {
-	return &goalWatcher{deps: deps, fingerprints: map[string]string{}, errors: map[string]string{}}
+	return &goalWatcher{deps: deps, fingerprints: map[string]string{}, errors: map[string]string{}, timeouts: map[string]time.Duration{}}
 }
 
 func (w *goalWatcher) poll(ctx context.Context) {
@@ -70,6 +73,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 	}
 	w.report("", nil)
 	seen := map[string]bool{}
+	completeDiscovery := true
 	for _, checkout := range checkouts {
 		root := checkout.root
 		if ctx.Err() != nil {
@@ -77,10 +81,32 @@ func (w *goalWatcher) poll(ctx context.Context) {
 		}
 		seen[root] = true
 		err := checkout.err
+		if err != nil {
+			completeDiscovery = false
+		}
 		if err == nil {
-			err = goalWatchStep(ctx, fmt.Sprintf("goal review for %s", root), func(ctx context.Context) error {
+			limit := time.Duration(config.ResolveJobTimeoutFromConfig(nil, nil)) * time.Minute
+			if w.deps.timeout != nil {
+				limit = w.deps.timeout(checkout)
+			}
+			timeout := goalWatchTimeout
+			if previous := w.timeouts[root]; previous > timeout {
+				timeout = previous
+			}
+			timeout = min(timeout, limit)
+			var timedOut bool
+			err, timedOut = goalWatchStep(ctx, timeout, fmt.Sprintf("goal review for %s", root), func(ctx context.Context) error {
 				return w.pollCheckout(ctx, checkout)
 			})
+			if timedOut {
+				if timeout >= limit/2 {
+					w.timeouts[root] = limit
+				} else {
+					w.timeouts[root] = 2 * timeout
+				}
+			} else if err == nil {
+				delete(w.timeouts, root)
+			}
 		}
 		w.report(root, err)
 	}
@@ -92,6 +118,13 @@ func (w *goalWatcher) poll(ctx context.Context) {
 	for root := range w.errors {
 		if !seen[root] {
 			delete(w.errors, root)
+		}
+	}
+	if completeDiscovery {
+		for root := range w.timeouts {
+			if !seen[root] {
+				delete(w.timeouts, root)
+			}
 		}
 	}
 }
@@ -184,7 +217,7 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 			continue
 		}
 		var out []byte
-		err = goalWatchStep(ctx, fmt.Sprintf("list goal review checkouts in %s", repo.RootPath), func(ctx context.Context) error {
+		err, _ = goalWatchStep(ctx, goalWatchTimeout, fmt.Sprintf("list goal review checkouts in %s", repo.RootPath), func(ctx context.Context) error {
 			runner := gitcmd.Runner{DisableSafeDirectoryForward: true, AcceptSuccessfulWaitDelay: true}
 			var err error
 			out, err = runner.Output(ctx, "", "-C", repo.RootPath, "worktree", "list", "--porcelain", "-z")
@@ -325,6 +358,10 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			return snapshot.WatchID(config.ResolveGoalReview(repo).Watch), nil
 		},
 		report: s.reportGoalWatchError,
+		timeout: func(checkout goalCheckout) time.Duration {
+			minutes := config.ResolveJobTimeout(checkout.configRoot, s.configWatcher.Config())
+			return time.Duration(min(int64(minutes), int64(math.MaxInt64)/int64(time.Minute))) * time.Minute
+		},
 	})
 }
 
