@@ -3,7 +3,6 @@ package structuredreview
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"strings"
 	"testing"
 
@@ -16,18 +15,18 @@ func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
 	t.Run("unknown member", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"pass","findings":[],"risk_score":0.7}`))
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrUnknownMember))
+		assert.ErrorIs(t, err, ErrUnknownMember)
 	})
 	t.Run("newer schema version", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":"s","verdict":"pass","findings":[]}`))
 		require.Error(t, err)
-		assert.True(t, errors.Is(err, ErrNewerSchemaVersion))
+		assert.ErrorIs(t, err, ErrNewerSchemaVersion)
 	})
 	t.Run("ordinary invalid document", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":"s","verdict":"perhaps","findings":[]}`))
 		require.Error(t, err)
-		assert.False(t, errors.Is(err, ErrUnknownMember))
-		assert.False(t, errors.Is(err, ErrNewerSchemaVersion))
+		require.NotErrorIs(t, err, ErrUnknownMember)
+		require.NotErrorIs(t, err, ErrNewerSchemaVersion)
 	})
 }
 

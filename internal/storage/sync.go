@@ -100,6 +100,7 @@ func (db *DB) HoldComment(ctx context.Context, id int64, reason string) error {
 }
 
 const experimentHoldPrefix = "held:experiment:"
+
 const reviewHoldPrefix = "held:review:"
 
 type heldReviewState struct {
@@ -143,11 +144,6 @@ func readHeldReview(ctx context.Context, store experimentStore, jobUUID uuid.UUI
 		return heldReviewState{}, true, true, nil
 	}
 	return state, true, false, nil
-}
-
-func clearHeldReview(ctx context.Context, store execer, jobUUID uuid.UUID) error {
-	_, err := store.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, reviewHoldKey(jobUUID))
-	return err
 }
 
 func recordHeldReview(ctx context.Context, store experimentStore, jobUUID, reviewUUID uuid.UUID, reason string) (bool, error) {
