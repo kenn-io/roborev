@@ -430,14 +430,6 @@ func upsertPulledExperimentDefinition(
 func (db *DB) UpsertPulledExperimentDefinition(
 	ctx context.Context, definition SyncableExperimentDefinition,
 ) error {
-	var held bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = ?)`,
-		experimentHoldKey(definition.ExperimentID)).Scan(&held); err != nil {
-		return err
-	}
-	if held {
-		return nil
-	}
 	return upsertPulledExperimentDefinition(ctx, db, definition)
 }
 
@@ -448,10 +440,6 @@ func (db *DB) UpsertPulledExperimentAssignment(ctx context.Context, assignment S
 		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,
 	); err != nil {
 		return err
-	}
-	if assignment.Definition.ExperimentID != assignment.ExperimentID ||
-		assignment.Definition.DefinitionHash == "" || assignment.Definition.DefinitionJSON == "" {
-		return errors.New("incomplete pulled experiment definition")
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -469,8 +457,7 @@ func (db *DB) UpsertPulledExperimentAssignment(ctx context.Context, assignment S
 		return nil
 	}
 
-	definition := assignment.Definition
-	if err := upsertPulledExperimentDefinition(ctx, tx, definition); err != nil {
+	if err := upsertPulledExperimentDefinition(ctx, tx, assignment.Definition); err != nil {
 		return err
 	}
 

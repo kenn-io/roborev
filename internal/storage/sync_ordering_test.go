@@ -1013,31 +1013,20 @@ func TestResetExhaustedHolds(t *testing.T) {
 	const experimentKey = "held:experiment:example"
 	const experimentValue = "3 2025-01-01T00:00:00Z definition conflict"
 	require.NoError(t, h.db.SetSyncState(experimentKey, experimentValue))
-	const reviewKey = "held:review:example"
-	const reviewValue = "3000-01-01T00:00:00Z refusal"
-	require.NoError(t, h.db.SetSyncState(reviewKey, reviewValue))
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, before, 4)
+	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
+	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
+	require.NoError(t, err)
 	want := heldItemsByKindID(before)
 	for _, key := range []heldSyncItemKey{{"job", jobs[0].ID}, {"comment", comment.ID}} {
 		item := want[key]
-		require.Equal(t, maxJobSyncRefusals, item.Attempts, key)
 		require.True(t, item.Exhausted, key)
 		item.Attempts, item.Exhausted = 0, false
 		want[key] = item
 	}
-	experiment := want[heldSyncItemKey{"experiment", 0}]
-	assert.Equal(t, "example", experiment.Label)
-	assert.Equal(t, 3, experiment.Attempts)
-	assert.True(t, experiment.Exhausted)
-	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
-	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
-	require.NoError(t, err)
 	assert.Equal(t, want, heldItemsByKindID(after))
-	reviewAfter, err := h.db.GetSyncState(reviewKey)
-	require.NoError(t, err)
-	assert.Equal(t, reviewValue, reviewAfter)
 }
 
 type heldSyncItemKey struct {

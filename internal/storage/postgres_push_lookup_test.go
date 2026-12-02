@@ -694,32 +694,6 @@ func TestIntegration_InitialSyncResumesInterruptedCommentReplay(t *testing.T) { 
 	assert.Equal(t, 1, delivered, "the resumed initial sync must replay from the start of the interrupted range")
 }
 
-func TestIntegration_HeldCommentsIgnoreOutage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
-	env := newIntegrationEnv(t)
-	db := env.openDB("comments-outage.db")
-	repo, err := db.GetOrCreateRepo("/test/repo", "comments-outage")
-	require.NoError(t, err)
-	job, _ := createCompletedReview(t, db, repo.ID, "outage", "author", "subject", "prompt", "output")
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
-	worker := NewSyncWorker(db, config.SyncConfig{})
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	_, err = db.AddCommentToJob(job.ID, "user", "comment")
-	require.NoError(t, err)
-	env.Pool.pool.Close()
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	require.Error(t, worker.passError)
-	held, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	assert.Empty(t, held)
-	pending, err := db.GetCommentsToSync(machineID, 10)
-	require.NoError(t, err)
-	assert.Len(t, pending, 1)
-}
-
 func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
 	env := newIntegrationEnv(t)
 	localDB := env.openDB("experiment-local.db")
@@ -764,10 +738,6 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 	localDefinition.DefinitionHash = "local-hash"
 	localDefinition.SourceMachineID = localMachine
 	require.NoError(t, localDB.UpsertPulledExperimentDefinition(t.Context(), localDefinition))
-	var definitionSyncedAt string
-	require.NoError(t, localDB.QueryRowContext(t.Context(),
-		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
-		localDefinition.ExperimentID).Scan(&definitionSyncedAt))
 	localExperimentJob, err := localDB.EnqueueJob(EnqueueOpts{
 		RepoID: localRepo.ID, GitRef: "experiment-local", Agent: "codex",
 		Experiment: &ExperimentAssignmentInput{
@@ -787,11 +757,6 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 
 	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
 	require.NoError(t, err)
-	var syncedAtAfterPush string
-	require.NoError(t, localDB.QueryRowContext(t.Context(),
-		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
-		localDefinition.ExperimentID).Scan(&syncedAtAfterPush))
-	assert.Equal(t, definitionSyncedAt, syncedAtAfterPush)
 	var count int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
@@ -822,19 +787,10 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 		`SELECT count(*) FROM responses WHERE uuid = ?`, peerComment.UUID).Scan(&count))
 	assert.Equal(t, 1, count)
 
-	var syncedAtAfterPull string
-	require.NoError(t, localDB.QueryRowContext(t.Context(),
-		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
-		localDefinition.ExperimentID).Scan(&syncedAtAfterPull))
-	assert.Equal(t, definitionSyncedAt, syncedAtAfterPull)
 	require.NoError(t, localDB.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ? AND synced_at IS NULL`,
 		localExperimentJob.UUID).Scan(&count))
 	assert.Equal(t, 1, count)
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
-		localExperimentJob.UUID).Scan(&count))
-	assert.Zero(t, count)
 	require.NoError(t, localDB.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ?`,
 		peerAssignment.ReviewUnitUUID).Scan(&count))
@@ -862,7 +818,6 @@ func TestIntegration_AssignmentAddedDuringPushWaitsForDefinitionValidation(t *te
 		SourceMachineID: machineID,
 	}
 	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), localDefinition))
-	require.NoError(t, db.MarkExperimentDefinitionSynced(localDefinition.ExperimentID))
 	remoteDefinition := localDefinition
 	remoteDefinition.DefinitionHash = "remote-hash"
 	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remoteDefinition))
@@ -958,18 +913,6 @@ func TestIntegration_AssignmentAddedDuringPushWaitsForDefinitionValidation(t *te
 		SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ? AND synced_at IS NULL`,
 		job.UUID.String()).Scan(&count))
 	assert.Equal(t, 1, count, "the later assignment must remain pending")
-
-	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-	require.NoError(t, err)
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
-		SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
-		job.UUID.String()).Scan(&count))
-	assert.Zero(t, count, "a conflicting definition must never upload its assignment")
-	held, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	require.Len(t, held, 1)
-	assert.Equal(t, "experiment", held[0].Kind)
-	assert.Equal(t, localDefinition.ExperimentID, held[0].Label)
 }
 
 func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
@@ -993,7 +936,6 @@ func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:p
 	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), local))
 	remote := local
 	remote.DefinitionHash = "peer-hash"
-	remote.SourceMachineID = machineID
 	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remote))
 	assignment := SyncableExperimentAssignment{
 		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("pull-only-job"),

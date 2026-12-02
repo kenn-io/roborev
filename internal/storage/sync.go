@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,29 +168,15 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := db.appendHeldExperimentAssignments(ctx, items, machineID); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items, db.appendHeldExperimentAssignments(ctx, items, machineID)
 }
 
 func (db *DB) appendHeldExperimentAssignments(
 	ctx context.Context, items []HeldSyncItem, machineID uuid.UUID,
 ) error {
-	hasHeldExperiment := false
-	for _, item := range items {
-		if item.Kind == "experiment" {
-			hasHeldExperiment = true
-			break
-		}
-	}
-	if !hasHeldExperiment {
+	if !slices.ContainsFunc(items, func(item HeldSyncItem) bool { return item.Kind == "experiment" }) {
 		return nil
 	}
 	rows, err := db.QueryContext(ctx, `
