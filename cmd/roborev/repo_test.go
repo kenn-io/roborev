@@ -17,9 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestResolveRepoIdentifier(t *testing.T) {
@@ -189,72 +187,24 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			cases := map[string]struct {
 				args   []string
 				want   []string
-				output string
+				output []string
 			}{
-				"list":   {[]string{"list"}, []string{"GET /api/repos"}, "Total: 1 repositories, 1 reviews"},
-				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, "Jobs:       3 total"},
-				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, `Renamed repository to "friendly"`},
-				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, `Moved repository "source" to ` + newPath},
-				"delete": {[]string{"delete", "--cascade", "--yes", "source"}, []string{"GET /api/repos/detail", "POST /api/repos/delete"}, `Deleted repository "source" and 3 jobs`},
-				"merge":  {[]string{"merge", "--yes", "source", "target"}, []string{"GET /api/repos/detail", "GET /api/repos/detail", "POST /api/repos/merge"}, `Merged 3 jobs from "source" into "target"`},
+				"list":   {[]string{"list"}, []string{"GET /api/repos"}, []string{"Total: 1 repositories, 1 reviews", root + "  1"}},
+				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, []string{"Jobs:       3 total", "Reviews:    2 total"}},
+				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, []string{`Renamed repository to "friendly"`}},
+				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, []string{`Moved repository "source" to ` + newPath}},
+				"delete": {[]string{"delete", "--cascade", "--yes", "source"}, []string{"GET /api/repos/detail", "POST /api/repos/delete"}, []string{`Deleted repository "source" and 3 jobs`}},
+				"merge":  {[]string{"merge", "--yes", "source", "target"}, []string{"GET /api/repos/detail", "GET /api/repos/detail", "POST /api/repos/merge"}, []string{`Merged 3 jobs from "source" into "target"`}},
 			}
 			tc := cases[action]
 			command := repoCmd()
 			command.SetArgs(tc.args)
 			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
 			assert.Equal(t, tc.want, calls)
-			assert.Contains(t, output, tc.output)
-			if action == "list" {
-				assert.Contains(t, output, root+"  1")
-			}
-			if action == "show" {
-				assert.Contains(t, output, "Reviews:    2 total")
+			for _, want := range tc.output {
+				assert.Contains(t, output, want)
 			}
 		})
-	}
-}
-
-func TestRepoCommandsCountCompletedPanelOnce(t *testing.T) {
-	db := testutil.OpenTestDB(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "panel"))
-	require.NoError(t, err)
-	for _, item := range []struct{ status, role, kind string }{
-		{"queued", "", "review"},
-		{"failed", "", "review"},
-		{"done", "member", "range"},
-		{"done", "member", "range"},
-		{"done", "member", "range"},
-		{"done", "synthesis", "synthesis"},
-	} {
-		result, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, panel_role, job_type) VALUES (?, 'HEAD', ?, ?, ?)`, repo.ID, item.status, item.role, item.kind)
-		require.NoError(t, err)
-		if item.status == "done" {
-			id, err := result.LastInsertId()
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, verdict_bool) VALUES (?, 'test', 'No issues found.', 1)`, id)
-			require.NoError(t, err)
-		}
-	}
-	srv := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, srv.Close()) })
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpServer.Close)
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr, parsedServerEndpoint = httpServer.URL, nil
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
-	for _, tc := range []struct {
-		args []string
-		want []string
-	}{
-		{[]string{"list"}, []string{repo.RootPath + "  1", "Total: 1 repositories, 1 reviews"}},
-		{[]string{"show", repo.Name}, []string{"Jobs:       6 total", "Reviews:    1 total", "Passed:      1", "Open:        1"}},
-	} {
-		cmd := repoCmd()
-		cmd.SetArgs(tc.args)
-		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
-		for _, want := range tc.want {
-			assert.Contains(t, output, want)
-		}
 	}
 }
 

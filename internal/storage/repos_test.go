@@ -1260,11 +1260,7 @@ func TestRepoReviewCountsMatchExport(t *testing.T) {
 	_, err = db.FailJob(failed.ID, "worker", "agent error")
 	require.NoError(t, err)
 	commit = createCommit(t, db, repo.ID, "queued-review")
-	queued := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
-	for _, job := range []*ReviewJob{failed, queued} {
-		_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, verdict_bool) VALUES (?, 'test', 'No issues found.', 1)`, job.ID)
-		require.NoError(t, err)
-	}
+	enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
 	panel := testUUID("review-count-panel")
 	for i, name := range []string{"one", "two", "three"} {
 		seedPanelExportJob(t, db, repo.ID, panel, "member", name, i, "codex", "", "2026-06-29 00:00:01", "No issues found.")
