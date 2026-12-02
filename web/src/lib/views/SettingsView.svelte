@@ -36,9 +36,7 @@
   type WorkflowKey = "review" | "fix" | "analysis";
   type RequiredLimit = "max_workers" | "job_timeout_minutes";
   type LimitKey =
-    | RequiredLimit
-    | "prompt_retention_days"
-    | "job_log_retention_days";
+    RequiredLimit | "prompt_retention_days" | "job_log_retention_days";
 
   interface Draft {
     revision: string;
@@ -58,10 +56,6 @@
     agent_costs: Record<string, number | null>;
   }
 
-  const requiredLimits: RequiredLimit[] = [
-    "max_workers",
-    "job_timeout_minutes",
-  ];
   // The largest whole-minute count a Go time.Duration holds.
   const maxTimeoutMinutes = 153722867;
 
@@ -117,19 +111,6 @@
   const backupOptions = $derived.by(() =>
     settings === null ? [] : agentChoices(settings, "None"),
   );
-  // A changed worker count or timeout must be positive. An empty field
-  // keeps a saved value of zero or less.
-  const limitErrors = $derived.by(() => {
-    const errors: Partial<Record<RequiredLimit, string>> = {};
-    if (draft === null || settings === null) return errors;
-    for (const key of requiredLimits) {
-      const value = draft.limits[key];
-      if (value === null ? settings[key] > 0 : value < 1)
-        errors[key] = "Enter 1 or more.";
-    }
-    return errors;
-  });
-  const invalid = $derived(Object.keys(limitErrors).length > 0);
   const savedAgents = $derived(
     settings === null
       ? new Set<string>()
@@ -272,8 +253,7 @@
   }
 
   function save(): void {
-    if (draft === null || settings === null || !dirty || invalid || locked)
-      return;
+    if (draft === null || settings === null || !dirty || locked) return;
     const body = toUpdate(draft, settings);
     saving = true;
     saveError = null;
@@ -470,12 +450,6 @@
         </SettingsSection>
       {:else if draft !== null && id === "limits"}
         {@const pinned = settings?.pinned_max_workers ?? 0}
-        {@const workersHint =
-          pinned > 0
-            ? "settings-workers-hint"
-            : limitErrors.max_workers
-              ? "settings-workers-error"
-              : undefined}
         <SettingsSection title="Jobs">
           <div class="row">
             <span class="row__text">
@@ -486,21 +460,14 @@
                 <span class="hint" id="settings-workers-hint"
                   >Fixed by <code>--workers</code> when the daemon started.</span
                 >
-              {:else if limitErrors.max_workers}
-                <span class="hint hint--error" id="settings-workers-error"
-                  >{limitErrors.max_workers}</span
-                >
               {/if}
             </span>
             <NumberInput
-              class={saving && editable && pinned === 0
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-workers"
-              ariaDescribedby={workersHint}
+              ariaDescribedby={pinned > 0 ? "settings-workers-hint" : undefined}
               value={pinned > 0 ? pinned : draft.limits.max_workers}
               min={1}
-              invalid={pinned === 0 && limitErrors.max_workers !== undefined}
               disabled={locked || pinned > 0}
               oninput={(workers) => {
                 if (draft !== null) draft.limits.max_workers = workers;
@@ -509,29 +476,16 @@
             />
           </div>
           <div class="row">
-            <span class="row__text">
-              <label class="field__label" for="settings-timeout"
-                >Job timeout</label
-              >
-              {#if limitErrors.job_timeout_minutes}
-                <span class="hint hint--error" id="settings-timeout-error"
-                  >{limitErrors.job_timeout_minutes}</span
-                >
-              {/if}
-            </span>
+            <label class="field__label" for="settings-timeout"
+              >Job timeout</label
+            >
             <NumberInput
-              class={saving && editable
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-timeout"
-              ariaDescribedby={limitErrors.job_timeout_minutes
-                ? "settings-timeout-error"
-                : undefined}
               value={draft.limits.job_timeout_minutes}
               min={1}
               max={maxTimeoutMinutes}
               placeholder="30"
-              invalid={limitErrors.job_timeout_minutes !== undefined}
               disabled={locked}
               suffix={minutes}
               oninput={(timeout) => {
@@ -554,7 +508,6 @@
               >
             </span>
             <Toggle
-              class={saving && editable ? "limits-save-pending" : ""}
               ariaLabel="Route by spend"
               disabled={locked}
               bind:checked={draft.budget_enabled}
@@ -565,9 +518,7 @@
               >Daily limit</label
             >
             <NumberInput
-              class={saving && editable && draft.budget_enabled
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-daily-limit"
               value={draft.daily_limit}
               min={0}
@@ -587,9 +538,7 @@
               >
             </span>
             <NumberInput
-              class={saving && editable && draft.budget_enabled
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-reserve"
               value={draft.reserve_floor}
               min={0}
@@ -616,9 +565,7 @@
                     >{name}</label
                   >
                   <NumberInput
-                    class={saving && editable && draft.budget_enabled
-                      ? "number limits-save-pending"
-                      : "number"}
+                    class="number"
                     id={`settings-cost-${name}`}
                     value={draft.agent_costs[name] ?? null}
                     min={0}
@@ -642,9 +589,6 @@
             >
               <span class="costs__new">
                 <TextInput
-                  class={saving && editable && draft.budget_enabled
-                    ? "limits-save-pending"
-                    : ""}
                   ariaLabel="Agent name"
                   ariaDescribedby={newAgentListed
                     ? "settings-new-agent-error"
@@ -691,9 +635,7 @@
               >
             </span>
             <NumberInput
-              class={saving && editable
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-prompt-retention"
               value={draft.limits.prompt_retention_days}
               min={0}
@@ -710,9 +652,7 @@
               >Keep job logs</label
             >
             <NumberInput
-              class={saving && editable
-                ? "number limits-save-pending"
-                : "number"}
+              class="number"
               id="settings-log-retention"
               value={draft.limits.job_log_retention_days}
               min={0}
@@ -817,7 +757,7 @@
           surface="solid"
           tone="info"
           busy={saving}
-          disabled={!dirty || invalid || !editable}
+          disabled={!dirty || !editable}
           onclick={save}
         />
       </div>
@@ -1015,10 +955,6 @@
   .textarea:disabled {
     cursor: not-allowed;
     opacity: 0.6;
-  }
-
-  :global(.limits-save-pending) {
-    --opacity-disabled: 1;
   }
 
   .row {
