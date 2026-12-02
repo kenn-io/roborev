@@ -267,7 +267,7 @@ func TestLostPostCommitWarning(t *testing.T) {
 				want := ""
 				switch state {
 				case "post-rewrite", "pre-push":
-					want = fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+					want = fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", repo.Root)
 				case "unmanaged with companion":
 					want = fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
 				}
@@ -324,7 +324,7 @@ func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 				repo.Run("config", "core.hooksPath", hooksDir)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-rewrite"), []byte(githook.GeneratePostRewriteWithBinary("roborev")), 0o755))
-			want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+			want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", repo.Root)
 			logs.Reset()
 			repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
 			assert.Contains(t, logs.String(), want)
@@ -416,6 +416,6 @@ func TestServerStartRepairsRegisteredHooks(t *testing.T) {
 	cmd.Env = append(os.Environ(), "ROBOREV_TEST_START_HOOK_REPO="+repo.Root)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
-	want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
+	want := fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not queued for review when made; run 'roborev init' to install", repo.Root)
 	assert.Contains(t, string(output), want)
 }
