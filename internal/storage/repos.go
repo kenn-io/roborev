@@ -688,21 +688,11 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 		return ErrRepoHasJobs
 	}
 
-	// Remove comment holds before deleting responses, including legacy
-	// commit-linked comments that do not have a parent job.
-	_, err = conn.ExecContext(ctx, `
-		DELETE FROM sync_state WHERE key IN (
-			SELECT 'held:comment:' || uuid FROM responses
-			WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?)
-			   OR commit_id IN (SELECT id FROM commits WHERE repo_id = ?)
-		)
-	`, repoID, repoID)
-	if err != nil {
-		return err
-	}
-
 	if cascade {
 		// Delete in correct order due to foreign keys
+		if _, err := conn.ExecContext(ctx, `DELETE FROM sync_state WHERE key IN (SELECT 'held:comment:' || uuid FROM responses WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?))`, repoID); err != nil {
+			return err
+		}
 		// 1a. Delete responses for jobs in this repo (job_id based)
 		_, err := conn.ExecContext(ctx, `
 			DELETE FROM responses WHERE job_id IN (

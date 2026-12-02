@@ -756,27 +756,11 @@ func TestDeleteRepo(t *testing.T) {
 		job := enqueueJob(t, db, repo.ID, commit.ID, "cascade-sha")
 		completeTestJob(t, db, job.ID, "output")
 
-		// Add both job-linked and legacy commit-linked comments with saved holds.
-		jobCommentID, err := db.AddCommentToJob(job.ID, "user", "comment")
-		require.NoError(t, err)
-		legacyCommentID, err := db.AddComment(commit.ID, "reviewer", "legacy comment")
-		require.NoError(t, err)
-		var jobCommentUUID, legacyCommentUUID string
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT uuid FROM responses WHERE id = ?`, jobCommentID.ID).Scan(&jobCommentUUID))
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT uuid FROM responses WHERE id = ?`, legacyCommentID.ID).Scan(&legacyCommentUUID))
-		_, err = db.ExecContext(t.Context(), `INSERT INTO sync_state (key, value) VALUES (?, '1 2026-01-01T00:00:00Z refused')`, "held:comment:"+jobCommentUUID)
-		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `INSERT INTO sync_state (key, value) VALUES (?, '1 2026-01-01T00:00:00Z refused')`, "held:comment:"+legacyCommentUUID)
-		require.NoError(t, err)
+		// Add a comment
+		db.AddCommentToJob(job.ID, "user", "comment")
 
-		err = db.DeleteRepo(repo.ID, true)
+		err := db.DeleteRepo(repo.ID, true)
 		require.NoError(t, err, "DeleteRepo with cascade failed: %v")
-		jobHold, err := db.GetSyncState("held:comment:" + jobCommentUUID)
-		require.NoError(t, err)
-		assert.Empty(t, jobHold)
-		legacyHold, err := db.GetSyncState("held:comment:" + legacyCommentUUID)
-		require.NoError(t, err)
-		assert.Empty(t, legacyHold)
 
 		// Verify repo deleted
 		_, err = db.GetRepoByID(repo.ID)

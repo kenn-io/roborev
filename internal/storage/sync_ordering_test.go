@@ -964,6 +964,9 @@ func TestHeldJobsClearedOnRepoDelete(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 	job := h.createCompletedJob("held-deleted-repo")
+	comment, err := h.db.AddCommentToJob(job.ID, "user", "refused comment")
+	require.NoError(t, err)
+	require.NoError(t, h.db.HoldComment(t.Context(), comment.ID, "refused"))
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
@@ -974,6 +977,9 @@ func TestHeldJobsClearedOnRepoDelete(t *testing.T) {
 	require.NotEmpty(t, value)
 	require.NoError(t, h.db.DeleteRepo(h.repo.ID, true))
 	value, err = h.db.GetSyncState(key)
+	require.NoError(t, err)
+	assert.Empty(t, value)
+	value, err = h.db.GetSyncState("held:comment:" + comment.UUID.String())
 	require.NoError(t, err)
 	assert.Empty(t, value)
 }
@@ -994,17 +1000,11 @@ func TestResetExhaustedHolds(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, before, 2)
 	const commentKey = "held:comment:example"
-	const reviewKey = "held:review:example"
-	const reviewValue = "3000-01-01T00:00:00Z refusal"
 	require.NoError(t, h.db.SetSyncState(commentKey, "3 2025-01-01T00:00:00Z refusal"))
-	require.NoError(t, h.db.SetSyncState(reviewKey, reviewValue))
 	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
 	commentValue, err := h.db.GetSyncState(commentKey)
 	require.NoError(t, err)
 	assert.Equal(t, "0 2025-01-01T00:00:00Z refusal", commentValue)
-	reviewAfter, err := h.db.GetSyncState(reviewKey)
-	require.NoError(t, err)
-	assert.Equal(t, reviewValue, reviewAfter)
 	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, after, 2)

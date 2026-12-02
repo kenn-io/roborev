@@ -1754,28 +1754,25 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 	return success, firstErr
 }
 
-// BatchInsertResponses retries a failed batch one response at a time.
+// BatchInsertResponses inserts multiple responses in a single batch operation.
+// It returns each response's error, retrying a refused batch one response at a time.
 func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableResponse) ([]error, error) {
 	if len(responses) == 0 {
 		return nil, nil
 	}
+
 	batch := &pgx.Batch{}
 	for _, r := range responses {
-		batch.Queue(`INSERT INTO responses (
-			uuid, job_uuid, responder, response, source, source_machine_id, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (uuid) DO NOTHING`,
-			r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+		batch.Queue(`
+			INSERT INTO responses (
+				uuid, job_uuid, responder, response, source, source_machine_id, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (uuid) DO NOTHING
+		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
-	br := p.pool.SendBatch(ctx, batch)
-	var batchErr error
-	for range responses {
-		if _, err := br.Exec(); err != nil && batchErr == nil {
-			batchErr = err
-		}
-	}
-	if err := br.Close(); err != nil && batchErr == nil {
-		batchErr = err
-	}
+
+	// Close reads every result and returns the first error. The batch commits as a unit.
+	batchErr := p.pool.SendBatch(ctx, batch).Close()
 	rowErrors := make([]error, len(responses))
 	if batchErr == nil {
 		return rowErrors, nil
