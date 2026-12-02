@@ -20,7 +20,12 @@ import (
 func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
 	// A daemon run from `go run` or a test binary would bake an ephemeral
 	// path into hooks; leave hooks alone in that case.
-	if exe, err := os.Executable(); err != nil || kitdaemon.IsEphemeralExecutable(exe) {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("Warning: hook repair skipped: %v", err)
+		return
+	}
+	if kitdaemon.IsEphemeralExecutable(exe) {
 		return
 	}
 	resolution, err := githook.ResolveRoborevPath("")
