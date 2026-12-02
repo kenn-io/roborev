@@ -503,6 +503,59 @@ var updateDaemonBinaries struct {
 	err       error
 }
 
+func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the synthetic review agent is a POSIX shell script")
+	}
+	oldBinary, newBinary := versionedUpdateDaemonBinaries(t)
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
+	repo := testutil.NewGitRepo(t)
+	firstSHA := repo.CommitFile("first.txt", "first\n", "first")
+	release := filepath.Join(dataDir, "release")
+	script := writeSlowUpdateAgent(t, dataDir)
+	holdUpdateAgent(t, script, release)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))), 0o600))
+	old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
+	// The hook may start a detached replacement even if the commit fails.
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, newBinary, "daemon", "stop")
+		cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
+		_ = cmd.Run()
+	})
+	active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
+	waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
+	repo.WriteHook("#!/bin/sh\nexec " + strconv.Quote(newBinary) + " post-commit\n")
+	repo.WriteFile("busy.txt", "busy\n")
+	repo.Run("add", "busy.txt")
+	repo.Run("commit", "-m", "busy")
+	busySHA := repo.HeadSHA()
+	assertDaemonUpdateVersion(t, old.endpoint, "v-old")
+	// Job IDs are sequential in the fresh database: the hook's job follows active.
+	busy := getUpdateJob(t, old.endpoint, active.ID+1)
+	assert.Equal(t, busySHA, busy.GitRef)
+	assert.Equal(t, storage.JobStatusQueued, busy.Status)
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	for _, id := range []int64{active.ID, busy.ID} {
+		waitForUpdateJobStatus(t, old.endpoint, id, storage.JobStatusDone, 15*time.Second)
+	}
+	repo.WriteFile("idle.txt", "idle\n")
+	repo.Run("add", "idle.txt")
+	repo.Run("commit", "-m", "idle")
+	idleSHA := repo.HeadSHA()
+	waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
+	info, err := daemon.GetAnyRunningDaemon()
+	require.NoError(t, err)
+	assertDaemonUpdateVersion(t, info.Endpoint(), "v-new")
+	assert.Equal(t, idleSHA, getUpdateJob(t, info.Endpoint(), busy.ID+1).GitRef)
+	waitForUpdateJobStatus(t, info.Endpoint(), busy.ID+1, storage.JobStatusDone, 15*time.Second)
+}
+
 func versionedUpdateDaemonBinaries(t *testing.T) (string, string) {
 	t.Helper()
 	updateDaemonBinaries.once.Do(func() {
@@ -549,6 +602,15 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
 `
 	require.NoError(t, os.WriteFile(path, []byte(body), 0o755))
 	return path
+}
+
+func holdUpdateAgent(t *testing.T, script, release string) {
+	t.Helper()
+	body, err := os.ReadFile(script)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "sleep 2")
+	body = bytes.Replace(body, []byte("sleep 2"), []byte("while [ ! -f "+strconv.Quote(release)+" ]; do sleep 0.05; done"), 1)
+	require.NoError(t, os.WriteFile(script, body, 0o755))
 }
 
 func startIsolatedUpdateDaemon(
