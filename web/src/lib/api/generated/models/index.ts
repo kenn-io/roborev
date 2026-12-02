@@ -240,6 +240,8 @@ export * from "./usage";
 export * from "./verdictStats";
 export * from "./webBackupSettings";
 export * from "./webBootstrapInputBody";
+export * from "./webBudgetSettings";
+export * from "./webBudgetSettingsAgentCosts";
 export * from "./webLoginRequest";
 export * from "./webSessionCapabilities";
 export * from "./webSessionCredentials";

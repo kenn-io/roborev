@@ -6,13 +6,16 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 	"go.kenn.io/kit/atomicfile"
 )
 
-// UpdateGlobalFields edits top-level settings while retaining the rest of the file.
+// UpdateGlobalFields edits settings while retaining the rest of the file.
 func UpdateGlobalFields(path string, values map[string]any) error {
 	if len(values) == 0 {
 		return nil
@@ -21,29 +24,48 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	original, values, err = prepareBudgetSettings(original, values)
+	if err != nil {
+		return err
+	}
 	var parser unstable.Parser
 	parser.KeepComments = true
 	parser.Reset(original)
 	var body bytes.Buffer
 	added := maps.Clone(values)
-	last, inTable := 0, false
+	last := 0
+	var table []string
 	for parser.NextExpression() {
 		expr := parser.Expression()
 		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
-			inTable = true
+			var parts []string
+			keys := expr.Key()
+			for keys.Next() {
+				parts = append(parts, string(keys.Node().Data))
+			}
+			table = parts
 			continue
 		}
-		if inTable || expr.Kind != unstable.KeyValue {
+		if expr.Kind != unstable.KeyValue {
 			continue
 		}
 		keys := expr.Key()
-		keys.Next()
-		keyNode := keys.Node()
-		key := string(keyNode.Data)
-		if keys.Next() {
-			continue
+		var parts []string
+		var keyNode *unstable.Node
+		for keys.Next() {
+			keyNode = keys.Node()
+			parts = append(parts, string(keyNode.Data))
 		}
-		value, ok := values[key]
+		path := append(slices.Clone(table), parts...)
+		key := ""
+		var value any
+		var ok bool
+		for candidate, v := range values {
+			if slices.Equal(path, settingsKeyParts(candidate)) {
+				key, value, ok = candidate, v, true
+				break
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -53,7 +75,7 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 			delete(added, key)
 			continue
 		}
-		encoded, err := tomlv2.Marshal(map[string]any{key: value})
+		encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: value})
 		if err != nil {
 			return err
 		}
@@ -70,11 +92,74 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 		return err
 	}
 	body.Write(original[last:])
-	header, err := tomlv2.Marshal(added)
-	if err != nil {
-		return err
+	data := body.Bytes()
+	// Insert dotted keys in their nearest existing table. This also works when
+	// another dotted key has already created the parent table implicitly.
+	keys := make([]string, 0, len(added))
+	for key, value := range added {
+		if value != nil {
+			keys = append(keys, key)
+		}
 	}
-	data := append(header, body.Bytes()...)
+	sort.Strings(keys)
+	for _, key := range keys {
+		parts := settingsKeyParts(key)
+		var p unstable.Parser
+		p.Reset(data)
+		var table, best []string
+		end := len(data)
+		bestEnd := end
+		for p.NextExpression() {
+			expr := p.Expression()
+			if expr.Kind != unstable.Table && expr.Kind != unstable.ArrayTable {
+				continue
+			}
+			iter := expr.Key()
+			var next []string
+			start := 0
+			for iter.Next() {
+				if len(next) == 0 {
+					start = bytes.LastIndexByte(data[:iter.Node().Raw.Offset], '\n') + 1
+				}
+				next = append(next, string(iter.Node().Data))
+			}
+			if slices.Equal(table, best) {
+				bestEnd = start
+			}
+			table = next
+			if len(table) < len(parts) && slices.Equal(parts[:len(table)], table) && len(table) > len(best) {
+				best = slices.Clone(table)
+				bestEnd = len(data)
+			}
+		}
+		if err := p.Error(); err != nil {
+			return err
+		}
+		// Keep existing blank lines with the next table, not between keys.
+		for bestEnd > 0 {
+			end := bestEnd - 1
+			if data[end] != '\n' {
+				break
+			}
+			start := bytes.LastIndexByte(data[:end], '\n') + 1
+			if len(bytes.TrimSpace(data[start:end])) != 0 {
+				break
+			}
+			bestEnd = start
+		}
+		encoded, err := settingsAssignment(parts[len(best):], added[key])
+		if err != nil {
+			return err
+		}
+		if bestEnd > 0 && data[bestEnd-1] != '\n' {
+			encoded = append([]byte("\n"), encoded...)
+		}
+		next := make([]byte, 0, len(data)+len(encoded))
+		next = append(next, data[:bestEnd]...)
+		next = append(next, encoded...)
+		next = append(next, data[bestEnd:]...)
+		data = next
+	}
 	var parsed map[string]any
 	if err := tomlv2.Unmarshal(data, &parsed); err != nil {
 		return err
@@ -107,4 +192,93 @@ func settingsValue(parser *unstable.Parser, value *unstable.Node, encoded []byte
 		return encoded
 	}
 	return append(append([]byte("[\n"), comments.Bytes()...), encoded[1:]...)
+}
+
+// settingsKeyParts keeps the agent name as one TOML key, including its dots.
+func settingsKeyParts(key string) []string {
+	const costs = "budget.agent_costs."
+	if strings.HasPrefix(key, costs) {
+		return []string{"budget", "agent_costs", strings.TrimPrefix(key, costs)}
+	}
+	return strings.Split(key, ".")
+}
+
+func settingsAssignment(parts []string, value any) ([]byte, error) {
+	var names []string
+	for _, part := range parts {
+		key, err := tomlv2.Marshal(map[string]any{part: 1})
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, strings.TrimSpace(string(key[:bytes.IndexByte(key, '=')])))
+	}
+	encoded, err := tomlv2.Marshal(map[string]any{"value": value})
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(strings.Join(names, ".")+" = "), encoded[bytes.IndexByte(encoded, '=')+2:]...), nil
+}
+
+// prepareBudgetSettings limits budget edits to block tables and expands the
+// requested budget into individual assignments without touching other values.
+func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[string]any, error) {
+	budget, changed := values["budget"].(BudgetConfig)
+	if !changed {
+		return data, values, nil
+	}
+	var parsed struct {
+		Budget BudgetConfig `toml:"budget"`
+	}
+	if err := tomlv2.Unmarshal(data, &parsed); err != nil {
+		return nil, nil, err
+	}
+	var p unstable.Parser
+	p.Reset(data)
+	var table []string
+	hasBudget, hasCosts := false, false
+	for p.NextExpression() {
+		expr := p.Expression()
+		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
+			table = nil
+			iter := expr.Key()
+			for iter.Next() {
+				table = append(table, string(iter.Node().Data))
+			}
+			hasBudget = hasBudget || slices.Equal(table, []string{"budget"})
+			hasCosts = hasCosts || slices.Equal(table, []string{"budget", "agent_costs"})
+			continue
+		}
+		if expr.Kind != unstable.KeyValue {
+			continue
+		}
+		var parts []string
+		iter := expr.Key()
+		for iter.Next() {
+			parts = append(parts, string(iter.Node().Data))
+		}
+		if len(table) == 0 && len(parts) > 0 && parts[0] == "budget" || slices.Equal(table, []string{"budget"}) && len(parts) > 0 && (len(parts) > 1 || parts[0] == "agent_costs") {
+			return nil, nil, errors.New("budget settings require block tables")
+		}
+	}
+	if err := p.Error(); err != nil {
+		return nil, nil, err
+	}
+	values = maps.Clone(values)
+	delete(values, "budget")
+	values["budget.enabled"] = budget.Enabled
+	values["budget.daily_limit_cents"] = budget.DailyLimitCents
+	values["budget.reserve_floor_cents"] = budget.ReserveFloorCents
+	for name := range parsed.Budget.AgentCosts {
+		values["budget.agent_costs."+name] = nil
+	}
+	for name, cost := range budget.AgentCosts {
+		values["budget.agent_costs."+name] = cost
+	}
+	if !hasBudget {
+		data = append(data, []byte("\n[budget]\n")...)
+	}
+	if !hasCosts && len(budget.AgentCosts) > 0 {
+		data = append(data, []byte("\n[budget.agent_costs]\n")...)
+	}
+	return data, values, nil
 }

@@ -1,16 +1,20 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -32,6 +36,9 @@ func settingsTestServer(t *testing.T) (*Server, string) {
 
 func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate) *httptest.ResponseRecorder {
 	t.Helper()
+	if update.Budget.AgentCosts == nil {
+		update.Budget.AgentCosts = map[string]int{}
+	}
 	if update.Overrides == nil {
 		update.Overrides = []WebSettingsOverride{}
 	}
@@ -196,7 +203,11 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
-	update := WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "test"}, ExcludePatterns: []string{"generated/**"}}
+	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
+	require.NoError(t, err)
+	update := webSettingsUpdateFromConfig(cfg)
+	update.Review.Agent = "test"
+	update.ExcludePatterns = []string{"generated/**"}
 	response := putLocalWebSettings(t, server, update)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha})
@@ -234,7 +245,7 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 	for _, mode := range []string{"remote browser", "bearer"} {
 		t.Run(mode, func(t *testing.T) {
 			server, path := settingsTestServer(t)
-			request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}})
+			request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}, Budget: WebBudgetSettings{AgentCosts: map[string]int{}}})
 			var handler http.Handler
 			if mode == "remote browser" {
 				var sessions *BrowserSessionManager
@@ -257,4 +268,151 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 			assert.Equal(t, "codex", cfg.ReviewAgent)
 		})
 	}
+}
+
+func TestWebSettingsLimits(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	originalRevision := settings.Revision
+	settings.MaxWorkers = 2
+	settings.JobTimeoutMinutes = 45
+	settings.JobLogRetentionDays = 1
+	settings.PromptRetentionDays = 7
+	settings.Budget = WebBudgetSettings{Enabled: true, DailyLimitCents: 500, ReserveFloorCents: 100, AgentCosts: map[string]int{"codex": 12, "gemini": 5}}
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var saved WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &saved))
+	assert.NotEqual(t, originalRevision, saved.Revision)
+	assert.Equal(t, settings.Budget, saved.Budget)
+	assert.Equal(t, 2, server.workerPool.MaxWorkers())
+	assert.Equal(t, 45, saved.JobTimeoutMinutes)
+	assert.Equal(t, 7, saved.PromptRetentionDays)
+	assert.Equal(t, 1, saved.JobLogRetentionDays)
+	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+	logPath := JobLogPath(12345)
+	require.NoError(t, os.WriteFile(logPath, []byte("old"), 0o600))
+	old := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, os.Chtimes(logPath, old, old))
+	server.applyRetention(t.Context(), time.Now())
+	assert.NoFileExists(t, logPath)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, invalid := range []WebSettingsUpdate{func() WebSettingsUpdate { v := saved.WebSettingsUpdate; v.MaxWorkers = 0; return v }(), func() WebSettingsUpdate { v := saved.WebSettingsUpdate; v.Budget.DailyLimitCents = 0; return v }()} {
+		response = putLocalWebSettings(t, server, invalid)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	}
+}
+
+func TestWebSettingsPinnedWorkers(t *testing.T) {
+	server, _ := settingsTestServer(t)
+	server.configWatcher.pinnedMaxWorkers = 8
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, 8, settings.PinnedMaxWorkers)
+	original := settings.MaxWorkers
+	settings.MaxWorkers = original + 1
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	settings.MaxWorkers = original
+	settings.JobTimeoutMinutes++
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var saved WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &saved))
+	assert.Equal(t, original, saved.MaxWorkers)
+	assert.Equal(t, 8, saved.PinnedMaxWorkers)
+}
+
+func TestWebSettingsTimeoutDurationBound(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	settings.JobTimeoutMinutes = 153722868
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "153722867")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	settings.JobTimeoutMinutes = 153722867
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
+	server, path := settingsTestServer(t)
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	cfg.MaxWorkers = 300
+	cfg.JobTimeoutMinutes = 0
+	cfg.PromptRetentionDays = -7
+	cfg.JobLogRetentionDays = -3
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, 300, settings.MaxWorkers)
+	assert.Equal(t, 0, settings.JobTimeoutMinutes)
+	assert.Equal(t, 0, settings.PromptRetentionDays)
+	assert.Equal(t, 0, settings.JobLogRetentionDays)
+	settings.ReviewGuidelines = "updated"
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, update := range []WebSettingsUpdate{func() WebSettingsUpdate { v := settings.WebSettingsUpdate; v.MaxWorkers = 0; return v }(), func() WebSettingsUpdate { v := settings.WebSettingsUpdate; v.PromptRetentionDays = -1; return v }(), func() WebSettingsUpdate { v := settings.WebSettingsUpdate; v.JobLogRetentionDays = -1; return v }()} {
+		response = putLocalWebSettings(t, server, update)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	}
+	settings.MaxWorkers = 1
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.MaxWorkers = 300
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, 300, server.workerPool.MaxWorkers())
+}
+
+func TestWebSettingsTimeoutAppliesToWorker(t *testing.T) {
+	server, _ := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	settings.JobTimeoutMinutes = 2
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var remaining time.Duration
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "settings-timeout-test", ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+		deadline, ok := ctx.Deadline()
+		if ok {
+			remaining = time.Until(deadline)
+		}
+		return "No issues found.", nil
+	}})
+	repo := testutil.NewTestRepoWithCommit(t)
+	storedRepo, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	_, err = server.db.EnqueueJob(storage.EnqueueOpts{RepoID: storedRepo.ID, GitRef: "prompt", Agent: "settings-timeout-test", Prompt: "Review this codebase", JobType: storage.JobTypeTask})
+	require.NoError(t, err)
+	job, err := server.db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	server.workerPool.processJob(testWorkerID, job)
+	assert.InDelta(t, (2 * time.Minute).Seconds(), remaining.Seconds(), 5)
 }
