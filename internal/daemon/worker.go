@@ -64,6 +64,8 @@ type WorkerPool struct {
 	activityLog          *ActivityLog
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
+	// archiveClient is replaced by tests; nil uses the Kata CLI.
+	archiveClient func(string) kata.Client
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.
@@ -1374,6 +1376,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	var reviewPrompt string
 	var rubricDigest *string
+	var rubricBytes []byte
+	var rubricArchiveEnabled bool
+	var rubricArchiveSkipReason string
 	var fileCoverage *storage.ReviewFileCoverage
 	var promptToPersist string
 	effectiveMinSeverity := job.MinSeverity
@@ -1484,6 +1489,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			reviewPrompt = built.Prompt
 			if built.RubricSHA256 != "" {
 				rubricDigest = &built.RubricSHA256
+				rubricBytes = built.Rubric
+				rubricArchiveEnabled = built.RubricArchiveEnabled
+				rubricArchiveSkipReason = built.RubricArchiveSkipReason
 			}
 		} else {
 			// Build the complete prompt; preparation happens after all additions.
@@ -1504,6 +1512,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			reviewPrompt = built.Prompt
 			if built.RubricSHA256 != "" {
 				rubricDigest = &built.RubricSHA256
+				rubricBytes = built.Rubric
+				rubricArchiveEnabled = built.RubricArchiveEnabled
+				rubricArchiveSkipReason = built.RubricArchiveSkipReason
 			}
 			if err == nil {
 				fileCoverage = coverageFromCensus(census)
@@ -1546,6 +1557,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	job.RubricSHA256 = rubricDigest
+	archiveEligible := prepareRubricArchive(job, rubricArchiveEnabled, rubricBytes)
 
 	// Get the configured job agent. Backup failover is handled explicitly by
 	// failOrRetryAgent so jobs never silently run on the hardcoded fallback chain.
@@ -2066,6 +2078,24 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		event.WorktreePath = eventWorktreePath
 		wp.broadcaster.Broadcast(event)
 	})
+	if completed && rubricArchiveSkipReason != "" {
+		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
+	}
+	if completed && archiveEligible {
+		archiveJob := *job
+		archivePath := checkout.resolvedConfigRepoPath()
+		client := kata.Client(kata.NewCLIClient(archivePath))
+		if wp.archiveClient != nil {
+			client = wp.archiveClient(archivePath)
+		}
+		wp.wg.Go(func() {
+			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), rubricArchiveTimeout)
+			defer archiveCancel()
+			archiveRubric(archiveCtx, client, archiveJob, archivePath, rubricBytes, *rubricDigest, func(err error) {
+				log.Printf("rubric archive for job %d failed; check Kata binding and Docbank setup: %v", archiveJob.ID, err)
+			})
+		})
+	}
 	if completed && wp.captureSetupFinished != nil {
 		wp.captureSetupFinished()
 	}
