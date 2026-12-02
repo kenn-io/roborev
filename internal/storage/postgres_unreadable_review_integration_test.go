@@ -108,6 +108,47 @@ func TestIntegration_UnreadableReviewDoesNotBlockLaterPulls(t *testing.T) { //no
 	assert.Equal(t, 1, count)
 }
 
+func TestIntegration_RemoteJobRerunClearsUnreadableReviewHold(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "unreadable-rerun-local")
+	peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "unreadable-rerun-peer")
+	job, review := createCompletedReview(t, peerDB, peerRepo.ID,
+		"unreadable-rerun", "author", "subject", "prompt", "remote summary")
+	peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
+	_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.NoError(t, peerWorker.passError)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = structured_output || '{"risk_score":0.9}'::jsonb,
+		updated_at = clock_timestamp() WHERE uuid = $1`, *review.UUID)
+	require.NoError(t, err)
+
+	worker := NewSyncWorker(localDB, config.SyncConfig{})
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	held, err := localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+
+	_, err = env.Pool.pool.Exec(t.Context(), `DELETE FROM roborev.reviews WHERE uuid = $1`, *review.UUID)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.review_jobs SET
+		enqueued_at = clock_timestamp(), started_at = NULL, finished_at = NULL,
+		status = 'queued', updated_at = clock_timestamp() WHERE uuid = $1`, *job.UUID)
+	require.NoError(t, err)
+
+	stats, err := worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Jobs)
+	held, err = localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	assert.Empty(t, held, "a remote rerun supersedes the unreadable review")
+	var count int
+	require.NoError(t, localDB.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM reviews WHERE job_id = ?`, job.ID).Scan(&count))
+	assert.Zero(t, count)
+}
+
 func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
 	for _, writePath := range []string{"single", "batch"} {
 		t.Run(writePath, func(t *testing.T) {

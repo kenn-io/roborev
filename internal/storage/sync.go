@@ -1524,6 +1524,9 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 			if _, err := s.exec(ctx, `UPDATE legacy_reviews SET resolved_at = ? WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?) AND resolved_at IS NULL`, now, j.UUID); err != nil {
 				return false, fmt.Errorf("retire previous attempt archive: %w", err)
 			}
+			if err := s.clearHeldReview(ctx, j.UUID); err != nil {
+				return false, fmt.Errorf("clear previous attempt review hold: %w", err)
+			}
 		}
 		if _, err := s.exec(ctx, `UPDATE job_content SET prompt = NULL, patch = NULL WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?)`, j.UUID); err != nil {
 			return false, fmt.Errorf("clear previous attempt content: %w", err)
@@ -1634,6 +1637,8 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		return false, nil
 	}
 	if heldThisReview && hold.ReaderVersion == version.Version {
+		// The cursor lookback can return this row again before the reader changes.
+		// Keep it held without decoding the same unsupported document again.
 		return false, nil
 	}
 	// SQLite datetime() discards subsecond precision. Compare the stored
