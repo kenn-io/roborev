@@ -21,6 +21,46 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
+func TestSyncHealthCheckConnectionError(t *testing.T) {
+	t.Parallel()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: "postgres://" + address + "/test"})
+	worker.running = true
+	_, err = worker.connect(time.Second)
+	require.Error(t, err)
+	healthy, message := worker.HealthCheck()
+	assert.False(t, healthy)
+	assert.Equal(t, "not connected: PostgreSQL is unreachable", message)
+}
+
+func TestSyncConnectMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("refused")}, "PostgreSQL is unreachable"},
+		{"timeout", context.DeadlineExceeded, "PostgreSQL connection timed out"},
+		{"authentication", &pgconn.PgError{Code: "28P01", Message: "user-a password-a database-a host-a.example"}, "PostgreSQL authentication or permission denied"},
+		{"schema too new", &pgSchemaTooNewError{current: pgSchemaVersion + 1}, fmt.Sprintf("database schema version %d is newer than supported version %d; upgrade RoboRev", pgSchemaVersion+1, pgSchemaVersion)},
+		{"server refused TLS", errors.New("failed to connect to `user=user-a database=database-a`: host-a.example:5432 (host-a.example): server refused TLS connection"), "PostgreSQL server does not support TLS; enable it or relax sslmode"},
+		{"local state", errors.New("get sync target ID: disk I/O error"), "sync connection failed; see daemon log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := syncConnectMessage(fmt.Errorf("connect: %w", tc.err))
+			assert.Equal(t, tc.want, message)
+			for _, detail := range []string{"user-a", "password-a", "database-a", "host-a.example"} {
+				assert.NotContains(t, message, detail)
+			}
+		})
+	}
+}
+
 func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

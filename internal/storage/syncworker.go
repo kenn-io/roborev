@@ -22,11 +22,32 @@ import (
 
 const healthInterval = 10 * time.Second
 
+func syncConnectMessage(err error) string {
+	if schemaErr, ok := errors.AsType[*pgSchemaTooNewError](err); ok {
+		return schemaErr.Error()
+	}
+	// pgx returns this as untyped text when sslmode requires TLS.
+	if strings.Contains(err.Error(), "server refused TLS connection") {
+		return "PostgreSQL server does not support TLS; enable it or relax sslmode"
+	}
+	switch syncFailureReason(err) {
+	case "auth":
+		return "PostgreSQL authentication or permission denied"
+	case "network":
+		return "PostgreSQL is unreachable"
+	case "timeout":
+		return "PostgreSQL connection timed out"
+	default:
+		return "sync connection failed; see daemon log"
+	}
+}
+
 // SyncWorker handles background synchronization between SQLite and PostgreSQL
 type SyncWorker struct {
 	db              *DB
 	cfg             config.SyncConfig
 	pgPool          *PgPool
+	connectMessage  string
 	pgReachable     bool
 	healthCheckedAt time.Time
 	healthPinging   bool
@@ -593,9 +614,16 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 // connect establishes the PostgreSQL connection.
 // Serialized by connectMu to prevent concurrent connection attempts.
 // Returns (true, nil) if a new connection was made, (false, nil) if already connected.
-func (w *SyncWorker) connect(timeout time.Duration) (bool, error) {
+func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	w.connectMu.Lock()
 	defer w.connectMu.Unlock()
+	defer func() {
+		if connectErr != nil {
+			w.mu.Lock()
+			w.connectMessage = syncConnectMessage(connectErr)
+			w.mu.Unlock()
+		}
+	}()
 
 	// Check if already connected (another goroutine may have connected while we waited)
 	w.mu.Lock()
@@ -689,6 +717,7 @@ func (w *SyncWorker) connect(timeout time.Duration) (bool, error) {
 
 	w.mu.Lock()
 	w.pgPool = pool
+	w.connectMessage = ""
 	w.pgReachable = true
 	w.healthCheckedAt = time.Now()
 	// The pool outlives this connection attempt and owns its health probes.
@@ -1496,6 +1525,9 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 	}
 
 	if w.pgPool == nil {
+		if w.connectMessage != "" {
+			return false, "not connected: " + w.connectMessage
+		}
 		return false, "not connected"
 	}
 
