@@ -71,9 +71,16 @@ func TestRepairRepoHooks(t *testing.T) {
 
 	t.Run("not a git repo", func(t *testing.T) {
 		t.Parallel()
-		found, err := RepairRepoHooks(t.Context(), t.TempDir(), writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		repo := testutil.NewTestRepo(t)
+		oldBinary := writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev"))
+		hook := GeneratePostCommitWithBinary(oldBinary)
+		repo.WriteHook(hook)
+		found, err := RepairRepoHooks(t.Context(), filepath.Join(repo.Root, "deleted-repo"), writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
 		require.NoError(t, err)
 		assert.False(t, found)
+		content, err := os.ReadFile(repo.GetHookPath(hookPostCommit))
+		require.NoError(t, err)
+		assert.Equal(t, hook, string(content))
 	})
 
 	t.Run("repairs one hook when the other is unmanaged", func(t *testing.T) {
@@ -209,7 +216,7 @@ func TestHooksInsideGitDir(t *testing.T) {
 
 	t.Run("not a git repo returns error", func(t *testing.T) {
 		t.Parallel()
-		_, err := HooksInsideGitDir(t.Context(), t.TempDir())
+		_, err := HooksInsideGitDir(t.Context(), filepath.Join(t.TempDir(), "missing"))
 		assert.Error(t, err)
 	})
 }
