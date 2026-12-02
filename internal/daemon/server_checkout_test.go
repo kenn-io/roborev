@@ -21,7 +21,7 @@ func TestHandleEnqueueIsolationDisablesReuse(t *testing.T) {
 	cfg := server.configWatcher.Config()
 	cfg.ReuseReviewSession = new(true)
 	cfg.IsolateReviews = true
-	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
+	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(t.Context(), repo.Path(), nil))
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(stored.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)

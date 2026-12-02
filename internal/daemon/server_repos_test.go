@@ -24,7 +24,7 @@ func TestHandleResolveRepo(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	registeredRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
 	require.NoError(t, err)
-	identity := config.ResolveRepoIdentity(registeredRoot, nil)
+	identity := config.ResolveRepoIdentity(t.Context(), registeredRoot, nil)
 	stored, err := db.GetOrCreateRepo(registeredRoot, identity)
 	require.NoError(t, err)
 

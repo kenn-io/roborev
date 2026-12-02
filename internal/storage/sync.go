@@ -366,7 +366,7 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 	backfilled := 0
 	for _, r := range repos {
 		// Use the same resolver as new repo creation to ensure consistency
-		identity := config.ResolveRepoIdentity(r.path, nil)
+		identity := config.ResolveRepoIdentity(context.Background(), r.path, nil)
 		if identity == "" {
 			// Shouldn't happen since ResolveRepoIdentity always returns something,
 			// but skip if it does

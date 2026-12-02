@@ -818,7 +818,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 			return false
 		}, "GetMainRepoRoot failed: %v", err)
 	}
-	repo, err := db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+	repo, err := db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(t.Context(), repoRoot, nil))
 	if err != nil {
 		require.Condition(t, func() bool {
 			return false

@@ -243,7 +243,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Load configs (warn on error, don't fail). Repository configuration and
 	// its relative custom-review files come from the trusted side of the
 	// reviewed range, never from the checkout under review.
-	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
+	globalCfg := loadCIGlobalConfig(root).ForRepo(context.Background(), root)
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
 	gitRef, refErr := freezeReviewRef(ctx, root, gitRef)
 	var repoCfgRef string

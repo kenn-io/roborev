@@ -61,7 +61,7 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 		env.global = config.DefaultConfig()
 	}
 	if repoPath != "" {
-		env.global = env.global.ForRepo(repoPath)
+		env.global = env.global.ForRepo(context.Background(), repoPath)
 		env.repoCfg, env.repoRaw, env.repoErr = config.LoadRepoConfigWithRaw(repoPath)
 		if branch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
 			env.repoBranch = branch

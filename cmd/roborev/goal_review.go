@@ -84,7 +84,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 	if prepared.Cleanup != nil {
 		defer prepared.Cleanup()
 	}
-	a, _, err := goalreview.ResolveAgent(root, cfg, options)
+	a, _, err := goalreview.ResolveAgent(root, cfg.ForRepo(cmd.Context(), root), options)
 	if err != nil {
 		return err
 	}

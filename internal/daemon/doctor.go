@@ -34,7 +34,7 @@ func (s *Server) humaDoctorAgents(
 	var repoCfg *config.RepoConfig
 	var rawRepo map[string]any
 	if repo != "" {
-		cfg = cfg.ForRepo(repo)
+		cfg = cfg.ForRepo(context.Background(), repo)
 		loaded, raw, err := config.LoadRepoConfigWithRaw(repo)
 		if err != nil {
 			resp.Body.RepoConfigError = err.Error()

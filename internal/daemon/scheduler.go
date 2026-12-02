@@ -102,7 +102,7 @@ func (w *analysisScheduler) pollRepo(ctx context.Context, repo storage.Repo, glo
 	if err != nil || !schedule.Enabled {
 		return err
 	}
-	return w.runRepo(ctx, repo, repoCfg, global.ForRepo(repo.RootPath), schedule, retry, now)
+	return w.runRepo(ctx, repo, repoCfg, global.ForRepo(context.Background(), repo.RootPath), schedule, retry, now)
 }
 
 func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repoCfg *config.RepoConfig, global *config.Config, schedule config.Schedule, entries []storage.AnalysisScheduleEntry, now time.Time) error {

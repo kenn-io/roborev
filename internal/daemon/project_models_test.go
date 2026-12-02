@@ -38,7 +38,7 @@ func TestProjectPanelOverrideSurvivesAgentAutoDetection(t *testing.T) {
 			"panel-a": {Members: []string{"security-check"}, SynthesisAgent: "test"},
 		},
 	}
-	cfg = cfg.ForRepo(repo.Path())
+	cfg = cfg.ForRepo(t.Context(), repo.Path())
 	members, _, err := config.ResolveCIPanel("panel-a", nil, cfg)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
@@ -198,7 +198,7 @@ func TestProjectCIReasoningExperimentSynthesisReset(t *testing.T) {
 		Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowCI},
 		Config:    map[string]any{"ci": map[string]any{"reasoning": ""}},
 	}}
-	cfg = cfg.ForRepo(repo.Path())
+	cfg = cfg.ForRepo(t.Context(), repo.Path())
 	selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
 		Workflow: config.ExperimentWorkflowCI,
 		Subject:  config.ExperimentSubject{Repository: "example.com/team/project-a", Branch: "feature"},

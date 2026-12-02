@@ -2313,7 +2313,8 @@ func GetDisplayName(repoPath string, globalCfg *Config) string {
 	if err == nil && repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
 		return repoCfg.DisplayName
 	}
-	if cfg := globalCfg.ForRepo(repoPath); cfg != nil {
+	// This resolver has no caller context.
+	if cfg := globalCfg.ForRepo(context.Background(), repoPath); cfg != nil {
 		return strings.TrimSpace(cfg.project.DisplayName)
 	}
 	return ""
@@ -2897,7 +2898,7 @@ func ReadRoborevID(repoPath string) (string, error) {
 //
 // The getRemoteURL parameter allows injection of git remote lookup for testing.
 // Pass nil to use the default git.GetRemoteURL function.
-func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
+func ResolveRepoIdentity(ctx context.Context, repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
 	if err == nil && id != "" {
@@ -2907,7 +2908,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 
 	// 2 & 3. Try git remote URL (origin first, then any)
 	if getRemoteURL == nil {
-		getRemoteURL = git.GetRemoteURL
+		getRemoteURL = func(path, name string) string { return git.GetRemoteURL(ctx, path, name) }
 	}
 	remoteURL := getRemoteURL(repoPath, "")
 	if remoteURL != "" {

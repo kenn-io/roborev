@@ -35,7 +35,7 @@ func TestFindCompatibleReusableSessionUsesResolvedAgentCLI(t *testing.T) {
 
 	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
 	require.NoError(t, err)
-	repo, err := db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+	repo, err := db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(t.Context(), repoRoot, nil))
 	require.NoError(t, err)
 	sha := testRepo.HeadSHA()
 	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())

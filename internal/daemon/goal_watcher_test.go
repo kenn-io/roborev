@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -317,6 +318,7 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 	goalWatchTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { goalWatchTimeout = oldTimeout })
 	blocked := true
+	canceled := false
 	var queued []string
 	var reports []string
 	watcher := newGoalWatcher(goalWatchDeps{
@@ -332,6 +334,7 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 			if blocked && checkout.root == "first" {
 				select {
 				case <-ctx.Done():
+					canceled = true
 					return "", ctx.Err()
 				case <-time.After(time.Second):
 					return "", errors.New("checkout was not canceled")
@@ -343,6 +346,7 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 		report: func(_ string, err error) { reports = append(reports, err.Error()) },
 	})
 	watcher.poll(t.Context())
+	assert.True(t, canceled)
 	require.Equal(t, []string{"second"}, queued)
 	require.Len(t, reports, 1)
 	assert.Contains(t, reports[0], "goal review for first: gave up after")
@@ -365,13 +369,16 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 	}
 	git, err := exec.LookPath("git")
 	require.NoError(t, err)
-	for _, command := range []string{"git", "kata"} {
-		t.Run(command, func(t *testing.T) {
+	for _, tc := range []struct{ name, command string }{{"git", "git"}, {"kata", "kata"}, {"remote", "git"}, {"remote-project", "git"}} {
+		t.Run(tc.name, func(t *testing.T) {
 			oldTimeout := goalWatchTimeout
 			goalWatchTimeout = 200 * time.Millisecond
 			t.Cleanup(func() { goalWatchTimeout = oldTimeout })
 			server, db, _ := newTestServer(t)
 			registerGoalReviewPi(t, server.configWatcher.Config())
+			if tc.name == "remote-project" {
+				server.configWatcher.Config().Projects = map[string]config.ProjectConfig{"example.com/project": {ReviewModel: "test"}}
+			}
 			first, second := testutil.NewGitRepo(t), testutil.NewGitRepo(t)
 			if first.Path() > second.Path() {
 				first, second = second, first
@@ -382,22 +389,25 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 				_, err := db.GetOrCreateRepo(repo.Path())
 				require.NoError(t, err)
 			}
-			if command == "kata" {
+			if tc.command == "kata" {
 				require.NoError(t, os.WriteFile(filepath.Join(first.Path(), ".kata.toml"), []byte("[project]\nname = \"test\"\n"), 0o600))
 			}
 			bin := t.TempDir()
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("GOAL_HANG_ROOT", first.Path())
 			script := "#!/bin/sh\n"
-			if command == "git" {
+			if tc.name == "git" {
 				script += "if [ \"$2\" != \"$GOAL_HANG_ROOT\" ] || [ \"$3\" != worktree ]; then exec \"" + git + "\" \"$@\"; fi\n"
 			}
-			if command == "kata" {
+			if tc.name == "remote" || tc.name == "remote-project" {
+				script += "if [ \"$1\" != remote ] || [ \"$(pwd -P)\" != \"$GOAL_HANG_ROOT\" ]; then exec \"" + git + "\" \"$@\"; fi\n"
+			}
+			if tc.command == "kata" {
 				script += "exec sleep 5\n"
 			} else {
 				script += "sleep 5 &\nwait\n"
 			}
-			require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(script), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, tc.command), []byte(script), 0o700))
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -418,6 +428,11 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			require.Len(t, server.errorLog.Recent(), 1)
 			assert.Contains(t, server.errorLog.Recent()[0].Message, first.Path())
 			assert.Contains(t, server.errorLog.Recent()[0].Message, "200ms")
+			if tc.name == "remote" || tc.name == "remote-project" {
+				registered, err := db.GetRepoByPath(first.Path())
+				require.NoError(t, err)
+				assert.Empty(t, registered.Identity)
+			}
 		})
 	}
 }

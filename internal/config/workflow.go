@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -293,7 +294,7 @@ func ResolveReviewReasoning(explicit string, repoPath string, globalCfg *Config)
 	if err != nil {
 		return "", err
 	}
-	return ResolveReviewReasoningFromConfig("", repoCfg, globalCfg.ForRepo(repoPath))
+	return ResolveReviewReasoningFromConfig("", repoCfg, globalCfg.ForRepo(context.Background(), repoPath))
 }
 
 // ResolveReviewReasoningFromConfig is the config-taking core of
@@ -648,7 +649,8 @@ func HasWorkflowAgentOverrideFromConfig(
 // ResolveModelForWorkflow determines which model to use based on workflow and level.
 // Same priority as ResolveAgentForWorkflow, but returns empty string as default.
 func ResolveModelForWorkflow(cli, repoPath string, globalCfg *Config, workflow, level string) string {
-	globalCfg = globalCfg.ForRepo(repoPath)
+	// This resolver has no caller context.
+	globalCfg = globalCfg.ForRepo(context.Background(), repoPath)
 	repoCfg, _ := LoadRepoConfig(repoPath)
 	return ResolveModelForWorkflowFromConfig(cli, repoCfg, globalCfg, workflow, level)
 }
@@ -676,7 +678,8 @@ func ResolveModelForWorkflowFromConfig(
 // when the agent was overridden from a different source (e.g., CLI --agent)
 // and the generic model is likely paired with a different default agent.
 func ResolveWorkflowModel(repoPath string, globalCfg *Config, workflow, level string) string {
-	globalCfg = globalCfg.ForRepo(repoPath)
+	// This resolver has no caller context.
+	globalCfg = globalCfg.ForRepo(context.Background(), repoPath)
 	repoCfg, _ := LoadRepoConfig(repoPath)
 	return ResolveWorkflowModelFromConfig(repoCfg, globalCfg, workflow, level)
 }

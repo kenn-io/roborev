@@ -30,24 +30,25 @@ func Select(repo *config.RepoConfig, spec, plan *string) (Selection, error) {
 	return selection, nil
 }
 
-func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.Agent, string, error) {
-	reasoning, err := config.ResolveReviewReasoning(options.Reasoning, root, cfg)
+func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.Agent, agent.WorkflowConfig, error) {
+	repo, err := config.LoadRepoConfig(root)
 	if err != nil {
-		return nil, "", err
+		return nil, agent.WorkflowConfig{}, err
 	}
-	if err := config.ValidateRepoConfig(root); err != nil {
-		return nil, "", err
-	}
-	resolution, err := agent.ResolveWorkflowConfig(options.Agent, root, cfg, "review", reasoning)
+	reasoning, err := config.ResolveReviewReasoningFromConfig(options.Reasoning, repo, cfg)
 	if err != nil {
-		return nil, "", err
+		return nil, agent.WorkflowConfig{}, err
+	}
+	resolution, err := agent.ResolveWorkflowConfigFromConfig(options.Agent, repo, cfg, "review", reasoning)
+	if err != nil {
+		return nil, agent.WorkflowConfig{}, err
 	}
 	a, err := agent.GetPreferredOrBackupWithConfig(root, resolution.PreferredAgent, cfg, resolution.BackupAgent)
 	if err != nil {
-		return nil, "", err
+		return nil, agent.WorkflowConfig{}, err
 	}
 	if err := ValidateAgent(a); err != nil {
-		return nil, "", err
+		return nil, agent.WorkflowConfig{}, err
 	}
 	model := resolution.ModelForSelectedAgent(a.Name(), options.Model)
 	a = a.WithModel(model).WithReasoning(agent.ParseReasoningLevel(reasoning))
@@ -56,5 +57,5 @@ func ResolveAgent(root string, cfg *config.Config, options AgentOptions) (agent.
 			a = pi.WithProvider(options.Provider)
 		}
 	}
-	return a, reasoning, ValidateAgent(a)
+	return a, resolution, ValidateAgent(a)
 }

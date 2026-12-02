@@ -1768,7 +1768,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 			return "https://github.com/user/repo.git"
 		}
 
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, mockRemote)
 		if id != "my-custom-id" {
 			assert.Condition(t, func() bool {
 				return false
@@ -1783,7 +1783,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 			return "https://github.com/user/repo.git"
 		}
 
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, mockRemote)
 		if id != "https://github.com/user/repo.git" {
 			assert.Condition(t, func() bool {
 				return false
@@ -1798,7 +1798,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 			return ""
 		}
 
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, mockRemote)
 		expected := "local://" + tmpDir
 		if id != expected {
 			assert.Condition(t, func() bool {
@@ -1815,7 +1815,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		execGit(t, tmpDir, "remote", "add", "origin", "https://github.com/test/repo.git")
 
 		// With nil getRemoteURL, should use git.GetRemoteURL and find the remote
-		id := ResolveRepoIdentity(tmpDir, nil)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, nil)
 		if id != "https://github.com/test/repo.git" {
 			assert.Condition(t, func() bool {
 				return false
@@ -1827,7 +1827,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		tmpDir := t.TempDir()
 
 		// With nil getRemoteURL and no git repo, should fall back to local path
-		id := ResolveRepoIdentity(tmpDir, nil)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, nil)
 		expected := "local://" + tmpDir
 		if id != expected {
 			assert.Condition(t, func() bool {
@@ -1849,7 +1849,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 			return "https://github.com/user/repo.git"
 		}
 
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, mockRemote)
 		if id != "https://github.com/user/repo.git" {
 			assert.Condition(t, func() bool {
 				return false
@@ -1864,7 +1864,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 			return "https://user:token@github.com/org/repo.git"
 		}
 
-		id := ResolveRepoIdentity(tmpDir, mockRemote)
+		id := ResolveRepoIdentity(t.Context(), tmpDir, mockRemote)
 		if id != "https://github.com/org/repo.git" {
 			assert.Condition(t, func() bool {
 				return false

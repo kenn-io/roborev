@@ -88,7 +88,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
-	repo, err := s.db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+	repo, err := s.db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(context.Background(), repoRoot, nil))
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}
@@ -102,7 +102,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	}
 	descriptor.jobType = storage.JobTypeForEnqueue(descriptor.baseOpts())
 	descriptor.branch = git.InferBranchForCommit(ctx, checkoutRoot, descriptor.sessionSHA)
-	cfg := s.configWatcher.Config().ForRepo(checkoutRoot)
+	cfg := s.configWatcher.Config().ForRepo(context.Background(), checkoutRoot)
 	run := uuid.New()
 	members := make([]storage.EnqueueOpts, len(req.Members))
 	names := make(map[string]bool, len(req.Members))

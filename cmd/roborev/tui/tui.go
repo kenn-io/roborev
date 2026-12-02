@@ -791,7 +791,7 @@ func detectCwdRepoContext(
 		return "", "", "", ""
 	}
 	repoRoot = filepath.ToSlash(filepath.Clean(mainRoot))
-	return repoRoot, config.ResolveRepoIdentity(repoRoot, nil), worktreePath,
+	return repoRoot, config.ResolveRepoIdentity(context.Background(), repoRoot, nil), worktreePath,
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
@@ -30,7 +31,7 @@ func ResolveWorkflowConfig(
 	globalCfg *config.Config,
 	workflow, reasoning string,
 ) (WorkflowConfig, error) {
-	globalCfg = globalCfg.ForRepo(repoPath)
+	globalCfg = globalCfg.ForRepo(context.Background(), repoPath)
 	repoCfg, _ := config.LoadRepoConfig(repoPath)
 	resolution, err := ResolveWorkflowConfigFromConfig(
 		cliAgent, repoCfg, globalCfg, workflow, reasoning,
@@ -219,7 +220,8 @@ func ResolveWorkflowModelForAgent(
 	globalCfg *config.Config,
 	workflow, level string,
 ) string {
-	globalCfg = globalCfg.ForRepo(repoPath)
+	// This resolver has no caller context.
+	globalCfg = globalCfg.ForRepo(context.Background(), repoPath)
 	repoCfg, _ := config.LoadRepoConfig(repoPath)
 	return ResolveWorkflowModelForAgentFromConfig(
 		selectedAgent, cliModel, repoCfg, globalCfg, workflow, level,

@@ -61,7 +61,7 @@ func (p *CIPoller) pollDefaultBranch(ctx context.Context, ghRepo string, cfg *co
 		return fmt.Errorf("resolve origin/%s: %w", branch, err)
 	}
 
-	scopedCfg := cfg.ForRepo(repo.RootPath)
+	scopedCfg := cfg.ForRepo(context.Background(), repo.RootPath)
 	repoConfig, err := p.loadCIRepoConfigFor(repo.RootPath, ghRepo)
 	configErr := err
 	if err != nil && !config.IsExperimentConfigError(err) && !config.IsConfigValidationError(err) {

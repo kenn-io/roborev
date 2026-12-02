@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -264,7 +265,8 @@ type SynthesisSpec struct {
 // panel is undefined, has no members, references an undefined subagent, or a
 // member has an invalid review_type/reasoning.
 func ResolvePanel(panelName, repoPath string, globalCfg *Config) ([]ResolvedMember, SynthesisSpec, error) {
-	globalCfg = globalCfg.ForRepo(repoPath)
+	// This resolver has no caller context.
+	globalCfg = globalCfg.ForRepo(context.Background(), repoPath)
 	merged := MergedReviewConfig(repoPath, globalCfg)
 	panel, ok := merged.Panels[panelName]
 	if !ok {

@@ -337,7 +337,7 @@ Examples:
 			// Recompute identity for the new location. For repos with a git remote
 			// the identity stays stable; for local-only repos it changes to
 			// local://<new-path>.
-			newIdentity := config.ResolveRepoIdentity(newPath, nil)
+			newIdentity := config.ResolveRepoIdentity(context.Background(), newPath, nil)
 
 			if _, err := api.MoveRepo(cmd.Context(), &generated.MoveRepoRequestOptions{
 				Body: &generated.MoveRepoBody{RepoID: repo.ID, Path: newPath, Identity: newIdentity},

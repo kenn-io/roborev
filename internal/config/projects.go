@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"net/url"
 	"strings"
 
@@ -48,12 +49,12 @@ func (c *Config) ProjectSynthesisReasoning() string {
 // It does not read tracked configuration or mutate the shared global config.
 // Callers resolving from already-loaded configs should scope their global
 // config here before passing it to the FromConfig helpers.
-func (c *Config) ForRepo(repoPath string) *Config {
+func (c *Config) ForRepo(ctx context.Context, repoPath string) *Config {
 	if c == nil || len(c.Projects) == 0 || repoPath == "" {
 		return c
 	}
 	scoped := *c
-	scoped.project = c.Projects[projectRemoteIdentity(git.GetRemoteURL(repoPath, ""))]
+	scoped.project = c.Projects[projectRemoteIdentity(git.GetRemoteURL(ctx, repoPath, ""))]
 	return &scoped
 }
 

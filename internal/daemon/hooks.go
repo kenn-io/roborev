@@ -598,7 +598,7 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 	commit := kataCommit{SHA: reviewedHead(event.SHA)}
 	// The main checkout owns the identity; a linked worktree shares it.
 	if root := cmp.Or(event.Repo, workdir); root != "" {
-		commit.RepoIdentity = config.ResolveRepoIdentity(root, nil)
+		commit.RepoIdentity = config.ResolveRepoIdentity(context.Background(), root, nil)
 	}
 	if workdir == "" || !gitpkg.LooksLikeSHA(commit.SHA) {
 		return commit
@@ -608,7 +608,7 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 			commit.SHA, commit.Subject = sha, subject
 		}
 	}
-	base := githubWebURL(gitpkg.GetRemoteURL(workdir, ""))
+	base := githubWebURL(gitpkg.GetRemoteURL(context.Background(), workdir, ""))
 	if base == "" {
 		return commit
 	}

@@ -67,26 +67,24 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 			return bad(err)
 		}
 	}
-	cfg := s.configWatcher.Config()
-	a, reasoning, err := goalreview.ResolveAgent(configRoot, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
+	cfg := s.configWatcher.Config().ForRepo(ctx, configRoot)
+	a, resolution, err := goalreview.ResolveAgent(configRoot, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
 	if err != nil {
 		return bad(err)
 	}
-	resolution, err := agent.ResolveWorkflowConfig(req.Agent, configRoot, cfg, "review", reasoning)
-	if err != nil {
-		return bad(err)
+	reasoning := resolution.Reasoning
+	identity := config.ResolveRepoIdentity(ctx, mainRoot, nil)
+	branch := gitrepo.CurrentBranch(ctx, root)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	repo, err := s.db.GetOrCreateRepo(mainRoot, config.ResolveRepoIdentity(mainRoot, nil))
+	repo, err := s.db.GetOrCreateRepo(mainRoot, identity)
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}
 	worktree := ""
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {
 		worktree = root
-	}
-	branch := gitrepo.CurrentBranch(ctx, root)
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: branch, Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {

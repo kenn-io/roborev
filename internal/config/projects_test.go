@@ -56,7 +56,7 @@ synthesis_model = "synthesis-model"
 				var members []ResolvedMember
 				var synth SynthesisSpec
 				if ci {
-					members, synth, err = ResolveCIPanel("panel-a", nil, cfg.ForRepo(root))
+					members, synth, err = ResolveCIPanel("panel-a", nil, cfg.ForRepo(t.Context(), root))
 				} else {
 					members, synth, err = ResolvePanel("panel-a", root, &cfg)
 				}
@@ -189,7 +189,7 @@ review_reasoning = "medium"
 		got, err := ResolveReviewReasoning(explicit, root, &cfg)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
-		got, err = ResolveCIReviewReasoningForType(explicit, nil, cfg.ForRepo(root), "security")
+		got, err = ResolveCIReviewReasoningForType(explicit, nil, cfg.ForRepo(t.Context(), root), "security")
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	}
@@ -198,10 +198,10 @@ review_reasoning = "medium"
 	require.NoError(t, err)
 	assert.Equal(t, "fast", got)
 	execGit(t, root, "remote", "set-url", "origin", "https://example.com/team/project-b.git")
-	got, err = ResolveReviewReasoningFromConfig("", nil, cfg.ForRepo(root))
+	got, err = ResolveReviewReasoningFromConfig("", nil, cfg.ForRepo(t.Context(), root))
 	require.NoError(t, err)
 	assert.Equal(t, "maximum", got)
-	got, err = ResolveCIReasoning("", nil, cfg.ForRepo(root))
+	got, err = ResolveCIReasoning("", nil, cfg.ForRepo(t.Context(), root))
 	require.NoError(t, err)
 	assert.Equal(t, "thorough", got)
 }

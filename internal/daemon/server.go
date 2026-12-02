@@ -1293,7 +1293,8 @@ func resolveRerunOpts(
 }
 
 func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path, selectedAgent, requestedModel string) (string, error) {
-	cfg = cfg.ForRepo(path)
+	// This resolver has no caller context.
+	cfg = cfg.ForRepo(context.Background(), path)
 	repoCfg, err := config.LoadRepoConfig(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve workflow config: %w", err)
@@ -3238,7 +3239,7 @@ func (s *Server) humaEnqueue(
 	if filepath.Clean(checkoutRoot) != filepath.Clean(repoRoot) {
 		worktreePath = filepath.Clean(checkoutRoot)
 	}
-	cfg := s.configWatcher.Config().ForRepo(checkoutRoot)
+	cfg := s.configWatcher.Config().ForRepo(context.Background(), checkoutRoot)
 	var repoCfg *config.RepoConfig
 	if req.ReviewSettings == nil {
 		repoCfg, err = config.LoadRepoConfig(checkoutRoot)
@@ -3291,7 +3292,7 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
+	repoIdentity := config.ResolveRepoIdentity(context.Background(), repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
 	if err != nil {
 		if s.errorLog != nil {
@@ -3816,7 +3817,7 @@ func (s *Server) humaRegisterRepo(
 		)
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
+	repoIdentity := config.ResolveRepoIdentity(context.Background(), repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
 	if err != nil {
 		if s.errorLog != nil {

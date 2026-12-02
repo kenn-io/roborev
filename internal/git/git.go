@@ -3014,21 +3014,21 @@ func ResetWorkingTree(repoPath string) error {
 // GetRemoteURL returns the URL for a git remote.
 // If remoteName is empty, tries "origin" first, then any other remote.
 // Returns empty string if no remotes exist.
-func GetRemoteURL(repoPath, remoteName string) string {
+func GetRemoteURL(ctx context.Context, repoPath, remoteName string) string {
 	if remoteName == "" {
 		// Try origin first
-		url := getRemoteURLByName(repoPath, "origin")
+		url := getRemoteURLByName(ctx, repoPath, "origin")
 		if url != "" {
 			return url
 		}
 		// Fall back to any remote
-		return getAnyRemoteURL(repoPath)
+		return getAnyRemoteURL(ctx, repoPath)
 	}
-	return getRemoteURLByName(repoPath, remoteName)
+	return getRemoteURLByName(ctx, repoPath, remoteName)
 }
 
-func getRemoteURLByName(repoPath, name string) string {
-	cmd := newGitCmd("remote", "get-url", name)
+func getRemoteURLByName(ctx context.Context, repoPath, name string) string {
+	cmd := newGitCmdContext(ctx, "remote", "get-url", name)
 	cmd.Dir = repoPath
 	out, err := cmd.Output()
 	if err != nil {
@@ -3079,9 +3079,9 @@ func GetPatchID(repoPath, sha string) string {
 	return fields[0]
 }
 
-func getAnyRemoteURL(repoPath string) string {
+func getAnyRemoteURL(ctx context.Context, repoPath string) string {
 	// List all remotes
-	cmd := newGitCmd("remote")
+	cmd := newGitCmdContext(ctx, "remote")
 	cmd.Dir = repoPath
 	out, err := cmd.Output()
 	if err != nil {
@@ -3093,7 +3093,7 @@ func getAnyRemoteURL(repoPath string) string {
 		if remote == "" {
 			continue
 		}
-		url := getRemoteURLByName(repoPath, remote)
+		url := getRemoteURLByName(ctx, repoPath, remote)
 		if url != "" {
 			return url
 		}
