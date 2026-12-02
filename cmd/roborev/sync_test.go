@@ -35,8 +35,8 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 			var err error
 			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
 			require.Error(t, err)
-			assert.ErrorContains(t, err, "before the daemon reported completion")
-			assert.ErrorContains(t, err, "roborev sync status")
+			require.ErrorContains(t, err, "before the daemon reported completion")
+			require.ErrorContains(t, err, "roborev sync status")
 			assert.Equal(t, tc.output, out)
 		})
 	}
@@ -51,8 +51,8 @@ func TestSyncNowReportsInterruptedStream(t *testing.T) {
 	var err error
 	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	assert.ErrorContains(t, err, "before the daemon reported completion")
-	assert.ErrorContains(t, err, "roborev sync status")
+	require.ErrorContains(t, err, "before the daemon reported completion")
+	require.ErrorContains(t, err, "roborev sync status")
 	assert.Equal(t, "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n", out)
 }
 
