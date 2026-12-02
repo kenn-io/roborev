@@ -79,7 +79,7 @@ func TestCustomReviewReadsRepoFilesFromConfiguredRef(t *testing.T) {
 	got, custom, _, err := NewBuilder(nil).
 		ForRepo(repo.dir, 0).
 		WithRepoConfig(repoCfg, baseRef).
-		resolveSystemPromptWithRubric("codex", "custom", "custom")
+		resolveSystemPromptWithRubric("codex", "custom", "custom", nil)
 	require.NoError(t, err)
 	assert.True(t, custom)
 	assert.Contains(t, got, "Trusted base rubric.")
@@ -101,7 +101,7 @@ func TestCustomReviewReadsGlobalRelativeFilesFromConfiguredRef(t *testing.T) {
 	got, custom, _, err := NewBuilderWithConfig(nil, globalCfg).
 		ForRepo(repo.dir, 0).
 		WithRepoConfig(nil, baseRef).
-		resolveSystemPromptWithRubric("codex", "custom", "custom")
+		resolveSystemPromptWithRubric("codex", "custom", "custom", nil)
 	require.NoError(t, err)
 	assert.True(t, custom)
 	assert.Contains(t, got, "Trusted global rubric.")
@@ -131,7 +131,7 @@ func TestCustomReviewReadsExternalSymlinkFromConfiguredRef(t *testing.T) {
 	got, custom, _, err := NewBuilder(nil).
 		ForRepo(repo.dir, 0).
 		WithRepoConfig(repoCfg, baseRef).
-		resolveSystemPromptWithRubric("codex", "custom", "custom")
+		resolveSystemPromptWithRubric("codex", "custom", "custom", nil)
 	require.NoError(t, err)
 	assert.True(t, custom)
 	assert.Contains(t, got, "External rubric.")
@@ -159,7 +159,7 @@ func TestCustomReviewReadsThroughDirectorySymlinkFromConfiguredRef(t *testing.T)
 	got, custom, _, err := NewBuilder(nil).
 		ForRepo(repo.dir, 0).
 		WithRepoConfig(repoCfg, baseRef).
-		resolveSystemPromptWithRubric("codex", "custom", "custom")
+		resolveSystemPromptWithRubric("codex", "custom", "custom", nil)
 	require.NoError(t, err)
 	assert.True(t, custom)
 	assert.Contains(t, got, "Trusted directory-link rubric.")
@@ -181,7 +181,7 @@ func TestCustomReviewUsesExplicitNilRepoConfig(t *testing.T) {
 	got, custom, _, err := NewBuilderWithConfig(nil, globalCfg).
 		ForRepo(repo.dir, 0).
 		WithRepoConfig(nil, baseRef).
-		resolveSystemPromptWithRubric("codex", "custom", "custom")
+		resolveSystemPromptWithRubric("codex", "custom", "custom", nil)
 	require.NoError(t, err)
 	assert.True(t, custom)
 	assert.Contains(t, got, "Trusted global rubric.")
@@ -191,7 +191,7 @@ func TestCustomReviewMissingDefinitionFails(t *testing.T) {
 	_, _, _, err := NewBuilder(nil).
 		ForRepo(t.TempDir(), 0).
 		WithRepoConfig(&config.RepoConfig{}, "").
-		resolveSystemPromptWithRubric("codex", "removed-type", "removed-type")
+		resolveSystemPromptWithRubric("codex", "removed-type", "removed-type", nil)
 	require.ErrorContains(t, err, `custom review type "removed-type" is not configured`)
 }
 
@@ -211,7 +211,7 @@ func TestCustomReviewFilesPreserveCompleteTemplate(t *testing.T) {
 		ForRepo(repoPath, 0).
 		WithRepoConfig(repoCfg, "").
 		resolveSystemPromptWithRubric(
-			"codex", "custom", "custom",
+			"codex", "custom", "custom", nil,
 		)
 	require.NoError(t, err)
 	assert.Contains(t, rendered, strings.Repeat("x", 1024))
@@ -281,6 +281,66 @@ func TestRenderedRubricBytes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, builtin.Rubric)
 	assert.Empty(t, builtin.RubricSHA256)
+}
+
+func TestRubricArchiveEligibilityCapturedAtRender(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation is not reliably available on Windows")
+	}
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "inside.md"), []byte("inside"), 0o600))
+	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "template.md"), []byte(`{{ index .Includes "rule" }}`), 0o600))
+	link := filepath.Join(root, "outside-link.md")
+	require.NoError(t, os.Symlink(outside, link))
+	for _, tc := range []struct {
+		name       string
+		spec       config.ReviewTypeSpec
+		globalType bool
+		repoMode   string
+		enabled    bool
+		text       string
+	}{
+		{"inside", config.ReviewTypeSpec{Template: "inside.md"}, false, "", true, "inside\n"},
+		{"outside symlink", config.ReviewTypeSpec{Template: "outside-link.md"}, false, "", false, "outside\n"},
+		{"external include", config.ReviewTypeSpec{Template: "template.md", Includes: map[string]string{"rule": outside}}, false, "", false, "outside\n"},
+		{"repository opt out", config.ReviewTypeSpec{Template: "inside.md"}, false, "off", false, "inside\n"},
+		{"global external", config.ReviewTypeSpec{Template: outside}, true, "", true, "outside\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global := &config.Config{KataRubrics: config.KataRubricsConfig{Mode: "current"}}
+			repo := &config.RepoConfig{KataRubrics: config.KataRubricsConfig{Mode: tc.repoMode}}
+			if tc.globalType {
+				global.Review.Types = map[string]config.ReviewTypeSpec{"custom": tc.spec}
+			} else {
+				repo.Review.Types = map[string]config.ReviewTypeSpec{"custom": tc.spec}
+			}
+			result, err := NewBuilderWithConfig(nil, global).ForRepo(root, 0).WithRepoConfig(repo, "").BuildDirtyResult("diff", nil, 0, "test", "custom", "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.enabled, result.RubricArchiveEnabled)
+			assert.Equal(t, []byte(tc.text), result.Rubric)
+		})
+	}
+}
+
+func TestContainedReviewFileRejectsDirectorySwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation is not reliably available on Windows")
+	}
+	dir := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "rules"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rules", "rubric.md"), []byte("inside"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "rubric.md"), []byte("outside"), 0o600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	// The check has selected rules/rubric.md; replace its parent before open.
+	require.NoError(t, os.Rename(filepath.Join(dir, "rules"), filepath.Join(dir, "old-rules")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "rules")))
+	_, err = readContainedReviewFile(root, filepath.Join("rules", "rubric.md"))
+	require.Error(t, err)
 }
 
 func TestReviewResultRubricCommitAndRange(t *testing.T) {
