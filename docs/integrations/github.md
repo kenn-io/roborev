@@ -565,11 +565,12 @@ the pull request's `roborev` status, which can be on the same commit after a
 fast-forward merge. It is informational: as with the pull request status, its
 state reports whether the review ran, and its description reports the result.
 
-A status that GitHub does not accept right away is sent again on the next poll.
-The poller stops trying when GitHub will never accept it: the daemon has no
-GitHub credentials, the token cannot write commit statuses, or GitHub no longer
-has the commit. When the GitHub App token request fails, the status is retried,
-even if the fallback token was refused. The review itself is still stored.
+A status that GitHub does not accept is sent again on each poll, including when
+credentials are missing or cannot write statuses. Once the review finished more
+than 72 hours ago, the next refused send stops retries and the daemon log names
+the commit. A 422 response, such as for a commit removed by a force push, stops
+retries immediately. Results given up on before this change stay settled. The
+review itself is still stored.
 
 | State | Description | When |
 |-------|-------------|------|
