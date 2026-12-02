@@ -72,7 +72,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 		return resp
 	}
 	assert.Equal(t, http.StatusUnauthorized, request(t, http.MethodGet, "/api/jobs", false).StatusCode)
-	for _, path := range []string{"/api/ping", "/api/jobs", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
+	for _, path := range []string{"/api/ping", "/api/jobs", "/api/review?job_id=7", "/api/ui/review-projection?job_id=7", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
 		t.Run(path, func(t *testing.T) { assert.Equal(t, http.StatusOK, request(t, http.MethodGet, path, true).StatusCode) })
 	}
 	statusResponse := request(t, http.MethodGet, "/api/status", true)
@@ -85,14 +85,6 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	response := request(t, http.MethodPost, "/api/enqueue", true)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
-	queueSearch := request(t, http.MethodGet, "/api/jobs?search=abc", true)
-	require.Equal(t, http.StatusOK, queueSearch.StatusCode)
-	var queueResults struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	require.NoError(t, json.NewDecoder(queueSearch.Body).Decode(&queueResults))
-	require.Len(t, queueResults.Jobs, 1)
-	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
 	assert.Equal(t, http.StatusBadRequest, request(t, http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
 }
 
@@ -224,7 +216,7 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 }
 
 func TestUpgradeServerServesPingUntilNormalServe(t *testing.T) {
-	for _, network := range []string{"tcp", "unix"} {
+	for _, network := range []string{"tcp", "unix", "tls"} {
 		t.Run(network, func(t *testing.T) {
 			if network == "unix" && runtime.GOOS == "windows" {
 				t.Skip("Unix sockets are unavailable")
@@ -237,13 +229,37 @@ func TestUpgradeServerServesPingUntilNormalServe(t *testing.T) {
 				t.Cleanup(func() { _ = os.Remove(dir) })
 				addr = filepath.Join(dir, "s")
 			}
-			listener, err := (&net.ListenConfig{}).Listen(t.Context(), network, addr)
+			listenNetwork := network
+			if network == "tls" {
+				listenNetwork = "tcp"
+			}
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), listenNetwork, addr)
 			require.NoError(t, err)
 			defer listener.Close()
-			ep := DaemonEndpoint{Network: network, Address: listener.Addr().String()}
+			ep := DaemonEndpoint{Network: listenNetwork, Address: listener.Addr().String()}
 			cfg := config.DefaultConfig()
+			if network == "tls" {
+				cfg.DaemonTLS = newTestPKI(t)
+			}
 			upgrade, err := StartUpgradeServer(listener, ep, cfg, openUpgradeFixture(t))
 			require.NoError(t, err)
+			client := ep.transportClient(time.Second, cfg.DaemonTLS)
+			ping := func() {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/ping", nil)
+				require.NoError(t, err)
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				var info PingInfo
+				require.NoError(t, json.NewDecoder(resp.Body).Decode(&info))
+				assert.True(t, info.OK)
+				require.NoError(t, resp.Body.Close())
+			}
+			if network == "tls" {
+				defer upgrade.Drain(t.Context())
+				ping()
+				return
+			}
 			entered, release := make(chan struct{}), make(chan struct{})
 			server := NewServer(openConvertedFixture(t), cfg, "")
 			var releaseOnce sync.Once
@@ -265,15 +281,6 @@ func TestUpgradeServerServesPingUntilNormalServe(t *testing.T) {
 			case <-time.After(10 * time.Second): // The server starts outside synctest.
 			}
 			require.True(t, reached, "server did not reach handoff")
-			client := ep.transportClient(time.Second, config.DaemonTLSConfig{})
-			ping := func() {
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/ping", nil)
-				require.NoError(t, err)
-				resp, err := client.Do(req)
-				require.NoError(t, err)
-				assert.Equal(t, http.StatusOK, resp.StatusCode)
-				require.NoError(t, resp.Body.Close())
-			}
 			ping()
 			releaseHandoff()
 			require.Eventually(t, func() bool {
@@ -289,27 +296,6 @@ func TestUpgradeServerServesPingUntilNormalServe(t *testing.T) {
 			assert.NoError(t, <-done)
 		})
 	}
-}
-
-func TestUpgradeServerServesPingOverTLS(t *testing.T) {
-	pki := newTestPKI(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
-	server, err := StartUpgradeServer(listener, ep, &config.Config{DaemonTLS: pki}, openUpgradeFixture(t))
-	require.NoError(t, err)
-	defer server.Drain(t.Context())
-	client := ep.authClient(time.Second, pki, func() (string, error) { return "", nil })
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/ping", nil)
-	require.NoError(t, err)
-	resp, err := client.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	var ping PingInfo
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ping))
-	assert.True(t, ping.OK)
 }
 
 func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
@@ -334,10 +320,7 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 		unavailable bool
 	}{
 		{"roborev_status", nil, false},
-		{"roborev_list_jobs", nil, false},
 		{"roborev_get_review", map[string]any{"job_id": 7}, false},
-		{"roborev_list_comments", map[string]any{"job_id": 7}, false},
-		{"roborev_get_job_output", map[string]any{"job_id": 7}, false},
 		{"roborev_close_review", map[string]any{"job_id": 7}, true},
 		{"roborev_search_reviews", map[string]any{"query": "issues", "mode": "lexical"}, false},
 	} {

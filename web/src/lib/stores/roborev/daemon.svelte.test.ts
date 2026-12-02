@@ -168,6 +168,7 @@ describe("database upgrade", () => {
 
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(true));
+    expect(store.isAvailable()).toBe(true);
     store.checkHealth();
     await vi.waitFor(() => expect(store.isAvailable()).toBe(false));
     expect(store.getWasEverAvailable()).toBe(true);

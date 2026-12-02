@@ -105,7 +105,8 @@ func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 		testenv.CreateV071Database(t, path)
 		raw, err := sql.Open("sqlite", path)
 		require.NoError(t, err)
-		_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = 9`)
+		_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = 9;
+INSERT INTO legacy_reviews (id, job_id, agent, prompt, output, created_at, closed, verdict_bool, structured_output, migration_error) VALUES (9, 9, 'test', 'prompt', 'archived uniqueword', datetime('now'), 1, 0, '{"schema_version":4}', 'pending')`)
 		require.NoError(t, err)
 		require.NoError(t, raw.Close())
 		db, err := OpenUpgradeSource(t.Context(), path)
@@ -121,6 +122,12 @@ func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 		review, err := db.GetReviewByCommitSHA("abc123")
 		require.NoError(t, err)
 		assert.Contains(t, review.Output, "No issues found.")
+		archived, err := db.GetReviewByJobID(9)
+		require.NoError(t, err)
+		assert.Contains(t, archived.Output, "archived uniqueword")
+		assert.True(t, archived.Closed)
+		require.NotNil(t, archived.VerdictBool)
+		assert.Equal(t, 0, *archived.VerdictBool)
 		stats, err := db.CountJobStats("", "")
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.Done)
@@ -228,6 +235,20 @@ func TestUpgradeSourceInfersLegacyJobTypes(t *testing.T) {
 	job, err := source.GetJobByID(4)
 	require.NoError(t, err)
 	assert.Equal(t, "task prompt", job.Prompt)
+	require.NoError(t, source.Close())
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `ALTER TABLE review_jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'review'; UPDATE review_jobs SET job_type = 'range' WHERE id = 5`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	source, err = OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer source.Close()
+	jobs, err := source.ListJobs("", "", 10, 0, WithJobType(JobTypeRange))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.EqualValues(t, 5, jobs[0].ID)
+	assert.Equal(t, JobTypeRange, jobs[0].JobType)
 }
 
 func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
@@ -257,7 +278,7 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'range', source_machine_id = '00000000-0000-4000-8000-000000000002' WHERE id = 5`)
+	_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = '00000000-0000-4000-8000-000000000002' WHERE id = 5`)
 	require.NoError(t, err)
 	// A failed migration may leave stale and missing rows in this table.
 	_, err = raw.ExecContext(t.Context(), `CREATE TABLE job_content (job_id INTEGER PRIMARY KEY, prompt BLOB, diff_content BLOB, patch BLOB)`)
@@ -276,9 +297,4 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.diff, diff)
 	}
-	jobs, err := source.ListJobs("", "", 10, 0, WithJobType(JobTypeRange))
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.EqualValues(t, 5, jobs[0].ID)
-	assert.Equal(t, JobTypeRange, jobs[0].JobType)
 }
