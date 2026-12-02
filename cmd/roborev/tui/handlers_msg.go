@@ -442,7 +442,6 @@ func (m model) handleStatusMsg(msg statusMsg) (tea.Model, tea.Cmd) {
 	}
 	m.loadingStatus = false
 	m.status = msg.status
-	m.daemonUpgrading = msg.status.DatabaseUpgrading
 	m.consecutiveErrors = 0
 	if m.status.Version != "" {
 		m.daemonVersion = m.status.Version
@@ -2487,7 +2486,6 @@ func (m model) handleStatusErrMsg(
 		return m, nil // discard pre-reconnect error
 	}
 	m.loadingStatus = false
-	m.daemonUpgrading = msg.upgrading
 	m.err = msg.err
 	if m.statusStale {
 		m.statusStale = false

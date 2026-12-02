@@ -217,6 +217,8 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 	t.Parallel()
 	path, raw := openLegacyContentDB(t)
 	repo := createRepo(t, raw, t.TempDir())
+	_, err := raw.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES ('machine_id', '00000000-0000-4000-8000-000000000001')`)
+	require.NoError(t, err)
 	cases := []struct {
 		id                                                         int
 		status, jobPrompt, reviewPrompt, archivePrompt, want, diff string
@@ -225,6 +227,7 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 		{2, "done", "", "", "archive prompt", "archive prompt", ""},
 		{3, "queued", "queued prompt", "", "old prompt", "queued prompt", "first diff"},
 		{4, "running", "", "", "old prompt", "", "second diff"},
+		{5, "done", "old prompt", "", "new prompt", "new prompt", ""},
 	}
 	for _, tc := range cases {
 		_, err := raw.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt, diff_content) VALUES (?, ?, 'abc', 'test', ?, ?, ?)`, tc.id, repo.ID, tc.status, tc.jobPrompt, tc.diff)
@@ -238,8 +241,10 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
+	_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET job_type = 'range', source_machine_id = '00000000-0000-4000-8000-000000000002' WHERE id = 5`)
+	require.NoError(t, err)
 	// A failed migration may leave stale and missing rows in this table.
-	_, err := raw.ExecContext(t.Context(), `CREATE TABLE job_content (job_id INTEGER PRIMARY KEY, prompt BLOB, diff_content BLOB, patch BLOB)`)
+	_, err = raw.ExecContext(t.Context(), `CREATE TABLE job_content (job_id INTEGER PRIMARY KEY, prompt BLOB, diff_content BLOB, patch BLOB)`)
 	require.NoError(t, err)
 	_, err = raw.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt, diff_content) VALUES (3, zstd_compress('stale prompt'), zstd_compress('stale diff'))`)
 	require.NoError(t, err)

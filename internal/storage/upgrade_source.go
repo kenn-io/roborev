@@ -4,12 +4,43 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
+	"sync"
 	"uuid"
 
+	"go.kenn.io/roborev/pkg/structuredreview"
 	"modernc.org/sqlite"
 )
+
+var registerUpgradeReviewFunction = sync.OnceValue(func() error {
+	return sqlite.RegisterFunction("roborev_upgrade_review", &sqlite.FunctionImpl{
+		NArgs: 2, Deterministic: true, VolatileArgs: true,
+		Scalar: func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			text := func(v driver.Value) string {
+				switch v := v.(type) {
+				case string:
+					return v
+				case []byte:
+					return string(v)
+				default:
+					return ""
+				}
+			}
+			raw, output := text(args[0]), text(args[1])
+			if _, err := structuredreview.Decode(jsontext.Value(raw)); err == nil {
+				return raw, nil
+			}
+			if output == "" {
+				output = raw
+			}
+			doc, err := json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.LegacySchemaVersion, Legacy: &structuredreview.LegacyDocument{Markdown: output}})
+			return string(doc), err
+		},
+	})
+})
 
 // The source exists only until promotion. Remove this file and the staged
 // upgrade path when old-schema and historical-review upgrades are retired.
@@ -59,8 +90,25 @@ func upgradeColumns(ctx context.Context, db *sql.DB, table string) (map[string]u
 
 func quoteUpgradeIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
+func upgradeLegacyPromptExpr(archiveExpr string, reviews map[string]upgradeColumn) string {
+	prompt := "NULL"
+	if reviews["prompt"].name != "" {
+		prompt = `(SELECT NULLIF(rv.prompt, '') FROM main.reviews rv WHERE rv.job_id = j.id)`
+	}
+	exists := `(SELECT 1 WHERE 0)`
+	if len(reviews) > 0 {
+		exists = `(SELECT 1 FROM main.reviews rv WHERE rv.job_id = j.id)`
+	}
+	expr := legacyJobPromptExpr(archiveExpr)
+	expr = strings.ReplaceAll(expr, `(SELECT NULLIF(rv.prompt, '') FROM reviews rv WHERE rv.job_id = j.id)`, prompt)
+	return strings.ReplaceAll(expr, `(SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)`, exists)
+}
+
 // OpenUpgradeSource presents old rows through the current read queries.
 func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
+	if err := registerUpgradeReviewFunction(); err != nil {
+		return nil, err
+	}
 	source, err := OpenReadOnly(path)
 	if err != nil {
 		return nil, err
@@ -149,13 +197,7 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 			if _, ok := archive["prompt"]; ok {
 				archiveExpr = `(SELECT l.prompt FROM main.legacy_reviews l WHERE l.job_id = j.id AND l.prompt != '' ORDER BY l.archive_id DESC LIMIT 1)`
 			}
-			promptExpr := legacyJobPromptExpr(archiveExpr)
-			reviewExpr := `(SELECT NULLIF(rv.prompt, '') FROM reviews rv WHERE rv.job_id = j.id)`
-			oldReviewExpr := "NULL"
-			if _, ok := reviews["prompt"]; ok {
-				oldReviewExpr = `(SELECT NULLIF(rv.prompt, '') FROM main.reviews rv WHERE rv.job_id = j.id)`
-			}
-			promptExpr = strings.ReplaceAll(promptExpr, reviewExpr, oldReviewExpr)
+			promptExpr := upgradeLegacyPromptExpr(archiveExpr, reviews)
 			ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT j.id AS job_id, zstd_compress(`+promptExpr+`) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM (SELECT `+strings.Join(jobProjection, ", ")+` FROM main.review_jobs) j`)
 			continue
 		}
@@ -175,7 +217,7 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 				expr = `COALESCE("addressed", 0)`
 			}
 			if table == "reviews" && c.name == "structured_output" {
-				expr = `CASE WHEN json_valid(` + expr + `) AND json_type(` + expr + `, '$.schema_version') = 'integer' THEN ` + expr + ` ELSE json_object('schema_version', 0, 'legacy', json_object('markdown', output)) END`
+				expr = `roborev_upgrade_review(` + expr + `, output)`
 			}
 			if table == "review_jobs" && c.name == "review_closed" {
 				expr = `COALESCE((SELECT closed FROM reviews WHERE reviews.job_id = review_jobs.id), 0)`
@@ -211,9 +253,9 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 						expr = "-l.archive_id"
 					}
 					if c.name == "structured_output" {
-						expr = `json_object('schema_version', 0, 'legacy', json_object('markdown', l.output))`
+						expr = `roborev_upgrade_review(NULL, l.output)`
 						if archive["structured_output"].name != "" {
-							expr = `CASE WHEN json_valid(l.structured_output) AND json_type(l.structured_output, '$.schema_version') = 'integer' THEN l.structured_output ELSE ` + expr + ` END`
+							expr = `roborev_upgrade_review(l.structured_output, l.output)`
 						}
 					}
 					archivedCols = append(archivedCols, expr+" AS "+quoteUpgradeIdent(c.name))

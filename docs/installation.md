@@ -262,9 +262,7 @@ Prepare before updating from 0.71.x or earlier:
     moves to schema 24, which older clients refuse.
 1. Start the daemon with `roborev daemon start` and allow the conversion to
     finish, or start it through your service manager. Large histories can take
-    several minutes. Until then, `roborev daemon status` reports
-    `Database upgrade in progress`. Run `roborev doctor` afterward to check the
-    installation.
+    several minutes. Run `roborev doctor` afterward to check the installation.
 
 **Downgrading is unsupported.** Do not run an older binary against the converted
 database. Older releases without schema-version checks may try to use it.

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"go.kenn.io/roborev/internal/searchdoc"
@@ -42,7 +43,7 @@ func (s *upgradeSearcher) build(ctx context.Context) error {
 			_ = index.Close()
 		}
 	}()
-	var after int64
+	after := int64(math.MinInt64)
 	for {
 		sources, err := s.db.ListSearchDocuments(ctx, after, 500)
 		if err != nil {

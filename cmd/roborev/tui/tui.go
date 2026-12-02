@@ -264,7 +264,6 @@ type model struct {
 
 	// Track config reload notifications
 	lastConfigReloadCounter uint64                 // Last known ConfigReloadCounter from daemon status
-	daemonUpgrading         bool                   // True while the daemon serves the pre-upgrade snapshot
 	statusFetchedOnce       bool                   // True after first successful status fetch (for flash logic)
 	pendingReviewClosed     map[int64]pendingState // review ID -> pending state (for reviews without jobs)
 	closedSeq               uint64                 // monotonic counter for request sequencing

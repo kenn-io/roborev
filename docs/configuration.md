@@ -1649,9 +1649,7 @@ Conversion time grows with the size of the database; a database of tens of
 gigabytes can take several minutes. During conversion:
 
 - The CLI, TUI, browser, and MCP can read the queue, panel members, reviews,
-    comments, and job output and logs saved before the upgrade. The TUI and
-    browser show that the database is upgrading and actions are paused.
-- `roborev daemon status` reports the upgrade and saved queue counts.
+    comments, and job output and logs saved before the upgrade.
 - Writes, workers, sync, and CI wait until the converted copy replaces the
     original. API writes return HTTP 503 with `Retry-After` and
     `Database upgrade in progress. Try again shortly.`

@@ -380,7 +380,7 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 				require.NoError(t, err)
 				var status storage.DaemonStatus
 				require.NoError(t, json.Unmarshal(data, &status))
-				assert.True(t, status.DatabaseUpgrading)
+				assert.True(t, status.QueuePaused)
 			}
 		})
 	}

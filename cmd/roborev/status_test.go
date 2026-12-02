@@ -199,29 +199,27 @@ func TestStatusCmdDoesNotReportNotRunningWhenStatusRequestTimesOut(t *testing.T)
 }
 
 func TestStatusCmdReportsHTTPErrorAsUnavailable(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		code int
-		body map[string]string
-		want string
-	}{
-		{"detail fallback", http.StatusInternalServerError, map[string]string{"detail": "snooze status unavailable"}, "500 Internal Server Error"},
-		{"daemon message", http.StatusServiceUnavailable, map[string]string{"error": "Database upgrade in progress. Try again shortly."}, "Database upgrade in progress. Try again shortly."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			md := NewMockDaemon(t, MockRefineHooks{OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
-				w.WriteHeader(tc.code)
-				_ = json.NewEncoder(w).Encode(tc.body)
-				return true
-			}})
-			defer md.Close()
-			output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-			assert.Contains(t, output, "Daemon: running")
-			assert.Contains(t, output, "Status: unavailable")
-			assert.Contains(t, output, tc.want)
-			assert.NotContains(t, output, "Jobs:")
-		})
-	}
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"detail": "snooze status unavailable",
+			})
+			return true
+		},
+	})
+	defer md.Close()
+
+	output := captureStdout(t, func() {
+		cmd := statusCmd()
+		err := cmd.Execute()
+		require.NoError(t, err)
+	})
+
+	assert.Contains(t, output, "Daemon: running")
+	assert.Contains(t, output, "Status: unavailable")
+	assert.Contains(t, output, "500 Internal Server Error")
+	assert.NotContains(t, output, "Jobs:")
 }
 
 func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
@@ -592,17 +590,4 @@ func TestStatusManagedRecoveryFailure(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestStatusCmdReportsUpgrade(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{DatabaseUpgrading: true})
-			return true
-		},
-	})
-	defer md.Close()
-
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	assert.Contains(t, output, "Database upgrade in progress. Showing saved reviews; actions paused.")
 }

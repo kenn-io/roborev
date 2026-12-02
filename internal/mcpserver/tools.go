@@ -46,8 +46,6 @@ type statusOutput struct {
 	QueuePaused    bool   `json:"queue_paused"`
 	UpdateDraining bool   `json:"update_draining"`
 	MachineID      string `json:"machine_id,omitempty"`
-
-	DatabaseUpgrading bool `json:"database_upgrading,omitempty"`
 }
 
 type listReposInput struct {
@@ -349,7 +347,6 @@ func (s *Server) status(ctx context.Context, _ statusInput) (statusOutput, error
 		QueuePaused:    status.QueuePaused,
 		UpdateDraining: status.UpdateDraining,
 	}
-	out.DatabaseUpgrading = status.DatabaseUpgrading
 	if status.MachineID != nil {
 		out.MachineID = status.MachineID.String()
 	}

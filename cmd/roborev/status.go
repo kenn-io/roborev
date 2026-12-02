@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -127,14 +126,7 @@ func statusCmd() *cobra.Command {
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				message := "daemon returned " + resp.Status
-				var body struct {
-					Error string `json:"error"`
-				}
-				if json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &body) == nil && body.Error != "" {
-					message = body.Error
-				}
-				return writeStatusUnavailable(unavailableStatus(errors.New(message), true, webStatus))
+				return writeStatusUnavailable(unavailableStatus(fmt.Errorf("daemon returned %s", resp.Status), true, webStatus))
 			}
 
 			var status storage.DaemonStatus
@@ -190,9 +182,6 @@ func statusCmd() *cobra.Command {
 			}
 			fmt.Println(daemonLine)
 			fmt.Printf("Web UI: %s\n", displayWebUI(webStatus))
-			if status.DatabaseUpgrading {
-				fmt.Println("Database upgrade in progress. Showing saved reviews; actions paused.")
-			}
 			workersLine := fmt.Sprintf("Workers: %d/%d active", status.ActiveWorkers, status.MaxWorkers)
 			if status.QueuePaused {
 				workersLine += " (paused)"
