@@ -367,12 +367,7 @@ describe("SettingsView", () => {
       target: { value: "0.23" },
     });
     await fireEvent.input(name, { target: { value: "acp.other" } });
-    api.putWebSettings.mockRejectedValue(
-      new Response(JSON.stringify({ detail: "Settings changed elsewhere." }), {
-        status: 409,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    api.putWebSettings.mockRejectedValue(new Response(null, { status: 409 }));
     await fireEvent.click(save);
     await fireEvent.click(
       await screen.findByRole("button", { name: "Reload settings" }),
@@ -397,9 +392,13 @@ describe("SettingsView", () => {
       expect(name).toHaveAttribute("aria-invalid", "true");
       expect(name).toHaveAccessibleDescription("Already listed.");
       expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+      const price = screen.getByRole("spinbutton", { name: value.trim() });
+      const originalPrice = (price as HTMLInputElement).value;
+      await fireEvent.submit(name.closest("form") as HTMLFormElement);
       expect(
         screen.getAllByRole("spinbutton", { name: value.trim() }),
       ).toHaveLength(1);
+      expect(price).toHaveValue(originalPrice);
     },
   );
 
