@@ -386,7 +386,7 @@ func TestExportCIMetricsRejectsPreSequencePanelCursor(t *testing.T) {
 	})
 	require.NoError(t, err)
 	_, err = db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: base64.RawURLEncoding.EncodeToString(raw)})
-	require.ErrorContains(t, err, "unsupported version 1")
+	require.ErrorContains(t, err, "unsupported version 1; discard the cursor and backfill with --since")
 }
 
 func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
