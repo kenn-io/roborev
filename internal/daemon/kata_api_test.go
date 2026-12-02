@@ -803,7 +803,8 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	issue.Comments = issue.Comments[:2]
 	body := strings.Repeat("e", 40)
 	probeConfig = true
-	posted := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "refute", Body: body, IdempotencyKey: "Exact-Key"})
+	reason := "spurious"
+	posted := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "refute", Body: body, Reason: &reason, IdempotencyKey: "Exact-Key"})
 	require.Equal(t, http.StatusOK, posted.Code, posted.Body.String())
 	probeConfig = false
 	receipt := decodeKata[KataReplyReceipt](t, posted)
@@ -812,6 +813,7 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	require.NotNil(t, request.Kind)
 	assert.Equal(t, prior.UID, *request.ReplyTo)
 	assert.Equal(t, katagen.Refute, *request.Kind)
+	assert.Equal(t, "<!-- roborev-refute:v1 reason=spurious -->\n"+body, request.Body)
 	assert.Equal(t, "Exact-Key", requestKey)
 	assert.Nil(t, request.Force)
 	assert.Equal(t, "actual-author", receipt.Author)

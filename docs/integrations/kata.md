@@ -358,6 +358,10 @@ roborev kata comment ISSUE_UID --project PROJECT --destination-id DESTINATION_ID
 Choose one of `--reply`, `--confirm`, `--refute`, or `--supersede`. Confirm and
 refute need at least 40 Unicode characters after whitespace is normalized;
 supersede is an explanatory assertion. The original message is sent unchanged.
+For a refutation, `--reason false-positive`, `--reason spurious`, or
+`--reason risk-accepted` records the classification beside the evidence. The
+reason is optional; older replies without one remain unspecified. The reason
+is included in the retry command and is validated before the daemon writes.
 Use the displayed project and destination ID on the initial reply, especially
 when a hook selected a project other than the current workspace or default. The
 destination ID checks that the reply still goes to the destination shown.

@@ -2931,6 +2931,7 @@ type KataResponseRequest struct {
 	IssueUID       string  `json:"issue_uid" validate:"required"`
 	Kind           string  `json:"kind" validate:"required"`
 	Project        string  `json:"project" validate:"required"`
+	Reason         *string `json:"reason,omitempty"`
 	TargetUID      string  `json:"target_uid" validate:"required"`
 	Teammate       string  `json:"teammate" validate:"required"`
 }

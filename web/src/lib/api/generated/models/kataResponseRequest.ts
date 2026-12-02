@@ -11,6 +11,7 @@ export interface KataResponseRequest {
   issue_uid: string;
   kind: string;
   project: string;
+  reason?: string;
   target_uid: string;
   teammate: string;
 }

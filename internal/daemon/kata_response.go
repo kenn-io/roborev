@@ -13,14 +13,15 @@ import (
 
 // KataResponseRequest freezes the selected destination and comment for a reply.
 type KataResponseRequest struct {
-	Project        string `json:"project"`
-	DestinationID  string `json:"destination_id"`
-	IssueUID       string `json:"issue_uid"`
-	TargetUID      string `json:"target_uid"`
-	Kind           string `json:"kind"`
-	Body           string `json:"body"`
-	IdempotencyKey string `json:"idempotency_key"`
-	Teammate       string `json:"teammate"`
+	Project        string  `json:"project"`
+	DestinationID  string  `json:"destination_id"`
+	IssueUID       string  `json:"issue_uid"`
+	TargetUID      string  `json:"target_uid"`
+	Kind           string  `json:"kind"`
+	Body           string  `json:"body"`
+	IdempotencyKey string  `json:"idempotency_key"`
+	Teammate       string  `json:"teammate"`
+	Reason         *string `json:"reason,omitempty"`
 }
 
 type KataResponseInput struct{ Body KataResponseRequest }
@@ -47,6 +48,10 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	cfg := s.configWatcher.Config().Integrations.Kata
 	if req.Teammate != cfg.ResolvedTeammate() {
 		return nil, huma.Error409Conflict("Kata teammate changed; inspect the thread before retrying")
+	}
+	encodedBody, err := kata.EncodeRefuteReason(req.Kind, req.Body, req.Reason)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 	client, err := kataProxyClientFor(cfg, nil)
 	if err != nil {
@@ -79,7 +84,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, kata.DefaultRequestTimeout)
 	defer cancel()
-	receipt, err := client.Comment(writeCtx, project, req.IssueUID, target, req.Kind, req.Body, req.IdempotencyKey, cfg.ResolvedTeammate())
+	receipt, err := client.Comment(writeCtx, project, req.IssueUID, target, req.Kind, encodedBody, req.IdempotencyKey, cfg.ResolvedTeammate())
 	if err != nil {
 		if errors.Is(err, kata.ErrConflict) {
 			return nil, huma.Error409Conflict(err.Error())

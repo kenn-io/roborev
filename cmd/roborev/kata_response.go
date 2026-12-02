@@ -18,7 +18,7 @@ import (
 )
 
 func kataResponseCmd() *cobra.Command {
-	var project, destination, key, body, teammate string
+	var project, destination, key, body, teammate, reason string
 	kinds := map[string]*string{}
 	cmd := &cobra.Command{Use: "comment ISSUE", Short: "Reply to a published Kata finding", Args: cobra.ExactArgs(1)}
 	for _, kind := range []string{"reply", "confirm", "refute", "supersede"} {
@@ -31,6 +31,7 @@ func kataResponseCmd() *cobra.Command {
 	cmd.Flags().StringVar(&destination, "destination-id", "", "expected destination from show or a previous attempt")
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "opaque key for retrying this reply")
 	cmd.Flags().StringVar(&teammate, "expected-teammate", "", "expected teammate from a previous attempt")
+	cmd.Flags().StringVar(&reason, "reason", "", "refute reason: false-positive, spurious or risk-accepted")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		kind, target := "", ""
 		for name, value := range kinds {
@@ -93,7 +94,11 @@ func kataResponseCmd() *cobra.Command {
 		if serverAddr != "" {
 			server = " --server " + escape(ep.ConfigAddr())
 		}
-		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s", server, escape(*issue.UID), escape(*issue.Project), escape(*issue.DestinationID), escape(teammate), kind, escape(selected), escape(key), escape(body))
+		reasonArg := ""
+		if cmd.Flags().Changed("reason") {
+			reasonArg = " --reason " + escape(reason)
+		}
+		retry := fmt.Sprintf("roborev%s kata comment %s --project %s --destination-id %s --expected-teammate %s --%s %s --idempotency-key %s -m %s%s", server, escape(*issue.UID), escape(*issue.Project), escape(*issue.DestinationID), escape(teammate), kind, escape(selected), escape(key), escape(body), reasonArg)
 		if len(assignments) > 0 {
 			retry = "( " + strings.Join(assignments, "; ") + "; " + retry + " )"
 		}
@@ -106,6 +111,9 @@ func kataResponseCmd() *cobra.Command {
 			return fmt.Errorf("write retry instructions: %w", err)
 		}
 		request := generated.KataResponseRequest{Project: *issue.Project, DestinationID: *issue.DestinationID, IssueUID: *issue.UID, TargetUID: selected, Kind: kind, Body: body, IdempotencyKey: key, Teammate: teammate}
+		if cmd.Flags().Changed("reason") {
+			request.Reason = &reason
+		}
 		receipt, err := api.KataResponse(cmd.Context(), &generated.KataResponseRequestOptions{Body: &request})
 		if err != nil {
 			return kataResponseError("send Kata reply", err)

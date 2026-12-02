@@ -2913,6 +2913,9 @@ components:
           type: string
         project:
           type: string
+        reason:
+          description: "Optional refute classification: false-positive, spurious or risk-accepted; omission is unspecified"
+          type: string
         target_uid:
           type: string
         teammate:
