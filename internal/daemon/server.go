@@ -881,8 +881,7 @@ func (s *Server) stopOnce0() error {
 
 	// Stop hook runner
 	if s.hookRunner != nil {
-		s.hookRunner.WaitUntilIdle()
-		s.hookRunner.Stop()
+		s.hookRunner.Shutdown()
 	}
 	if s.syncWorker != nil {
 		if err := s.syncWorker.FinalPush(); err != nil {
