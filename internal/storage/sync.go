@@ -1686,12 +1686,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			r.VerdictBool = new(doc.Passed(threshold))
 		}
 	}
-	if sameReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
-		if heldThisReview {
-			if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-				return false, err
-			}
-		}
+	// A readable held review is the first usable copy from the peer, regardless
+	// of whether that peer's clock is behind this machine's.
+	if sameReview && !heldThisReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
 		return false, nil
 	}
 

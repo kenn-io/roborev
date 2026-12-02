@@ -456,6 +456,9 @@ func Decode(raw jsontext.Value) (Document, error) {
 		}
 		return Document{SchemaVersion: LegacySchemaVersion, Legacy: wire.Legacy}, nil
 	}
+	if wire.SchemaVersion > SchemaVersion {
+		return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, wire.SchemaVersion)
+	}
 	if wire.Findings == nil {
 		return Document{}, fmt.Errorf("structured review findings is required")
 	}
@@ -499,9 +502,6 @@ func Decode(raw jsontext.Value) (Document, error) {
 			)
 		}
 	default:
-		if result.SchemaVersion > SchemaVersion {
-			return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, result.SchemaVersion)
-		}
 		return Document{}, fmt.Errorf(
 			"unsupported structured review schema_version %d",
 			result.SchemaVersion,

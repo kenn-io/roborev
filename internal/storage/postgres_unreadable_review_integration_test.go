@@ -181,7 +181,8 @@ func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nol
 				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
 
 			now := time.Now().UTC()
-			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1, synced_at = NULL,
+			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
+				reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
 				updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
 				localMachine, now.Format(time.RFC3339Nano), *peerReview.UUID)
 			require.NoError(t, err)
@@ -226,8 +227,12 @@ func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nol
 			require.NoError(t, err)
 			require.NoError(t, localDB.SetSyncState(reviewHoldKey(*job.UUID), string(encoded)))
 			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = structured_output - 'risk_score', updated_at = clock_timestamp()
+				structured_output = jsonb_set(structured_output - 'risk_score', '{summary}', to_jsonb('upgraded remote summary'::text)),
+				updated_at = clock_timestamp()
 				WHERE uuid = $1`, *peerReview.UUID)
+			require.NoError(t, err)
+			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE uuid = ?`,
+				"2099-01-01T00:00:00Z", *peerReview.UUID)
 			require.NoError(t, err)
 			require.NoError(t, localDB.SetSyncState(SyncStateLastReviewCursor,
 				formatTimestampIDCursor(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), 1_000_000)))
@@ -241,6 +246,7 @@ func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nol
 			require.NoError(t, err)
 			assert.True(t, localReview.Closed)
 			assert.NotContains(t, localReview.StructuredOutput, "risk_score")
+			assert.Equal(t, "upgraded remote summary", localReview.StructuredOutput["summary"])
 		})
 	}
 }
