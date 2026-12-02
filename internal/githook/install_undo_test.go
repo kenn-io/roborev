@@ -168,5 +168,4 @@ func TestPrepareRepoInstall(t *testing.T) {
 		require.NoError(t, err, "%s", out)
 		require.ErrorIs(t, PrepareRepoInstall(t.Context(), linked), ErrHooksOutsideGit)
 	})
-
 }

@@ -433,8 +433,10 @@ func TestMoveRepo(t *testing.T) {
 }
 
 func TestRepoReviewStateLifecycle(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"move", "merge", "delete"} {
 		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
 			db := openTestDB(t)
 			defer db.Close()
 			ctx := t.Context()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -150,8 +151,8 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 		_, err = s.registerRepoPath(ctx, mainRoot)
 	}
 	if err != nil {
-		for i := len(undos) - 1; i >= 0; i-- {
-			err = errors.Join(err, undos[i]())
+		for _, undo := range slices.Backward(undos) {
+			err = errors.Join(err, undo())
 		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("add repository: %v", err))
 	}

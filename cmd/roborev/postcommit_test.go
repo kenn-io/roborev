@@ -78,7 +78,6 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
 	assert.Contains(t, string(data), "reviews are paused")
-
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
