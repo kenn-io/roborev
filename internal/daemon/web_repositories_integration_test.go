@@ -49,17 +49,23 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	// The hook runs the built roborev binary as a subprocess, which synctest
 	// can't observe.
 	var job storage.ReviewJob
+	var jobsSeen []storage.ReviewJob
+	var listErr error
 	if !assert.Eventually(t, func() bool {
-		jobs, err := server.db.ListJobs("", "", 0, 0)
-		if err != nil || len(jobs) != 1 {
+		jobsSeen, listErr = server.db.ListJobs("", "", 0, 0)
+		if listErr != nil || len(jobsSeen) != 1 {
 			return false
 		}
-		job = jobs[0]
+		job = jobsSeen[0]
 		return true
 	}, 30*time.Second, 50*time.Millisecond) {
 		data, err := os.ReadFile(filepath.Join(dataDir, "post-commit.log"))
-		t.Fatalf("hook log: %s (read error: %v)", data, err)
+		runtimes, runtimeErr := ListAllRuntimes()
+		for _, runtime := range runtimes {
+			t.Logf("runtime: pid=%d address=%s", runtime.PID, runtime.Address)
+		}
+		daemonLog, daemonLogErr := os.ReadFile(filepath.Join(dataDir, "daemon.log"))
+		t.Fatalf("jobs: %+v (error: %v); runtime list error: %v; hook log: %s (error: %v); daemon log: %s (error: %v)", jobsSeen, listErr, runtimeErr, data, err, daemonLog, daemonLogErr)
 	}
 	assert.Equal(t, storage.JobSourcePostCommit, job.Source)
-
 }

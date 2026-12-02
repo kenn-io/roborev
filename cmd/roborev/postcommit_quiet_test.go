@@ -80,7 +80,7 @@ func TestPostCommitQuietTimerAfterPausedCommit(t *testing.T) {
 	})
 	var scheduled daemon.PostCommitScheduleRequest
 	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&scheduled))
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&scheduled))
 		w.WriteHeader(http.StatusNoContent)
 	})
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 3

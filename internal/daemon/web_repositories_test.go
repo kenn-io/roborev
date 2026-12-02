@@ -139,7 +139,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
-	jobs, err := server.db.ListJobs("", repo.Path(), 0, 0)
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	assert.Len(jobs, 3)
 
@@ -186,7 +186,6 @@ func TestPostCommitPausedAfterRemove(t *testing.T) {
 	state, err := server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
 	require.NoError(t, err)
 	assert.True(t, state.Body.Paused)
-
 }
 
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {
@@ -194,7 +193,7 @@ func TestWebRepositoriesUnknownReviewState(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	_, err = server.db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, "repo_reviews:"+filepath.Clean(repo.Path()), "unknown")
+	_, err = server.db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, "repo_reviews:"+filepath.ToSlash(filepath.Clean(repo.Path())), "unknown")
 	require.NoError(t, err)
 	_, err = server.webRepositories(ctx)
 	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
