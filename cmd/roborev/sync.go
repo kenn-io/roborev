@@ -180,7 +180,9 @@ func syncNowCmd() *cobra.Command {
 					return fmt.Errorf("sync failed: %s", getString(msg, "error"))
 				case "complete":
 					completed = true
-					fmt.Println() // Clear the progress line
+					if progressLineOpen {
+						fmt.Println()
+					}
 					if pushed, ok := msg["pushed"].(map[string]any); ok {
 						finalPushed.Jobs = getInt(pushed, "jobs")
 						finalPushed.Reviews = getInt(pushed, "reviews")
@@ -201,7 +203,7 @@ func syncNowCmd() *cobra.Command {
 				if progressLineOpen {
 					fmt.Println()
 				}
-				return fmt.Errorf("sync ended before the daemon reported completion; run 'roborev sync status' to see what is still pending")
+				return fmt.Errorf("sync ended before the daemon reported completion; retry 'roborev sync now', or run 'roborev sync status' to check the connection and pending pushes")
 			}
 
 			fmt.Println("Sync completed")

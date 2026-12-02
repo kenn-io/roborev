@@ -18,15 +18,17 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 	for _, tc := range []struct {
 		name, progress, output string
 	}{
-		{"push", `{"type":"progress","phase":"push","batch":1}`, "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
-		{"pull", `{"type":"progress","phase":"pull","total_jobs":1}`, "\rPulled: 1 jobs, 0 reviews, 0 comments     \n"},
+		{"push", `{"type":"progress","phase":"push","batch":1}` + "\n", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
+		{"pull", `{"type":"progress","phase":"pull","total_jobs":1}` + "\n", "\rPulled: 1 jobs, 0 reviews, 0 comments     \n"},
+		{"empty", "", ""},
+		{"truncated completion", `{"type":"complete","pushed":`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				assert.Equal(t, "/api/sync/now", r.URL.Path)
 				assert.Equal(t, "1", r.URL.Query().Get("stream"))
-				_, err := fmt.Fprintln(w, tc.progress)
+				_, err := fmt.Fprint(w, tc.progress)
 				assert.NoError(t, err)
 			}))
 			var err error
@@ -40,16 +42,25 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 }
 
 func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"push","batch":1}`)
-		assert.NoError(t, err)
-		_, err = fmt.Fprintln(w, `{"type":"complete","pushed":{"jobs":2,"reviews":3,"responses":4},"pulled":{"jobs":1,"reviews":0,"responses":0}}`)
-		assert.NoError(t, err)
-	}))
-	var err error
-	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
-	require.NoError(t, err)
-	assert.Contains(t, out, "Sync completed\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n")
+	for _, tc := range []struct {
+		name, progress, output string
+	}{
+		{"push", `{"type":"progress","phase":"push","batch":1}`, "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
+		{"pull", `{"type":"progress","phase":"pull","total_jobs":1}`, "\rPulled: 1 jobs, 0 reviews, 0 comments     \n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, err := fmt.Fprintln(w, tc.progress)
+				assert.NoError(t, err)
+				_, err = fmt.Fprintln(w, `{"type":"complete","pushed":{"jobs":2,"reviews":3,"responses":4},"pulled":{"jobs":1,"reviews":0,"responses":0}}`)
+				assert.NoError(t, err)
+			}))
+			var err error
+			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+			require.NoError(t, err)
+			assert.Equal(t, tc.output+"Sync completed\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n", out)
+		})
+	}
 }
 
 func TestSyncStatusUsesDaemon(t *testing.T) {
