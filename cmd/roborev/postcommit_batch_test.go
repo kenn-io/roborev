@@ -681,13 +681,13 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
-	decision := planPostCommitBatch(t.Context(), repo.Dir, 1, false)
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	decision := planDisabledPostCommitBatch(t.Context(), repo.Dir, path, nil, postCommitBatchDecision{Ready: true}, "main", repo.Run("rev-parse", "HEAD"))
 	assert.False(t, decision.Enabled)
 	assert.False(t, decision.Track)
 	assert.True(t, decision.Ready)
 	assert.Equal(t, "HEAD", decision.AccumulatedRef())
-	path, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
 	_, err = os.Stat(path)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	if marker != "" {

@@ -105,10 +105,31 @@ func postCommitCmd() *cobra.Command {
 				if metadata, err := git.ReadCheckoutMetadata(root); err == nil {
 					pendingHead, pendingBranch = metadata.Head, metadata.Branch
 				} else {
-					reader := git.OpenEnqueueMetadataReader(ctx, root)
-					if head, err := reader.Resolve("HEAD"); err == nil {
-						pendingHead, pendingBranch = head, reader.CurrentBranch()
-					}
+					pendingHead, pendingBranch, _ = git.ReadCheckoutIdentity(ctx, root)
+				}
+			}
+			quietPeriod, err := config.ResolvePostCommitQuietPeriod(root)
+			if err != nil {
+				notQueued(root, fmt.Sprintf("load quiet-period config: %v", err))
+				return nil
+			}
+			batchSize, err := config.ResolvePostCommitBatchSizeWithError(root)
+			if err != nil {
+				notQueued(root, fmt.Sprintf("load batch config: %v", err))
+				return nil
+			}
+			reviewMode := config.ResolvePostCommitReview(root)
+			var exclusions *daemon.PostCommitExclusions
+			if pendingHead != "" {
+				repoCfg, err := config.LoadRepoConfig(root)
+				if err != nil {
+					notQueued(root, fmt.Sprintf("load repo config: %v", err))
+					return nil
+				}
+				exclusions = &daemon.PostCommitExclusions{}
+				if repoCfg != nil {
+					exclusions.Branches = repoCfg.ExcludedBranches
+					exclusions.Patterns = repoCfg.ExcludedBranchPatterns
 				}
 			}
 			testHookBeforeBatchLock()
@@ -117,8 +138,6 @@ func postCommitCmd() *cobra.Command {
 			// so linked worktrees resolve hooks correctly.
 			_ = gitrepo.EnsureAbsoluteHooksPath(ctx, root)
 			var batch postCommitBatchDecision
-			batchSize := 0
-			quietPeriod := time.Duration(0)
 			unlock, err := acquirePostCommitBatchLock(ctx, root)
 			locked := err == nil
 			switch {
@@ -148,17 +167,6 @@ func postCommitCmd() *cobra.Command {
 				// state.
 				defer func() { _ = unlock() }()
 
-				var err error
-				quietPeriod, err = config.ResolvePostCommitQuietPeriod(root)
-				if err != nil {
-					notQueued(root, fmt.Sprintf("load quiet-period config: %v", err))
-					return nil
-				}
-				batchSize, err = config.ResolvePostCommitBatchSizeWithError(root)
-				if err != nil {
-					notQueued(root, fmt.Sprintf("load batch config: %v", err))
-					return nil
-				}
 				if flushBranch != "" {
 					batch = planStoredPostCommitBatch(
 						ctx, root, batchSize, flushBranch, flushHead,
@@ -264,6 +272,9 @@ func postCommitCmd() *cobra.Command {
 			}
 			if batch.Enabled {
 				gitRef = batch.AccumulatedRef()
+				if batchSize >= 2 || quietPeriod > 0 {
+					exclusions = nil
+				}
 			}
 			if flushBranch != "" {
 				branchName = flushBranch
@@ -275,8 +286,9 @@ func postCommitCmd() *cobra.Command {
 			if batch.Head != "" {
 				headRef = batch.Head
 			}
-			if ref, ok := tryBranchReviewForRef(
+			if ref, ok := tryBranchReviewForMode(
 				ctx, root, baseBranch, headRef, branchName,
+				reviewMode,
 			); ok {
 				gitRef = ref
 			}
@@ -285,10 +297,11 @@ func postCommitCmd() *cobra.Command {
 			singleCommit := !batch.Enabled
 
 			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
-				RepoPath: root,
-				GitRef:   gitRef,
-				Branch:   branchName,
-				Source:   "post_commit",
+				RepoPath:             root,
+				GitRef:               gitRef,
+				Branch:               branchName,
+				Source:               "post_commit",
+				PostCommitExclusions: exclusions,
 			})
 
 			// Resolve the hook timeout from config (per-repo > global >

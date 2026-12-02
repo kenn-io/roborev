@@ -3452,6 +3452,31 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 	})
 }
 
+func TestPostCommitUsesCapturedExclusions(t *testing.T) {
+	server, _, tmpDir := newTestServer(t)
+	repoDir := filepath.Join(tmpDir, "testrepo")
+	repo := testutil.InitTestGitRepo(t, repoDir)
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("feature.txt", "feature", "feature")
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_branches = ["feature"]`), 0o644))
+	w := httptest.NewRecorder()
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+		RepoPath: repoDir, GitRef: head, Branch: "feature", Agent: "test", Source: "post_commit",
+		PostCommitExclusions: &PostCommitExclusions{},
+	})
+	server.httpServer.Handler.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+		RepoPath: repoDir, GitRef: head, Agent: "test", Source: "post_commit",
+		PostCommitExclusions: &PostCommitExclusions{Patterns: []string{"feat*"}},
+	})
+	w = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"skipped":true`)
+}
+
 func TestHandleListJobsByIDWithArchivedReview(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	_, jobs := seedRepoWithJobs(t, db, filepath.Join(tmpDir, "archived"), 1, "archive")

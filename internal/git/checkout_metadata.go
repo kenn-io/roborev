@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,49 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 )
+
+// ReadCheckoutIdentity resolves the branch named by one read of HEAD using git.
+func ReadCheckoutIdentity(ctx context.Context, root string) (string, string, error) {
+	gitDir, _, err := checkoutGitDirs(root)
+	if err != nil {
+		return "", "", err
+	}
+	data, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err == nil && strings.TrimSpace(string(data)) == "ref: refs/heads/.invalid" {
+		err = errors.New("HEAD is stored in reftable")
+	}
+	if err != nil {
+		cmd := newGitCmdContext(ctx, "for-each-ref", "--include-root-refs", "--format=%(objectname) %(symref)", "HEAD")
+		cmd.Dir = root
+		out, cmdErr := gitOutput(cmd)
+		if cmdErr != nil {
+			return "", "", cmdErr
+		}
+		fields := strings.Fields(string(out))
+		if len(fields) == 0 {
+			return "", "", err
+		}
+		branch := ""
+		if len(fields) > 1 {
+			branch = strings.TrimPrefix(fields[1], "refs/heads/")
+			if branch == fields[1] {
+				branch = ""
+			}
+		}
+		return fields[0], branch, nil
+	}
+	ref := strings.TrimSpace(string(data))
+	branch := ""
+	if target, ok := strings.CutPrefix(ref, "ref: "); ok {
+		ref = target
+		branch = strings.TrimPrefix(target, "refs/heads/")
+		if branch == target {
+			branch = ""
+		}
+	}
+	head, err := ResolveSHACtx(ctx, root, ref+"^{commit}")
+	return head, branch, err
+}
 
 // CheckoutMetadata describes the repository state needed to identify a
 // checkout without spawning git.

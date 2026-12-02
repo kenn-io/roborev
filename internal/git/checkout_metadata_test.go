@@ -1,13 +1,40 @@
 package git
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestReadCheckoutIdentityKeepsBranchWhenCheckoutChanges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell wrapper for git")
+	}
+	repo := NewTestRepo(t)
+	repo.CommitFile("base.txt", "base", "base")
+	repo.Run("checkout", "-b", "first")
+	repo.CommitFile("first.txt", "first", "first")
+	head := repo.HeadSHA()
+	repo.Run("branch", "other")
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	wrapper := "#!/bin/sh\n\"$REAL_GIT\" symbolic-ref HEAD refs/heads/other\nexec \"$REAL_GIT\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(wrapper), 0o755))
+	t.Setenv("REAL_GIT", gitPath)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	gotHead, branch, err := ReadCheckoutIdentity(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, head, gotHead)
+	assert.Equal(t, "first", branch)
+}
 
 func TestReadCheckoutMetadataWithoutGitExecutable(t *testing.T) {
 	assert := assert.New(t)

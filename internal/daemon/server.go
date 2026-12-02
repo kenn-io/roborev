@@ -3274,6 +3274,13 @@ func (s *Server) humaEnqueue(
 	// drops the review. Manual reviews keep the checkout-branch check:
 	// excluded_branches applies to automatic reviews only.
 	branchToCheck := currentBranch
+	branchExcluded := func(branch string) bool {
+		if req.Source == storage.JobSourcePostCommit && req.PostCommitExclusions != nil {
+			return slices.Contains(req.PostCommitExclusions.Branches, branch) ||
+				(len(req.PostCommitExclusions.Patterns) > 0 && matchBranch(req.PostCommitExclusions.Patterns, branch))
+		}
+		return isBranchExcluded(checkoutRoot, repoCfg, branch, req.Source)
+	}
 	if req.Source == "post_commit" && req.Branch != "" {
 		branchToCheck = req.Branch
 	} else if req.JobType == storage.JobTypeInsights {
@@ -3284,7 +3291,7 @@ func (s *Server) humaEnqueue(
 		}
 	}
 	if req.ReviewSettings == nil && branchToCheck != "" &&
-		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
+		branchExcluded(branchToCheck) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
 			Reason: fmt.Sprintf(
@@ -3374,9 +3381,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
-				checkoutRoot, repoCfg, inferred, req.Source,
-			) {
+			if req.ReviewSettings == nil && branchExcluded(inferred) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 					Skipped: true,
 					Reason: fmt.Sprintf(
