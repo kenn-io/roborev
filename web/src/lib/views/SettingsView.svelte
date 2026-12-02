@@ -632,8 +632,8 @@
               >
               <span class="hint"
                 >Removes prompts of finished review and range jobs. Review
-                results, prompts supplied with a job, and prompts not yet synced
-                are kept.</span
+                results and prompts supplied with a job are kept. Prompts not
+                yet synced are kept while sync is on.</span
               >
             </span>
             <NumberInput

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -145,9 +144,6 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if err := config.UpdateGlobalFields(s.configWatcher.configPath, fields); err != nil {
-		if errors.Is(err, config.ErrUnsupportedBudgetFormat) {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("save settings: %v", err))
 	}
 	if err := s.configWatcher.reloadConfig(); err != nil {

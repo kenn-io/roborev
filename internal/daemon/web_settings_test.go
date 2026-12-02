@@ -316,7 +316,7 @@ func TestWebSettingsPinnedWorkers(t *testing.T) {
 	assert.Equal(t, 8, saved.PinnedMaxWorkers)
 }
 
-func TestWebSettingsRejectsUnsupportedBudgetFormat(t *testing.T) {
+func TestWebSettingsSavesInlineBudget(t *testing.T) {
 	original := "budget = { enabled = false, agent_costs = { codex = 12 } }\n"
 	server, path := settingsTestServer(t)
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
@@ -325,8 +325,7 @@ func TestWebSettingsRejectsUnsupportedBudgetFormat(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
 	settings.Budget.DailyLimitCents = 100
 	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
-	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "budget settings require")
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {

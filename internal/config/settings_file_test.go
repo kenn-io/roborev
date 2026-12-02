@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,7 +65,7 @@ func TestUpdateGlobalFieldsBudgetBlockTables(t *testing.T) {
 		implicit           bool
 	}{
 		{"existing tables", "\"budget.enabled\" = 'keep'\n[budget]\nenabled = false # keep\n[budget.agent_costs]\n\"acp.reviewer\" = 12 # price\ncodex = 7\n[other]\nvalues = [{ x = 1 }, { x = 2 }]\n", BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: BudgetAgentCosts{"acp.reviewer": 15, "gemini": 5}}, []string{"\"budget.enabled\" = 'keep'", "enabled = true # keep", "\"acp.reviewer\" = 15 # price", "values = [{ x = 1 }, { x = 2 }]"}, []string{"codex = 7"}, false},
-		{"missing tables", "[other]\nvalue = 7\n", BudgetConfig{DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 12}}, []string{"[other]\nvalue = 7", "[budget]", "[budget.agent_costs]"}, nil, false},
+		{"missing tables", "[other]\nvalue = 7\n", BudgetConfig{DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 12}}, []string{"[other]\nvalue = 7", "[budget]"}, nil, false},
 		{"implicit parent", "max_workers = 9\nreview_agent = 'codex'\n# costs\n[budget.agent_costs]\ncodex = 12 # keep\n[other]\nvalue = 7\n", BudgetConfig{Enabled: true, DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 15}}, []string{"# costs\n[budget.agent_costs]", "codex = 15 # keep", "[other]\nvalue = 7"}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,7 +84,7 @@ func TestUpdateGlobalFieldsBudgetBlockTables(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.budget, cfg.Budget)
 			if tc.implicit {
-				assert.Less(t, bytes.Index(data, []byte("[budget]")), bytes.Index(data, []byte("[budget.agent_costs]")))
+				assert.Contains(t, string(data), "[budget]")
 				assert.Equal(t, 9, cfg.MaxWorkers)
 				assert.Equal(t, "codex", cfg.ReviewAgent)
 				tc.budget.DailyLimitCents = 200
@@ -98,19 +97,39 @@ func TestUpdateGlobalFieldsBudgetBlockTables(t *testing.T) {
 	}
 }
 
-func TestUpdateGlobalFieldsRejectsUnsupportedBudget(t *testing.T) {
-	for _, original := range []string{
-		"budget = { enabled = false }\n",
-		"budget.enabled = false\n",
-		"[budget]\nagent_costs = { codex = 1 }\n",
+func TestUpdateGlobalFieldsBudgetFormats(t *testing.T) {
+	for _, tc := range []struct{ name, original, preserved string }{
+		{"block", "[budget]\nenabled = false # keep\nfuture_option = 'keep'\n[budget.agent_costs]\ncodex = 12\n", "future_option = 'keep'"},
+		{"dotted", "budget.enabled = false # keep\nbudget.future_option = 'keep'\nbudget.agent_costs.codex = 12\n", "budget.future_option = 'keep'"},
+		{"inline", "budget = { enabled = false, future_option = 'keep', agent_costs = { codex = 12 } } # keep\n", "future_option = 'keep'"},
+		{"mixed", "[budget]\nenabled = false # keep\nfuture_option = 'keep'\nagent_costs = { codex = 12 }\n", "future_option = 'keep'"},
 	} {
-		t.Run(original, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-			require.Error(t, UpdateGlobalFields(path, map[string]any{"budget": BudgetConfig{Enabled: true}}))
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0600))
+			budget := BudgetConfig{Enabled: true, DailyLimitCents: 100, ReserveFloorCents: 20, AgentCosts: BudgetAgentCosts{"other": 5}}
+			require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget, "prompt_retention_days": 30}))
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, original, string(data))
+			assert.Contains(t, string(data), tc.preserved)
+			assert.Contains(t, string(data), "# keep")
+			cfg, err := LoadGlobalClientFrom(path)
+			require.NoError(t, err)
+			assert.Equal(t, budget, cfg.Budget)
+			assert.Equal(t, 30, cfg.PromptRetentionDays)
 		})
 	}
+}
+
+func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := "review_guidelines = '''\nKeep this\n# final line'''\n[other]\nvalue = 1\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
+	require.NoError(t, UpdateGlobalFields(path, map[string]any{"prompt_retention_days": 30}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), original)
+	cfg, err := LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	assert.Equal(t, 30, cfg.PromptRetentionDays)
 }

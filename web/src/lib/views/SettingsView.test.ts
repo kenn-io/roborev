@@ -314,8 +314,11 @@ describe("SettingsView", () => {
         enabled: true,
         daily_limit_cents: 725,
         reserve_floor_cents: 100,
-        agent_costs: { "acp.reviewer": 5, "claude-code": 15 },
       },
+    });
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      "acp.reviewer": 5,
+      "claude-code": 15,
     });
   });
 

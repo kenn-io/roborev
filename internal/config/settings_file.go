@@ -14,9 +14,6 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-// ErrUnsupportedBudgetFormat means a budget edit needs block tables.
-var ErrUnsupportedBudgetFormat = errors.New("budget settings require [budget] and [budget.agent_costs] block tables")
-
 // UpdateGlobalFields edits settings while retaining the rest of the file.
 func UpdateGlobalFields(path string, values map[string]any) error {
 	if len(values) == 0 {
@@ -95,70 +92,11 @@ func UpdateGlobalFields(path string, values map[string]any) error {
 	}
 	body.Write(original[last:])
 	data := body.Bytes()
-	// Insert each new key at the end of its table, or before the first table
-	// for a root key; prepareBudgetSettings has added any missing budget table.
-	keys := make([]string, 0, len(added))
-	for key, value := range added {
-		if value != nil {
-			keys = append(keys, key)
-		}
+	header, err := tomlv2.Marshal(added)
+	if err != nil {
+		return err
 	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		parts := settingsKeyParts(key)
-		var p unstable.Parser
-		p.Reset(data)
-		var table []string
-		bestEnd := len(data)
-		for p.NextExpression() {
-			expr := p.Expression()
-			if expr.Kind != unstable.Table && expr.Kind != unstable.ArrayTable {
-				continue
-			}
-			iter := expr.Key()
-			var next []string
-			start := 0
-			for iter.Next() {
-				if len(next) == 0 {
-					start = bytes.LastIndexByte(data[:iter.Node().Raw.Offset], '\n') + 1
-				}
-				next = append(next, string(iter.Node().Data))
-			}
-			if slices.Equal(table, parts[:len(parts)-1]) {
-				bestEnd = start
-				break
-			}
-			table = next
-		}
-		if err := p.Error(); err != nil {
-			return err
-		}
-		// Keep comments and blank lines with the next table.
-		for bestEnd > 0 {
-			end := bestEnd - 1
-			if data[end] != '\n' {
-				break
-			}
-			start := bytes.LastIndexByte(data[:end], '\n') + 1
-			line := bytes.TrimSpace(data[start:end])
-			if len(line) != 0 && line[0] != '#' {
-				break
-			}
-			bestEnd = start
-		}
-		encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: added[key]})
-		if err != nil {
-			return err
-		}
-		if bestEnd > 0 && data[bestEnd-1] != '\n' {
-			encoded = append([]byte("\n"), encoded...)
-		}
-		next := make([]byte, 0, len(data)+len(encoded))
-		next = append(next, data[:bestEnd]...)
-		next = append(next, encoded...)
-		next = append(next, data[bestEnd:]...)
-		data = next
-	}
+	data = append(header, data...)
 	var parsed map[string]any
 	if err := tomlv2.Unmarshal(data, &parsed); err != nil {
 		return err
@@ -202,86 +140,180 @@ func settingsKeyParts(key string) []string {
 	return strings.Split(key, ".")
 }
 
-// prepareBudgetSettings limits budget edits to block tables and expands the
-// requested budget into individual assignments without touching other values.
+// prepareBudgetSettings updates only the budget fields controlled by Settings.
 func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[string]any, error) {
 	budget, changed := values["budget"].(BudgetConfig)
 	if !changed {
 		return data, values, nil
 	}
-	var parsed struct {
-		Budget BudgetConfig `toml:"budget"`
-	}
-	if err := tomlv2.Unmarshal(data, &parsed); err != nil {
+	values = maps.Clone(values)
+	delete(values, "budget")
+	var decoded map[string]any
+	if err := tomlv2.Unmarshal(data, &decoded); err != nil {
 		return nil, nil, err
 	}
+	old, _ := decoded["budget"].(map[string]any)
+	costs, _ := old["agent_costs"].(map[string]any)
+	updates := map[string]any{"budget.enabled": budget.Enabled, "budget.daily_limit_cents": budget.DailyLimitCents, "budget.reserve_floor_cents": budget.ReserveFloorCents}
+	for name := range costs {
+		updates["budget.agent_costs."+name] = nil
+	}
+	for name, cost := range budget.AgentCosts {
+		updates["budget.agent_costs."+name] = cost
+	}
+	// Inline tables are single expressions, so update their decoded values as a unit.
 	var p unstable.Parser
 	p.Reset(data)
 	var table []string
-	hasBudget, hasCosts := false, false
-	costsStart := 0
 	for p.NextExpression() {
 		expr := p.Expression()
 		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
-			table = nil
-			headerStart := 0
-			iter := expr.Key()
-			for iter.Next() {
-				if len(table) == 0 {
-					headerStart = bytes.LastIndexByte(data[:iter.Node().Raw.Offset], '\n') + 1
+			table = nodeKeys(expr)
+			continue
+		}
+		if expr.Kind != unstable.KeyValue || expr.Value().Kind != unstable.InlineTable {
+			continue
+		}
+		path := append(slices.Clone(table), nodeKeys(expr)...)
+		var value any
+		switch {
+		case slices.Equal(path, []string{"budget"}):
+			old["enabled"] = budget.Enabled
+			old["daily_limit_cents"] = budget.DailyLimitCents
+			old["reserve_floor_cents"] = budget.ReserveFloorCents
+			old["agent_costs"] = budget.AgentCosts
+			value = old
+			clear(updates)
+		case slices.Equal(path, []string{"budget", "agent_costs"}):
+			value = budget.AgentCosts
+			for key := range updates {
+				if strings.HasPrefix(key, "budget.agent_costs.") {
+					delete(updates, key)
 				}
-				table = append(table, string(iter.Node().Data))
 			}
-			hasBudget = hasBudget || slices.Equal(table, []string{"budget"})
-			if slices.Equal(table, []string{"budget", "agent_costs"}) {
-				hasCosts = true
-				costsStart = headerStart
-			}
+		default:
 			continue
 		}
-		if expr.Kind != unstable.KeyValue {
-			continue
+		var encoded bytes.Buffer
+		if err := tomlv2.NewEncoder(&encoded).SetTablesInline(true).Encode(map[string]any{"value": value}); err != nil {
+			return nil, nil, err
 		}
-		var parts []string
-		iter := expr.Key()
-		for iter.Next() {
-			parts = append(parts, string(iter.Node().Data))
-		}
-		if len(table) == 0 && len(parts) > 0 && parts[0] == "budget" || slices.Equal(table, []string{"budget"}) && len(parts) > 0 && (len(parts) > 1 || parts[0] == "agent_costs") {
-			return nil, nil, ErrUnsupportedBudgetFormat
-		}
+		replacement := bytes.TrimSpace(encoded.Bytes()[bytes.IndexByte(encoded.Bytes(), '=')+1:])
+		v := expr.Value()
+		start, end := int(v.Raw.Offset), int(expr.Raw.Offset+expr.Raw.Length)
+		data = slices.Concat(data[:start], replacement, data[end:])
+		break
 	}
 	if err := p.Error(); err != nil {
 		return nil, nil, err
 	}
-	values = maps.Clone(values)
-	delete(values, "budget")
-	values["budget.enabled"] = budget.Enabled
-	values["budget.daily_limit_cents"] = budget.DailyLimitCents
-	values["budget.reserve_floor_cents"] = budget.ReserveFloorCents
-	for name := range parsed.Budget.AgentCosts {
-		values["budget.agent_costs."+name] = nil
+	// Reparse after every edit so offsets and table anchors remain current.
+	keys := make([]string, 0, len(updates))
+	for key := range updates {
+		keys = append(keys, key)
 	}
-	for name, cost := range budget.AgentCosts {
-		values["budget.agent_costs."+name] = cost
-	}
-	if !hasBudget {
-		if hasCosts {
-			for costsStart > 0 {
-				end := costsStart - 1
-				start := bytes.LastIndexByte(data[:end], '\n') + 1
-				if !bytes.HasPrefix(bytes.TrimSpace(data[start:end]), []byte("#")) {
-					break
+	slices.Sort(keys)
+	for _, key := range keys {
+		parts := settingsKeyParts(key)
+		value := updates[key]
+		var parser unstable.Parser
+		parser.Reset(data)
+		table = nil
+		found := false
+		anchor := -1
+		prefix := parts
+		for parser.NextExpression() {
+			expr := parser.Expression()
+			if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
+				table = nodeKeys(expr)
+				if slices.Equal(table, parts[:len(parts)-1]) || (len(parts) == 3 && slices.Equal(table, []string{"budget"})) {
+					anchor = settingsLineEnd(data, settingsKeyEnd(expr))
+					prefix = parts[len(table):]
 				}
-				costsStart = start
+				continue
 			}
-			data = slices.Concat(data[:costsStart], []byte("[budget]\n\n"), data[costsStart:])
-		} else {
-			data = append(data, []byte("\n[budget]\n")...)
+			if expr.Kind != unstable.KeyValue {
+				continue
+			}
+			path := append(slices.Clone(table), nodeKeys(expr)...)
+			if len(table) == 0 && len(path) > 1 && path[0] == "budget" && anchor < 0 {
+				anchor = settingsLineEnd(data, int(expr.Raw.Offset+expr.Raw.Length))
+				prefix = parts
+			}
+			if !slices.Equal(path, parts) {
+				continue
+			}
+			found = true
+			if value == nil {
+				start := bytes.LastIndexByte(data[:expr.Raw.Offset], '\n') + 1
+				end := settingsLineEnd(data, int(expr.Raw.Offset+expr.Raw.Length))
+				data = slices.Concat(data[:start], data[end:])
+				break
+			}
+			encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: value})
+			if err != nil {
+				return nil, nil, err
+			}
+			v := expr.Value()
+			start, end := int(v.Raw.Offset), int(expr.Raw.Offset+expr.Raw.Length)
+			replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
+			data = slices.Concat(data[:start], replacement, data[end:])
+			break
 		}
-	}
-	if !hasCosts && len(budget.AgentCosts) > 0 {
-		data = append(data, []byte("\n[budget.agent_costs]\n")...)
+		if err := parser.Error(); err != nil {
+			return nil, nil, err
+		}
+		if found || value == nil {
+			continue
+		}
+		if anchor < 0 {
+			anchor = len(data)
+			if anchor > 0 && data[anchor-1] != '\n' {
+				data = append(data, '\n')
+				anchor++
+			}
+			data = append(data, []byte("[budget]\n")...)
+			anchor = len(data)
+			prefix = parts[1:]
+		}
+		// Encode the final key separately to quote agent names containing dots.
+		encoded, err := tomlv2.Marshal(map[string]any{prefix[len(prefix)-1]: value})
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(prefix) > 1 {
+			encoded = append([]byte(strings.Join(prefix[:len(prefix)-1], ".")+"."), encoded...)
+		}
+		if anchor > 0 && data[anchor-1] != '\n' {
+			encoded = append([]byte("\n"), encoded...)
+		}
+		data = slices.Concat(data[:anchor], encoded, data[anchor:])
 	}
 	return data, values, nil
+}
+
+func nodeKeys(expr *unstable.Node) []string {
+	var result []string
+	iter := expr.Key()
+	for iter.Next() {
+		result = append(result, string(iter.Node().Data))
+	}
+	return result
+}
+
+func settingsLineEnd(data []byte, offset int) int {
+	if n := bytes.IndexByte(data[offset:], '\n'); n >= 0 {
+		return offset + n + 1
+	}
+	return len(data)
+}
+
+func settingsKeyEnd(expr *unstable.Node) int {
+	iter := expr.Key()
+	end := 0
+	for iter.Next() {
+		node := iter.Node()
+		end = int(node.Raw.Offset + node.Raw.Length)
+	}
+	return end
 }
