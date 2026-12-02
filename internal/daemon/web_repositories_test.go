@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
@@ -186,6 +185,10 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				stateDone <- err
 			}()
 			testutil.ReceiveWithTimeout(t, ready, workerStartTimeout)
+			if server.scheduledRepoMu.TryLock() {
+				server.scheduledRepoMu.Unlock()
+				t.Error("state update did not hold the repository lifecycle lock")
+			}
 			moveStarted, moveDone := make(chan struct{}), make(chan error, 1)
 			go func() {
 				close(moveStarted)
@@ -195,20 +198,11 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 				moveDone <- err
 			}()
 			testutil.ReceiveWithTimeout(t, moveStarted, workerStartTimeout)
-			var early bool
-			select {
-			case err = <-moveDone:
-				early = true
-			case <-time.After(200 * time.Millisecond):
-			}
 			close(release)
 			released = true
 			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, workerStartTimeout))
-			if !early {
-				err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
-			}
+			err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
 			require.NoError(t, err)
-			assert.False(t, early, "move completed while the state update was in progress")
 			oldState, err := server.db.RepoReviewState(ctx, repo.RootPath)
 			require.NoError(t, err)
 			assert.Empty(t, oldState)
