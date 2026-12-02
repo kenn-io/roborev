@@ -508,13 +508,11 @@ describe("SettingsView repositories", () => {
   const app: WebRepository = {
     name: "app",
     root_path: "/work/app",
-    reviews: 3,
     paused: false,
   };
   const lib: WebRepository = {
     name: "lib",
     root_path: "/work/lib",
-    reviews: 1,
     paused: false,
   };
 
@@ -540,7 +538,7 @@ describe("SettingsView repositories", () => {
   it("lists repositories without the save footer", async () => {
     await openRepositories();
     expect(screen.getByText("app")).toBeInTheDocument();
-    expect(screen.getByText("3 reviews")).toBeInTheDocument();
+    expect(screen.queryByText("3 reviews")).not.toBeInTheDocument();
     expect(
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).not.toBeChecked();
@@ -682,11 +680,11 @@ describe("SettingsView repositories", () => {
     await screen.findByText("/work/lib");
   });
 
-  it("confirms removal with the review count", async () => {
+  it("confirms removal and keeps existing reviews", async () => {
     await openRepositories();
     await fireEvent.click(screen.getByRole("button", { name: "Remove app" }));
     expect(
-      await screen.findByText(/Its 3 reviews stay in Reviews/),
+      await screen.findByText(/Existing reviews stay in Reviews/),
     ).toBeInTheDocument();
     api.removeWebRepository.mockResolvedValue({ repositories: [] });
     await fireEvent.click(screen.getByRole("button", { name: "Remove" }));

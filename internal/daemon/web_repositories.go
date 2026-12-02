@@ -20,7 +20,6 @@ import (
 type WebRepository struct {
 	Name     string `json:"name"`
 	RootPath string `json:"root_path"`
-	Reviews  int    `json:"reviews"`
 	Paused   bool   `json:"paused"`
 }
 
@@ -64,7 +63,7 @@ func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebR
 }
 
 func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {
-	repos, _, err := s.db.ListReposWithReviewCounts()
+	repos, err := s.db.ListRepos()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("list repositories: %v", err))
 	}
@@ -81,7 +80,6 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
 			Name:     repo.Name,
 			RootPath: repo.RootPath,
-			Reviews:  repo.Count,
 			Paused:   state == storage.RepoReviewsPaused,
 		})
 	}

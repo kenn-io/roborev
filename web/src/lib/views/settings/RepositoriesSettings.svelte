@@ -41,10 +41,6 @@
   let resets = $state(0);
   const requests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
 
-  function reviewCount(count: number): string {
-    return `${count} ${count === 1 ? "review" : "reviews"}`;
-  }
-
   function run(
     operation: string,
     action: (signal: AbortSignal) => Promise<WebRepositories>,
@@ -229,7 +225,6 @@
             <div class="details">
               <span class="name">{repo.name}</span>
               <span class="path">{repo.root_path}</span>
-              <span class="hint">{reviewCount(repo.reviews)}</span>
             </div>
             <div class="actions">
               {#key resets}
@@ -266,11 +261,8 @@
   {@const repo = removing}
   <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
     <p class="confirm">
-      Roborev stops reviewing this checkout and hides it here. Its {reviewCount(
-        repo.reviews,
-      )}
-      {repo.reviews === 1 ? "stays" : "stay"} in Reviews. Your files and commits are
-      not changed.
+      Roborev stops reviewing this checkout and hides it here. Existing reviews
+      stay in Reviews. Your files and commits are not changed.
     </p>
     {#snippet footer()}
       <Button label="Cancel" onclick={() => (removing = null)} />

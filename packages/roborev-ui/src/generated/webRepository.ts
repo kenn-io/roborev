@@ -5,6 +5,5 @@
 export interface WebRepository {
   name: string;
   paused: boolean;
-  reviews: number;
   root_path: string;
 }

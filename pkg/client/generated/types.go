@@ -4919,7 +4919,6 @@ func (w WebRepositories) Validate() error {
 type WebRepository struct {
 	Name     string `json:"name" validate:"required"`
 	Paused   bool   `json:"paused"`
-	Reviews  int64  `json:"reviews"`
 	RootPath string `json:"root_path" validate:"required"`
 }
 

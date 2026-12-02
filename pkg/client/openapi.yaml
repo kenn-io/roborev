@@ -5337,15 +5337,11 @@ components:
           type: string
         paused:
           type: boolean
-        reviews:
-          format: int64
-          type: integer
         root_path:
           type: string
       required:
         - name
         - root_path
-        - reviews
         - paused
       type: object
     WebRepositoryAddInputBody:

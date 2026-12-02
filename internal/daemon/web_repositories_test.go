@@ -144,16 +144,26 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	assert.Contains(response.Body.String(), "paused")
 	response = postCommitEnqueue(t, server, other, otherSHA)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: third})
 	jobs, err := server.db.ListJobs("", repo.Path(), 0, 0)
 	require.NoError(t, err)
-	assert.Len(jobs, 2)
+	assert.Len(jobs, 3)
 
 	out, err = addWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	row, ok = listedWebRepository(out, repo.Path())
 	require.True(t, ok)
 	assert.False(row.Paused)
-	assert.Equal(2, row.Reviews)
+}
+
+func TestWebRepositoriesResponseOmitsReviewCount(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/repositories", nil)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.NotContains(t, response.Body.String(), `"reviews"`)
 }
 
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {

@@ -47,6 +47,34 @@ func TestScheduledAnalysis(t *testing.T) {
 	assert.Equal(t, storage.JobSourceScheduled, jobs[0].Source)
 }
 
+func TestScheduledAnalysisRespectsRepositoryState(t *testing.T) {
+	for _, state := range []string{storage.RepoReviewsRemoved, storage.RepoReviewsPaused} {
+		t.Run(state, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.CommitFile("a.go", "package a\n", "source")
+			_, err := db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("analyze_agent = 'test'\n[schedule]\nenabled = true\ninterval = '1h'\ntypes = ['refactor']\n"), 0o644))
+			watcher := &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
+			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
+			watcher.poll(t.Context(), time.Now())
+			jobs, err := db.ListJobs("", "", 0, 0)
+			require.NoError(t, err)
+			if state == storage.RepoReviewsPaused {
+				require.Len(t, jobs, 1)
+				return
+			}
+			require.Empty(t, jobs)
+			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
+			watcher.poll(t.Context(), time.Now())
+			jobs, err = db.ListJobs("", "", 0, 0)
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+		})
+	}
+}
+
 func TestScheduledAnalysisDeletedRepo(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
