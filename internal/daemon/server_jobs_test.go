@@ -3467,6 +3467,7 @@ func TestPostCommitUsesCapturedExclusions(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_branches = []`), 0o644))
 	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir, GitRef: head, Agent: "test", Source: "post_commit",
 		PostCommitExclusions: &PostCommitExclusions{Patterns: []string{"feat*"}},
