@@ -463,7 +463,7 @@ func TestGoalWatchListsCheckoutWhenGitChildKeepsPipeOpen(t *testing.T) {
 
 func TestGoalWatchDiscoversWorktreesDespiteInvalidRepo(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	invalid := t.TempDir()
+	invalid := filepath.ToSlash(t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(invalid, ".roborev.toml"), []byte("[goal_review]\nenabled = true\nwatch = [\"goal\"]\n"), 0o600))
 	_, err := db.GetOrCreateRepo(invalid)
 	require.NoError(t, err)
