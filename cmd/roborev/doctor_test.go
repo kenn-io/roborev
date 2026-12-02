@@ -359,11 +359,12 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		log         string
-		wantStatus  doctorStatus
-		wantDetail  string
-		wantSummary string
+		name            string
+		log             string
+		wantStatus      doctorStatus
+		wantDetail      string
+		wantExtraDetail string
+		wantSummary     string
 	}{
 		{
 			name: "latest commit in this repo was not queued",
@@ -380,6 +381,14 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 				entry(time.Minute, "/repo", "ok", "enqueued job 2"),
 			wantStatus: doctorInfo,
 			wantDetail: "most common (1x): daemon not running",
+		},
+		{
+			name: "failure and skip without queued reviews",
+			log: entry(2*time.Hour, "/repo", "fail", "daemon not running") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:      doctorInfo,
+			wantDetail:      "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+			wantExtraDetail: "most common (1x): daemon not running",
 		},
 		{
 			name:        "no recent failures",
@@ -451,6 +460,9 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			}
 			if tt.wantDetail != "" {
 				assert.Contains(t, got.Details, tt.wantDetail)
+			}
+			if tt.wantExtraDetail != "" {
+				assert.Contains(t, got.Details, tt.wantExtraDetail)
 			}
 		})
 	}

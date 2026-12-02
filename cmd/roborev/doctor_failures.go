@@ -169,11 +169,15 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 		}
 	}
 
+	skipSummary := ""
+	if !queued && lastSkip != "" {
+		skipSummary = "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: " + lastSkip
+	}
 	if total == 0 {
-		if !queued && lastSkip != "" {
+		if skipSummary != "" {
 			return []doctorCheck{{
 				ID: "jobs.enqueue_failures", Category: "jobs", Status: doctorInfo,
-				Summary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: " + lastSkip,
+				Summary: skipSummary,
 			}}
 		}
 		return []doctorCheck{{
@@ -187,6 +191,9 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 	}
 	msg, n := mostCommon(counts)
 	details := []string{fmt.Sprintf("most common (%dx): %s", n, msg)}
+	if skipSummary != "" {
+		details = append(details, skipSummary)
+	}
 	if lastForRepo == "fail" {
 		details = append(details, "the most recent commit in this repository was not queued")
 	}
