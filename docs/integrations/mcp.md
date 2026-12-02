@@ -247,6 +247,9 @@ roborev_skills {"name":"workflow"}
 roborev_skills {"name":"roborev-fix"}
 ```
 
+roborev 0.76.0 and 0.77.0 named this tool `roborev.skills`. Use
+`roborev_skills` in saved prompts and tool allowlists.
+
 The catalog lists `name`, `title`, and `summary` for `workflow` and the twelve
 shipped `roborev-*` skills. A named read returns the authored Markdown with its
 MCP adaptations as text content; structured content contains only the selected
