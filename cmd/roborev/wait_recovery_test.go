@@ -122,3 +122,40 @@ func TestGoalReviewWaitRecoversFailedPoll(t *testing.T) {
 	requireExitCode(t, err, 1)
 	assert.EqualValues(t, 2, polls.Load())
 }
+
+func TestWaitForJobInterruptedResponseBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path && calls.Add(1) == 1 {
+					w.Header().Set("Content-Length", "100")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"partial":`))
+					return
+				}
+				if r.URL.Path == "/api/jobs" {
+					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				} else {
+					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+				}
+			}))
+			defer server.Close()
+			err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
+}
+
+func TestWaitForJobMalformedResponseIsTerminal(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer server.Close()
+	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+	require.ErrorContains(t, err, "parse job")
+	assert.EqualValues(t, 1, calls.Load())
+}

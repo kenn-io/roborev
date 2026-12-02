@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -104,7 +105,10 @@ func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, erro
 		}
 		status, isStatus := errors.AsType[*StatusError](err)
 		_, isURL := errors.AsType[*url.Error](err)
-		if !IsDaemonAccessError(err) && ((isStatus && github.RetryableHTTPStatus(status.Code)) || isURL) {
+		// A complete but truncated JSON value and an empty body are malformed
+		// responses; the decoder reports both using EOF errors.
+		_, isSyntax := errors.AsType[*jsontext.SyntacticError](err)
+		if !IsDaemonAccessError(err) && ((isStatus && github.RetryableHTTPStatus(status.Code)) || isURL || (!isSyntax && !errors.Is(err, io.EOF) && github.IsConnectionInterruption(err))) {
 			return value, err
 		}
 		return value, backoff.Permanent(err)

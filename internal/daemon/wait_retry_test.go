@@ -105,6 +105,7 @@ func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {
 		{"forbidden", http.StatusForbidden, ""},
 		{"bad request", http.StatusBadRequest, ""},
 		{"malformed", http.StatusOK, "{"},
+		{"empty", http.StatusOK, ""},
 		{"missing", http.StatusOK, `{"jobs":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,4 +187,29 @@ func TestHTTPClientWaitForReviewRestartsSamePort(t *testing.T) {
 	restarted.Start()
 	defer restarted.Close()
 	require.NoError(t, <-done)
+}
+
+func TestHTTPClientWaitForReviewInterruptedResponseBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			var calls atomic.Int32
+			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path && calls.Add(1) == 1 {
+					w.Header().Set("Content-Length", "100")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"partial":`))
+					return
+				}
+				if r.URL.Path == "/api/jobs" {
+					writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				} else {
+					writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
+				}
+			})
+			review, err := client.WaitForReview(t.Context(), 7)
+			require.NoError(t, err)
+			assert.Equal(t, "Review complete", review.Output)
+			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
 }
