@@ -959,7 +959,9 @@ func TestHeldJobsQueryUsesHeldKeys(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	plan := strings.Join(details, "\n")
-	assert.Contains(t, plan, "SEARCH s USING INDEX sqlite_autoindex_sync_state")
+	assert.Equal(t, 2, strings.Count(plan, "SEARCH s USING INDEX sqlite_autoindex_sync_state"))
 	assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_uuid")
+	assert.Contains(t, plan, "SEARCH r USING INDEX idx_responses_uuid")
 	assert.NotContains(t, plan, "SCAN j")
+	assert.NotContains(t, plan, "SCAN r")
 }

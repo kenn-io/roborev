@@ -1292,7 +1292,7 @@ func TestIntegration_FinalPushStopsAfterRemoteFailure(t *testing.T) { //nolint:p
 	}
 
 	err = worker.FinalPush()
-	assert.Error(t, err)
+	require.ErrorContains(t, err, "injected permission error")
 	var uploaded int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
 		`SELECT count(*) FROM roborev.responses`).Scan(&uploaded))
