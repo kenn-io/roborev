@@ -59,6 +59,46 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "HEAD", req.GitRef)
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
+
+	repo.CommitFile("file.txt", "updated", "second commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+	repo.CommitFile("file.txt", "updated again", "third commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+}
+
+func TestPostCommitMoveDuringEnqueueRetriesImmediateCommit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot move the checkout while its lock file is open")
+	}
+	repo, mux := setupTestEnvironment(t)
+	moved := filepath.Join(t.TempDir(), "moved")
+	requests := make(chan daemon.EnqueueRequest, 2)
+	var calls atomic.Int32
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		if calls.Add(1) == 1 {
+			assert.NoError(t, os.Rename(repo.Dir, moved))
+			http.Error(w, "repository moved", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	base := repo.CommitFile("base", "base", "base")
+	head := repo.CommitFile("next", "next", "next")
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "the next commit or push will retry it")
+	assert.Equal(t, "HEAD", (<-requests).GitRef)
+	_, stderr, err = executePostCommitCmd("--repo", moved, "--flush")
+	require.NoError(t, err)
+	assert.Empty(t, stderr)
+	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
 func TestPostCommitLogsSkippedEnqueue(t *testing.T) {

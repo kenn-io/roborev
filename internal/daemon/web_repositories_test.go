@@ -237,6 +237,40 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 	}
 }
 
+func TestPostCommitRepositoryMovedBeforeEnqueue(t *testing.T) {
+	for _, panel := range []bool{false, true} {
+		for _, state := range []string{"", storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
+			t.Run(fmt.Sprintf("panel=%v/state=%s", panel, state), func(t *testing.T) {
+				server, ctx := repositoriesTestServer(t)
+				repo := testutil.NewGitRepo(t)
+				if panel {
+					repo.WriteFile(".roborev.toml", panelTOML)
+				}
+				sha := repo.CommitFile("a.txt", "a", "first")
+				registered, err := server.db.GetOrCreateRepo(repo.Path())
+				require.NoError(t, err)
+				if state != "" {
+					_, err = server.setWebRepositoryState(ctx, repo.Path(), state)
+					require.NoError(t, err)
+				}
+				server.testBeforePostCommitCheck = func() {
+					input := &MoveRepoInput{}
+					input.Body.RepoID = registered.ID
+					input.Body.Path = filepath.Join(t.TempDir(), "moved")
+					_, err := server.humaMoveRepo(ctx, input)
+					require.NoError(t, err)
+				}
+				response := postCommitEnqueue(t, server, repo, sha)
+				require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+				assert.Contains(t, response.Body.String(), "repository moved")
+				jobs, err := server.db.ListJobs("", "", 0, 0)
+				require.NoError(t, err)
+				assert.Empty(t, jobs)
+			})
+		}
+	}
+}
+
 func TestPostCommitPausedAfterRemove(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)

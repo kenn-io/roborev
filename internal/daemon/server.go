@@ -3459,7 +3459,14 @@ func (s *Server) humaEnqueue(
 		}
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
-		state, err := s.db.RepoReviewState(ctx, repoRoot)
+		registered, err := s.db.GetRepoByID(repo.ID)
+		if err != nil {
+			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		}
+		if filepath.Clean(filepath.FromSlash(registered.RootPath)) != filepath.Clean(repoRoot) {
+			return rawJSONOutput(http.StatusConflict, ErrorResponse{Error: "repository moved while preparing the review"})
+		}
+		state, err := s.db.RepoReviewState(ctx, registered.RootPath)
 		if err != nil {
 			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		}

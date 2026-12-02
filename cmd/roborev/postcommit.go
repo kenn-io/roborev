@@ -217,7 +217,11 @@ func postCommitCmd() *cobra.Command {
 					pendingHead, _ = git.ResolveSHACtx(ctx, root, "refs/heads/"+pendingBranch)
 				}
 			}
+			var immediatePending postCommitBatchDecision
 			keepPending := func(singleCommit bool) string {
+				if immediatePending.Track {
+					return "the next commit or push will retry it"
+				}
 				if batch.Track {
 					if batch.Reason != "" {
 						return ""
@@ -302,6 +306,23 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
+			// Record an immediate review before contacting the daemon. The
+			// checkout may move while the request is in flight, making its
+			// original path unavailable when the daemon rejects the request.
+			if locked && !batch.Track && singleCommit && pendingHead != "" {
+				recorded, recordErr := rememberFailedPostCommit(ctx, root, pendingBranch, pendingHead)
+				if recordErr != nil {
+					hookLog(root, "fail", fmt.Sprintf("record pending commit: %v", recordErr))
+				} else if recorded {
+					statePath, pathErr := postCommitBatchStatePath(root)
+					if pathErr == nil {
+						state, _, stateErr := loadPostCommitBatchState(statePath)
+						if stateErr == nil {
+							immediatePending = postCommitBatchDecision{Track: true, ClearCheckpoint: true, Branch: pendingBranch, Head: pendingHead, statePath: statePath, state: state}
+						}
+					}
+				}
+			}
 
 			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
 				RepoPath: root,
@@ -336,6 +357,9 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			checkpointErr := advancePostCommitBatch(ctx, root, batch)
+			if err := advancePostCommitBatch(ctx, root, immediatePending); err != nil {
+				checkpointErr = errors.Join(checkpointErr, err)
+			}
 			var skipped daemon.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
 			message := fmt.Sprintf(
