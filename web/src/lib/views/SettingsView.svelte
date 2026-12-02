@@ -346,7 +346,7 @@
   }
 </script>
 
-{#snippet dollar()}<span class="unit">$</span>{/snippet}
+{#snippet dollar()}<span class="unit unit--currency">$</span>{/snippet}
 {#snippet minutes()}<span class="unit">min</span>{/snippet}
 {#snippet days()}<span class="unit">days</span>{/snippet}
 
@@ -1052,6 +1052,13 @@
     font-size: var(--font-size-xs);
   }
 
+  /* The currency sign reads as part of the amount, so it matches the
+   * input's size and line box and shares its baseline. */
+  .unit--currency {
+    font-size: inherit;
+    line-height: normal;
+  }
+
   .costs {
     display: flex;
     flex-direction: column;
@@ -1079,6 +1086,8 @@
 
   .costs__item--add {
     align-items: flex-start;
+    justify-content: flex-start;
+    gap: var(--space-3);
   }
 
   .costs__new {
@@ -1113,8 +1122,9 @@
   }
 
   .saved {
-    color: var(--text-secondary);
+    color: var(--accent-green);
     font-size: var(--font-size-sm);
+    font-weight: 600;
   }
 
   @media (max-width: 640px) {
