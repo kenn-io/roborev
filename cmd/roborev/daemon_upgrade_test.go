@@ -58,6 +58,49 @@ func TestNoStagedUpgradeDoesNotPrepareListener(t *testing.T) {
 	assert.Nil(t, prepared)
 }
 
+func TestUpgradeBeforeOpenServesWhileHistoricalReviewsConvert(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dir)
+	path := filepath.Join(dir, "reviews.db")
+	testenv.CreateV071Database(t, path)
+	db, err := storage.Open(path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	previousStage := stageDatabaseUpgrade
+	t.Cleanup(func() {
+		stageDatabaseUpgrade = previousStage
+		daemon.RemoveRuntimeForPID(os.Getpid())
+	})
+	entered := make(chan struct{})
+	stageDatabaseUpgrade = func(ctx context.Context, _ string, _ *storage.DB) (*atomicfile.File, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := upgradeBeforeOpen(ctx, nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
+		done <- err
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second): // Staging and the HTTP server run outside synctest.
+		t.Fatal("staging did not start")
+	}
+	runtime, err := daemon.ReadRuntime()
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+runtime.Address+"/api/review?job_id=7", nil)
+	require.NoError(t, err)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
 func TestUpgradeBeforeOpenStopsDuringStaging(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dir)

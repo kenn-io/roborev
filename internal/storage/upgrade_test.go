@@ -49,6 +49,21 @@ func TestUpgradeStageKeepsSourceReadableAndPublishes(t *testing.T) {
 	assert.False(t, needed)
 }
 
+func TestNeedsStagedUpgradeForPendingHistoricalReviews(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	db, err := Open(path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	needed, err := NeedsStagedUpgrade(t.Context(), path)
+	require.NoError(t, err)
+	assert.True(t, needed)
+}
+
 func TestRemoveAbandonedUpgrades(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

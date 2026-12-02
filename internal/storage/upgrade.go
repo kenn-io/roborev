@@ -12,8 +12,8 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-// NeedsStagedUpgrade reports whether an existing database still needs the
-// content-compression migration. New databases use the ordinary open path.
+// NeedsStagedUpgrade reports whether an existing database still needs content
+// compression or historical review conversion. New databases open normally.
 func NeedsStagedUpgrade(ctx context.Context, path string) (bool, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return false, nil
@@ -38,7 +38,21 @@ func NeedsStagedUpgrade(ctx context.Context, path string) (bool, error) {
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
 		return false, err
 	}
-	return version < 2, nil
+	if version < 2 {
+		return true, nil
+	}
+	var stateTable bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state')`).Scan(&stateTable); err != nil {
+		return false, err
+	}
+	if !stateTable {
+		return true, nil
+	}
+	var done bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_state WHERE key = ? AND value = 'done')`, SyncStateHistoricalReviewsMigrated).Scan(&done); err != nil {
+		return false, err
+	}
+	return !done, nil
 }
 
 // StageUpgrade copies the read-only source, including its WAL, and migrates

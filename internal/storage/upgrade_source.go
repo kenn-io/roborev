@@ -12,7 +12,7 @@ import (
 )
 
 // The source exists only until promotion. Remove this file and the staged
-// upgrade path when direct upgrades from schema versions below 2 are retired.
+// upgrade path when old-schema and historical-review upgrades are retired.
 type upgradeConnector struct {
 	driver.Connector
 	ddl []string
@@ -188,7 +188,44 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 		} else {
 			from = " WHERE 0"
 		}
-		ddl = append(ddl, "CREATE TEMP VIEW "+quoteUpgradeIdent(table)+" AS SELECT "+strings.Join(selectCols, ", ")+from)
+		view := "CREATE TEMP VIEW " + quoteUpgradeIdent(table) + " AS SELECT " + strings.Join(selectCols, ", ") + from
+		if table == "reviews" {
+			archive, _, err := upgradeColumns(ctx, source.DB, "legacy_reviews")
+			if err != nil {
+				return nil, err
+			}
+			if len(archive) > 0 {
+				var archivedCols []string
+				for _, c := range cols {
+					expr := "NULL"
+					if c.defaultValue.Valid {
+						expr = c.defaultValue.String
+					}
+					if previous, ok := archive[c.name]; ok {
+						expr = "l." + quoteUpgradeIdent(c.name)
+						if c.notNull && !previous.notNull && c.defaultValue.Valid {
+							expr = "COALESCE(" + expr + ", " + c.defaultValue.String + ")"
+						}
+					}
+					if c.name == "id" {
+						expr = "-l.archive_id"
+					}
+					if c.name == "structured_output" {
+						expr = `json_object('schema_version', 0, 'legacy', json_object('markdown', l.output))`
+						if archive["structured_output"].name != "" {
+							expr = `CASE WHEN json_valid(l.structured_output) AND json_type(l.structured_output, '$.schema_version') = 'integer' THEN l.structured_output ELSE ` + expr + ` END`
+						}
+					}
+					archivedCols = append(archivedCols, expr+" AS "+quoteUpgradeIdent(c.name))
+				}
+				where := `l.resolved_at IS NULL AND l.archive_id = (SELECT MIN(a.archive_id) FROM main.legacy_reviews a WHERE a.job_id = l.job_id AND a.resolved_at IS NULL)`
+				if len(old) > 0 {
+					where += ` AND NOT EXISTS (SELECT 1 FROM main.reviews r WHERE r.job_id = l.job_id)`
+				}
+				view += " UNION ALL SELECT " + strings.Join(archivedCols, ", ") + " FROM main.legacy_reviews l WHERE " + where
+			}
+		}
+		ddl = append(ddl, view)
 	}
 	dsn, err := readOnlyDSN(path)
 	if err != nil {

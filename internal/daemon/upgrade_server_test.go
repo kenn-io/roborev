@@ -97,6 +97,46 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, request(t, http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
 }
 
+func TestUpgradeServerServesArchivedReview(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	db, err := storage.Open(path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM legacy_reviews WHERE job_id = 7`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (id, job_id, agent, output, created_at, closed, verdict_bool, uuid, migration_error)
+		SELECT id, job_id, agent, 'Archived review text', created_at, 1, 0, uuid, 'pending' FROM reviews WHERE job_id = 7`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM reviews WHERE job_id = 7`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	source, err := storage.OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer source.Close()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	server, err := StartUpgradeServer(listener, ep, &config.Config{}, source)
+	require.NoError(t, err)
+	defer server.Drain(t.Context())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/review?job_id=7", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var review storage.Review
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&review))
+	assert.Contains(t, review.Output, "Archived review text")
+	assert.True(t, review.Closed)
+	require.NotNil(t, review.VerdictBool)
+	assert.Equal(t, 0, *review.VerdictBool)
+}
+
 func TestUpgradeServerShutdown(t *testing.T) {
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
