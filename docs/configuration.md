@@ -1655,8 +1655,8 @@ gigabytes can take several minutes. During conversion:
 - Writes, workers, sync, and CI wait until the converted copy replaces the
     original. API writes return HTTP 503 with `Retry-After` and
     `Database upgrade in progress. Try again shortly.`
-- Search, analytics, summary, cost, and live events wait until
-    conversion finishes. Prompts and patches are unavailable until then.
+- Search, analytics, summary, cost, and live events wait until conversion
+    finishes. Prompts and patches are unavailable until then.
 - As the daemon replaces the database, reads return HTTP 503 with `Retry-After`.
     Retry after the handoff; the browser session stays signed in.
 

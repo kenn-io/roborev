@@ -234,9 +234,9 @@ new daemon.
 ### Upgrading to 0.72.0
 
 Version 0.72.0 reduces stored prompt size and speeds up large review histories.
-Its first startup converts the local database. During conversion, the CLI,
-TUI, browser, and MCP can read saved reviews, comments, queue entries, panel
-members, and job output and logs. Actions wait until conversion finishes. See
+Its first startup converts the local database. During conversion, the CLI, TUI,
+browser, and MCP can read saved reviews, comments, queue entries, panel members,
+and job output and logs. Actions wait until conversion finishes. See
 [what works during conversion](/docs/configuration/#stored-prompts-and-retention).
 Prepare before updating from 0.71.x or earlier:
 
