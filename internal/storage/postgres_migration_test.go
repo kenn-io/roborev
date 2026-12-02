@@ -358,3 +358,18 @@ func TestPostgresMigration_BackupColumns(t *testing.T) { //nolint:paralleltest /
 	require.Empty(t, ba)
 	require.Empty(t, bm)
 }
+
+func TestIntegrationPostgresMigrationRubricDigest25(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	pool := openTestPgPoolRawAtVersion(t, 24)
+	ctx := t.Context()
+	var count int
+	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'rubric_sha256'`).Scan(&count))
+	assert.Zero(t, count)
+	require.NoError(t, pool.EnsureSchema(ctx))
+	require.NoError(t, pool.EnsureSchema(ctx))
+	var version int
+	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version))
+	assert.Equal(t, 25, version)
+	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'rubric_sha256' AND data_type = 'text' AND is_nullable = 'YES'`).Scan(&count))
+	assert.Equal(t, 1, count)
+}

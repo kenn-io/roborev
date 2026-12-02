@@ -30,6 +30,20 @@ still constructs the commit or range context, project guidelines, diff, and
 oversized-diff snapshot instructions. It also owns the output schema, severity
 filtering, pass/fail verdict, and final Markdown rendering.
 
+## Rubric identity
+
+For a custom review type, `roborev show` displays `Rubric: <type>@<digest>`. The
+digest is the first 16 hexadecimal characters of the SHA-256 of the rendered
+template and includes, trimmed and followed by one newline. The full
+`rubric_sha256` is available in job JSON and review hook events. Changing a
+template or include can change it; built-in types, supplied prompts, and panel
+synthesis have no rubric digest.
+
+Retries and restart recovery render local rubrics again, so their digest follows
+the current files. CI reviews reuse their prebuilt prompt and retain its digest
+across retries and failovers. Rubric archiving is opt-in; see
+[Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
+
 ## Configuration reference
 
 Each `[review.types.<name>]` table supports these fields:

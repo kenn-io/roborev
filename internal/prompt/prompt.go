@@ -265,6 +265,9 @@ type BuildResult struct {
 	Prompt       string
 	Rubric       []byte
 	RubricSHA256 string
+	// RubricArchiveEnabled is captured with the exact rendered bytes.
+	RubricArchiveEnabled    bool
+	RubricArchiveSkipReason string
 }
 
 func (r *BuildResult) setRubric(rubric []byte) {
@@ -787,7 +790,7 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 		promptType = "design-review"
 	}
 	systemPrompt, custom, rubric, err := b.resolveSystemPromptWithRubric(
-		agentName, reviewType, promptType,
+		agentName, reviewType, promptType, result,
 	)
 	if err != nil {
 		return promptBuildContext{}, err

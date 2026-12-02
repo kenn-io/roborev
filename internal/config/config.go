@@ -480,6 +480,7 @@ type Config struct {
 	KataContext KataContextConfig `toml:"kata_context"`
 	// Agent session context for review prompts. Repos may only set "off".
 	SessionContext SessionContextConfig `toml:"session_context"`
+	KataRubrics    KataRubricsConfig    `toml:"kata_rubrics"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -741,6 +742,9 @@ func (c *Config) Validate() (err error) {
 	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
 		return err
 	}
+	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
+		return err
+	}
 	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
@@ -979,6 +983,7 @@ type RepoConfig struct {
 	KataContext KataContextConfig `toml:"kata_context"`
 	// Agent session context can be disabled per repository.
 	SessionContext SessionContextConfig `toml:"session_context"`
+	KataRubrics    KataRubricsConfig    `toml:"kata_rubrics"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -1002,6 +1007,9 @@ func (c *RepoConfig) Validate() (err error) {
 		return err
 	}
 	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
+	if err := validateKataRubricsMode(c.KataRubrics.Mode, false, false); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
@@ -1102,6 +1110,7 @@ func DefaultConfig() *Config {
 			Instruction:           DefaultAgentHookInstruction,
 		},
 		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataRubrics: KataRubricsConfig{Mode: KataModeOff},
 		Agent: AgentConfig{
 			Codex: CodexConfig{
 				DisableReviewSkills:    true,
@@ -1195,6 +1204,9 @@ func parseGlobalFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, safeGlobalConfigError(path, err)
 	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, md.IsDefined("kata_rubrics", "mode")); err != nil {
+		return nil, safeGlobalConfigError(path, err)
+	}
 	cfg.migrateDeprecated(md)
 	if err := cfg.migrateSearchEmbeddingsAPIKeyEnv(path, md); err != nil {
 		return nil, safeGlobalConfigError(path, err)
@@ -1203,6 +1215,9 @@ func parseGlobalFrom(path string) (*Config, error) {
 }
 
 func normalizeGlobalConfig(cfg *Config) error {
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, false); err != nil {
+		return err
+	}
 	if err := normalizeClientConfig(cfg); err != nil {
 		return err
 	}
@@ -1621,6 +1636,9 @@ func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error)
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, md.IsDefined("kata_rubrics", "mode")); err != nil {
+		return nil, nil, err
+	}
 	if err := validateRepoConfigScope(md); err != nil {
 		return nil, nil, err
 	}
@@ -1891,6 +1909,9 @@ func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string
 	var cfg RepoConfig
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
+		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
 	}
 	if err := validateRepoConfigScope(md); err != nil {
@@ -2732,6 +2753,13 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 // SaveRepoConfigToWithExplicitKeys saves a per-repo configuration while
 // preserving explicit zero-valued keys named in explicitKeys.
 func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys ...string) error {
+	for _, key := range explicitKeys {
+		if key == "kata_rubrics.mode" {
+			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
+				return fmt.Errorf("config: %w", err)
+			}
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -2987,4 +3015,33 @@ func RedactRemoteCredentials(remote string) string {
 	}
 	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
 	return parsed.String()
+}
+
+// KataRubricsConfig controls opt-in archival of custom review rubrics.
+type KataRubricsConfig struct {
+	Mode string `toml:"mode,omitempty" comment:"Archive custom rubrics to referenced Kata issues: off or current (global only)."`
+}
+
+func validateKataRubricsMode(mode string, global, present bool) error {
+	if mode == "" && !present {
+		return nil
+	}
+	if mode == "off" || (global && mode == "current") {
+		return nil
+	}
+	if global {
+		return fmt.Errorf("kata_rubrics.mode must be off or current")
+	}
+	return fmt.Errorf("kata_rubrics.mode in repository configuration must be off")
+}
+
+// ResolveKataRubricsMode applies the repository opt-out to the global setting.
+func ResolveKataRubricsMode(repo *RepoConfig, global *Config) string {
+	if repo != nil && repo.KataRubrics.Mode == "off" {
+		return "off"
+	}
+	if global != nil && global.KataRubrics.Mode == "current" {
+		return "current"
+	}
+	return "off"
 }
