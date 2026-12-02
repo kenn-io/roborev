@@ -91,6 +91,10 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	jobs, _, err := upgradeColumns(ctx, source.DB, "review_jobs")
+	if err != nil {
+		return nil, err
+	}
 	var ddl []string
 	for _, table := range tables {
 		_, cols, err := upgradeColumns(ctx, current.DB, table)
@@ -101,11 +105,7 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		if table == "job_content" && len(old) == 0 {
-			jobs, _, err := upgradeColumns(ctx, source.DB, "review_jobs")
-			if err != nil {
-				return nil, err
-			}
+		if table == "job_content" && (len(old) == 0 || jobs["prompt"].name != "" || jobs["diff_content"].name != "") {
 			_, jobCols, err := upgradeColumns(ctx, current.DB, "review_jobs")
 			if err != nil {
 				return nil, err
