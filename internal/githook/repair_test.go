@@ -21,9 +21,6 @@ func writeExecutableFile(t *testing.T, path string) string {
 }
 
 func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
-	if os.Getenv("ROBOREV_HOOK_ISOLATION_CHILD") == "1" {
-		t.Skip("hook isolation subprocess")
-	}
 	repo := testutil.NewTestRepo(t)
 	hooks := map[string]string{
 		hookPostCommit:  GeneratePostCommitWithBinary("old-roborev"),
@@ -37,10 +34,11 @@ func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
 	require.NoError(t, os.Mkdir(tmpDir, 0o755))
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), exe)
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir, "ROBOREV_HOOK_ISOLATION_CHILD=1")
+	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^TestRepairRepoHooks$")
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
 	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
+	assert.NoError(t, err, "%s", output)
+	assert.Regexp(t, `--- (PASS|FAIL): TestRepairRepoHooks/not_a_git_repo`, string(output))
 	for name, hook := range hooks {
 		content, err := os.ReadFile(repo.GetHookPath(name))
 		require.NoError(t, err)
