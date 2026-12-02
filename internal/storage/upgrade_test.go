@@ -73,10 +73,14 @@ func TestUpgradeFingerprintDetectsSourceChanges(t *testing.T) {
 	unchanged, err := FingerprintUpgradeSource(path)
 	require.NoError(t, err)
 	assert.True(t, first.Equal(unchanged))
+	require.NoError(t, os.WriteFile(path, []byte("changed original"), 0o600))
+	changedMain, err := FingerprintUpgradeSource(path)
+	require.NoError(t, err)
+	assert.False(t, first.Equal(changedMain))
 	require.NoError(t, os.WriteFile(path+"-wal", []byte("new transaction"), 0o600))
 	changed, err := FingerprintUpgradeSource(path)
 	require.NoError(t, err)
-	assert.False(t, first.Equal(changed))
+	assert.False(t, changedMain.Equal(changed))
 }
 
 func TestUpgradeSourceListJobsPages(t *testing.T) {

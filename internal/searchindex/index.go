@@ -133,6 +133,9 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 }
 
 func isNewSidecar(path string) (bool, error) {
+	if path == ":memory:" {
+		return true, nil
+	}
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil

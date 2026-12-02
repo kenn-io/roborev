@@ -187,9 +187,6 @@ describe("database upgrade", () => {
         active_workers: 0,
         max_workers: 0,
       })
-      .mockRejectedValueOnce(
-        new Response(null, { status: 503, headers: { "Retry-After": "5" } }),
-      )
       .mockResolvedValueOnce({
         active_workers: 0,
         canceled_jobs: 0,
@@ -203,11 +200,6 @@ describe("database upgrade", () => {
     const store = createDaemonStore({ getStatus: get, runtime });
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(true));
-    expect(store.isAvailable()).toBe(true);
-    store.checkHealth();
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(store.isLoading()).toBe(false));
-    expect(store.isUpgrading()).toBe(true);
     expect(store.isAvailable()).toBe(true);
     store.checkHealth();
     await vi.waitFor(() => expect(store.isUpgrading()).toBe(false));

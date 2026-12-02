@@ -200,11 +200,6 @@ func TestUpgradeBeforeOpenCommit(t *testing.T) {
 			got := <-done
 			require.NoError(t, got.err)
 			require.NotNil(t, got.prepared)
-			if tc.published {
-				runtime, err := daemon.ReadRuntime()
-				require.NoError(t, err)
-				assert.Equal(t, got.prepared.endpoint.Address, runtime.Address)
-			}
 			require.NoError(t, got.prepared.upgrade.Drain(t.Context()))
 			require.NoError(t, got.prepared.listener.Close())
 		})

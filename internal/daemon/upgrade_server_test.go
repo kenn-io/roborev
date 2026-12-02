@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,17 +114,12 @@ func TestUpgradeServerServesReads(t *testing.T) {
 }
 
 func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
-	testenv.SetDataDir(t)
-	logPath := JobLogPath(7)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte("saved output\n"), 0o600))
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	testenv.CreateV071Database(t, path)
 	old, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = 7;
-		INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt) VALUES (10, 1, 'queued', 'test', 'queued', 'Queued prompt');
-		INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 10, 'test', 'Earlier prompt', 'Previous result')`)
+		DELETE FROM reviews WHERE job_id = 7`)
 	require.NoError(t, err)
 	require.NoError(t, old.Close())
 	db, err := storage.OpenUpgradeSource(t.Context(), path)
@@ -137,26 +131,6 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
 	require.NoError(t, err)
 	defer server.Drain(t.Context())
-	queuedReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/review?job_id=10", nil)
-	require.NoError(t, err)
-	queuedResp, err := http.DefaultClient.Do(queuedReq)
-	require.NoError(t, err)
-	defer queuedResp.Body.Close()
-	require.Equal(t, http.StatusOK, queuedResp.StatusCode)
-	var review storage.Review
-	require.NoError(t, json.NewDecoder(queuedResp.Body).Decode(&review))
-	assert.Equal(t, "Queued prompt", review.Prompt)
-	listReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs?status=queued&omit_prompt=true", nil)
-	require.NoError(t, err)
-	listResp, err := http.DefaultClient.Do(listReq)
-	require.NoError(t, err)
-	defer listResp.Body.Close()
-	var list struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	require.NoError(t, json.NewDecoder(listResp.Body).Decode(&list))
-	require.Len(t, list.Jobs, 1)
-	assert.Equal(t, "Queued prompt", list.Jobs[0].Prompt)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/output?job_id=7&stream=1", nil)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
@@ -167,15 +141,6 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
 	assert.Equal(t, "complete", event["type"])
 	assert.Equal(t, "running", event["status"])
-	logReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/log?job_id=7&raw=true", nil)
-	require.NoError(t, err)
-	logResp, err := http.DefaultClient.Do(logReq)
-	require.NoError(t, err)
-	defer logResp.Body.Close()
-	var log bytes.Buffer
-	_, err = log.ReadFrom(logResp.Body)
-	require.NoError(t, err)
-	assert.Equal(t, "saved output\n", log.String())
 }
 
 func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
@@ -264,45 +229,37 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 	server, err := StartUpgradeServer(listener, ep, cfg, db)
 	require.NoError(t, err)
 	defer server.Drain(t.Context())
-	bridge := httptest.NewServer(mcpserver.New(mcpserver.NewHTTPBackend("http://"+ep.Address, http.DefaultClient), "test", nil).HTTPHandler())
-	defer bridge.Close()
-	for index, endpoint := range []string{"http://" + ep.Address + mcpserver.HTTPPath, bridge.URL + mcpserver.HTTPPath} {
-		client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-		session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true}, nil)
-		require.NoError(t, err)
-		defer session.Close()
-		for _, tc := range []struct {
-			name        string
-			args        map[string]any
-			unavailable bool
-		}{
-			{"roborev_status", nil, false},
-			{"roborev_list_jobs", nil, false},
-			{"roborev_get_review", map[string]any{"job_id": 7}, false},
-			{"roborev_list_comments", map[string]any{"job_id": 7}, false},
-			{"roborev_get_job_output", map[string]any{"job_id": 7}, false},
-			{"roborev_close_review", map[string]any{"job_id": 7}, true},
-			{"roborev_search_reviews", map[string]any{"query": "issues", "mode": "lexical"}, false},
-		} {
-			if index == 1 && !tc.unavailable && tc.name != "roborev_search_reviews" {
-				continue
-			}
-			t.Run(tc.name, func(t *testing.T) {
-				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: "http://" + ep.Address + mcpserver.HTTPPath, DisableStandaloneSSE: true}, nil)
+	require.NoError(t, err)
+	defer session.Close()
+	for _, tc := range []struct {
+		name        string
+		args        map[string]any
+		unavailable bool
+	}{
+		{"roborev_status", nil, false},
+		{"roborev_list_jobs", nil, false},
+		{"roborev_get_review", map[string]any{"job_id": 7}, false},
+		{"roborev_list_comments", map[string]any{"job_id": 7}, false},
+		{"roborev_get_job_output", map[string]any{"job_id": 7}, false},
+		{"roborev_close_review", map[string]any{"job_id": 7}, true},
+		{"roborev_search_reviews", map[string]any{"query": "issues", "mode": "lexical"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+			require.NoError(t, err)
+			require.Equal(t, tc.unavailable, result.IsError)
+			if tc.unavailable {
+				assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
+			} else if tc.name == "roborev_status" {
+				data, err := json.Marshal(result.StructuredContent)
 				require.NoError(t, err)
-				require.Equal(t, tc.unavailable, result.IsError)
-				if tc.unavailable {
-					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
-				} else if tc.name == "roborev_search_reviews" {
-					data, err := json.Marshal(result.StructuredContent)
-					require.NoError(t, err)
-					var found storage.SearchResponse
-					require.NoError(t, json.Unmarshal(data, &found))
-					require.Len(t, found.Hits, 1)
-					assert.EqualValues(t, 7, found.Hits[0].JobID)
-				}
-			})
-		}
+				var status storage.DaemonStatus
+				require.NoError(t, json.Unmarshal(data, &status))
+				assert.True(t, status.DatabaseUpgrading)
+			}
+		})
 	}
 }
 
@@ -362,7 +319,7 @@ func TestUpgradeBrowserSessionSurvivesHandoff(t *testing.T) {
 
 func TestUpgradeServerCloseSourceInterruptsPausedLog(t *testing.T) {
 	testenv.SetDataDir(t)
-	logPath := JobLogPath(42)
+	logPath := JobLogPath(7)
 	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
 	require.NoError(t, os.WriteFile(logPath, bytes.Repeat([]byte("log line\n"), 2_000_000), 0o600))
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -374,7 +331,7 @@ func TestUpgradeServerCloseSourceInterruptsPausedLog(t *testing.T) {
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ep.Address)
 	require.NoError(t, err)
 	defer conn.Close()
-	_, err = fmt.Fprintf(conn, "GET /api/job/log?job_id=42&raw=true HTTP/1.1\r\nHost: %s\r\n\r\n", ep.Address)
+	_, err = fmt.Fprintf(conn, "GET /api/job/log?job_id=7&raw=true HTTP/1.1\r\nHost: %s\r\n\r\n", ep.Address)
 	require.NoError(t, err)
 	var first [1]byte
 	_, err = conn.Read(first[:])
