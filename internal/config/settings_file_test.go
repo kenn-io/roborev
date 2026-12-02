@@ -146,6 +146,18 @@ func TestUpdateGlobalFieldsBudgetAlias(t *testing.T) {
 	}
 }
 
+func TestUpdateGlobalFieldsPreservesUnchangedPrice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := "[budget]\ndaily_limit_cents = 200\n[budget.agent_costs]\nclaude = 1_000 # keep\ncodex = 5\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	budget := BudgetConfig{DailyLimitCents: 300, AgentCosts: BudgetAgentCosts{"claude-code": 1000, "codex": 6}}
+	require.NoError(t, UpdateGlobalFields(path, map[string]any{"budget": budget}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "claude = 1_000 # keep")
+	assert.Contains(t, string(data), "codex = 6")
+}
+
 func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	original := "review_guidelines = '''\nKeep this\n# final line'''\n[other]\nvalue = 1\n"

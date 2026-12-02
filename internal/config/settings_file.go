@@ -157,7 +157,12 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 		updates["budget.agent_costs."+name] = nil
 	}
 	for name, cost := range budget.AgentCosts {
-		updates["budget.agent_costs."+name] = cost
+		key := "budget.agent_costs." + name
+		if oldCost, ok := costs[name].(int64); ok && oldCost == int64(cost) {
+			delete(updates, key)
+		} else {
+			updates[key] = cost
+		}
 	}
 	// Inline tables are single expressions, so update their decoded values as a unit.
 	var p unstable.Parser
