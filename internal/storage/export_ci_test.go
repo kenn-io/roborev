@@ -351,7 +351,7 @@ func TestExportCIMetricsCursorReturnsLowerIDFinishedSameSecond(t *testing.T) {
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	a, _ := seedPanelRunForRepo(t, db, repo.ID, "o/r", 101, "sha-a")
 	b := seedPostedPanel(t, db, 102, "sha-b", PanelOutcomeReviewPosted)
-	seedPostedPanel(t, db, 103, "sha-c", PanelOutcomeReviewPosted)
+	c := seedPostedPanel(t, db, 103, "sha-c", PanelOutcomeReviewPosted)
 	first, err := db.ExportCIMetrics(ExportCIMetricsOptions{Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, first.Panels, 1)
@@ -359,7 +359,7 @@ func TestExportCIMetricsCursorReturnsLowerIDFinishedSameSecond(t *testing.T) {
 	require.NotNil(t, first.NextCursor)
 	assert.Equal(t, "sha-b", first.Panels[0].HeadSHA)
 	require.NoError(t, db.MarkPanelPosted(a.ID, PanelOutcomeReviewPosted, "", ""))
-	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = (SELECT posted_at FROM ci_pr_panels WHERE id = ?) WHERE id = ?`, b.ID, a.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at = '2026-07-01 00:00:00' WHERE id IN (?, ?, ?)`, a.ID, b.ID, c.ID)
 	require.NoError(t, err)
 	second, err := db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: *first.NextCursor})
 	require.NoError(t, err)
@@ -373,38 +373,33 @@ func TestExportCIMetricsCursorReturnsLowerIDFinishedSameSecond(t *testing.T) {
 	assert.Empty(t, last.Panels)
 }
 
-func TestExportCIMetricsRejectsPreSequencePanelCursor(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	raw, err := json.Marshal(ciMetricsCursor{
-		Version:    1,
-		DatabaseID: testUUID("old-database"),
-		PostedAt:   "2026-07-01T00:00:00Z",
-		PanelID:    1,
-	})
-	require.NoError(t, err)
-	_, err = db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: base64.RawURLEncoding.EncodeToString(raw)})
-	require.ErrorContains(t, err, "unsupported version 1; discard the cursor and backfill with --since")
-}
-
-func TestExportCIMetricsRejectsCursorFromDifferentDatabase(t *testing.T) {
+func TestExportCIMetricsRejectsUnusableCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
 
 	seedPostedPanel(t, db, 20, "sha-c", PanelOutcomeReviewPosted)
-	raw, err := json.Marshal(ciMetricsCursor{
-		Version:    ciMetricsPanelCursorVersion,
-		DatabaseID: testUUID("some-other-database"),
-		Seq:        1,
-	})
+	databaseID, err := db.GetDatabaseID()
 	require.NoError(t, err)
-	cursor := base64.RawURLEncoding.EncodeToString(raw)
-
-	_, err = db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: cursor})
-	require.ErrorIs(t, err, ErrExportCursorDatabaseMismatch)
+	for _, tc := range []struct {
+		name   string
+		cursor ciMetricsCursor
+		check  func(*testing.T, error)
+	}{
+		{"foreign database", ciMetricsCursor{Version: ciMetricsPanelCursorVersion, DatabaseID: testUUID("some-other-database"), Seq: 1}, func(t *testing.T, err error) {
+			require.ErrorIs(t, err, ErrExportCursorDatabaseMismatch)
+		}},
+		{"pre-sequence", ciMetricsCursor{Version: 1, DatabaseID: databaseID, PostedAt: "2026-07-01T00:00:00Z", PanelID: 1}, func(t *testing.T, err error) {
+			require.ErrorContains(t, err, "unsupported version 1; discard the cursor and backfill with --since")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.cursor)
+			require.NoError(t, err)
+			_, err = db.ExportCIMetrics(ExportCIMetricsOptions{Cursor: base64.RawURLEncoding.EncodeToString(raw)})
+			tc.check(t, err)
+		})
+	}
 }
 
 // seedLegacyCIJob inserts one completed pre-panel CI review job with no
