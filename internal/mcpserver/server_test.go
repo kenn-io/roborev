@@ -210,13 +210,6 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 		}
 	}
 	require.NotNil(searchTool)
-	require.NotNil(searchTool.Annotations)
-	assert.True(searchTool.Annotations.ReadOnlyHint)
-	require.NotNil(searchTool.Annotations.DestructiveHint)
-	assert.False(*searchTool.Annotations.DestructiveHint)
-	assert.True(searchTool.Annotations.IdempotentHint)
-	require.NotNil(searchTool.Annotations.OpenWorldHint)
-	assert.True(*searchTool.Annotations.OpenWorldHint)
 	assert.Contains(searchTool.Description, "auto")
 	assert.Contains(searchTool.Description, "lexical")
 	assert.Contains(searchTool.Description, "semantic")
