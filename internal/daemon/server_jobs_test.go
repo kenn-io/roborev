@@ -530,6 +530,30 @@ func TestHandlePostCommitDetachedTargetUsesInferredBranch(t *testing.T) {
 	assert.Equal(t, "target", job.Branch)
 }
 
+func TestHandlePostCommitDetachedTargetChecksInferredExclusion(t *testing.T) {
+	server, db, tmpDir := newTestServer(t)
+	repoDir := filepath.Join(tmpDir, "testrepo")
+	repo := testutil.InitTestGitRepo(t, repoDir)
+	base := repo.Run("rev-parse", "HEAD")
+	repo.CheckoutNewBranch("excluded")
+	target := repo.CommitFile("target.txt", "target", "target")
+	repo.Run("checkout", "-b", "other", base)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_branches = ["excluded"]`), 0o644))
+
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+		RepoPath: repoDir, GitRef: target, Agent: "test", Source: "post_commit",
+	})
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response EnqueueSkippedResponse
+	testutil.DecodeJSON(t, w, &response)
+	assert.True(t, response.Skipped)
+	assert.Contains(t, response.Reason, "excluded")
+	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
+	assert.Zero(t, queued)
+}
+
 func TestHandleEnqueueExcludedBranchPatterns(t *testing.T) {
 	const skippedPanelConfig = `
 excluded_branch_patterns = ["worktree-agent-*"]

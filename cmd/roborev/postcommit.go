@@ -102,12 +102,9 @@ func postCommitCmd() *cobra.Command {
 			// Capture the hook's commit and branch before waiting for the lock.
 			var pendingBranch, pendingHead string
 			if !flush && flushBranch == "" {
-				pendingHead, err = git.ResolveSHACtx(ctx, root, "HEAD")
-				if err != nil {
-					notQueued(root, fmt.Sprintf("resolve commit: %v", err))
-					return nil
+				if metadata, err := git.ReadCheckoutMetadata(root); err == nil {
+					pendingHead, pendingBranch = metadata.Head, metadata.Branch
 				}
-				pendingBranch = git.GetCurrentBranch(root)
 			}
 			testHookBeforeBatchLock()
 
@@ -161,7 +158,7 @@ func postCommitCmd() *cobra.Command {
 					batch = planStoredPostCommitBatch(
 						ctx, root, batchSize, flushBranch, flushHead,
 					)
-				} else if !flush && batchSize < 2 && quietPeriod == 0 {
+				} else if pendingHead != "" && batchSize < 2 && quietPeriod == 0 {
 					statePath, pathErr := postCommitBatchStatePath(root)
 					batch = planDisabledPostCommitBatch(ctx, root, statePath, pathErr, postCommitBatchDecision{Ready: true}, pendingBranch, pendingHead)
 				} else {
@@ -256,24 +253,12 @@ func postCommitCmd() *cobra.Command {
 				return failed(reason, reason, !batch.Enabled)
 			}
 
-			gitRef := pendingHead
-			if gitRef == "" {
-				gitRef = "HEAD" // Flushes use their planned range.
+			gitRef, headRef, branchName := "HEAD", "HEAD", gitrepo.CurrentBranch(ctx, root)
+			if !batch.Enabled && pendingHead != "" {
+				gitRef, headRef, branchName = pendingHead, pendingHead, pendingBranch
 			}
 			if batch.Enabled {
 				gitRef = batch.AccumulatedRef()
-			}
-			// Enqueue the branch and head the plan captured under the batch
-			// lock. Re-reading live git state here would let a concurrent
-			// commit or checkout change what is reviewed while
-			// advancePostCommitBatch still advances the planned branch.
-			branchName := pendingBranch
-			if flush {
-				branchName = gitrepo.CurrentBranch(ctx, root)
-			}
-			headRef := "HEAD"
-			if pendingHead != "" {
-				headRef = pendingHead
 			}
 			if flushBranch != "" {
 				branchName = flushBranch

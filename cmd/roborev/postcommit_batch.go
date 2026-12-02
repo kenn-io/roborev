@@ -201,9 +201,7 @@ func planPostCommitBatch(
 	decision := postCommitBatchDecision{Ready: true}
 	statePath, pathErr := postCommitBatchStatePath(root)
 	if batchSize < 2 && !quietPeriod {
-		branch := git.GetCurrentBranch(root)
-		head, _ := git.ResolveSHACtx(ctx, root, "HEAD")
-		return planDisabledPostCommitBatch(ctx, root, statePath, pathErr, decision, branch, head)
+		return planDisabledPostCommitBatch(ctx, root, statePath, pathErr, decision, git.GetCurrentBranch(root), "")
 	}
 
 	decision.Enabled = true
@@ -503,8 +501,15 @@ func planDisabledPostCommitBatch(
 	root, statePath string,
 	pathErr error,
 	decision postCommitBatchDecision,
-	branch, head string,
+	branch, want string,
 ) postCommitBatchDecision {
+	if branch == "" {
+		return decision
+	}
+	head, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+branch)
+	if err != nil || (want != "" && head != want) {
+		return decision
+	}
 	if pathErr != nil {
 		return decision
 	}
@@ -513,9 +518,6 @@ func planDisabledPostCommitBatch(
 	}
 	state, exists, err := loadPostCommitBatchState(statePath)
 	if err != nil || !exists {
-		return decision
-	}
-	if branch == "" || head == "" {
 		return decision
 	}
 	// A rename before batching was disabled leaves the pending range under

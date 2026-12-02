@@ -106,6 +106,10 @@ func TestPostCommitKeepsCommitWhenOtherBranchHasPendingRange(t *testing.T) {
 	recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "other", other)
 	require.NoError(t, err)
 	require.True(t, recorded)
+	statePath, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	before, err := os.ReadFile(statePath)
+	require.NoError(t, err)
 	repo.CheckoutNewBranch("first")
 	first := repo.CommitFile("first.txt", "first", "first")
 	oldHook := testHookBeforeBatchLock
@@ -120,6 +124,57 @@ func TestPostCommitKeepsCommitWhenOtherBranchHasPendingRange(t *testing.T) {
 	req := <-requests
 	assert.Equal(t, first, req.GitRef)
 	assert.Equal(t, "first", req.Branch)
+	after, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestPostCommitStaleHookLeavesNewerPendingRange(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.CommitFile("base.txt", "base", "base")
+	first := repo.CommitFile("first.txt", "first", "first")
+	branch := gitrepo.CurrentBranch(t.Context(), repo.Dir)
+	var before []byte
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		second := repo.CommitFile("second.txt", "second", "second")
+		recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, branch, second)
+		require.NoError(t, err)
+		require.True(t, recorded)
+		path, err := postCommitBatchStatePath(repo.Dir)
+		require.NoError(t, err)
+		before, err = os.ReadFile(path)
+		require.NoError(t, err)
+	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, first, (<-requests).GitRef)
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestPostCommitBatchUsesDetachedCheckoutAfterCapture(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.CommitFile("first.txt", "first", "first")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		repo.Run("checkout", "--detach")
+	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Empty(t, (<-requests).Branch)
 }
 
 func TestPostCommitBranchReviewKeepsCapturedCommit(t *testing.T) {
@@ -172,12 +227,18 @@ func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
 
 func TestPostCommitWarnsWhenCommitCannotResolve(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
+	requests := make(chan daemon.EnqueueRequest, 1)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		http.Error(w, "cannot resolve HEAD", http.StatusBadRequest)
+	})
 
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Contains(t, stderr, "commit not queued for review: resolve commit:")
-	assert.Empty(t, requests)
+	assert.Contains(t, stderr, "commit not queued for review:")
+	assert.Equal(t, "HEAD", (<-requests).GitRef)
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
