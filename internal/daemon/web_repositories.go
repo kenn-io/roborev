@@ -135,6 +135,8 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 		switch {
 		case errors.Is(err, githook.ErrHooksOutsideGit):
 			return nil, huma.Error409Conflict(outsideMessage)
+		case errors.Is(err, githook.ErrHookNotExecutable):
+			return nil, huma.Error409Conflict(fmt.Sprintf("%s. Run chmod +x on this hook or remove it before adding the checkout.", err))
 		case errors.Is(err, githook.ErrNonShellHook):
 			return nil, huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
 		}

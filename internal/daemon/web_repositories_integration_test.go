@@ -3,10 +3,12 @@
 package daemon
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +24,6 @@ import (
 func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "1")
 	binary := filepath.Join(t.TempDir(), "roborev")
 	if os.PathSeparator == '\\' {
 		binary += ".exe"
@@ -32,11 +33,14 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	require.NoError(t, err, "%s", output)
 	server, ctx := repositoriesTestServer(t)
 	server.configWatcher.Config().ReviewAgent = "test"
-	server.hookBinary = func() (string, error) { return binary, nil }
 	httpServer := httptest.NewServer(server.httpServer.Handler)
 	defer httpServer.Close()
-	require.NoError(t, WriteRuntime(authEndpoint(t, httpServer.URL), nil, "test", nil))
-	defer RemoveRuntime()
+	// Point the hook at this test's in-process daemon; a test process is not a
+	// daemon executable and cannot be discovered as one on every platform.
+	wrapper := filepath.Join(t.TempDir(), "roborev-hook")
+	script := fmt.Sprintf("#!/bin/sh\nexec %q --server %q \"$@\"\n", filepath.ToSlash(binary), strings.TrimPrefix(httpServer.URL, "http://"))
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o755))
+	server.hookBinary = func() (string, error) { return wrapper, nil }
 
 	repo := testutil.NewGitRepo(t)
 	_, err = addWebRepository(ctx, server, repo.Path())

@@ -163,13 +163,25 @@ func postCommitCmd() *cobra.Command {
 			}
 			upgradeDeferred := false
 			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
-				if batch.Track && postCommitPaused(ctx, root) {
-					if err := advancePostCommitBatch(ctx, root, batch); err != nil {
-						hookLog(root, "fail", fmt.Sprintf("advance paused batch: %v", err))
+				if batch.Track {
+					paused, err := postCommitPaused(ctx, root)
+					if err != nil {
+						if err = ensureDaemon(); err == nil {
+							paused, err = postCommitPaused(ctx, root)
+						}
+					}
+					if err != nil {
+						hookLog(root, "fail", fmt.Sprintf("check pause state: %v", err))
 						return nil
 					}
-					hookLog(root, "skip", "reviews are paused")
-					return nil
+					if paused {
+						if err := advancePostCommitBatch(ctx, root, batch); err != nil {
+							hookLog(root, "fail", fmt.Sprintf("advance paused batch: %v", err))
+							return nil
+						}
+						hookLog(root, "skip", "reviews are paused")
+						return nil
+					}
 				}
 				hookLog(root, "skip", fmt.Sprintf(
 					"batch pending branch=%s commits=%d threshold=%d",
@@ -551,9 +563,15 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitB
 	return nil
 }
 
-func postCommitPaused(ctx context.Context, root string) bool {
+func postCommitPaused(ctx context.Context, root string) (bool, error) {
 	global, _ := config.LoadGlobal()
 	ep := getDaemonEndpoint()
 	response, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).GetPostCommitPaused(ctx, &generated.GetPostCommitPausedRequestOptions{Query: &generated.GetPostCommitPausedQuery{RepoPath: root}})
-	return err == nil && response != nil && response.Paused
+	if err != nil {
+		return false, err
+	}
+	if response == nil {
+		return false, errors.New("empty pause response")
+	}
+	return response.Paused, nil
 }

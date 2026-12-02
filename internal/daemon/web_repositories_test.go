@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -291,6 +292,24 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 			assert.Empty(t, repos)
 		})
 	}
+}
+
+func TestWebRepositoriesRefuseNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix execute bits")
+	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\necho existing\n")
+	require.NoError(t, os.Chmod(repo.HookPath, 0o644))
+	before := checkoutFiles(t, repo.Path())
+	_, err := addWebRepository(ctx, server, repo.Path())
+	require.Equal(t, http.StatusConflict, errorStatus(err))
+	assert.Contains(t, err.Error(), "post-commit")
+	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
+	repos, err := server.db.ListRepos()
+	require.NoError(t, err)
+	assert.Empty(t, repos)
 }
 
 func TestWebRepositoriesFailedAddRestoresCheckout(t *testing.T) {
