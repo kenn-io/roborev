@@ -689,7 +689,7 @@ func TestPlanPostCommitBatchDisabledPreservesImmediateReview(t *testing.T) {
 	assert.True(t, decision.Ready)
 	assert.Equal(t, "HEAD", decision.AccumulatedRef())
 	_, err = os.Stat(path)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	if marker != "" {
 		_, err = os.Stat(marker)
 		assert.ErrorIs(t, err, os.ErrNotExist)
