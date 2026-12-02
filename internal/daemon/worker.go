@@ -908,6 +908,9 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 			kata.NewCLIClient(checkout.resolvedConfigRepoPath()),
 		)
 	}
+	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
+		builder = builder.WithSessionContext()
+	}
 	return builder
 }
 
