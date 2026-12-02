@@ -164,19 +164,28 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 
 	original := SyncableExperimentAssignment{
 		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("job-unit-1"),
-		ExperimentID: "session-v1", Arm: "experiment",
+		ExperimentID: "session-v1", Definition: SyncableExperimentDefinition{
+			ExperimentID: "session-v1", DefinitionHash: "definition-a",
+			DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
+			SourceMachineID: testUUID("machine-a"),
+		}, Arm: "experiment",
 		SubjectHash: "subject-a", EffectiveConfigHash: "config-a",
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt, SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
-	require.NoError(t, db.UpsertPulledExperimentAssignment(original))
+	require.NoError(t, db.UpsertPulledExperimentAssignment(t.Context(), original))
+	require.NoError(t, db.UpsertPulledExperimentAssignment(t.Context(), original))
 
 	conflicting := original
 	conflicting.ExperimentID = "model-v1"
+	conflicting.Definition = SyncableExperimentDefinition{
+		ExperimentID: "model-v1", DefinitionHash: "definition-b",
+		DefinitionJSON: `{"ratio":0.5}`, FirstSeenAt: assignedAt,
+		SourceMachineID: testUUID("machine-a"),
+	}
 	conflicting.SubjectHash = "subject-b"
 	conflicting.EffectiveConfigHash = "config-b"
-	require.Error(t, db.UpsertPulledExperimentAssignment(conflicting))
+	require.Error(t, db.UpsertPulledExperimentAssignment(t.Context(), conflicting))
 
 	assignments, err := db.GetExperimentAssignments(ReviewUnitJob, original.ReviewUnitUUID)
 	require.NoError(t, err)

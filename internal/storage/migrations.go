@@ -56,7 +56,12 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "experiment hold-aware reader", migrateExperimentHoldReader},
 }
+
+// migrateExperimentHoldReader advances the database version so older binaries
+// refuse to read experiment holds they cannot honor.
+func migrateExperimentHoldReader(context.Context, *DB) error { return nil }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which
 // stamps every NULL origin with the local machine. Synced jobs with a NULL

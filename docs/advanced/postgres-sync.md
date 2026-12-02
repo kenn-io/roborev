@@ -1,7 +1,7 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2026-12-01
+last_edited: 2026-12-02
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
@@ -84,7 +84,9 @@ PostgreSQL, RoboRev holds that experiment and its assignments, then continues
 syncing unrelated work. `roborev sync status` names the experiment and tells you
 to use a new ID for future reviews. Existing assignments stay on their source
 machines; changing the sync target clears the hold and lets both sides sync
-again against the new database.
+again against the new database. This release advances the local database version
+so older RoboRev binaries refuse to open it and ask you to upgrade instead of
+ignoring experiment holds.
 
 `Pending push` counts every unsynced job, review, and comment, including held
 items. The held-item list shows which ones have stopped retrying.

@@ -1278,6 +1278,25 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 	return err
 }
 
+func (w *SyncWorker) storePulledExperimentAssignment(
+	ctx context.Context, assignment SyncableExperimentAssignment,
+) error {
+	if err := w.db.UpsertPulledExperimentAssignment(ctx, assignment); err != nil {
+		if errors.Is(err, errExperimentDefinitionConflict) {
+			if holdErr := w.db.HoldExperiment(ctx, assignment.ExperimentID,
+				experimentDefinitionConflictReason); holdErr != nil {
+				return fmt.Errorf("hold experiment definition %s: %w", assignment.ExperimentID, holdErr)
+			}
+			log.Printf("Sync: held experiment %s: %s",
+				assignment.ExperimentID, experimentDefinitionConflictReason)
+			return nil
+		}
+		return fmt.Errorf("store experiment assignment %s/%s: %w",
+			assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+	}
+	return nil
+}
+
 // pullChangesWithStats pulls remote changes and returns statistics
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
 	stats := pushPullStats{}
@@ -1371,9 +1390,8 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 			break
 		}
 		for _, assignment := range assignments {
-			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
-				return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
-					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+			if err := w.storePulledExperimentAssignment(ctx, assignment); err != nil {
+				return stats, err
 			}
 		}
 		assignmentQueryCursor = newCursor

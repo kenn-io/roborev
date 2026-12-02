@@ -1015,3 +1015,57 @@ func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:p
 		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ?`, assignment.ReviewUnitUUID).Scan(&count))
 	assert.Zero(t, count)
 }
+
+func TestIntegration_PullAssignmentChecksDefinitionAfterDefinitionRead(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("experiment-assignment-race.db")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerDB := env.openDB("experiment-assignment-race-peer.db")
+	peerMachine, err := peerDB.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "local"))
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), peerMachine, "peer"))
+
+	local := SyncableExperimentDefinition{
+		ExperimentID: "prompt-v2", DefinitionHash: "local-hash",
+		DefinitionJSON: `{"ratio":0.2}`, FirstSeenAt: time.Now().UTC(),
+		SourceMachineID: machineID,
+	}
+	require.NoError(t, db.UpsertPulledExperimentDefinition(local))
+
+	definitions, err := env.Pool.PullExperimentDefinitions(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, definitions)
+	remote := local
+	remote.DefinitionHash = "peer-hash"
+	remote.DefinitionJSON = `{"ratio":0.8}`
+	remote.SourceMachineID = peerMachine
+	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remote))
+	assignment := SyncableExperimentAssignment{
+		ReviewUnitKind: ReviewUnitJob, ReviewUnitUUID: testUUID("late-conflicting-assignment"),
+		ExperimentID: remote.ExperimentID, Arm: "experiment", SubjectHash: "peer-subject",
+		EffectiveConfigHash: "peer-config", EffectiveConfigJSON: `{"agent":"codex"}`,
+		AssignedAt: time.Now().UTC(), SourceMachineID: peerMachine,
+	}
+	require.NoError(t, env.Pool.UpsertExperimentAssignment(t.Context(), assignment))
+
+	page, _, err := env.Pool.PullExperimentAssignments(t.Context(), machineID, "", 100)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, remote.ExperimentID, page[0].Definition.ExperimentID)
+	assert.Equal(t, remote.DefinitionHash, page[0].Definition.DefinitionHash)
+	assert.Equal(t, remote.DefinitionJSON, page[0].Definition.DefinitionJSON)
+	assert.Equal(t, remote.SourceMachineID, page[0].Definition.SourceMachineID)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	require.NoError(t, worker.storePulledExperimentAssignment(t.Context(), page[0]))
+
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, remote.ExperimentID, held[0].Label)
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ?`, assignment.ReviewUnitUUID).Scan(&count))
+	assert.Zero(t, count, "the peer assignment must stay off the conflicting local definition")
+}

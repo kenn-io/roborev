@@ -52,6 +52,7 @@ type SyncableExperimentAssignment struct {
 	ReviewUnitKind      string
 	ReviewUnitUUID      uuid.UUID
 	ExperimentID        string
+	Definition          SyncableExperimentDefinition
 	Arm                 string
 	SubjectHash         string
 	EffectiveConfigHash string
@@ -426,7 +427,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 	return nil
 }
 
-func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssignment) error {
+func (db *DB) UpsertPulledExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
 	if err := validateExperimentAssignment(
 		assignment.ReviewUnitKind, assignment.ReviewUnitUUID,
 		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
@@ -434,7 +435,10 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 	); err != nil {
 		return err
 	}
-	ctx := context.Background()
+	if assignment.Definition.ExperimentID != assignment.ExperimentID ||
+		assignment.Definition.DefinitionHash == "" || assignment.Definition.DefinitionJSON == "" {
+		return errors.New("incomplete pulled experiment definition")
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -449,6 +453,28 @@ func (db *DB) UpsertPulledExperimentAssignment(assignment SyncableExperimentAssi
 	}
 	if held {
 		return nil
+	}
+
+	definition := assignment.Definition
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO experiment_definitions (
+			experiment_id, definition_hash, definition_json, first_seen_at,
+			source_machine_id, synced_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(experiment_id) DO NOTHING`,
+		definition.ExperimentID, definition.DefinitionHash, definition.DefinitionJSON,
+		definition.FirstSeenAt.Format(time.RFC3339), definition.SourceMachineID,
+		time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	var storedHash string
+	if err := tx.QueryRowContext(ctx, `SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
+		definition.ExperimentID).Scan(&storedHash); err != nil {
+		return err
+	}
+	if storedHash != definition.DefinitionHash {
+		return fmt.Errorf("%w for %q", errExperimentDefinitionConflict, definition.ExperimentID)
 	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string

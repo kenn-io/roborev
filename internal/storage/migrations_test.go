@@ -92,11 +92,9 @@ func TestRunSchemaMigrationsRetriesAFailedMigration(t *testing.T) {
 func TestRunSchemaMigrationsRefusesNewerDatabase(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)
-	noop := func(context.Context, *DB) error { return nil }
-	require.NoError(t, db.runSchemaMigrations(t.Context(),
-		[]schemaMigration{{1, "one", noop}, {2, "two", noop}}))
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 
-	err := db.runSchemaMigrations(t.Context(), []schemaMigration{{1, "one", noop}})
+	err := db.runSchemaMigrations(t.Context(), schemaMigrations[:len(schemaMigrations)-1])
 	require.ErrorIs(t, err, ErrSchemaTooNew)
 }
 

@@ -1199,8 +1199,10 @@ func (p *PgPool) PullExperimentDefinitions(ctx context.Context) ([]SyncableExper
 const pgPullExperimentAssignmentsQuery = `
 		SELECT a.review_unit_kind, a.review_unit_uuid::uuid, a.experiment_id, a.arm, a.subject_hash,
 		       a.effective_config_hash, a.effective_config_json, a.assigned_at, a.source_machine_id,
+		       d.experiment_id, d.definition_hash, d.definition_json, d.first_seen_at, d.source_machine_id,
 		       a.inserted_at, a.id
 		FROM experiment_assignments a
+		JOIN experiment_definitions d ON d.experiment_id = a.experiment_id
 		CROSS JOIN LATERAL (
 			SELECT 1 WHERE a.source_machine_id != $1
 			OFFSET 0
@@ -1231,7 +1233,10 @@ func (p *PgPool) PullExperimentAssignments(
 			&assignment.ExperimentID, &assignment.Arm, &assignment.SubjectHash,
 			&assignment.EffectiveConfigHash, &assignment.EffectiveConfigJSON,
 			&assignment.AssignedAt,
-			&assignment.SourceMachineID, &lastInsertedAt, &lastID); err != nil {
+			&assignment.SourceMachineID, &assignment.Definition.ExperimentID,
+			&assignment.Definition.DefinitionHash, &assignment.Definition.DefinitionJSON,
+			&assignment.Definition.FirstSeenAt, &assignment.Definition.SourceMachineID,
+			&lastInsertedAt, &lastID); err != nil {
 			return nil, cursor, fmt.Errorf("scan experiment assignment: %w", err)
 		}
 		assignments = append(assignments, assignment)
