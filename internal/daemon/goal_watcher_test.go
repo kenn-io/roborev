@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/kata/katatest"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -57,7 +58,7 @@ func TestGoalWatchCoalescesAndRetries(t *testing.T) {
 		checkouts: func(context.Context) ([]goalCheckout, error) {
 			return []goalCheckout{{root: root, configRoot: root}}, nil
 		},
-		inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+		inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 			return goalWatchInput{enabled: enabled, watch: []string{"goal", "kata_graph"}, snapshot: snapshot}, captureErr
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
@@ -112,7 +113,7 @@ func TestGoalWatchDoesNotEnqueueSnapshotAlreadyPendingAtStartup(t *testing.T) {
 		checkouts: func(context.Context) ([]goalCheckout, error) {
 			return []goalCheckout{{root: root, configRoot: root}}, nil
 		},
-		inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+		inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
@@ -149,7 +150,7 @@ func TestGoalWatchDoesNotRepeatCompletedSnapshotAfterRestart(t *testing.T) {
 		checkouts: func(context.Context) ([]goalCheckout, error) {
 			return []goalCheckout{{root: repo.Path(), configRoot: repo.Path()}}, nil
 		},
-		inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+		inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
 		},
 		pending:   server.goalPending,
@@ -194,7 +195,7 @@ func TestGoalWatchReportsErrorAgainOnlyAfterRecovery(t *testing.T) {
 					}
 					return []goalCheckout{{root: "checkout"}}, nil
 				},
-				inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+				inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 					input := goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}
 					if stage == "inspect" {
 						return input, failure
@@ -321,7 +322,7 @@ func TestGoalWatchReviewsSlowCheckout(t *testing.T) {
 			checkouts: func(context.Context) ([]goalCheckout, error) {
 				return []goalCheckout{{root: "slow"}, {root: "healthy"}}, nil
 			},
-			inspect: func(ctx context.Context, checkout goalCheckout, _ *bool) (goalWatchInput, error) {
+			inspect: func(ctx context.Context, checkout goalCheckout, _ *goalWatchKataTimeouts) (goalWatchInput, error) {
 				visited = append(visited, checkout.root)
 				if checkout.root == "slow" {
 					select {
@@ -355,7 +356,7 @@ func TestGoalWatchTimeoutDoesNotGrow(t *testing.T) {
 			checkouts: func(context.Context) ([]goalCheckout, error) {
 				return []goalCheckout{{root: "stuck"}, {root: "healthy"}}, nil
 			},
-			inspect: func(ctx context.Context, checkout goalCheckout, _ *bool) (goalWatchInput, error) {
+			inspect: func(ctx context.Context, checkout goalCheckout, _ *goalWatchKataTimeouts) (goalWatchInput, error) {
 				if checkout.root == "stuck" {
 					err := goalWatchStep(ctx, "kata", func(ctx context.Context) error {
 						<-ctx.Done()
@@ -384,6 +385,56 @@ func TestGoalWatchCaptureTimeout(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, goalWatchCaptureTimeout(&config.RepoConfig{JobTimeoutMinutes: 30}, nil))
 }
 
+func TestGoalWatchKataTimeoutScope(t *testing.T) {
+	timeouts := &goalWatchKataTimeouts{roots: map[string]bool{}, projects: map[string]bool{}}
+	first := &katatest.FakeClient{BindingResult: kata.Binding{Project: "shared"}, ListErr: context.DeadlineExceeded}
+	client := &goalWatchKata{Client: first, timedOut: timeouts, root: "first", configRoot: "repo"}
+	_, err := client.Binding(t.Context())
+	require.NoError(t, err)
+	_, err = client.List(t.Context(), kata.ListOpts{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	for _, tc := range []struct {
+		name, root, project string
+		blocked             bool
+	}{
+		{"same repository", "repo", "other", true},
+		{"same project", "other", "shared", true},
+		{"independent", "other", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &katatest.FakeClient{BindingResult: kata.Binding{Project: tc.project}}
+			client := &goalWatchKata{Client: fake, timedOut: timeouts, root: tc.root, configRoot: tc.root}
+			_, err := client.Binding(t.Context())
+			require.NoError(t, err)
+			_, err = client.List(t.Context(), kata.ListOpts{})
+			if tc.blocked {
+				require.ErrorContains(t, err, "earlier command timed out")
+				assert.Empty(t, fake.ListOpts)
+			} else {
+				require.NoError(t, err)
+				assert.Len(t, fake.ListOpts, 1)
+			}
+		})
+	}
+}
+
+func TestGoalWatchKataCaptureDeadlineDoesNotSuppressRetry(t *testing.T) {
+	timeouts := &goalWatchKataTimeouts{roots: map[string]bool{}, projects: map[string]bool{}}
+	fake := &katatest.FakeClient{BindingResult: kata.Binding{Project: "project"}, ListErr: context.DeadlineExceeded}
+	client := &goalWatchKata{Client: fake, timedOut: timeouts, root: "repo", configRoot: "repo"}
+	_, err := client.Binding(t.Context())
+	require.NoError(t, err)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err = client.List(ctx, kata.ListOpts{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	fake.ListErr = nil
+	_, err = client.List(t.Context(), kata.ListOpts{})
+	require.NoError(t, err)
+	assert.Len(t, fake.ListOpts, 2)
+}
+
 func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 	oldTimeout := goalWatchTimeout
 	goalWatchTimeout = 50 * time.Millisecond
@@ -396,7 +447,7 @@ func TestGoalWatchBoundsEachCheckout(t *testing.T) {
 		checkouts: func(context.Context) ([]goalCheckout, error) {
 			return []goalCheckout{{root: "first"}, {root: "second"}}, nil
 		},
-		inspect: func(ctx context.Context, checkout goalCheckout, _ *bool) (goalWatchInput, error) {
+		inspect: func(ctx context.Context, checkout goalCheckout, _ *goalWatchKataTimeouts) (goalWatchInput, error) {
 			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
@@ -699,7 +750,7 @@ func TestGoalWatchStagesAndCheckboxes(t *testing.T) {
 	calls := map[string]int{}
 	watcher := newGoalWatcher(goalWatchDeps{
 		checkouts: func(context.Context) ([]goalCheckout, error) { return roots, nil },
-		inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+		inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, nil
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
@@ -733,7 +784,7 @@ func TestGoalWatchSelectedComponents(t *testing.T) {
 				checkouts: func(context.Context) ([]goalCheckout, error) {
 					return []goalCheckout{{root: "checkout", configRoot: "registered"}}, nil
 				},
-				inspect: func(context.Context, goalCheckout, *bool) (goalWatchInput, error) {
+				inspect: func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error) {
 					return goalWatchInput{enabled: true, watch: watch, snapshot: snapshot}, nil
 				},
 				completed: func(string, []string) (string, error) { return "", nil },
@@ -830,7 +881,7 @@ func TestGoalWatchCaptureLimits(t *testing.T) {
 				var report error
 				watcher := newGoalWatcher(goalWatchDeps{
 					checkouts: func(context.Context) ([]goalCheckout, error) { return []goalCheckout{{root: root}}, nil },
-					inspect: func(ctx context.Context, _ goalCheckout, _ *bool) (goalWatchInput, error) {
+					inspect: func(ctx context.Context, _ goalCheckout, _ *goalWatchKataTimeouts) (goalWatchInput, error) {
 						snapshot, err := goalWatchCapture(ctx, root, goalreview.Selection{}, timedGoalKata{steps: tc.steps, delay: tc.delay}, goalWatchCaptureTimeout(&config.RepoConfig{JobTimeoutMinutes: tc.minutes}, nil))
 						return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, err
 					},
@@ -857,17 +908,22 @@ func TestGoalWatchCaptureLimits(t *testing.T) {
 
 type sharedTimeoutGoalKata struct {
 	kata.Client
-	bound bool
-	hung  *bool
-	calls *int
-	wait  bool
+	bound   bool
+	project string
+	hung    *bool
+	calls   *int
+	wait    bool
 }
 
 func (c sharedTimeoutGoalKata) Binding(context.Context) (kata.Binding, error) {
 	if !c.bound {
 		return kata.Binding{}, kata.ErrNoBinding
 	}
-	return kata.Binding{Project: "test"}, nil
+	project := c.project
+	if project == "" {
+		project = "test"
+	}
+	return kata.Binding{Project: project}, nil
 }
 
 func (c sharedTimeoutGoalKata) List(ctx context.Context, _ kata.ListOpts) ([]kata.Issue, error) {
@@ -883,7 +939,7 @@ func (c sharedTimeoutGoalKata) List(ctx context.Context, _ kata.ListOpts) ([]kat
 }
 
 func TestGoalWatchSharedKataTimeoutRetriesNextPass(t *testing.T) {
-	roots := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	roots := []string{t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()}
 	for _, root := range roots {
 		goalArtifacts(t, root)
 	}
@@ -892,11 +948,15 @@ func TestGoalWatchSharedKataTimeoutRetriesNextPass(t *testing.T) {
 	reports := map[string]error{}
 	watcher := newGoalWatcher(goalWatchDeps{
 		checkouts: func(context.Context) ([]goalCheckout, error) {
-			return []goalCheckout{{root: roots[0]}, {root: roots[1]}, {root: roots[2]}}, nil
+			return []goalCheckout{{root: roots[0]}, {root: roots[1]}, {root: roots[2]}, {root: roots[3]}}, nil
 		},
-		inspect: func(ctx context.Context, checkout goalCheckout, timedOut *bool) (goalWatchInput, error) {
+		inspect: func(ctx context.Context, checkout goalCheckout, timedOut *goalWatchKataTimeouts) (goalWatchInput, error) {
 			client := sharedTimeoutGoalKata{bound: checkout.root != roots[2], hung: &hung, calls: &calls}
-			snapshot, err := goalWatchCapture(ctx, checkout.root, goalreview.Selection{}, goalWatchKata{Client: client, timedOut: timedOut, root: checkout.root}, goalWatchTimeout)
+			if checkout.root == roots[3] {
+				healthy := false
+				client.project, client.hung = "independent", &healthy
+			}
+			snapshot, err := goalWatchCapture(ctx, checkout.root, goalreview.Selection{}, &goalWatchKata{Client: client, timedOut: timedOut, root: checkout.root}, goalWatchTimeout)
 			return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, err
 		},
 		completed: func(string, []string) (string, error) { return "", nil },
@@ -908,14 +968,14 @@ func TestGoalWatchSharedKataTimeoutRetriesNextPass(t *testing.T) {
 		report: func(root string, err error) { reports[root] = err },
 	})
 	watcher.poll(t.Context())
-	assert.Equal(t, 1, calls)
-	assert.Equal(t, []string{roots[2]}, queued)
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, []string{roots[2], roots[3]}, queued)
 	require.ErrorContains(t, reports[roots[0]], "gave up after")
 	require.ErrorContains(t, reports[roots[1]], roots[1]+": Kata unavailable")
 	hung = false
 	watcher.poll(t.Context())
-	assert.Equal(t, 3, calls)
-	assert.Equal(t, []string{roots[2], roots[0], roots[1]}, queued)
+	assert.Equal(t, 5, calls)
+	assert.Equal(t, []string{roots[2], roots[3], roots[0], roots[1]}, queued)
 }
 
 func TestGoalWatchSharedKataCaptureDeadlineAndShutdown(t *testing.T) {
@@ -930,24 +990,26 @@ func TestGoalWatchSharedKataCaptureDeadlineAndShutdown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				hung, calls, timedOut := true, 0, false
+				hung, calls := true, 0
+				timedOut := &goalWatchKataTimeouts{roots: map[string]bool{}, projects: map[string]bool{}}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				if tc.shutdown {
 					time.AfterFunc(time.Second, cancel)
 				}
 				client := sharedTimeoutGoalKata{bound: true, hung: &hung, calls: &calls, wait: true}
-				_, err := goalWatchCapture(ctx, root, goalreview.Selection{}, goalWatchKata{Client: client, timedOut: &timedOut, root: root}, goalWatchTimeout)
+				_, err := goalWatchCapture(ctx, root, goalreview.Selection{}, &goalWatchKata{Client: client, timedOut: timedOut, root: root, configRoot: root}, goalWatchTimeout)
 				if tc.shutdown {
 					require.ErrorIs(t, err, context.Canceled)
-					assert.False(t, timedOut)
+					assert.Empty(t, timedOut.projects)
 				} else {
 					require.ErrorContains(t, err, "gave up after")
-					assert.True(t, timedOut)
-					_, err = goalWatchCapture(ctx, root, goalreview.Selection{}, goalWatchKata{Client: client, timedOut: &timedOut, root: root}, goalWatchTimeout)
-					require.ErrorContains(t, err, "Kata unavailable")
+					assert.Empty(t, timedOut.projects)
+					hung = false
+					_, err = goalWatchCapture(ctx, root, goalreview.Selection{}, &goalWatchKata{Client: client, timedOut: timedOut, root: root, configRoot: root}, goalWatchTimeout)
+					require.NoError(t, err)
+					assert.Equal(t, 2, calls)
 				}
-				assert.Equal(t, 1, calls)
 			})
 		})
 	}

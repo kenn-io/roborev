@@ -44,9 +44,13 @@ type goalCheckout struct {
 	configRoot string
 	err        error
 }
+type goalWatchKataTimeouts struct {
+	roots    map[string]bool
+	projects map[string]bool
+}
 type goalWatchDeps struct {
 	checkouts func(context.Context) ([]goalCheckout, error)
-	inspect   func(context.Context, goalCheckout, *bool) (goalWatchInput, error)
+	inspect   func(context.Context, goalCheckout, *goalWatchKataTimeouts) (goalWatchInput, error)
 	pending   func(string, []string) ([]string, error)
 	completed func(string, []string) (string, error)
 	enqueue   func(context.Context, goalCheckout, goalreview.Snapshot) (string, error)
@@ -70,7 +74,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 	}
 	w.report("", nil)
 	seen := map[string]bool{}
-	kataTimedOut := false
+	kataTimedOut := &goalWatchKataTimeouts{roots: map[string]bool{}, projects: map[string]bool{}}
 	for _, checkout := range checkouts {
 		root := checkout.root
 		if ctx.Err() != nil {
@@ -79,7 +83,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 		seen[root] = true
 		err := checkout.err
 		if err == nil {
-			err = w.pollCheckout(ctx, checkout, &kataTimedOut)
+			err = w.pollCheckout(ctx, checkout, kataTimedOut)
 		}
 		w.report(root, err)
 	}
@@ -95,7 +99,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 	}
 }
 
-func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout, kataTimedOut *bool) error {
+func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout, kataTimedOut *goalWatchKataTimeouts) error {
 	root := checkout.root
 	input, err := w.deps.inspect(ctx, checkout, kataTimedOut)
 	if err != nil {
@@ -306,18 +310,32 @@ func goalWatchCapture(ctx context.Context, root string, selection goalreview.Sel
 
 type goalWatchKata struct {
 	kata.Client
-	timedOut *bool
-	root     string
+	timedOut   *goalWatchKataTimeouts
+	root       string
+	configRoot string
+	project    string
 }
 
-func (c goalWatchKata) List(ctx context.Context, opts kata.ListOpts) ([]kata.Issue, error) {
-	if *c.timedOut {
+func (c *goalWatchKata) Binding(ctx context.Context) (kata.Binding, error) {
+	binding, err := c.Client.Binding(ctx)
+	if err == nil {
+		c.project = binding.Project
+	}
+	return binding, err
+}
+
+func (c *goalWatchKata) List(ctx context.Context, opts kata.ListOpts) ([]kata.Issue, error) {
+	if (c.configRoot != "" && c.timedOut.roots[c.configRoot]) || (c.project != "" && c.timedOut.projects[c.project]) {
 		return nil, fmt.Errorf("goal review for %s: Kata unavailable after an earlier command timed out", c.root)
 	}
 	issues, err := c.Client.List(ctx, opts)
-	// A capture deadline can expire while List is waiting; the poll also stops on parent cancellation.
-	if errors.Is(err, context.DeadlineExceeded) {
-		*c.timedOut = true
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		if c.configRoot != "" {
+			c.timedOut.roots[c.configRoot] = true
+		}
+		if c.project != "" {
+			c.timedOut.projects[c.project] = true
+		}
 	}
 	return issues, err
 }
@@ -325,7 +343,7 @@ func (c goalWatchKata) List(ctx context.Context, opts kata.ListOpts) ([]kata.Iss
 func (s *Server) newGoalWatcher() *goalWatcher {
 	return newGoalWatcher(goalWatchDeps{
 		checkouts: s.goalCheckouts,
-		inspect: func(ctx context.Context, checkout goalCheckout, kataTimedOut *bool) (goalWatchInput, error) {
+		inspect: func(ctx context.Context, checkout goalCheckout, kataTimedOut *goalWatchKataTimeouts) (goalWatchInput, error) {
 			repo, err := config.LoadRepoConfig(checkout.configRoot)
 			if err != nil {
 				return goalWatchInput{}, err
@@ -342,7 +360,7 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			captureTimeout := goalWatchCaptureTimeout(repo, s.configWatcher.Config())
 			client := kata.NewCLIClient(checkout.configRoot)
 			client.CommandTimeout = goalWatchTimeout
-			input.snapshot, err = goalWatchCapture(ctx, checkout.root, selection, goalWatchKata{Client: client, timedOut: kataTimedOut, root: checkout.root}, captureTimeout)
+			input.snapshot, err = goalWatchCapture(ctx, checkout.root, selection, &goalWatchKata{Client: client, timedOut: kataTimedOut, root: checkout.root, configRoot: checkout.configRoot}, captureTimeout)
 			if errors.Is(err, goalreview.ErrNoSpecs) {
 				return goalWatchInput{}, nil
 			}
