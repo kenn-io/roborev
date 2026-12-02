@@ -21,7 +21,9 @@ func upgradeCutServer(t *testing.T) string {
 	db, err := storage.Open(path)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET output = '', structured_output = '{"schema_version":4}' WHERE job_id = 7;
-INSERT INTO legacy_reviews (id, job_id, agent, output, created_at, closed, structured_output, migration_error) VALUES (9, 9, 'test', 'archived uniqueword', datetime('now'), 0, '{"schema_version":4}', 'pending')`)
+INSERT INTO legacy_reviews (id, job_id, agent, output, created_at, closed, verdict_bool, structured_output, migration_error) VALUES (9, 9, 'test', 'archived uniqueword', datetime('now'), 1, 0, '{"schema_version":4}', 'pending')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	source, err := storage.OpenUpgradeSource(t.Context(), path)
@@ -35,20 +37,6 @@ INSERT INTO legacy_reviews (id, job_id, agent, output, created_at, closed, struc
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = server.Drain(t.Context()) })
 	return ep.BaseURL()
-}
-
-func TestUpgradeSearchFindsArchivedReview(t *testing.T) {
-	base := upgradeCutServer(t)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/search?q=uniqueword&mode=lexical&state=all&limit=20", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var result storage.SearchResponse
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
-	require.Len(t, result.Hits, 1)
-	assert.EqualValues(t, 9, result.Hits[0].JobID)
 }
 
 func TestUpgradeReadInvalidReviewJSON(t *testing.T) {
@@ -67,15 +55,25 @@ func TestUpgradeReadInvalidReviewJSON(t *testing.T) {
 			defer resp.Body.Close()
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			var body struct {
-				Output string `json:"output"`
-				Review *struct {
+				Output      string `json:"output"`
+				Closed      bool   `json:"closed"`
+				VerdictBool *int   `json:"verdict_bool"`
+				Review      *struct {
 					Output string `json:"output"`
+					Closed bool   `json:"closed"`
 				} `json:"review"`
 			}
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 			output := body.Output
 			if body.Review != nil {
 				output = body.Review.Output
+				if tc.want == "archived uniqueword" {
+					assert.True(t, body.Review.Closed)
+				}
+			} else if tc.want == "archived uniqueword" {
+				assert.True(t, body.Closed)
+				require.NotNil(t, body.VerdictBool)
+				assert.Equal(t, 0, *body.VerdictBool)
 			}
 			assert.Contains(t, output, tc.want)
 		})

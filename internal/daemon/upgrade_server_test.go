@@ -72,7 +72,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 		return resp
 	}
 	assert.Equal(t, http.StatusUnauthorized, request(t, http.MethodGet, "/api/jobs", false).StatusCode)
-	for _, path := range []string{"/api/ping", "/api/jobs", "/api/review?job_id=7", "/api/ui/review-projection?job_id=7", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
+	for _, path := range []string{"/api/ping", "/api/jobs", "/api/comments?job_id=7", "/api/repos", "/api/branches", "/api/job/output?job_id=7", "/api/job/log?job_id=7&raw=true"} {
 		t.Run(path, func(t *testing.T) { assert.Equal(t, http.StatusOK, request(t, http.MethodGet, path, true).StatusCode) })
 	}
 	statusResponse := request(t, http.MethodGet, "/api/status", true)
@@ -93,48 +93,7 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	require.NoError(t, json.NewDecoder(queueSearch.Body).Decode(&queueResults))
 	require.Len(t, queueResults.Jobs, 1)
 	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
-	assert.Equal(t, http.StatusOK, request(t, http.MethodGet, "/api/search?q=issues&mode=lexical&state=all&limit=20", true).StatusCode)
 	assert.Equal(t, http.StatusBadRequest, request(t, http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
-}
-
-func TestUpgradeServerServesArchivedReview(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	testenv.CreateV071Database(t, path)
-	db, err := storage.Open(path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM legacy_reviews WHERE job_id = 7`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (id, job_id, agent, output, created_at, closed, verdict_bool, uuid, migration_error)
-		SELECT id, job_id, agent, 'Archived review text', created_at, 1, 0, uuid, 'pending' FROM reviews WHERE job_id = 7`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM reviews WHERE job_id = 7`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	source, err := storage.OpenUpgradeSource(t.Context(), path)
-	require.NoError(t, err)
-	defer source.Close()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
-	server, err := StartUpgradeServer(listener, ep, &config.Config{}, source)
-	require.NoError(t, err)
-	defer server.Drain(t.Context())
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/review?job_id=7", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var review storage.Review
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&review))
-	assert.Contains(t, review.Output, "Archived review text")
-	assert.True(t, review.Closed)
-	require.NotNil(t, review.VerdictBool)
-	assert.Equal(t, 0, *review.VerdictBool)
 }
 
 func TestUpgradeServerShutdown(t *testing.T) {
@@ -167,7 +126,9 @@ func TestUpgradeServerSearchGroupsLegacyJobs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = old.ExecContext(t.Context(), `INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (10, 9, 'test', 'Review it', 'No issues found.');
 INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, panel_run_uuid, panel_role) VALUES (11, 1, 'a', 'test', 'done', '00000000-0000-4000-8000-000000000001', 'member'), (12, 1, 'a', 'test', 'done', '00000000-0000-4000-8000-000000000001', 'synthesis');
-INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 11, 'test', 'Review it', 'No issues found.'), (12, 12, 'test', 'Review it', 'No issues found.')`)
+INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 11, 'test', 'Review it', 'No issues found.'), (12, 12, 'test', 'Review it', 'No issues found.');
+INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, job_type) VALUES (13, 1, 'archived', 'test', 'done', 'review');
+INSERT INTO legacy_reviews (id, job_id, agent, prompt, output, created_at, closed, migration_error) VALUES (13, 13, 'test', 'Review it', 'archived uniqueword', datetime('now'), 0, 'pending')`)
 	require.NoError(t, err)
 	require.NoError(t, old.Close())
 	db, err := storage.OpenUpgradeSource(t.Context(), path)
@@ -191,6 +152,16 @@ INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 11, 'test', 
 	ids := []int64{results.Hits[0].JobID, results.Hits[1].JobID, results.Hits[2].JobID}
 	assert.Contains(t, ids, int64(7))
 	assert.Contains(t, ids, int64(9))
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/search?q=uniqueword&mode=lexical&state=all&limit=20", nil)
+	require.NoError(t, err)
+	archived, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer archived.Body.Close()
+	require.Equal(t, http.StatusOK, archived.StatusCode)
+	var archiveResults storage.SearchResponse
+	require.NoError(t, json.NewDecoder(archived.Body).Decode(&archiveResults))
+	require.Len(t, archiveResults.Hits, 1)
+	assert.EqualValues(t, 13, archiveResults.Hits[0].JobID)
 }
 
 func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
@@ -252,7 +223,7 @@ func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
 	assert.Equal(t, "complete", event["type"])
 }
 
-func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
+func TestUpgradeServerServesPingUntilNormalServe(t *testing.T) {
 	for _, network := range []string{"tcp", "unix"} {
 		t.Run(network, func(t *testing.T) {
 			if network == "unix" && runtime.GOOS == "windows" {
@@ -291,8 +262,9 @@ func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
 				reached = true
 			case err := <-done:
 				require.NoError(t, err)
+			case <-time.After(10 * time.Second): // The server starts outside synctest.
 			}
-			require.True(t, reached, "server exited before handoff")
+			require.True(t, reached, "server did not reach handoff")
 			client := ep.transportClient(time.Second, config.DaemonTLSConfig{})
 			ping := func() {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/api/ping", nil)

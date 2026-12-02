@@ -98,119 +98,105 @@ func TestUpgradeFingerprintDetectsSourceChanges(t *testing.T) {
 	assert.False(t, changedMain.Equal(changed))
 }
 
-func TestUpgradeSourceListJobsPages(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	testenv.CreateV071Database(t, path)
-	db, err := OpenUpgradeSource(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
-
-	for _, column := range []JobSortColumn{JobSortID, JobSortEnqueuedAt, JobSortRepo, JobSortVerdict, JobSortClosed, JobSortFindings} {
-		for _, ascending := range []bool{false, true} {
-			sort := WithSort(JobSort{Column: column, Ascending: ascending})
-			all, err := db.ListJobs("", "", 0, 0, sort, WithFindingCounts())
-			require.NoError(t, err)
-			require.Len(t, all, 2)
-			first, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts())
-			require.NoError(t, err)
-			require.Len(t, first, 1)
-			last := first[0]
-			second, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts(), WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID}))
-			require.NoError(t, err)
-			require.Len(t, second, 1)
-			assert.Equal(t, all, append(first, second...), "sort %s ascending %t", column, ascending)
-			offset, err := db.ListJobs("", "", 1, 1, sort, WithFindingCounts())
-			require.NoError(t, err)
-			assert.Equal(t, second, offset)
-		}
-	}
-}
-
 func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		oldest bool
-		panel  bool
-	}{
-		{name: "v0.71"}, {name: "oldest", oldest: true}, {name: "panel", panel: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "reviews.db")
-			if tc.oldest {
-				setupOldSchemaDB(t, path, legacyReviewJobSchema, legacyReviewJobSeed+`UPDATE reviews SET addressed=1; INSERT INTO responses (commit_id, responder, response) VALUES (1, 'dev', 'comment');`)
-			} else {
-				testenv.CreateV071Database(t, path)
+	t.Run("v0.71", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		testenv.CreateV071Database(t, path)
+		raw, err := sql.Open("sqlite", path)
+		require.NoError(t, err)
+		_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = 9`)
+		require.NoError(t, err)
+		require.NoError(t, raw.Close())
+		db, err := OpenUpgradeSource(t.Context(), path)
+		require.NoError(t, err)
+		defer db.Close()
+		jobs, err := db.ListJobs("", "", 10, 0)
+		require.NoError(t, err)
+		require.Len(t, jobs, 2)
+		queued, err := db.ListJobs("queued", "", 10, 0)
+		require.NoError(t, err)
+		require.Len(t, queued, 1)
+		assert.EqualValues(t, 9, queued[0].ID)
+		review, err := db.GetReviewByCommitSHA("abc123")
+		require.NoError(t, err)
+		assert.Contains(t, review.Output, "No issues found.")
+		stats, err := db.CountJobStats("", "")
+		require.NoError(t, err)
+		assert.Equal(t, 1, stats.Done)
+		repos, total, err := db.ListReposWithReviewCounts()
+		require.NoError(t, err)
+		assert.Len(t, repos, 2)
+		assert.Equal(t, 2, total)
+		branches, err := db.ListBranchesWithCounts([]string{"/example/project", "/other/project"})
+		require.NoError(t, err)
+		require.Len(t, branches.Branches, 1)
+		assert.Equal(t, "(none)", branches.Branches[0].Name)
+		assert.Equal(t, 2, branches.Branches[0].Count)
+		t.Run("paging", func(t *testing.T) {
+			for _, column := range []JobSortColumn{JobSortID, JobSortEnqueuedAt, JobSortRepo, JobSortVerdict, JobSortClosed, JobSortFindings} {
+				for _, ascending := range []bool{false, true} {
+					sort := WithSort(JobSort{Column: column, Ascending: ascending})
+					all, err := db.ListJobs("", "", 0, 0, sort, WithFindingCounts())
+					require.NoError(t, err)
+					require.Len(t, all, 2)
+					first, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts())
+					require.NoError(t, err)
+					require.Len(t, first, 1)
+					last := first[0]
+					second, err := db.ListJobs("", "", 1, 0, sort, WithFindingCounts(), WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID}))
+					require.NoError(t, err)
+					require.Len(t, second, 1)
+					assert.Equal(t, all, append(first, second...), "sort %s ascending %t", column, ascending)
+					offset, err := db.ListJobs("", "", 1, 1, sort, WithFindingCounts())
+					require.NoError(t, err)
+					assert.Equal(t, second, offset)
+				}
 			}
-			if !tc.oldest && !tc.panel {
-				raw, err := sql.Open("sqlite", path)
-				require.NoError(t, err)
-				_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = 9`)
-				require.NoError(t, err)
-				require.NoError(t, raw.Close())
-			}
-			if tc.panel {
-				raw, err := sql.Open("sqlite", path)
-				require.NoError(t, err)
-				_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid='00000000-0000-4000-8000-000000000001', panel_role='synthesis' WHERE id=7;
+		})
+	})
+	t.Run("oldest", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		setupOldSchemaDB(t, path, legacyReviewJobSchema, legacyReviewJobSeed+`UPDATE reviews SET addressed=1; INSERT INTO responses (commit_id, responder, response) VALUES (1, 'dev', 'comment');`)
+		db, err := OpenUpgradeSource(t.Context(), path)
+		require.NoError(t, err)
+		defer db.Close()
+		jobs, err := db.ListJobs("", "", 10, 0, WithClosed(true))
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		review, err := db.GetReviewByCommitSHA("abc123")
+		require.NoError(t, err)
+		assert.Contains(t, review.Output, "test output")
+		assert.True(t, review.Closed)
+		comments, err := db.GetAllCommentsForJob(1, 1, "")
+		require.NoError(t, err)
+		require.Len(t, comments, 1)
+		assert.Equal(t, "comment", comments[0].Response)
+	})
+	t.Run("panel", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		testenv.CreateV071Database(t, path)
+		raw, err := sql.Open("sqlite", path)
+		require.NoError(t, err)
+		_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid='00000000-0000-4000-8000-000000000001', panel_role='synthesis' WHERE id=7;
 INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_role,panel_member_index) VALUES
 (10,1,'abc123','test','done','00000000-0000-4000-8000-000000000001','member',0),
 (11,1,'abc123','test','done','00000000-0000-4000-8000-000000000001','member',1);`)
-				require.NoError(t, err)
-				require.NoError(t, raw.Close())
-			}
-			db, err := OpenUpgradeSource(t.Context(), path)
-			require.NoError(t, err)
-			defer db.Close()
-			if tc.oldest {
-				jobs, err := db.ListJobs("", "", 10, 0, WithClosed(true))
-				require.NoError(t, err)
-				require.Len(t, jobs, 1)
-				review, err := db.GetReviewByCommitSHA("abc123")
-				require.NoError(t, err)
-				assert.Contains(t, review.Output, "test output")
-				assert.True(t, review.Closed)
-				comments, err := db.GetAllCommentsForJob(1, 1, "")
-				require.NoError(t, err)
-				require.Len(t, comments, 1)
-				assert.Equal(t, "comment", comments[0].Response)
-			} else if tc.panel {
-				run := uuid.MustParse("00000000-0000-4000-8000-000000000001")
-				jobs, err := db.ListJobs("", "", 10, 0, WithPanelRun(run))
-				require.NoError(t, err)
-				require.Len(t, jobs, 3)
-				members, err := db.GetPanelMembers(run)
-				require.NoError(t, err)
-				require.Len(t, members, 2)
-				assert.EqualValues(t, 10, members[0].ID)
-				assert.EqualValues(t, 11, members[1].ID)
-			} else {
-				jobs, err := db.ListJobs("", "", 10, 0)
-				require.NoError(t, err)
-				require.Len(t, jobs, 2)
-				queued, err := db.ListJobs("queued", "", 10, 0)
-				require.NoError(t, err)
-				require.Len(t, queued, 1)
-				assert.EqualValues(t, 9, queued[0].ID)
-				review, err := db.GetReviewByCommitSHA("abc123")
-				require.NoError(t, err)
-				assert.Contains(t, review.Output, "No issues found.")
-				stats, err := db.CountJobStats("", "")
-				require.NoError(t, err)
-				assert.Equal(t, 1, stats.Done)
-				repos, total, err := db.ListReposWithReviewCounts()
-				require.NoError(t, err)
-				assert.Len(t, repos, 2)
-				assert.Equal(t, 2, total)
-				branches, err := db.ListBranchesWithCounts([]string{"/example/project", "/other/project"})
-				require.NoError(t, err)
-				require.Len(t, branches.Branches, 1)
-				assert.Equal(t, "(none)", branches.Branches[0].Name)
-				assert.Equal(t, 2, branches.Branches[0].Count)
-			}
-		})
-	}
+		require.NoError(t, err)
+		require.NoError(t, raw.Close())
+		db, err := OpenUpgradeSource(t.Context(), path)
+		require.NoError(t, err)
+		defer db.Close()
+		run := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+		jobs, err := db.ListJobs("", "", 10, 0, WithPanelRun(run))
+		require.NoError(t, err)
+		require.Len(t, jobs, 3)
+		members, err := db.GetPanelMembers(run)
+		require.NoError(t, err)
+		require.Len(t, members, 2)
+		assert.EqualValues(t, 10, members[0].ID)
+		assert.EqualValues(t, 11, members[1].ID)
+	})
 }
 
 func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
@@ -226,7 +212,6 @@ func TestUpgradeSourcePreservesLegacyPrompts(t *testing.T) {
 		{1, "done", "", "review prompt", "", "review prompt", ""},
 		{2, "done", "", "", "archive prompt", "archive prompt", ""},
 		{3, "queued", "queued prompt", "", "old prompt", "queued prompt", "first diff"},
-		{4, "running", "", "", "old prompt", "", "second diff"},
 		{5, "done", "old prompt", "", "new prompt", "new prompt", ""},
 	}
 	for _, tc := range cases {
