@@ -229,7 +229,7 @@
             <div class="actions">
               {#key resets}
                 <Toggle
-                  label="Paused"
+                  label="Pause reviews"
                   ariaLabel={`Pause reviews in ${repo.name}`}
                   checked={repo.paused}
                   disabled={!editable || busy || adding}
