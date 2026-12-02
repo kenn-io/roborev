@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"os"
@@ -1134,6 +1135,65 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		require.Len(t, success, 2)
 		require.NoError(t, success[0])
 		require.Error(t, success[1])
+	})
+
+	t.Run("transient fallback error stops later rows", func(t *testing.T) {
+		responses := []SyncableResponse{
+			{
+				UUID:            uuid.New(),
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "before transient failure",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+			{
+				UUID:            uuid.New(),
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "transient failure",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+			{
+				UUID:            uuid.New(),
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "after transient failure",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+		}
+		_, err := pool.pool.Exec(ctx, `
+			CREATE FUNCTION roborev.fail_transient_batch_response() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF NEW.response = 'transient failure' THEN
+					RAISE EXCEPTION 'temporary storage outage' USING ERRCODE = '58030';
+				END IF;
+				RETURN NEW;
+			END $$;
+			CREATE TRIGGER fail_transient_batch_response BEFORE INSERT ON roborev.responses
+			FOR EACH ROW EXECUTE FUNCTION roborev.fail_transient_batch_response()
+		`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, cleanupErr := pool.pool.Exec(context.WithoutCancel(ctx), `
+				DROP TRIGGER fail_transient_batch_response ON roborev.responses;
+				DROP FUNCTION roborev.fail_transient_batch_response()
+			`)
+			assert.NoError(t, cleanupErr)
+		})
+
+		success, err := pool.BatchInsertResponses(ctx, responses)
+		require.Error(t, err)
+		require.Len(t, success, len(responses))
+		require.NoError(t, success[0])
+		require.Error(t, success[1])
+		require.Error(t, success[2])
+		var afterFailureCount int
+		require.NoError(t, pool.pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM roborev.responses WHERE response = 'after transient failure'`).Scan(&afterFailureCount))
+		assert.Zero(t, afterFailureCount)
 	})
 }
 

@@ -99,31 +99,32 @@ func TestClearAllSyncedAt(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
 
-	// Create a completed job with a review
+	// Create a synced parent job with a review so its response can be held.
 	job := h.createCompletedJob("clear-test-sha")
+	require.NoError(t, h.db.MarkJobSynced(job.ID))
 
 	// Add a response
 	responseID, err := h.db.AddCommentToJob(job.ID, "user", "test response")
 	require.NoError(t, err, "AddCommentToJob failed: %v")
 
+	// Hold a separate unsynced job.
+	heldJob := h.createCompletedJob("clear-held-job")
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
+	assert.Equal(t, heldJob.ID, jobs[0].ID)
 	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "refused"))
 	require.NoError(t, h.db.HoldComment(t.Context(), responseID.ID, "refused"))
 	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, held, 2)
 
-	// Mark everything as synced
-	if err := h.db.MarkJobSynced(job.ID); err != nil {
-		require.NoError(t, err, "MarkJobSynced failed: %v")
-	}
-	review, err := h.db.GetReviewByJobID(job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed: %v")
-
-	if err := h.db.MarkReviewSynced(review.ID); err != nil {
-		require.NoError(t, err, "MarkReviewSynced failed: %v")
+	// Mark the remaining job and both reviews as synced.
+	require.NoError(t, h.db.MarkJobSynced(heldJob.ID))
+	for _, syncedJob := range []*ReviewJob{job, heldJob} {
+		review, getErr := h.db.GetReviewByJobID(syncedJob.ID)
+		require.NoError(t, getErr)
+		require.NoError(t, h.db.MarkReviewSynced(review.ID))
 	}
 
 	// Verify nothing needs to sync
@@ -145,7 +146,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err, "GetJobsToSync failed: %v")
 
-	assert.Len(t, jobs, 1)
+	assert.Len(t, jobs, 2)
 
 	// Mark job synced so reviews become available
 	if err := h.db.MarkJobSynced(job.ID); err != nil {
@@ -963,10 +964,12 @@ func TestHeldJobClearedOnRerun(t *testing.T) {
 func TestHeldItemsClearedOnRepoDelete(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
-	job := h.createCompletedJob("held-deleted-repo")
-	comment, err := h.db.AddCommentToJob(job.ID, "user", "refused comment")
+	commentJob := h.createCompletedJob("held-comment-deleted-repo")
+	require.NoError(t, h.db.MarkJobSynced(commentJob.ID))
+	comment, err := h.db.AddCommentToJob(commentJob.ID, "user", "refused comment")
 	require.NoError(t, err)
 	require.NoError(t, h.db.HoldComment(t.Context(), comment.ID, "refused"))
+	job := h.createCompletedJob("held-deleted-repo")
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
@@ -987,6 +990,8 @@ func TestHeldItemsClearedOnRepoDelete(t *testing.T) {
 func TestResetExhaustedHolds(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
+	commentJob := h.createCompletedJob("comment-reset")
+	require.NoError(t, h.db.MarkJobSynced(commentJob.ID))
 	h.createCompletedJob("exhausted-reset")
 	h.createCompletedJob("unexhausted-reset")
 	jobs, err := h.db.GetJobsToSync(h.machineID, 100)
@@ -996,7 +1001,7 @@ func TestResetExhaustedHolds(t *testing.T) {
 		require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[0]), "first error"))
 	}
 	require.NoError(t, h.db.HoldJob(t.Context(), NewJobSyncMark(jobs[1]), "second error"))
-	comment, err := h.db.AddCommentToJob(jobs[0].ID, "user", "refused comment")
+	comment, err := h.db.AddCommentToJob(commentJob.ID, "user", "refused comment")
 	require.NoError(t, err)
 	for range maxJobSyncRefusals {
 		require.NoError(t, h.db.HoldComment(t.Context(), comment.ID, "comment refusal"))

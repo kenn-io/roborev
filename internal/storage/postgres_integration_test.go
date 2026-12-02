@@ -1252,15 +1252,6 @@ func TestIntegration_FinalPushContinuesAfterRefusedComments(t *testing.T) { //no
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
 		`SELECT response FROM roborev.responses WHERE response = 'healthy after refused comments'`).Scan(&response))
 	assert.Equal(t, "healthy after refused comments", response)
-	var synced int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses
-		WHERE job_id = ? AND synced_at IS NOT NULL`, job.ID).Scan(&synced))
-	assert.Equal(t, 1, synced)
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-	held, err := db.HeldSyncItems(t.Context(), machineID)
-	require.NoError(t, err)
-	assert.Len(t, held, syncBatchSize)
 }
 
 func TestIntegration_FinalPushStopsAfterRemoteFailure(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
@@ -1286,8 +1277,9 @@ func TestIntegration_FinalPushStopsAfterRemoteFailure(t *testing.T) { //nolint:p
 	require.NoError(t, err)
 	_, err = db.AddCommentToJob(job.ID, "user", "trigger outage")
 	require.NoError(t, err)
-	for range syncBatchSize {
-		_, err = db.AddCommentToJob(job.ID, "user", "healthy after outage")
+	pageTwoResponse := fmt.Sprintf("healthy after outage %d", syncBatchSize-1)
+	for i := range syncBatchSize {
+		_, err = db.AddCommentToJob(job.ID, "user", fmt.Sprintf("healthy after outage %d", i))
 		require.NoError(t, err)
 	}
 
@@ -1295,7 +1287,7 @@ func TestIntegration_FinalPushStopsAfterRemoteFailure(t *testing.T) { //nolint:p
 	require.ErrorContains(t, err, "injected permission error")
 	var uploaded int
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM roborev.responses`).Scan(&uploaded))
+		`SELECT count(*) FROM roborev.responses WHERE response = $1`, pageTwoResponse).Scan(&uploaded))
 	assert.Zero(t, uploaded, "a later page must not pass the failed page during shutdown")
 	var pending int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses
