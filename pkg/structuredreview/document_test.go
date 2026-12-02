@@ -25,8 +25,8 @@ func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
 	t.Run("supported schema still validates summary type", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":4,"summary":{"text":"s"},"verdict":"pass","findings":[]}`))
 		require.Error(t, err)
-		assert.NotErrorIs(t, err, ErrNewerSchemaVersion)
-		assert.NotErrorIs(t, err, ErrUnknownMember)
+		require.NotErrorIs(t, err, ErrNewerSchemaVersion)
+		require.NotErrorIs(t, err, ErrUnknownMember)
 	})
 }
 

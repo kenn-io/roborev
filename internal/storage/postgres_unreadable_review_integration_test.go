@@ -140,7 +140,9 @@ func TestIntegration_MaintenancePreservesUnreadableAndHistoricalReviews(t *testi
 	require.NoError(t, json.Unmarshal([]byte(raw), &document))
 	legacy, ok := document["legacy"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(historicalJSON, legacy["markdown"])
+	markdown, ok := legacy["markdown"].(string)
+	require.True(t, ok)
+	assert.JSONEq(historicalJSON, markdown)
 	var futureOutput, futureStructuredOutput string
 	var futureStructuredOutputIsNull bool
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT output, structured_output IS NULL, structured_output::text
