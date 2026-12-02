@@ -77,6 +77,51 @@ func TestPostCommitReviewsHookCommitWhenBranchAdvances(t *testing.T) {
 	assert.Equal(t, first, (<-requests).GitRef)
 }
 
+func TestPostCommitKeepsBranchWhenCheckoutChanges(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("first")
+	first := repo.CommitFile("first.txt", "first", "first")
+	oldHook := testHookAfterBatchPlan
+	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
+	testHookAfterBatchPlan = func() {
+		testHookAfterBatchPlan = oldHook
+		repo.CheckoutNewBranch("second")
+	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	req := <-requests
+	assert.Equal(t, first, req.GitRef)
+	assert.Equal(t, "first", req.Branch)
+}
+
+func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := make(chan daemon.EnqueueRequest, 1)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		requests <- req
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+	})
+	head := repo.CommitFile("first.txt", "first", "first")
+	repo.Run("checkout", "--detach")
+
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	req := <-requests
+	assert.Equal(t, head, req.GitRef)
+	assert.Empty(t, req.Branch)
+	assert.NotContains(t, stderr, "the next commit or push will retry it")
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	_, exists, err := loadPostCommitBatchState(path)
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
 func TestPostCommitWarnsWhenCommitCannotResolve(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	requests := mockEnqueueCapture(t, mux)

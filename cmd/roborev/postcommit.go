@@ -208,7 +208,7 @@ func postCommitCmd() *cobra.Command {
 					}
 					return "the next commit or push will retry it"
 				}
-				if !singleCommit || pendingHead == "" {
+				if !singleCommit || pendingBranch == "" || pendingHead == "" {
 					return ""
 				}
 				if !locked {
@@ -264,7 +264,10 @@ func postCommitCmd() *cobra.Command {
 			// lock. Re-reading live git state here would let a concurrent
 			// commit or checkout change what is reviewed while
 			// advancePostCommitBatch still advances the planned branch.
-			branchName := gitrepo.CurrentBranch(ctx, root)
+			branchName := pendingBranch
+			if flush {
+				branchName = gitrepo.CurrentBranch(ctx, root)
+			}
 			headRef := "HEAD"
 			if flushBranch != "" {
 				branchName = flushBranch
