@@ -156,6 +156,23 @@ describe("native daemon store", () => {
 });
 
 describe("database upgrade", () => {
+  it("remembers availability after an upgrade response and a later failure", async () => {
+    runtime = makeTestAppRuntime();
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Response(null, { status: 503, headers: { "Retry-After": "5" } }),
+      )
+      .mockRejectedValueOnce(new TypeError("offline"));
+    const store = createDaemonStore({ getStatus: get, runtime });
+
+    store.checkHealth();
+    await vi.waitFor(() => expect(store.isUpgrading()).toBe(true));
+    store.checkHealth();
+    await vi.waitFor(() => expect(store.isAvailable()).toBe(false));
+    expect(store.getWasEverAvailable()).toBe(true);
+  });
+
   it("keeps reads available during upgrade and clears the notice after promotion", async () => {
     runtime = makeTestAppRuntime();
     const get = vi
