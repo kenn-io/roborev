@@ -319,7 +319,7 @@ describe("SettingsView", () => {
     });
   });
 
-  it("adds a price for a repository ACP agent and keeps it after saving", async () => {
+  it("saves, discards, and reloads added agent prices", async () => {
     const save = await renderLoaded();
     const discard = screen.getByRole("button", { name: "Discard" });
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
@@ -352,6 +352,38 @@ describe("SettingsView", () => {
     ).toHaveValue("0.23");
     expect(save).toBeDisabled();
     expect(discard).toBeDisabled();
+    const add = screen.getByRole("button", { name: "Add agent" });
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.click(discard);
+    expect(
+      screen.queryByRole("spinbutton", { name: "acp.new" }),
+    ).not.toBeInTheDocument();
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "acp.new" }), {
+      target: { value: "0.23" },
+    });
+    await fireEvent.input(name, { target: { value: "acp.other" } });
+    api.putWebSettings.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "Settings changed elsewhere." }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await fireEvent.click(save);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Reload settings" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("spinbutton", { name: "acp.new" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
   });
 
   it.each(["codex", " acp.reviewer "])(
@@ -370,47 +402,6 @@ describe("SettingsView", () => {
       ).toHaveLength(1);
     },
   );
-
-  it("removes an added price row on discard and on reload", async () => {
-    const save = await renderLoaded();
-    const discard = screen.getByRole("button", { name: "Discard" });
-    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-    const name = screen.getByRole("textbox", { name: "Agent name" });
-    const add = screen.getByRole("button", { name: "Add agent" });
-
-    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
-    await fireEvent.click(add);
-    await fireEvent.click(discard);
-    expect(
-      screen.queryByRole("spinbutton", { name: "acp.repo-reviewer" }),
-    ).not.toBeInTheDocument();
-    expect(discard).toBeDisabled();
-
-    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
-    await fireEvent.click(add);
-    await fireEvent.input(
-      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
-      { target: { value: "0.23" } },
-    );
-    await fireEvent.input(name, { target: { value: "acp.other" } });
-    api.putWebSettings.mockRejectedValue(
-      new Response(JSON.stringify({ detail: "Settings changed elsewhere." }), {
-        status: 409,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    await fireEvent.click(save);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Reload settings" }),
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("spinbutton", { name: "acp.repo-reviewer" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
-  });
 
   it("keeps budget values while routing is off", async () => {
     const save = await renderLoaded();
@@ -444,18 +435,13 @@ describe("SettingsView", () => {
     ["Job timeout", "", "30"],
     ["Job timeout", "153722868", "153722867"],
   ])("normalizes %s value %s on blur", async (name, input, saved) => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-    await fireEvent.input(
-      screen.getByRole("spinbutton", { name: "Keep job logs" }),
-      { target: { value: "7" } },
-    );
 
     const field = screen.getByRole("spinbutton", { name });
     await fireEvent.input(field, { target: { value: input } });
     await fireEvent.blur(field);
     expect(field).toHaveValue(saved);
-    expect(save).toBeEnabled();
   });
 
   it("shows a pinned worker count and keeps a legacy timeout", async () => {

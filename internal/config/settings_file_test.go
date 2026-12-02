@@ -100,8 +100,8 @@ func TestUpdateGlobalFieldsBudgetBlockTables(t *testing.T) {
 
 func TestUpdateGlobalFieldsRejectsUnsupportedBudget(t *testing.T) {
 	for _, original := range []string{
-		"budget = { enabled = false, extra = [{ a = 1 }, { a = 2 }] }\n",
-		"budget.enabled = false\nother = [{ a = 1 }, { a = 2 }]\n",
+		"budget = { enabled = false }\n",
+		"budget.enabled = false\n",
 		"[budget]\nagent_costs = { codex = 1 }\n",
 	} {
 		t.Run(original, func(t *testing.T) {

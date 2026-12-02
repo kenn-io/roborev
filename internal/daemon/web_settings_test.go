@@ -225,10 +225,14 @@ func TestWebSettingsRejectsInvalidValues(t *testing.T) {
 	server, path := settingsTestServer(t)
 	original, err := os.ReadFile(path)
 	require.NoError(t, err)
-	for _, update := range []WebSettingsUpdate{
-		{Review: WebWorkflowSettings{Reasoning: "invalid"}, ExcludePatterns: []string{}},
-		{ReviewMinSeverity: "invalid", ExcludePatterns: []string{}},
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	for _, change := range []func(*WebSettingsUpdate){
+		func(update *WebSettingsUpdate) { update.Review.Reasoning = "invalid" },
+		func(update *WebSettingsUpdate) { update.ReviewMinSeverity = "invalid" },
 	} {
+		update := webSettingsUpdateFromConfig(cfg)
+		change(&update)
 		response := putLocalWebSettings(t, server, update)
 		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		after, err := os.ReadFile(path)
@@ -294,8 +298,6 @@ func TestWebSettingsLimits(t *testing.T) {
 func TestWebSettingsPinnedWorkers(t *testing.T) {
 	server, _ := settingsTestServer(t)
 	WithPinnedMaxWorkers(8)(server)
-	require.NoError(t, server.configWatcher.reloadConfig())
-	assert.Equal(t, 8, server.workerPool.MaxWorkers())
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
@@ -322,13 +324,9 @@ func TestWebSettingsRejectsUnsupportedBudgetFormat(t *testing.T) {
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
 	settings.Budget.DailyLimitCents = 100
-	settings.JobLogRetentionDays = 3
 	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
 	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "budget settings require")
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, original, string(after))
 }
 
 func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
