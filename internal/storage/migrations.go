@@ -60,6 +60,7 @@ var schemaMigrations = []schemaMigration{
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
 	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
 	{23, "repository identity source", migrateRepoIdentitySource},
+	{24, "rubric digest", migrateRubricDigest},
 }
 
 func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
@@ -406,5 +407,14 @@ func migrateSearchChanges(ctx context.Context, db *DB) error {
 		INSERT INTO search_changes(job_id) VALUES (OLD.job_id);
 	END;
 	`)
+	return err
+}
+
+func migrateRubricDigest(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "rubric_sha256")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN rubric_sha256 TEXT`)
 	return err
 }

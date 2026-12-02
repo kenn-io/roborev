@@ -1,4 +1,4 @@
--- PostgreSQL schema v26. Stores repository identity source with each job.
+-- PostgreSQL schema v27. Stores repository identity source and rubric digests with each job.
 -- Note: Version is managed by EnsureSchema(), not this file.
 
 CREATE SCHEMA IF NOT EXISTS roborev;
@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS roborev.review_jobs (
   session_id TEXT,
   session_cli TEXT,
   repo_identity_source TEXT,
+  rubric_sha256 TEXT,
   resume_source_job_uuid TEXT,
   agent TEXT NOT NULL,
   model TEXT,

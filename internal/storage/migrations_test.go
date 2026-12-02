@@ -230,7 +230,7 @@ func TestQueueListPositionMigrationBackfill(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:11]))
-	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-closed", 3)
+	_, jobs := seedHistoricalJobs(t, db, "/tmp/migration-closed", 3)
 	for _, job := range jobs {
 		setStatus(t, db, job.ID, JobStatusDone)
 	}
@@ -255,7 +255,7 @@ func TestSyncPendingMigrationBackfill(t *testing.T) {
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:migrationIndex]))
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
-	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, t.TempDir(), 4)
+	_, jobs := seedHistoricalJobs(t, db, t.TempDir(), 4)
 	cases := []struct {
 		name            string
 		sourceMachineID uuid.UUID
@@ -294,7 +294,7 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	db := openUnmigratedDB(t)
 	require.NoError(t, registerContentFunctions())
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:16]))
-	repo, existing := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/panel-upgrade", 1)
+	repo, existing := seedHistoricalJobs(t, db, "/synthetic/panel-upgrade", 1)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 
 	run := uuid.New()
@@ -318,6 +318,23 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	assert.Equal(existing[0].ID, claimed.ID, "the upgrade must preserve queued work")
+}
+
+func TestRubricDigestMigration22(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
+	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.False(t, exists)
+	require.Equal(t, 22, schemaMigrations[21].version)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
+	require.NoError(t, migrateRubricDigest(t.Context(), db))
+	exists, err = hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.True(t, exists)
+	assert.Equal(t, 22, appliedVersions(t, db)[21])
 }
 
 func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {

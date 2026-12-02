@@ -11,6 +11,8 @@ import (
 
 // Event represents a review event that can be broadcast
 type Event struct {
+	RubricSHA256      *string    `json:"rubric_sha256,omitempty"`
+	ReviewType        string     `json:"review_type,omitempty"`
 	Type              string     `json:"type"`
 	TS                time.Time  `json:"ts"`
 	JobID             int64      `json:"job_id"`
@@ -49,6 +51,8 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	event.Source = job.Source
 	event.PanelRole = job.PanelRole
 	event.Agent = job.Agent
+	event.ReviewType = job.ReviewType
+	event.RubricSHA256 = job.RubricSHA256
 	event.SuppressHooks = suppressJobHooks(job)
 	event.SuppressRepoHooks = hasSuppliedReviewSettings(job)
 	return event
@@ -210,6 +214,8 @@ func (e Event) MarshalJSON() ([]byte, error) {
 		Source       string     `json:"source,omitempty"`
 		PanelRole    string     `json:"panel_role,omitempty"`
 		Agent        string     `json:"agent,omitempty"`
+		ReviewType   string     `json:"review_type,omitempty"`
+		RubricSHA256 *string    `json:"rubric_sha256,omitempty"`
 		Verdict      string     `json:"verdict,omitempty"`
 		Findings     string     `json:"findings,omitempty"`
 		Error        string     `json:"error,omitempty"`
@@ -226,6 +232,8 @@ func (e Event) MarshalJSON() ([]byte, error) {
 		Source:       e.Source,
 		PanelRole:    e.PanelRole,
 		Agent:        e.Agent,
+		ReviewType:   e.ReviewType,
+		RubricSHA256: e.RubricSHA256,
 		Verdict:      e.Verdict,
 		Findings:     e.Findings,
 		Error:        e.Error,
