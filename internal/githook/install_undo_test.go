@@ -40,6 +40,31 @@ func TestInstallRepoWithUndoRestoresHooks(t *testing.T) {
 			assert.Equal(t, os.FileMode(0o750), info.Mode().Perm())
 		}
 	})
+	t.Run("created hooks folder", func(t *testing.T) {
+		repo := testutil.NewTestRepo(t)
+		repo.RemoveHooksDir()
+		undo, err := InstallRepoWithUndo(t.Context(), repo.Root, InstallOptions{BinaryPath: testHookBinary(t)})
+		require.NoError(t, err)
+		require.NoError(t, undo())
+		assert.NoDirExists(t, repo.HooksDir)
+	})
+	t.Run("middle hook write fails", func(t *testing.T) {
+		if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+			t.Skip("file permissions do not prevent writes")
+		}
+		repo := testutil.NewTestRepo(t)
+		original := "#!/bin/sh\necho mine\n"
+		repo.WriteNamedHook("post-rewrite", original)
+		require.NoError(t, os.Chmod(repo.GetHookPath("post-rewrite"), 0o555))
+		undo, err := InstallRepoWithUndo(t.Context(), repo.Root, InstallOptions{BinaryPath: testHookBinary(t)})
+		require.ErrorContains(t, err, "post-rewrite")
+		require.NoError(t, undo())
+		content, err := os.ReadFile(repo.GetHookPath("post-rewrite"))
+		require.NoError(t, err)
+		assert.Equal(t, original, string(content))
+		assert.NoFileExists(t, repo.HookPath)
+		assert.NoFileExists(t, filepath.Join(repo.HooksDir, "pre-push"))
+	})
 }
 
 func TestInstallRepoWithUndoMatchesInstallRepo(t *testing.T) {

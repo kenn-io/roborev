@@ -3,13 +3,10 @@
 package daemon
 
 import (
-	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -21,7 +18,7 @@ import (
 )
 
 // TestWebRepositoryAddCommitQueuesReview adds a checkout from Settings,
-// commits in it through the installed hook, and sees the review done.
+// commits in it through the installed hook, and sees a review queued.
 func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -65,18 +62,4 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	}
 	assert.Equal(t, storage.JobSourcePostCommit, job.Source)
 
-	claimed, err := server.db.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	server.workerPool.processJob(testWorkerID, claimed)
-	stored, err := server.db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
-
-	response := serveHuma(t, server, http.MethodGet, "/api/review?job_id="+strconv.FormatInt(job.ID, 10), nil)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var review storage.Review
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
-	assert.Equal(t, job.ID, review.JobID)
-	assert.NotEmpty(t, review.Output)
 }

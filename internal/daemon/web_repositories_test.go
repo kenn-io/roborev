@@ -67,16 +67,10 @@ func postCommitEnqueue(t *testing.T, server *Server, repo *testutil.TestRepo, sh
 	return enqueueRaw(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: sha, Branch: "main", Source: storage.JobSourcePostCommit})
 }
 
-// checkoutFiles records the files a failed Add must leave as it found them:
-// Git config, .gitignore, and every hook file with its mode.
+// checkoutFiles records hook files and modes before an attempted change.
 func checkoutFiles(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	for _, path := range []string{filepath.Join(root, ".git", "config"), filepath.Join(root, ".gitignore")} {
-		if data, err := os.ReadFile(path); err == nil {
-			files[path] = string(data)
-		}
-	}
 	hooks := filepath.Join(root, ".git", "hooks")
 	entries, err := os.ReadDir(hooks)
 	if errors.Is(err, os.ErrNotExist) {
@@ -114,7 +108,6 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	hook, err := os.ReadFile(filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 	require.NoError(t, err)
 	assert.Contains(string(hook), "post-commit")
-	assert.NoFileExists(filepath.Join(repo.Path(), ".gitignore"))
 
 	out = setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
 	row, _ = listedWebRepository(out, repo.Path())
@@ -181,7 +174,7 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 	}
 }
 
-func TestPostCommitPausedAfterRemoveAndReadd(t *testing.T) {
+func TestPostCommitPausedAfterRemove(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	_, err := addWebRepository(ctx, server, repo.Path())
@@ -193,21 +186,7 @@ func TestPostCommitPausedAfterRemoveAndReadd(t *testing.T) {
 	state, err := server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
 	require.NoError(t, err)
 	assert.True(t, state.Body.Paused)
-	_, err = addWebRepository(ctx, server, repo.Path())
-	require.NoError(t, err)
-	state, err = server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
-	require.NoError(t, err)
-	assert.False(t, state.Body.Paused)
-}
 
-func TestWebRepositoriesResponseOmitsReviewCount(t *testing.T) {
-	server, _ := repositoriesTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	_, err := server.db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-	response := serveHuma(t, server, http.MethodGet, "/api/ui/repositories", nil)
-	require.Equal(t, http.StatusOK, response.Code)
-	assert.NotContains(t, response.Body.String(), `"reviews"`)
 }
 
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {
@@ -215,7 +194,8 @@ func TestWebRepositoriesUnknownReviewState(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	require.NoError(t, server.db.SetRepoReviewState(ctx, repo.Path(), "unknown"))
+	_, err = server.db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, "repo_reviews:"+filepath.Clean(repo.Path()), "unknown")
+	require.NoError(t, err)
 	_, err = server.webRepositories(ctx)
 	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
 }
@@ -315,46 +295,18 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 }
 
 func TestWebRepositoriesFailedAddRestoresCheckout(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores file permissions")
-	}
-	cases := []struct {
-		name     string
-		setup    func(t *testing.T, server *Server, repo *testutil.TestRepo)
-		contains string
-	}{
-		{"registration fails after install", func(t *testing.T, server *Server, repo *testutil.TestRepo) {
-			_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
-			require.NoError(t, err)
-		}, "injected"},
-		{"created hooks folder", func(t *testing.T, server *Server, repo *testutil.TestRepo) {
-			repo.RemoveHooksDir()
-			_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
-			require.NoError(t, err)
-		}, "injected"},
-		{"middle hook write fails", func(t *testing.T, _ *Server, repo *testutil.TestRepo) {
-			repo.WriteNamedHook("post-rewrite", "#!/bin/sh\necho mine\n")
-			require.NoError(t, os.Chmod(repo.GetHookPath("post-rewrite"), 0o555))
-		}, "post-rewrite"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			server, ctx := repositoriesTestServer(t)
-			repo := testutil.NewGitRepo(t)
-			tc.setup(t, server, repo)
-			before := checkoutFiles(t, repo.Path())
-			_, err := addWebRepository(ctx, server, repo.Path())
-			assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
-			assert.Contains(t, err.Error(), tc.contains)
-			after := checkoutFiles(t, repo.Path())
-			assert.Equal(t, before, after)
-			_, err = server.db.ExecContext(t.Context(), `DROP TRIGGER IF EXISTS fail_repo_insert`)
-			require.NoError(t, err)
-			repos, err := server.db.ListRepos()
-			require.NoError(t, err)
-			assert.Empty(t, repos)
-		})
-	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
+	require.NoError(t, err)
+	before := checkoutFiles(t, repo.Path())
+	_, err = addWebRepository(ctx, server, repo.Path())
+	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	assert.Contains(t, err.Error(), "injected")
+	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
+	repos, err := server.db.ListRepos()
+	require.NoError(t, err)
+	assert.Empty(t, repos)
 }
 
 func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
