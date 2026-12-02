@@ -4625,7 +4625,7 @@ func (s *Server) humaJobOutput(
 
 		hctx.SetHeader("Content-Type", "application/x-ndjson")
 		writer := hctx.BodyWriter()
-		if job.Status != storage.JobStatusRunning {
+		if job.Status != storage.JobStatusRunning || s.workerPool == nil {
 			writeHumaNDJSON(writer, map[string]any{
 				"type":   "complete",
 				"status": string(job.Status),

@@ -101,6 +101,20 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 		if err != nil {
 			return nil, err
 		}
+		if table == "job_content" && len(old) == 0 {
+			jobs, _, err := upgradeColumns(ctx, source.DB, "review_jobs")
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := jobs["prompt"]; ok {
+				diff := "NULL"
+				if _, ok := jobs["diff_content"]; ok {
+					diff = "zstd_compress(diff_content)"
+				}
+				ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT id AS job_id, zstd_compress(prompt) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM main.review_jobs`)
+				continue
+			}
+		}
 		var selectCols []string
 		for _, c := range cols {
 			expr := "NULL"

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -84,7 +85,13 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	response := request(http.MethodPost, "/api/enqueue", true)
 	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	assert.Equal(t, "5", response.Header.Get("Retry-After"))
-	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodGet, "/api/jobs?search=abc", true).StatusCode)
+	assert.Equal(t, http.StatusOK, request(http.MethodGet, "/api/jobs?search=abc", true).StatusCode)
+	search := request(http.MethodGet, "/api/search?q=issues&mode=lexical", true)
+	require.Equal(t, http.StatusOK, search.StatusCode)
+	var results storage.SearchResponse
+	require.NoError(t, json.NewDecoder(search.Body).Decode(&results))
+	require.Len(t, results.Hits, 1)
+	assert.EqualValues(t, 7, results.Hits[0].JobID)
 	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown", true).StatusCode)
 	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown/interrupt", true).StatusCode)
 	stopped := false
@@ -94,6 +101,70 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	default:
 	}
 	assert.True(t, stopped)
+}
+
+func TestUpgradeServerStreamsSavedRunningJob(t *testing.T) {
+	testenv.SetDataDir(t)
+	logPath := JobLogPath(7)
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
+	require.NoError(t, os.WriteFile(logPath, []byte("saved output\n"), 0o600))
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	old, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = old.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = 7;
+		INSERT INTO review_jobs (id, repo_id, git_ref, agent, status, prompt) VALUES (10, 1, 'queued', 'test', 'queued', 'Queued prompt');
+		INSERT INTO reviews (id, job_id, agent, prompt, output) VALUES (11, 10, 'test', 'Earlier prompt', 'Previous result')`)
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+	db, err := storage.OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer db.Close()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ep := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
+	server, err := StartUpgradeServer(listener, ep, &config.Config{}, db)
+	require.NoError(t, err)
+	defer server.Drain(t.Context())
+	queuedReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/review?job_id=10", nil)
+	require.NoError(t, err)
+	queuedResp, err := http.DefaultClient.Do(queuedReq)
+	require.NoError(t, err)
+	defer queuedResp.Body.Close()
+	require.Equal(t, http.StatusOK, queuedResp.StatusCode)
+	var review storage.Review
+	require.NoError(t, json.NewDecoder(queuedResp.Body).Decode(&review))
+	assert.Equal(t, "Queued prompt", review.Prompt)
+	listReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/jobs?status=queued&omit_prompt=true", nil)
+	require.NoError(t, err)
+	listResp, err := http.DefaultClient.Do(listReq)
+	require.NoError(t, err)
+	defer listResp.Body.Close()
+	var list struct {
+		Jobs []storage.ReviewJob `json:"jobs"`
+	}
+	require.NoError(t, json.NewDecoder(listResp.Body).Decode(&list))
+	require.Len(t, list.Jobs, 1)
+	assert.Equal(t, "Queued prompt", list.Jobs[0].Prompt)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/output?job_id=7&stream=1", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var event map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+	assert.Equal(t, "complete", event["type"])
+	assert.Equal(t, "running", event["status"])
+	logReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ep.Address+"/api/job/log?job_id=7&raw=true", nil)
+	require.NoError(t, err)
+	logResp, err := http.DefaultClient.Do(logReq)
+	require.NoError(t, err)
+	defer logResp.Body.Close()
+	var log bytes.Buffer
+	_, err = log.ReadFrom(logResp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "saved output\n", log.String())
 }
 
 func TestUpgradeServerServesStatusUntilNormalServe(t *testing.T) {
@@ -200,7 +271,7 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 			{"roborev_list_comments", map[string]any{"job_id": 7}, false},
 			{"roborev_get_job_output", map[string]any{"job_id": 7}, false},
 			{"roborev_close_review", map[string]any{"job_id": 7}, true},
-			{"roborev_search_reviews", map[string]any{"query": "test"}, true},
+			{"roborev_search_reviews", map[string]any{"query": "issues", "mode": "lexical"}, false},
 		} {
 			if index == 1 && !tc.unavailable {
 				continue

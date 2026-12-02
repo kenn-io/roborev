@@ -250,7 +250,7 @@ Prepare before updating from 0.71.x or earlier:
 1. Check free disk space. Conversion keeps the original database and a staged
     copy while it writes compressed data and a write-ahead log, and its final
     `VACUUM` needs additional space. In one synthetic example, the database
-    files peaked at about 2.25 times the original database's size. That example
+    files peaked at about 2.51 times the original database's size. That example
     is not a guarantee. See
     [conversion and disk requirements](/docs/configuration/#stored-prompts-and-retention).
 1. Upgrade through your usual installation method. If you use `roborev update`,

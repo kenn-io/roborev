@@ -161,12 +161,14 @@ type UpgradeServer struct {
 	sourceClosed   bool
 	sourceReads    sync.WaitGroup
 	activeReads    map[*upgradeRead]struct{}
+	search         *upgradeSearcher
 }
 
 func (u *UpgradeServer) ShutdownRequested() <-chan struct{} { return u.shutdown }
 
 func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Config, db *storage.DB, origins ...string) (*UpgradeServer, error) {
-	s := &Server{db: db, authKey: cfg.AuthKey, endpoint: ep, daemonTLS: cfg.DaemonTLS, upgradeBrowser: true}
+	search := &upgradeSearcher{db: db}
+	s := &Server{db: db, authKey: cfg.AuthKey, endpoint: ep, daemonTLS: cfg.DaemonTLS, upgradeBrowser: true, search: search, searchNow: time.Now}
 	if len(origins) > 0 {
 		s.webDevOrigin = origins[0]
 	}
@@ -178,11 +180,12 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 	hc := humaConfig("roborev upgrade")
 	hc.DocsPath, hc.OpenAPIPath, hc.SchemasPath = "", "", ""
 	api := humago.New(mux, hc)
-	u := &UpgradeServer{shutdown: make(chan struct{}), browser: s, activeReads: make(map[*upgradeRead]struct{})}
+	u := &UpgradeServer{shutdown: make(chan struct{}), browser: s, activeReads: make(map[*upgradeRead]struct{}), search: search}
 	huma.Get(api, "/api/ping", s.humaPing)
 	huma.Get(api, "/api/status", s.humaUpgradeStatus)
 	huma.Get(api, "/api/jobs", s.humaListJobs)
 	huma.Get(api, "/api/review", s.humaGetReview)
+	huma.Get(api, "/api/search", s.humaSearchReviews)
 	huma.Get(api, "/api/ui/review-projection", s.humaGetReviewProjection)
 	huma.Get(api, "/api/comments", s.humaListComments)
 	huma.Get(api, "/api/repos", s.humaListRepos)
@@ -208,7 +211,7 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 		passthrough := shutdown || r.URL.Path == "/api/ping"
 		// Unregistered GET paths reach the retry handler; other methods stop here.
 		write := r.Method != http.MethodGet && !shutdown && (!cfg.MCP.Enabled || r.URL.Path != mcpserver.HTTPPath)
-		if write || (r.URL.Path == "/api/jobs" && r.URL.Query().Get("search") != "") {
+		if write {
 			upgradeRetry(w)
 			return
 		}
@@ -292,7 +295,7 @@ func (u *UpgradeServer) Drain(ctx context.Context) error {
 	if errors.Is(browserErr, context.DeadlineExceeded) {
 		browserErr = nil
 	}
-	return errors.Join(err, browserErr, serveErr, deadlineErr)
+	return errors.Join(err, browserErr, serveErr, deadlineErr, u.search.close())
 }
 
 func (s *Server) humaUpgradeStatus(_ context.Context, _ *GetStatusInput) (*GetStatusOutput, error) {
@@ -332,7 +335,7 @@ func (u *UpgradeServer) CloseSource(ctx context.Context) error {
 	defer cancel()
 	select {
 	case <-done:
-		return nil
+		return u.search.close()
 	case <-wait.Done():
 		return fmt.Errorf("close upgrade source reads: %w", wait.Err())
 	}

@@ -22,10 +22,6 @@ func (b upgradeMCPBackend) Status(ctx context.Context) (*storage.DaemonStatus, e
 	return &out.Body, nil
 }
 
-func (upgradeMCPBackend) Search(context.Context, mcpserver.SearchQuery) (storage.SearchResponse, error) {
-	return storage.SearchResponse{}, upgradeUnavailable()
-}
-
 func (upgradeMCPBackend) AddComment(context.Context, mcpserver.AddCommentInput) (*storage.Response, error) {
 	return nil, upgradeUnavailable()
 }
