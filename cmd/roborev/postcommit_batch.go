@@ -201,7 +201,7 @@ func planPostCommitBatch(
 	decision := postCommitBatchDecision{Ready: true}
 	statePath, pathErr := postCommitBatchStatePath(root)
 	if batchSize < 2 && !quietPeriod {
-		return planDisabledPostCommitBatch(ctx, root, statePath, pathErr, decision, git.GetCurrentBranch(root), "")
+		return planDisabledPostCommitBatch(ctx, root, statePath, pathErr, decision, "", "")
 	}
 
 	decision.Enabled = true
@@ -503,14 +503,14 @@ func planDisabledPostCommitBatch(
 	decision postCommitBatchDecision,
 	branch, want string,
 ) postCommitBatchDecision {
-	if branch == "" {
-		return decision
-	}
-	if pathErr != nil {
+	if pathErr != nil || (branch == "" && want != "") {
 		return decision
 	}
 	if _, err := os.Stat(statePath); err != nil {
 		return decision
+	}
+	if branch == "" {
+		branch = git.GetCurrentBranch(root)
 	}
 	head, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+branch)
 	if err != nil || (want != "" && head != want) {
