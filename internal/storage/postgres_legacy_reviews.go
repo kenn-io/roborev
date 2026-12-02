@@ -138,6 +138,10 @@ func (p *PgPool) migrateLegacyReviewsBatch(ctx context.Context, after *uuid.UUID
 			decodeErr = doc.RequireSources(len(doc.SourceLabels))
 		}
 		if decodeErr != nil {
+			if errors.Is(decodeErr, structuredreview.ErrUnknownMember) ||
+				errors.Is(decodeErr, structuredreview.ErrNewerSchemaVersion) {
+				continue
+			}
 			u.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
 			u.markdown = &legacyMarkdown{Markdown: output, JobType: jobType, MinSeverity: threshold, StoredVerdict: storedVerdict}
 		} else if output == "" {

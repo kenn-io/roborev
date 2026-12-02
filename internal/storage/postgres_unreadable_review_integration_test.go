@@ -51,6 +51,17 @@ func TestIntegration_UnreadableReviewDoesNotBlockLaterPulls(t *testing.T) { //no
 				ELSE '2026-01-01T00:00:02Z'::timestamptz END
 		WHERE uuid IN ($1, $2)`, *firstReview.UUID, *secondReview.UUID)
 	require.NoError(t, err)
+	var originalDocument, retainedDocument string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *firstReview.UUID).Scan(&originalDocument))
+	require.NoError(t, env.Pool.maintainLegacyReviews(t.Context(), false))
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *firstReview.UUID).Scan(&retainedDocument))
+	assert.JSONEq(t, originalDocument, retainedDocument, "legacy maintenance must preserve unreadable structured output")
+	var archived bool
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT EXISTS (SELECT 1 FROM roborev.legacy_reviews WHERE uuid = $1)`, *firstReview.UUID).Scan(&archived))
+	assert.False(t, archived, "unreadable structured reviews must stay in the active table")
 
 	worker := NewSyncWorker(localDB, config.SyncConfig{})
 	firstPass, err := worker.pullChangesWithStats(t.Context(), env.Pool)
@@ -166,19 +177,26 @@ func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nol
 			require.NoError(t, err)
 
 			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = structured_output || '{"risk_score":0.9}'::jsonb,
+				structured_output = jsonb_set(
+					structured_output || '{"risk_score":0.9}'::jsonb,
+					'{schema_version}', '5'::jsonb, true),
 				output = 'remote content', verdict_bool = true,
 				reviewed_file_count = 42, excluded_file_count = 7,
 				updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
 			require.NoError(t, err)
+			var remoteDocument string
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
+			require.NoError(t, env.Pool.maintainLegacyReviews(t.Context(), false))
+			var retainedDocument string
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&retainedDocument))
+			assert.JSONEq(t, remoteDocument, retainedDocument, "legacy maintenance must preserve documents from newer readers")
 			_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
 			require.NoError(t, err)
 			held, err := localDB.HeldSyncItems(t.Context(), localMachine)
 			require.NoError(t, err)
 			require.Len(t, held, 1)
-			var remoteDocument string
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
 
 			now := time.Now().UTC()
 			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
@@ -227,7 +245,9 @@ func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nol
 			require.NoError(t, err)
 			require.NoError(t, localDB.SetSyncState(reviewHoldKey(*job.UUID), string(encoded)))
 			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = jsonb_set(structured_output - 'risk_score', '{summary}', to_jsonb('upgraded remote summary'::text)),
+				structured_output = jsonb_set(
+					jsonb_set(structured_output - 'risk_score', '{schema_version}', '3'::jsonb, true),
+					'{summary}', to_jsonb('upgraded remote summary'::text)),
 				updated_at = clock_timestamp()
 				WHERE uuid = $1`, *peerReview.UUID)
 			require.NoError(t, err)
