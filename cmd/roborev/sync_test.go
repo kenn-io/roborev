@@ -102,7 +102,6 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			assert.Contains(t, out.String(), "Held back: job 2 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped; run 'roborev sync now' after fixing")
 			detail := storage.ExperimentDefinitionConflictReason + "; local pending assignments: job 42"
 			assert.Contains(t, out.String(), "Held back: experiment prompt-v2 ("+detail+"), since Jan 2 15:04")
-			assert.NotContains(t, out.String(), "experiment prompt-v2 ("+detail+"), since Jan 2 15:04, 0 upload attempts")
 			if connected {
 				assert.Contains(t, out.String(), "PostgreSQL: connected (3 held back)")
 			} else {

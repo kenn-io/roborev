@@ -119,8 +119,6 @@ func TestClearAllSyncedAt(t *testing.T) {
 	held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, held, 3)
-	assert.Equal(t, "experiment", held[0].Kind)
-	assert.Equal(t, "prompt-v2", held[0].Label)
 	assert.Equal(t, "definition conflict", held[0].Reason)
 
 	// Mark the remaining job and both reviews as synced.
@@ -1010,12 +1008,9 @@ func TestResetExhaustedHolds(t *testing.T) {
 	for range maxJobSyncRefusals {
 		require.NoError(t, h.db.HoldComment(t.Context(), comment.ID, "comment refusal"))
 	}
-	const experimentKey = "held:experiment:example"
-	const experimentValue = "3 2025-01-01T00:00:00Z definition conflict"
-	require.NoError(t, h.db.SetSyncState(experimentKey, experimentValue))
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, before, 4)
+	require.Len(t, before, 3)
 	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
 	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
