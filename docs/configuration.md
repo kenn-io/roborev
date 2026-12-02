@@ -2324,7 +2324,8 @@ field is a schema error.
 ### Budget-aware agent routing
 
 A global soft daily budget can route fresh daemon jobs to cheaper agents as
-recorded spend rises. Routing is disabled by default. Add this to your global
+recorded spend rises. Routing is disabled by default. You can set the budget in
+the web app under **Settings > Limits**, or add this to your global
 `~/.roborev/config.toml`:
 
 ```toml

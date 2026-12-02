@@ -5,13 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -26,7 +30,19 @@ type WebBackupSettings struct {
 	Model string `json:"model"`
 }
 
+type WebBudgetSettings struct {
+	Enabled           bool                    `json:"enabled"`
+	DailyLimitCents   int                     `json:"daily_limit_cents"`
+	ReserveFloorCents int                     `json:"reserve_floor_cents"`
+	AgentCosts        config.BudgetAgentCosts `json:"agent_costs"`
+}
+
 type WebSettingsUpdate struct {
+	MaxWorkers              int                   `json:"max_workers" doc:"Changed values must be at least 1."`
+	JobTimeoutMinutes       int                   `json:"job_timeout_minutes" doc:"Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged."`
+	PromptRetentionDays     int                   `json:"prompt_retention_days" doc:"Days to keep prompts; zero keeps them forever."`
+	JobLogRetentionDays     int                   `json:"job_log_retention_days" doc:"Days to keep job logs; zero keeps them forever."`
+	Budget                  WebBudgetSettings     `json:"budget"`
 	Revision                string                `json:"revision"`
 	Overrides               []WebSettingsOverride `json:"overrides"`
 	Review                  WebWorkflowSettings   `json:"review"`
@@ -52,7 +68,8 @@ type WebSettingsAgent struct {
 
 type WebSettings struct {
 	WebSettingsUpdate
-	Agents []WebSettingsAgent `json:"agents"`
+	Agents           []WebSettingsAgent `json:"agents"`
+	PinnedMaxWorkers int                `json:"pinned_max_workers"`
 }
 
 type WebSettingsInput struct {
@@ -61,7 +78,11 @@ type WebSettingsInput struct {
 type WebSettingsOutput struct{ Body WebSettings }
 
 func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
+	costs := canonicalBudgetCosts(cfg.Budget.AgentCosts)
 	update := WebSettingsUpdate{
+		MaxWorkers: cfg.MaxWorkers, JobTimeoutMinutes: cfg.JobTimeoutMinutes,
+		PromptRetentionDays: max(cfg.PromptRetentionDays, 0), JobLogRetentionDays: max(cfg.JobLogRetentionDays, 0),
+		Budget:                  WebBudgetSettings{cfg.Budget.Enabled, cfg.Budget.DailyLimitCents, cfg.Budget.ReserveFloorCents, costs},
 		Overrides:               webSettingsOverrides(cfg),
 		Review:                  WebWorkflowSettings{cfg.ReviewAgent, cfg.ReviewModel, cfg.ReviewReasoning},
 		Fix:                     WebWorkflowSettings{cfg.FixAgent, cfg.FixModel, cfg.FixReasoning},
@@ -72,10 +93,18 @@ func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
 		ReviewMinSeverity:       cfg.ReviewMinSeverity,
 		AutoClosePassingReviews: cfg.AutoClosePassingReviews,
 	}
-	// This value contains only strings, a bool, and a string slice.
+	// The serialized settings determine the revision.
 	data, _ := json.Marshal(update)
 	update.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
 	return update
+}
+
+func canonicalBudgetCosts(costs config.BudgetAgentCosts) config.BudgetAgentCosts {
+	result := make(config.BudgetAgentCosts, len(costs))
+	for name, cost := range costs {
+		result[agentname.Canonical(name)] = cost
+	}
+	return result
 }
 
 func webSettingsFromConfig(cfg *config.Config) WebSettings {
@@ -97,6 +126,7 @@ func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSetting
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
 	settings := webSettingsFromConfig(cfg)
+	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
 	return &WebSettingsOutput{Body: settings}, nil
 }
 
@@ -114,6 +144,9 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if input.Body.Revision != webSettingsUpdateFromConfig(cfg).Revision {
 		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
 	}
+	if s.configWatcher.pinnedMaxWorkers > 0 && input.Body.MaxWorkers != cfg.MaxWorkers {
+		return nil, huma.Error400BadRequest("The worker count is set by the startup option.")
+	}
 	fields, err := applyWebSettings(cfg, input.Body)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -124,7 +157,12 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err := s.configWatcher.reloadConfig(); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("settings saved but could not be applied: %v", err))
 	}
-	settings := webSettingsFromConfig(s.configWatcher.Config())
+	cfg, err = config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
+	}
+	settings := webSettingsFromConfig(cfg)
+	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
 	return &WebSettingsOutput{Body: settings}, nil
 }
 
@@ -159,7 +197,21 @@ func webSettingsOverrides(cfg *config.Config) []WebSettingsOverride {
 }
 
 func applyWebSettings(cfg *config.Config, update WebSettingsUpdate) (map[string]any, error) {
+	if update.MaxWorkers != cfg.MaxWorkers && update.MaxWorkers < 1 {
+		return nil, fmt.Errorf("reviews at once must be at least 1")
+	}
+	if update.JobTimeoutMinutes != cfg.JobTimeoutMinutes {
+		const maxMinutes = int(math.MaxInt64 / int64(time.Minute))
+		if update.JobTimeoutMinutes < 1 || update.JobTimeoutMinutes > maxMinutes {
+			return nil, fmt.Errorf("job timeout must be between 1 and %d minutes", maxMinutes)
+		}
+	}
+	if update.PromptRetentionDays < 0 || update.JobLogRetentionDays < 0 {
+		return nil, fmt.Errorf("retention days cannot be negative")
+	}
 	fields := map[string]any{
+		"max_workers": update.MaxWorkers, "job_timeout_minutes": update.JobTimeoutMinutes,
+		"prompt_retention_days": update.PromptRetentionDays, "job_log_retention_days": update.JobLogRetentionDays,
 		"review_agent": update.Review.Agent, "review_model": update.Review.Model, "review_reasoning": update.Review.Reasoning,
 		"fix_agent": update.Fix.Agent, "fix_model": update.Fix.Model, "fix_reasoning": update.Fix.Reasoning,
 		"analyze_agent": update.Analysis.Agent, "analyze_model": update.Analysis.Model, "analyze_reasoning": update.Analysis.Reasoning,
@@ -193,11 +245,19 @@ func applyWebSettings(cfg *config.Config, update WebSettingsUpdate) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if key == "exclude_patterns" && slices.Equal(field.Interface().([]string), v.([]string)) || reflect.DeepEqual(field.Interface(), v) {
+		if (key == "prompt_retention_days" || key == "job_log_retention_days") && field.Int() <= 0 && v.(int) == 0 || key == "exclude_patterns" && slices.Equal(field.Interface().([]string), v.([]string)) || reflect.DeepEqual(field.Interface(), v) {
 			delete(fields, key)
 			continue
 		}
 		field.Set(reflect.ValueOf(v))
+	}
+	budget := config.BudgetConfig(update.Budget)
+	if err := budget.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.Budget.Enabled != budget.Enabled || cfg.Budget.DailyLimitCents != budget.DailyLimitCents || cfg.Budget.ReserveFloorCents != budget.ReserveFloorCents || !maps.Equal(canonicalBudgetCosts(cfg.Budget.AgentCosts), canonicalBudgetCosts(budget.AgentCosts)) {
+		fields["budget"] = budget
+		cfg.Budget = budget
 	}
 	if err := cfg.ValidateForDaemon(); err != nil {
 		return nil, err

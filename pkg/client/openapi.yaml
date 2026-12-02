@@ -5270,6 +5270,28 @@ components:
           readOnly: true
           type: string
       type: object
+    WebBudgetSettings:
+      additionalProperties: false
+      properties:
+        agent_costs:
+          additionalProperties:
+            format: int64
+            type: integer
+          type: object
+        daily_limit_cents:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        reserve_floor_cents:
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - daily_limit_cents
+        - reserve_floor_cents
+        - agent_costs
+      type: object
     WebLoginRequest:
       additionalProperties: false
       properties:
@@ -5390,16 +5412,37 @@ components:
           type: boolean
         backup:
           $ref: "#/components/schemas/WebBackupSettings"
+        budget:
+          $ref: "#/components/schemas/WebBudgetSettings"
         exclude_patterns:
           items:
             type: string
           type: array
         fix:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        job_log_retention_days:
+          description: Days to keep job logs; zero keeps them forever.
+          format: int64
+          type: integer
+        job_timeout_minutes:
+          description: Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+          format: int64
+          type: integer
+        max_workers:
+          description: Changed values must be at least 1.
+          format: int64
+          type: integer
         overrides:
           items:
             $ref: "#/components/schemas/WebSettingsOverride"
           type: array
+        pinned_max_workers:
+          format: int64
+          type: integer
+        prompt_retention_days:
+          description: Days to keep prompts; zero keeps them forever.
+          format: int64
+          type: integer
         review:
           $ref: "#/components/schemas/WebWorkflowSettings"
         review_guidelines:
@@ -5410,6 +5453,12 @@ components:
           type: string
       required:
         - agents
+        - pinned_max_workers
+        - max_workers
+        - job_timeout_minutes
+        - prompt_retention_days
+        - job_log_retention_days
+        - budget
         - revision
         - overrides
         - review
@@ -5462,16 +5511,34 @@ components:
           type: boolean
         backup:
           $ref: "#/components/schemas/WebBackupSettings"
+        budget:
+          $ref: "#/components/schemas/WebBudgetSettings"
         exclude_patterns:
           items:
             type: string
           type: array
         fix:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        job_log_retention_days:
+          description: Days to keep job logs; zero keeps them forever.
+          format: int64
+          type: integer
+        job_timeout_minutes:
+          description: Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+          format: int64
+          type: integer
+        max_workers:
+          description: Changed values must be at least 1.
+          format: int64
+          type: integer
         overrides:
           items:
             $ref: "#/components/schemas/WebSettingsOverride"
           type: array
+        prompt_retention_days:
+          description: Days to keep prompts; zero keeps them forever.
+          format: int64
+          type: integer
         review:
           $ref: "#/components/schemas/WebWorkflowSettings"
         review_guidelines:
@@ -5481,6 +5548,11 @@ components:
         revision:
           type: string
       required:
+        - max_workers
+        - job_timeout_minutes
+        - prompt_retention_days
+        - job_log_retention_days
+        - budget
         - revision
         - overrides
         - review

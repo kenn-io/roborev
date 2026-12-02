@@ -36,6 +36,17 @@ function makeSettings(): WebSettings {
     review_min_severity: "",
     auto_close_passing_reviews: false,
     overrides: [],
+    max_workers: 4,
+    job_timeout_minutes: 30,
+    prompt_retention_days: 0,
+    job_log_retention_days: 14,
+    budget: {
+      enabled: true,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    },
+    pinned_max_workers: 0,
     agents: [
       { name: "codex", available: true },
       { name: "claude-code", available: true },
@@ -264,6 +275,217 @@ describe("SettingsView", () => {
       screen.getByRole("textbox", { name: "Reviews default model" }),
     ).toBeDisabled();
     expect(save).toBeDisabled();
+  });
+
+  it("shows the canonical agent's saved price", async () => {
+    const settings = makeSettings();
+    settings.budget.agent_costs["claude-code"] = 12;
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    expect(screen.getByRole("spinbutton", { name: "claude-code" })).toHaveValue(
+      "0.12",
+    );
+  });
+
+  it("saves limits, budget prices in cents, and retention", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toHaveValue("4");
+    await fireEvent.input(workers, { target: { value: "300" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Daily limit" }),
+      { target: { value: "7.25" } },
+    );
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "codex" }), {
+      target: { value: "" },
+    });
+    const claude = screen.getByRole("spinbutton", { name: "claude-code" });
+    expect(claude).toHaveAttribute("placeholder", "No price");
+    await fireEvent.input(claude, { target: { value: "0.15" } });
+    const prompts = screen.getByRole("spinbutton", { name: "Keep prompts" });
+    expect(prompts).toHaveValue("0");
+    await fireEvent.input(prompts, { target: { value: "90" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "" } },
+    );
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 300,
+      job_timeout_minutes: 30,
+      prompt_retention_days: 90,
+      job_log_retention_days: 0,
+      budget: {
+        enabled: true,
+        daily_limit_cents: 725,
+        reserve_floor_cents: 100,
+      },
+    });
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      "acp.reviewer": 5,
+      "claude-code": 15,
+    });
+  });
+
+  it("saves, discards, and reloads added agent prices", async () => {
+    const save = await renderLoaded();
+    const discard = screen.getByRole("button", { name: "Discard" });
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: " acp.repo-reviewer " } });
+    await fireEvent.submit(name.closest("form") as HTMLFormElement);
+
+    const price = screen.getByRole("spinbutton", { name: "acp.repo-reviewer" });
+    await waitFor(() => expect(price).toHaveFocus());
+    expect(price).toHaveValue("");
+    expect(name).toHaveValue("");
+    expect(save).toBeDisabled();
+    expect(discard).toBeEnabled();
+
+    await fireEvent.input(price, { target: { value: "0.23" } });
+    const saved = makeSettings();
+    saved.revision = "saved-revision";
+    saved.budget.agent_costs["acp.repo-reviewer"] = 23;
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      codex: 12,
+      "acp.reviewer": 5,
+      "acp.repo-reviewer": 23,
+    });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(
+      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
+    ).toHaveValue("0.23");
+    expect(save).toBeDisabled();
+    expect(discard).toBeDisabled();
+    const add = screen.getByRole("button", { name: "Add agent" });
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.click(discard);
+    expect(
+      screen.queryByRole("spinbutton", { name: "acp.new" }),
+    ).not.toBeInTheDocument();
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "acp.new" }), {
+      target: { value: "0.23" },
+    });
+    await fireEvent.input(name, { target: { value: "acp.other" } });
+    api.putWebSettings.mockRejectedValue(new Response(null, { status: 409 }));
+    await fireEvent.click(save);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Reload settings" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("spinbutton", { name: "acp.new" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
+  });
+
+  it.each(["codex", " acp.reviewer "])(
+    "refuses to add %s twice",
+    async (value) => {
+      await renderLoaded();
+      await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+      const name = screen.getByRole("textbox", { name: "Agent name" });
+      await fireEvent.input(name, { target: { value } });
+
+      expect(name).toHaveAttribute("aria-invalid", "true");
+      expect(name).toHaveAccessibleDescription("Already listed.");
+      expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+      const price = screen.getByRole("spinbutton", { name: value.trim() });
+      const originalPrice = (price as HTMLInputElement).value;
+      await fireEvent.submit(name.closest("form") as HTMLFormElement);
+      expect(
+        screen.getAllByRole("spinbutton", { name: value.trim() }),
+      ).toHaveLength(1);
+      expect(price).toHaveValue(originalPrice);
+    },
+  );
+
+  it("keeps budget values while routing is off", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Route by spend" }),
+    );
+    expect(name).toBeDisabled();
+    expect(name).toHaveValue("acp.repo-reviewer");
+    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+
+    const limit = screen.getByRole("spinbutton", { name: "Daily limit" });
+    expect(limit).toBeDisabled();
+    expect(limit).toHaveValue("5");
+    expect(screen.getByRole("spinbutton", { name: "codex" })).toBeDisabled();
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget).toEqual({
+      enabled: false,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    });
+  });
+
+  it.each([
+    ["Reviews at once", "", "4"],
+    ["Job timeout", "", "30"],
+    ["Job timeout", "153722868", "153722867"],
+  ])("normalizes %s value %s on blur", async (name, input, saved) => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const field = screen.getByRole("spinbutton", { name });
+    await fireEvent.input(field, { target: { value: input } });
+    await fireEvent.blur(field);
+    expect(field).toHaveValue(saved);
+  });
+
+  it("shows a pinned worker count and keeps a legacy timeout", async () => {
+    const initial = makeSettings();
+    initial.pinned_max_workers = 2;
+    initial.job_timeout_minutes = -1;
+    api.getWebSettings.mockResolvedValue(initial);
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toBeDisabled();
+    expect(workers).toHaveValue("2");
+    expect(workers).toHaveAccessibleDescription(
+      "Fixed by --workers when the daemon started.",
+    );
+    const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
+    expect(timeout).toHaveValue("");
+    expect(timeout).toHaveAttribute("placeholder", "30");
+
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "7" } },
+    );
+    api.putWebSettings.mockResolvedValue(initial);
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 4,
+      job_timeout_minutes: -1,
+      job_log_retention_days: 7,
+    });
   });
 
   it("offers a retry when settings fail to load", async () => {
