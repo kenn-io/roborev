@@ -3391,6 +3391,7 @@ type RepoStats struct {
 	PassedReviews int64   `json:"passed_reviews"`
 	QueuedJobs    int64   `json:"queued_jobs"`
 	Repo          Repo    `json:"repo"`
+	ReviewCounts  *bool   `json:"review_counts,omitempty"`
 	RunningJobs   int64   `json:"running_jobs"`
 	TotalJobs     int64   `json:"total_jobs"`
 }
@@ -3422,10 +3423,11 @@ func (r RepoSummary) Validate() error {
 }
 
 type RepoWithCount struct {
-	Count    int64   `json:"count"`
-	Identity *string `json:"identity,omitempty"`
-	Name     string  `json:"name" validate:"required"`
-	RootPath string  `json:"root_path" validate:"required"`
+	Count       int64   `json:"count"`
+	Identity    *string `json:"identity,omitempty"`
+	Name        string  `json:"name" validate:"required"`
+	ReviewCount *int64  `json:"review_count,omitempty"`
+	RootPath    string  `json:"root_path" validate:"required"`
 }
 
 func (r RepoWithCount) Validate() error {

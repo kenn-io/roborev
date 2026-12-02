@@ -3589,6 +3589,8 @@ components:
           type: integer
         repo:
           $ref: "#/components/schemas/Repo"
+        review_counts:
+          type: boolean
         running_jobs:
           format: int64
           type: integer
@@ -3644,6 +3646,9 @@ components:
           type: string
         name:
           type: string
+        review_count:
+          format: int64
+          type: integer
         root_path:
           type: string
       required:
@@ -7201,6 +7206,13 @@ paths:
           schema:
             description: Filter repos by path prefix
             type: string
+        - description: Include completed review counts
+          explode: false
+          in: query
+          name: review_counts
+          schema:
+            description: Include completed review counts
+            type: boolean
       responses:
         "200":
           content:

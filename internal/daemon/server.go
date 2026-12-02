@@ -2466,6 +2466,9 @@ func (s *Server) humaListRepos(
 			repoOpts, storage.WithRepoBranch(input.Branch),
 		)
 	}
+	if input.ReviewCounts {
+		repoOpts = append(repoOpts, storage.WithRepoReviewCounts())
+	}
 
 	repos, totalCount, err := s.db.ListReposWithReviewCounts(
 		repoOpts...,

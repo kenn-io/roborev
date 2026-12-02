@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestResolveRepoIdentifier(t *testing.T) {
@@ -151,7 +153,8 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/api/repos":
-						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root, "count": 3}}, "total_count": 3}))
+						assert.Equal(t, "true", r.URL.Query().Get("review_counts"))
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root, "count": 3, "review_count": 1}}, "total_count": 3}))
 					case "/api/repos/detail":
 						assert.Equal(t, "false", r.URL.Query().Get("by_path"))
 						identifier := r.URL.Query().Get("identifier")
@@ -161,7 +164,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 						} else {
 							assert.Equal(t, "source", identifier)
 						}
-						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": repo, "total_jobs": 3, "queued_jobs": 1, "completed_jobs": 2}))
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": repo, "review_counts": true, "total_jobs": 3, "queued_jobs": 1, "completed_jobs": 2, "open_reviews": 1, "closed_reviews": 1}))
 					default:
 						var body map[string]any
 						require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -188,7 +191,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 				want   []string
 				output string
 			}{
-				"list":   {[]string{"list"}, []string{"GET /api/repos"}, "Total: 1 repositories, 3 reviews"},
+				"list":   {[]string{"list"}, []string{"GET /api/repos"}, "Total: 1 repositories, 1 reviews"},
 				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, "Jobs:       3 total"},
 				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, `Renamed repository to "friendly"`},
 				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, `Moved repository "source" to ` + newPath},
@@ -201,6 +204,88 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
 			assert.Equal(t, tc.want, calls)
 			assert.Contains(t, output, tc.output)
+			if action == "list" {
+				assert.Contains(t, output, root+"  1")
+			}
+			if action == "show" {
+				assert.Contains(t, output, "Reviews:    2 total")
+			}
+		})
+	}
+}
+
+func TestRepoCommandsCountCompletedPanelOnce(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "panel"))
+	require.NoError(t, err)
+	for _, item := range []struct{ status, role, kind string }{
+		{"queued", "", "review"},
+		{"failed", "", "review"},
+		{"done", "member", "range"},
+		{"done", "member", "range"},
+		{"done", "member", "range"},
+		{"done", "synthesis", "synthesis"},
+	} {
+		result, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, panel_role, job_type) VALUES (?, 'HEAD', ?, ?, ?)`, repo.ID, item.status, item.role, item.kind)
+		require.NoError(t, err)
+		if item.status == "done" {
+			id, err := result.LastInsertId()
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, verdict_bool) VALUES (?, 'test', 'No issues found.', 1)`, id)
+			require.NoError(t, err)
+		}
+	}
+	srv := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, srv.Close()) })
+	httpServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpServer.Close)
+	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
+	serverAddr, parsedServerEndpoint = httpServer.URL, nil
+	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"list"}, []string{repo.RootPath + "  1", "Total: 1 repositories, 1 reviews"}},
+		{[]string{"show", repo.Name}, []string{"Jobs:       6 total", "Reviews:    1 total", "Passed:      1", "Open:        1"}},
+	} {
+		cmd := repoCmd()
+		cmd.SetArgs(tc.args)
+		output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		for _, want := range tc.want {
+			assert.Contains(t, output, want)
+		}
+	}
+}
+
+func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		path     string
+		response map[string]any
+	}{
+		{"list", []string{"list"}, "/api/repos", map[string]any{"repos": []map[string]any{{"name": "source", "root_path": "/source", "count": 3}, {"name": "other", "root_path": "/other", "count": 2}}, "total_count": 5}},
+		{"show", []string{"show", "source"}, "/api/repos/detail", map[string]any{"repo": map[string]any{"id": 11, "name": "source", "root_path": "/source", "created_at": "2026-01-01T00:00:00Z"}, "open_reviews": 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			NewMockDaemon(t, MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+					if r.URL.Path != tc.path {
+						return false
+					}
+					w.Header().Set("Content-Type", "application/json")
+					require.NoError(t, json.NewEncoder(w).Encode(tc.response))
+					return true
+				},
+			})
+			cmd := repoCmd()
+			cmd.SetArgs(tc.args)
+			output := captureStdout(t, func() {
+				err := cmd.Execute()
+				require.ErrorContains(t, err, "upgrade the daemon")
+			})
+			assert.Empty(t, output)
 		})
 	}
 }
@@ -297,7 +382,7 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 						assert.Equal(t, map[string]any{"identifier": root, "name": "friendly", "by_path": true}, body)
 					}
 					w.Header().Set("Content-Type", "application/json")
-					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}}))
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}, "review_counts": true}))
 					return true
 				},
 			})
