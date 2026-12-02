@@ -16,7 +16,8 @@ const (
 
 var errExperimentDefinitionConflict = errors.New("experiment definition conflict")
 
-const experimentDefinitionConflictReason = "definition differs from PostgreSQL; use a new experiment ID for future reviews; assignments under this ID stay on their source machines"
+// ExperimentDefinitionConflictReason explains why a mismatched definition is held.
+const ExperimentDefinitionConflictReason = "definition differs from PostgreSQL; use a new experiment ID for future reviews; assignments under this ID stay on their source machines"
 
 // ExperimentAssignmentInput contains the immutable definition and assignment
 // selected before a review unit is enqueued.
@@ -395,16 +396,15 @@ func (db *DB) MarkExperimentAssignmentSynced(assignment SyncableExperimentAssign
 	return err
 }
 
-func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {
-	var held bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = ?)`,
-		experimentHoldKey(definition.ExperimentID)).Scan(&held); err != nil {
-		return err
-	}
-	if held {
-		return nil
-	}
-	_, err := db.Exec(`
+type experimentDefinitionQueries interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func upsertPulledExperimentDefinition(
+	ctx context.Context, queries experimentDefinitionQueries, definition SyncableExperimentDefinition,
+) error {
+	_, err := queries.ExecContext(ctx, `
 		INSERT INTO experiment_definitions (
 			experiment_id, definition_hash, definition_json, first_seen_at,
 			source_machine_id, synced_at
@@ -417,7 +417,7 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 		return err
 	}
 	var storedHash string
-	if err := db.QueryRow(`SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
+	if err := queries.QueryRowContext(ctx, `SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
 		definition.ExperimentID).Scan(&storedHash); err != nil {
 		return err
 	}
@@ -425,6 +425,20 @@ func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefi
 		return fmt.Errorf("%w for %q", errExperimentDefinitionConflict, definition.ExperimentID)
 	}
 	return nil
+}
+
+func (db *DB) UpsertPulledExperimentDefinition(
+	ctx context.Context, definition SyncableExperimentDefinition,
+) error {
+	var held bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = ?)`,
+		experimentHoldKey(definition.ExperimentID)).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
+	return upsertPulledExperimentDefinition(ctx, db, definition)
 }
 
 func (db *DB) UpsertPulledExperimentAssignment(ctx context.Context, assignment SyncableExperimentAssignment) error {
@@ -456,25 +470,8 @@ func (db *DB) UpsertPulledExperimentAssignment(ctx context.Context, assignment S
 	}
 
 	definition := assignment.Definition
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO experiment_definitions (
-			experiment_id, definition_hash, definition_json, first_seen_at,
-			source_machine_id, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(experiment_id) DO NOTHING`,
-		definition.ExperimentID, definition.DefinitionHash, definition.DefinitionJSON,
-		definition.FirstSeenAt.Format(time.RFC3339), definition.SourceMachineID,
-		time.Now().UTC().Format(time.RFC3339))
-	if err != nil {
+	if err := upsertPulledExperimentDefinition(ctx, tx, definition); err != nil {
 		return err
-	}
-	var storedHash string
-	if err := tx.QueryRowContext(ctx, `SELECT definition_hash FROM experiment_definitions WHERE experiment_id = ?`,
-		definition.ExperimentID).Scan(&storedHash); err != nil {
-		return err
-	}
-	if storedHash != definition.DefinitionHash {
-		return fmt.Errorf("%w for %q", errExperimentDefinitionConflict, definition.ExperimentID)
 	}
 
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string

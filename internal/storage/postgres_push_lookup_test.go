@@ -763,7 +763,7 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 	localDefinition := definition
 	localDefinition.DefinitionHash = "local-hash"
 	localDefinition.SourceMachineID = localMachine
-	require.NoError(t, localDB.UpsertPulledExperimentDefinition(localDefinition))
+	require.NoError(t, localDB.UpsertPulledExperimentDefinition(t.Context(), localDefinition))
 	var definitionSyncedAt string
 	require.NoError(t, localDB.QueryRowContext(t.Context(),
 		`SELECT synced_at FROM experiment_definitions WHERE experiment_id = ?`,
@@ -845,7 +845,8 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 	require.Len(t, held, 1)
 	assert.Equal(t, "experiment", held[0].Kind)
 	assert.Equal(t, "prompt-v2", held[0].Label)
-	assert.Equal(t, experimentDefinitionConflictReason, held[0].Reason)
+	assert.Equal(t, ExperimentDefinitionConflictReason+"; local pending assignments: job "+
+		fmt.Sprint(localExperimentJob.ID), held[0].Reason)
 	assert.Zero(t, held[0].Attempts)
 }
 
@@ -860,7 +861,7 @@ func TestIntegration_AssignmentAddedDuringPushWaitsForDefinitionValidation(t *te
 		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(),
 		SourceMachineID: machineID,
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(localDefinition))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), localDefinition))
 	require.NoError(t, db.MarkExperimentDefinitionSynced(localDefinition.ExperimentID))
 	remoteDefinition := localDefinition
 	remoteDefinition.DefinitionHash = "remote-hash"
@@ -989,7 +990,7 @@ func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:p
 		// makes the normal peer-definition filter hide this conflict.
 		SourceMachineID: machineID,
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(local))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), local))
 	remote := local
 	remote.DefinitionHash = "peer-hash"
 	remote.SourceMachineID = machineID
@@ -1032,7 +1033,7 @@ func TestIntegration_PullAssignmentChecksDefinitionAfterDefinitionRead(t *testin
 		DefinitionJSON: `{"ratio":0.2}`, FirstSeenAt: time.Now().UTC(),
 		SourceMachineID: machineID,
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(local))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), local))
 
 	definitions, err := env.Pool.PullExperimentDefinitions(t.Context())
 	require.NoError(t, err)

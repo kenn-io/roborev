@@ -1016,10 +1016,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	for _, definition := range definitions {
 		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
 			if errors.Is(err, errExperimentDefinitionConflict) {
-				if holdErr := w.db.HoldExperiment(ctx, definition.ExperimentID,
-					experimentDefinitionConflictReason); holdErr != nil {
-					return stats, fmt.Errorf("hold experiment definition %s: %w",
-						definition.ExperimentID, holdErr)
+				if err := w.holdExperimentDefinitionConflict(ctx, definition.ExperimentID); err != nil {
+					return stats, err
 				}
 				continue
 			}
@@ -1283,17 +1281,19 @@ func (w *SyncWorker) storePulledExperimentAssignment(
 ) error {
 	if err := w.db.UpsertPulledExperimentAssignment(ctx, assignment); err != nil {
 		if errors.Is(err, errExperimentDefinitionConflict) {
-			if holdErr := w.db.HoldExperiment(ctx, assignment.ExperimentID,
-				experimentDefinitionConflictReason); holdErr != nil {
-				return fmt.Errorf("hold experiment definition %s: %w", assignment.ExperimentID, holdErr)
-			}
-			log.Printf("Sync: held experiment %s: %s",
-				assignment.ExperimentID, experimentDefinitionConflictReason)
-			return nil
+			return w.holdExperimentDefinitionConflict(ctx, assignment.ExperimentID)
 		}
 		return fmt.Errorf("store experiment assignment %s/%s: %w",
 			assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
 	}
+	return nil
+}
+
+func (w *SyncWorker) holdExperimentDefinitionConflict(ctx context.Context, experimentID string) error {
+	if err := w.db.HoldExperiment(ctx, experimentID, ExperimentDefinitionConflictReason); err != nil {
+		return fmt.Errorf("hold experiment definition %s: %w", experimentID, err)
+	}
+	log.Printf("Sync: held experiment %s: %s", experimentID, ExperimentDefinitionConflictReason)
 	return nil
 }
 
@@ -1311,15 +1311,11 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
 	for _, definition := range definitions {
-		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+		if err := w.db.UpsertPulledExperimentDefinition(ctx, definition); err != nil {
 			if errors.Is(err, errExperimentDefinitionConflict) {
-				if holdErr := w.db.HoldExperiment(ctx, definition.ExperimentID,
-					experimentDefinitionConflictReason); holdErr != nil {
-					return stats, fmt.Errorf("hold experiment definition %s: %w",
-						definition.ExperimentID, holdErr)
+				if err := w.holdExperimentDefinitionConflict(ctx, definition.ExperimentID); err != nil {
+					return stats, err
 				}
-				log.Printf("Sync: held experiment %s: %s",
-					definition.ExperimentID, experimentDefinitionConflictReason)
 				continue
 			}
 			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)

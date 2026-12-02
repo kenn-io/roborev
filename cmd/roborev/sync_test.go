@@ -89,7 +89,7 @@ func TestSyncStatusHeldItems(t *testing.T) {
 				}
 				response.Body.HeldBack = append(response.Body.HeldBack, storage.HeldSyncItem{
 					Kind: "experiment", Label: "prompt-v2",
-					Reason: "definition differs from PostgreSQL; use a new experiment ID for future reviews",
+					Reason: storage.ExperimentDefinitionConflictReason + "; local pending assignments: job 42",
 					Since:  time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local),
 				})
 				assert.NoError(t, json.MarshalWrite(w, response.Body))
@@ -100,8 +100,9 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			require.NoError(t, command.Execute())
 			assert.Contains(t, out.String(), "Held back: job 1 (commit abc: invalid data), failing since Jan 2 15:04, 1 upload attempt, retry pending")
 			assert.Contains(t, out.String(), "Held back: job 2 (commit abc: invalid data), failing since Jan 2 15:04, 3 upload attempts, retry stopped; run 'roborev sync now' after fixing")
-			assert.Contains(t, out.String(), "Held back: experiment prompt-v2 (definition differs from PostgreSQL; use a new experiment ID for future reviews), since Jan 2 15:04")
-			assert.NotContains(t, out.String(), "experiment prompt-v2 (definition differs from PostgreSQL; use a new experiment ID for future reviews), since Jan 2 15:04, 0 upload attempts")
+			detail := storage.ExperimentDefinitionConflictReason + "; local pending assignments: job 42"
+			assert.Contains(t, out.String(), "Held back: experiment prompt-v2 ("+detail+"), since Jan 2 15:04")
+			assert.NotContains(t, out.String(), "experiment prompt-v2 ("+detail+"), since Jan 2 15:04, 0 upload attempts")
 			if connected {
 				assert.Contains(t, out.String(), "PostgreSQL: connected (3 held back)")
 			} else {

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -159,7 +160,7 @@ func TestUpsertPulledExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 			SourceMachineID: testUUID("machine-a"),
 		},
 	} {
-		require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+		require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 	}
 
 	original := SyncableExperimentAssignment{
@@ -205,13 +206,38 @@ func TestHeldExperimentDoesNotChangeAfterRepeatedHold(t *testing.T) {
 		ExperimentID: "prompt-v2", DefinitionHash: "definition",
 		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(), SourceMachineID: machineID,
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
-	_, err = db.EnqueueJob(EnqueueOpts{
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
+	job, err := db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, GitRef: "held-experiment", Agent: "codex",
 		Experiment: &ExperimentAssignmentInput{
 			ExperimentID: definition.ExperimentID, DefinitionHash: definition.DefinitionHash,
 			DefinitionJSON: definition.DefinitionJSON, Arm: "experiment",
 			SubjectHash: "subject", EffectiveConfigHash: "config",
+			EffectiveConfigJSON: `{}`,
+		},
+	})
+	require.NoError(t, err)
+	secondJob, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, GitRef: "held-experiment-second", Agent: "codex",
+		Experiment: &ExperimentAssignmentInput{
+			ExperimentID: definition.ExperimentID, DefinitionHash: definition.DefinitionHash,
+			DefinitionJSON: definition.DefinitionJSON, Arm: "default",
+			SubjectHash: "second-subject", EffectiveConfigHash: "second-config",
+			EffectiveConfigJSON: `{}`,
+		},
+	})
+	require.NoError(t, err)
+	panelRunUUID := testUUID("held-experiment-panel")
+	_, _, err = db.EnqueuePanelRun([]EnqueueOpts{{
+		RepoID: repo.ID, GitRef: "held-experiment-panel", Agent: "codex",
+		PanelRunUUID: &panelRunUUID,
+	}}, EnqueueOpts{
+		RepoID: repo.ID, GitRef: "held-experiment-panel", Agent: "codex",
+		PanelRunUUID: &panelRunUUID,
+		Experiment: &ExperimentAssignmentInput{
+			ExperimentID: definition.ExperimentID, DefinitionHash: definition.DefinitionHash,
+			DefinitionJSON: definition.DefinitionJSON, Arm: "experiment",
+			SubjectHash: "panel-subject", EffectiveConfigHash: "panel-config",
 			EffectiveConfigJSON: `{}`,
 		},
 	})
@@ -231,7 +257,10 @@ func TestHeldExperimentDoesNotChangeAfterRepeatedHold(t *testing.T) {
 	assert.Equal(t, "experiment", items[0].Kind)
 	assert.Zero(t, items[0].ID)
 	assert.Equal(t, "prompt-v2", items[0].Label)
-	assert.Equal(t, "first reason", items[0].Reason)
+	assert.Contains(t, items[0].Reason, "first reason; local pending assignments:")
+	assert.Contains(t, items[0].Reason, fmt.Sprintf("job %d", job.ID))
+	assert.Contains(t, items[0].Reason, fmt.Sprintf("job %d", secondJob.ID))
+	assert.Contains(t, items[0].Reason, "panel "+panelRunUUID.String())
 	assert.Zero(t, items[0].Attempts)
 	definitions, err := db.GetExperimentDefinitionsToSync(machineID)
 	require.NoError(t, err)
@@ -260,7 +289,7 @@ func TestGetExperimentDefinitionsToSyncIncludesForeignDefinitionForLocalAssignme
 		FirstSeenAt:     time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
 		SourceMachineID: testUUID("machine-a"),
 	}
-	require.NoError(t, db.UpsertPulledExperimentDefinition(definition))
+	require.NoError(t, db.UpsertPulledExperimentDefinition(t.Context(), definition))
 
 	_, err = db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, GitRef: "review-sha", Agent: "codex",

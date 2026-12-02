@@ -166,7 +166,66 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := db.appendHeldExperimentAssignments(ctx, items, machineID); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (db *DB) appendHeldExperimentAssignments(
+	ctx context.Context, items []HeldSyncItem, machineID uuid.UUID,
+) error {
+	hasHeldExperiment := false
+	for _, item := range items {
+		if item.Kind == "experiment" {
+			hasHeldExperiment = true
+			break
+		}
+	}
+	if !hasHeldExperiment {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT a.experiment_id, a.review_unit_kind,
+		       CASE WHEN a.review_unit_kind = 'job' AND j.id IS NOT NULL
+		            THEN CAST(j.id AS TEXT) ELSE a.review_unit_uuid END
+		FROM experiment_assignments a
+		JOIN sync_state s ON s.key = ? || a.experiment_id
+		LEFT JOIN review_jobs j ON a.review_unit_kind = 'job' AND j.uuid = a.review_unit_uuid
+		WHERE a.source_machine_id = ? AND a.synced_at IS NULL
+		ORDER BY a.experiment_id, a.review_unit_kind, a.review_unit_uuid`,
+		experimentHoldPrefix, machineID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	assignments := make(map[string][]string)
+	for rows.Next() {
+		var experimentID, kind, unitUUID string
+		if err := rows.Scan(&experimentID, &kind, &unitUUID); err != nil {
+			return err
+		}
+		assignments[experimentID] = append(assignments[experimentID], kind+" "+unitUUID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if items[i].Kind != "experiment" {
+			continue
+		}
+		if local := assignments[items[i].Label]; len(local) > 0 {
+			items[i].Reason += "; local pending assignments: " + strings.Join(local, ", ")
+		}
+	}
+	return nil
 }
 
 // SetupFinishedClaim distinguishes a new claim from a saved marker or an
