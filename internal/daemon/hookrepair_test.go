@@ -265,9 +265,10 @@ func TestLostPostCommitWarning(t *testing.T) {
 					write("post-commit", "# roborev\n")
 				}
 				want := ""
-				if state == "post-rewrite" || state == "pre-push" {
+				switch state {
+				case "post-rewrite", "pre-push":
 					want = fmt.Sprintf("Warning: missing post-commit hook in %s -- commits are not reviewed automatically; run 'roborev init' to install", repo.Root)
-				} else if state == "unmanaged with companion" {
+				case "unmanaged with companion":
 					want = fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
 				}
 				assert.Equal(t, want, lostPostCommitWarning(t.Context(), repo.Root))
