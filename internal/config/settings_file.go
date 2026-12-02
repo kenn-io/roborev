@@ -245,14 +245,18 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 		expr := p.Expression()
 		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
 			table = nil
+			headerStart := 0
 			iter := expr.Key()
 			for iter.Next() {
+				if len(table) == 0 {
+					headerStart = bytes.LastIndexByte(data[:iter.Node().Raw.Offset], '\n') + 1
+				}
 				table = append(table, string(iter.Node().Data))
 			}
 			hasBudget = hasBudget || slices.Equal(table, []string{"budget"})
 			if slices.Equal(table, []string{"budget", "agent_costs"}) {
 				hasCosts = true
-				costsStart = bytes.LastIndexByte(data[:expr.Raw.Offset], '\n') + 1
+				costsStart = headerStart
 			}
 			continue
 		}
