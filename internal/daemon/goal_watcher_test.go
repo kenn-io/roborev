@@ -860,6 +860,7 @@ type sharedTimeoutGoalKata struct {
 	bound bool
 	hung  *bool
 	calls *int
+	wait  bool
 }
 
 func (c sharedTimeoutGoalKata) Binding(context.Context) (kata.Binding, error) {
@@ -869,9 +870,13 @@ func (c sharedTimeoutGoalKata) Binding(context.Context) (kata.Binding, error) {
 	return kata.Binding{Project: "test"}, nil
 }
 
-func (c sharedTimeoutGoalKata) List(context.Context, kata.ListOpts) ([]kata.Issue, error) {
+func (c sharedTimeoutGoalKata) List(ctx context.Context, _ kata.ListOpts) ([]kata.Issue, error) {
 	*c.calls++
 	if *c.hung {
+		if c.wait {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		return nil, context.DeadlineExceeded
 	}
 	return nil, nil
@@ -911,4 +916,39 @@ func TestGoalWatchSharedKataTimeoutRetriesNextPass(t *testing.T) {
 	watcher.poll(t.Context())
 	assert.Equal(t, 3, calls)
 	assert.Equal(t, []string{roots[2], roots[0], roots[1]}, queued)
+}
+
+func TestGoalWatchSharedKataCaptureDeadlineAndShutdown(t *testing.T) {
+	root := t.TempDir()
+	goalArtifacts(t, root)
+	for _, tc := range []struct {
+		name     string
+		shutdown bool
+	}{
+		{name: "capture deadline"},
+		{name: "shutdown", shutdown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hung, calls, timedOut := true, 0, false
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.shutdown {
+					time.AfterFunc(time.Second, cancel)
+				}
+				client := sharedTimeoutGoalKata{bound: true, hung: &hung, calls: &calls, wait: true}
+				_, err := goalWatchCapture(ctx, root, goalreview.Selection{}, goalWatchKata{Client: client, timedOut: &timedOut, root: root}, goalWatchTimeout)
+				if tc.shutdown {
+					require.ErrorIs(t, err, context.Canceled)
+					assert.False(t, timedOut)
+				} else {
+					require.ErrorContains(t, err, "gave up after")
+					assert.True(t, timedOut)
+					_, err = goalWatchCapture(ctx, root, goalreview.Selection{}, goalWatchKata{Client: client, timedOut: &timedOut, root: root}, goalWatchTimeout)
+					require.ErrorContains(t, err, "Kata unavailable")
+				}
+				assert.Equal(t, 1, calls)
+			})
+		})
+	}
 }

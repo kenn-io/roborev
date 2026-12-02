@@ -315,7 +315,8 @@ func (c goalWatchKata) List(ctx context.Context, opts kata.ListOpts) ([]kata.Iss
 		return nil, fmt.Errorf("goal review for %s: Kata unavailable after an earlier command timed out", c.root)
 	}
 	issues, err := c.Client.List(ctx, opts)
-	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+	// A capture deadline can expire while List is waiting; the poll also stops on parent cancellation.
+	if errors.Is(err, context.DeadlineExceeded) {
 		*c.timedOut = true
 	}
 	return issues, err
