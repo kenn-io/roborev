@@ -1660,6 +1660,14 @@ gigabytes can take several minutes. During conversion:
 - As the daemon replaces the database, reads return HTTP 503 with `Retry-After`.
     Retry after the handoff; the browser session stays signed in.
 
+In synthetic tests on a shared development host, a 4.35 GB database with 40,000
+jobs and 40,000 logs answered the first API request in 0.13-0.57 seconds and
+finished conversion in 2 minutes 28 seconds to 9 minutes 42 seconds. These runs
+also included restore batching. The fixture used the v0.56.0 schema, the oldest
+known input; the oldest version still in use is unknown. With a warm operating
+system file cache, the first lexical search took 12.2 seconds to build its
+index, and a repeat took 164 ms. Times vary with the history and machine.
+
 The conversion keeps the original database alongside the staged copy, and writes
 compressed rows and a write-ahead log. SQLite documents that
 [`VACUUM` can need up to twice the database file's size in free disk space](https://www.sqlite.org/lang_vacuum.html#how_vacuum_works).
