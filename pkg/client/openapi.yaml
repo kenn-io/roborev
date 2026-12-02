@@ -1551,6 +1551,8 @@ components:
           type: string
         plan_file:
           type: string
+        post_commit_exclusions:
+          $ref: "#/components/schemas/PostCommitExclusions"
         provider:
           type: string
         reasoning:
@@ -3251,6 +3253,21 @@ components:
         - ok
         - service
         - version
+      type: object
+    PostCommitExclusions:
+      additionalProperties: false
+      properties:
+        branches:
+          items:
+            type: string
+          type: array
+        patterns:
+          items:
+            type: string
+          type: array
+      required:
+        - branches
+        - patterns
       type: object
     PostCommitScheduleRequest:
       additionalProperties: false
