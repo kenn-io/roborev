@@ -71,6 +71,9 @@ If the daemon is pushing a backlog, `roborev sync now` takes over after the
 current batch, pushes up to 500 items and pulls, then background sync pushes the
 rest.
 
+If the daemon's stream ends before it reports completion, `sync now` returns an
+error. Run `roborev sync status` to see what is still pending.
+
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
 read after a quiet period shows the previous ping.

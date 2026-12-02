@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"testing"
 	"uuid"
@@ -12,6 +13,35 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon"
 )
+
+func TestSyncNowFailsWithoutCompletion(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/sync/now", r.URL.Path)
+		assert.Equal(t, "1", r.URL.Query().Get("stream"))
+		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"push","batch":1}`)
+		assert.NoError(t, err)
+	}))
+	var err error
+	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "before the daemon reported completion")
+	assert.ErrorContains(t, err, "roborev sync status")
+	assert.NotContains(t, out, "Sync completed")
+}
+
+func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"push","batch":1}`)
+		assert.NoError(t, err)
+		_, err = fmt.Fprintln(w, `{"type":"complete","pushed":{"jobs":2,"reviews":3,"responses":4},"pulled":{"jobs":1,"reviews":0,"responses":0}}`)
+		assert.NoError(t, err)
+	}))
+	var err error
+	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+	require.NoError(t, err)
+	assert.Contains(t, out, "Sync completed\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n")
+}
 
 func TestSyncStatusUsesDaemon(t *testing.T) {
 	machineID := uuid.New()
