@@ -74,9 +74,6 @@ func StageUpgrade(ctx context.Context, path string, source *DB) (_ *atomicfile.F
 	if err = db.Close(); err != nil {
 		return nil, fmt.Errorf("close staged database: %w", err)
 	}
-	if err = ctx.Err(); err != nil {
-		return nil, err
-	}
 	return stage, nil
 }
 

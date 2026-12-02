@@ -297,7 +297,7 @@ func (u *UpgradeServer) Drain(ctx context.Context) error {
 	if errors.Is(browserErr, context.DeadlineExceeded) {
 		browserErr = nil
 	}
-	return errors.Join(err, browserErr, serveErr, deadlineErr, u.search.close())
+	return errors.Join(err, browserErr, serveErr, deadlineErr)
 }
 
 func (s *Server) humaUpgradeStatus(_ context.Context, _ *GetStatusInput) (*GetStatusOutput, error) {
