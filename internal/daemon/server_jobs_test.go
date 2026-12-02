@@ -512,6 +512,24 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 	}
 }
 
+func TestHandlePostCommitDetachedTargetUsesInferredBranch(t *testing.T) {
+	server, db, tmpDir := newTestServer(t)
+	repoDir := filepath.Join(tmpDir, "testrepo")
+	repo := testutil.InitTestGitRepo(t, repoDir)
+	base := repo.Run("rev-parse", "HEAD")
+	repo.CheckoutNewBranch("target")
+	target := repo.CommitFile("target.txt", "target", "target")
+	repo.Run("checkout", "-b", "excluded", base)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_branches = ["excluded"]`), 0o644))
+
+	queued := enqueueViaHTTP(t, server, EnqueueRequest{
+		RepoPath: repoDir, GitRef: target, Agent: "test", Source: "post_commit",
+	})
+	job, err := db.GetJobByID(queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "target", job.Branch)
+}
+
 func TestHandleEnqueueExcludedBranchPatterns(t *testing.T) {
 	const skippedPanelConfig = `
 excluded_branch_patterns = ["worktree-agent-*"]

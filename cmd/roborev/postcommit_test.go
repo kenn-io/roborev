@@ -97,6 +97,54 @@ func TestPostCommitKeepsBranchWhenCheckoutChanges(t *testing.T) {
 	assert.Equal(t, "first", req.Branch)
 }
 
+func TestPostCommitKeepsCommitWhenOtherBranchHasPendingRange(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("other")
+	other := repo.CommitFile("other.txt", "other", "other")
+	recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "other", other)
+	require.NoError(t, err)
+	require.True(t, recorded)
+	repo.CheckoutNewBranch("first")
+	first := repo.CommitFile("first.txt", "first", "first")
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		repo.Run("checkout", "other")
+	}
+
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	req := <-requests
+	assert.Equal(t, first, req.GitRef)
+	assert.Equal(t, "first", req.Branch)
+}
+
+func TestPostCommitBranchReviewKeepsCapturedCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("first")
+	first := repo.CommitFile("first.txt", "first", "first")
+	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		repo.CheckoutNewBranch("other")
+		repo.CommitFile("other.txt", "other", "other")
+	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	req := <-requests
+	assert.Equal(t, base+".."+first, req.GitRef)
+	assert.Equal(t, "first", req.Branch)
+}
+
 func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	requests := make(chan daemon.EnqueueRequest, 1)
@@ -292,7 +340,7 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 	head := repo.CommitFile("feature.txt", "feature", "feature commit")
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Equal(t, mainSHA+"..HEAD", (<-requests).GitRef)
+	assert.Equal(t, mainSHA+".."+head, (<-requests).GitRef)
 	assert.Contains(t, stderr, "the next commit or push will retry it")
 
 	input := strings.NewReader(fmt.Sprintf(
@@ -343,14 +391,14 @@ func TestPostCommitBranchReview(t *testing.T) {
 	repo.CommitFile("file.txt", "content", "initial")
 	mainSHA := repo.Run("rev-parse", "HEAD")
 	repo.Run("checkout", "-b", "feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
+	head := repo.CommitFile("feature.txt", "feature", "feature commit")
 	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 
 	req := <-reqCh
-	want := mainSHA + "..HEAD"
+	want := mainSHA + ".." + head
 	assert.Equal(t, want, req.GitRef)
 }
 

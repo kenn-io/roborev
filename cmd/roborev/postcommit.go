@@ -161,6 +161,9 @@ func postCommitCmd() *cobra.Command {
 					batch = planStoredPostCommitBatch(
 						ctx, root, batchSize, flushBranch, flushHead,
 					)
+				} else if !flush && batchSize < 2 && quietPeriod == 0 {
+					statePath, pathErr := postCommitBatchStatePath(root)
+					batch = planDisabledPostCommitBatch(ctx, root, statePath, pathErr, postCommitBatchDecision{Ready: true}, pendingBranch, pendingHead)
 				} else {
 					batch = planPostCommitBatch(ctx, root, batchSize, quietPeriod > 0)
 				}
@@ -269,6 +272,9 @@ func postCommitCmd() *cobra.Command {
 				branchName = gitrepo.CurrentBranch(ctx, root)
 			}
 			headRef := "HEAD"
+			if pendingHead != "" {
+				headRef = pendingHead
+			}
 			if flushBranch != "" {
 				branchName = flushBranch
 				headRef = "refs/heads/" + flushBranch
