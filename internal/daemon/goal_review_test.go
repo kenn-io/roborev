@@ -255,7 +255,7 @@ func TestGoalEnqueueCanceledDuringBranchLookup(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		assert.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(5 * time.Second):
 		t.Fatal("enqueue did not return after cancellation")
 	}

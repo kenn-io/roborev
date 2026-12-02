@@ -231,6 +231,7 @@ func TestRealRunStopsWaitingForChildOutput(t *testing.T) {
 	pidFile := filepath.Join(dir, "child.pid")
 	script := filepath.Join(dir, "kata")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nsleep 10 &\necho $! > \""+pidFile+"\"\nwait\n"), 0o700))
+	//nolint:kennlint // deadlinetest: an external process must hold stdout across cancellation
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	c := NewCLIClient(dir)
@@ -240,7 +241,7 @@ func TestRealRunStopsWaitingForChildOutput(t *testing.T) {
 	select {
 	case err := <-done:
 		require.FileExists(t, pidFile)
-		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	case <-time.After(4 * time.Second):
 		t.Fatal("kata command retained its output pipe")
 	}

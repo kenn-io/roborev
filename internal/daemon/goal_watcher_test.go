@@ -355,7 +355,7 @@ func TestGoalWatchParentDeadlineIsNotReportedAsStepTimeout(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	err := goalWatchStep(ctx, "test", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.NotContains(t, err.Error(), "gave up")
 }
 
@@ -457,7 +457,7 @@ func TestGoalWatchListsCheckoutWhenGitChildKeepsPipeOpen(t *testing.T) {
 	checkouts, err := server.goalCheckouts(t.Context())
 	require.NoError(t, err)
 	require.Len(t, checkouts, 1)
-	assert.NoError(t, checkouts[0].err)
+	require.NoError(t, checkouts[0].err)
 	assert.Equal(t, repo.Path(), checkouts[0].root)
 }
 
