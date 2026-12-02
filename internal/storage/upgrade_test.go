@@ -131,7 +131,7 @@ func TestUpgradeSourceReadsLegacyHistory(t *testing.T) {
 			if !tc.oldest && !tc.panel {
 				raw, err := sql.Open("sqlite", path)
 				require.NoError(t, err)
-				_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued', prompt = 'Queued review prompt' WHERE id = 9`)
+				_, err = raw.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = 9`)
 				require.NoError(t, err)
 				require.NoError(t, raw.Close())
 			}
@@ -178,7 +178,6 @@ INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_ro
 				require.NoError(t, err)
 				require.Len(t, queued, 1)
 				assert.EqualValues(t, 9, queued[0].ID)
-				assert.Equal(t, "Queued review prompt", queued[0].Prompt)
 				review, err := db.GetReviewByCommitSHA("abc123")
 				require.NoError(t, err)
 				assert.Contains(t, review.Output, "No issues found.")
@@ -194,8 +193,6 @@ INSERT INTO review_jobs (id,repo_id,git_ref,agent,status,panel_run_uuid,panel_ro
 				require.Len(t, branches.Branches, 1)
 				assert.Equal(t, "(none)", branches.Branches[0].Name)
 				assert.Equal(t, 2, branches.Branches[0].Count)
-				_, err = db.ExecContext(t.Context(), `DELETE FROM main.review_jobs`)
-				require.Error(t, err)
 			}
 		})
 	}

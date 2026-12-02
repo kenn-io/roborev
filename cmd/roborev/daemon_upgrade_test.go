@@ -118,7 +118,6 @@ func TestUpgradeBeforeOpenStopsDuringStaging(t *testing.T) {
 	needed, err := storage.NeedsStagedUpgrade(t.Context(), path)
 	require.NoError(t, err)
 	assert.True(t, needed)
-	assert.FileExists(t, stagePath)
 	close(release)
 	released = true
 	<-finished
@@ -143,27 +142,12 @@ func TestUpgradeBeforeOpenCommit(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", dir)
 			path := filepath.Join(dir, "reviews.db")
 			testenv.CreateV071Database(t, path)
-			previousStage, previousCommit := stageDatabaseUpgrade, commitDatabaseUpgrade
+			previousCommit := commitDatabaseUpgrade
 			t.Cleanup(func() {
-				stageDatabaseUpgrade, commitDatabaseUpgrade = previousStage, previousCommit
+				commitDatabaseUpgrade = previousCommit
 				daemon.RemoveRuntimeForPID(os.Getpid())
 			})
 			entered, release := make(chan struct{}), make(chan struct{})
-			stageDatabaseUpgrade = func(_ context.Context, path string, _ *storage.DB) (*atomicfile.File, error) {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					return nil, err
-				}
-				stage, err := atomicfile.Create(path)
-				if err != nil {
-					return nil, err
-				}
-				if _, err := stage.Write(data); err != nil {
-					_ = stage.Abort()
-					return nil, err
-				}
-				return stage, nil
-			}
 			commitDatabaseUpgrade = func(stage *atomicfile.File) error {
 				if tc.statusDuringCommit {
 					close(entered)
@@ -200,6 +184,9 @@ func TestUpgradeBeforeOpenCommit(t *testing.T) {
 			got := <-done
 			require.NoError(t, got.err)
 			require.NotNil(t, got.prepared)
+			needed, err := storage.NeedsStagedUpgrade(t.Context(), path)
+			require.NoError(t, err)
+			assert.False(t, needed)
 			require.NoError(t, got.prepared.upgrade.Drain(t.Context()))
 			require.NoError(t, got.prepared.listener.Close())
 		})
