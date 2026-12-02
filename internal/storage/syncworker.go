@@ -1004,10 +1004,15 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
+	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
+	if err != nil {
+		return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
+	}
 	definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
 	if err != nil {
 		return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
 	}
+	validatedDefinitions := make(map[string]struct{}, len(definitions))
 	for _, definition := range definitions {
 		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
 			if errors.Is(err, errExperimentDefinitionConflict) {
@@ -1023,6 +1028,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
 			return stats, fmt.Errorf("mark experiment definition synced: %w", err)
 		}
+		validatedDefinitions[definition.ExperimentID] = struct{}{}
 	}
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
@@ -1082,11 +1088,10 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		cur.commentReplayActive = true
 	}
 
-	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
-	}
 	for _, assignment := range assignments {
+		if _, ok := validatedDefinitions[assignment.ExperimentID]; !ok {
+			continue
+		}
 		if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
 			return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
 				assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})

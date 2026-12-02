@@ -849,6 +849,128 @@ func TestIntegration_HeldExperimentDefinitionKeepsOtherSyncMoving(t *testing.T) 
 	assert.Zero(t, held[0].Attempts)
 }
 
+func TestIntegration_AssignmentAddedDuringPushWaitsForDefinitionValidation(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("experiment-mid-sync.db")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "local"))
+	localDefinition := SyncableExperimentDefinition{
+		ExperimentID: "mid-sync", DefinitionHash: "local-hash",
+		DefinitionJSON: `{}`, FirstSeenAt: time.Now().UTC(),
+		SourceMachineID: machineID,
+	}
+	require.NoError(t, db.UpsertPulledExperimentDefinition(localDefinition))
+	require.NoError(t, db.MarkExperimentDefinitionSynced(localDefinition.ExperimentID))
+	remoteDefinition := localDefinition
+	remoteDefinition.DefinitionHash = "remote-hash"
+	require.NoError(t, env.Pool.UpsertExperimentDefinition(t.Context(), remoteDefinition))
+
+	repo, err := db.GetOrCreateRepo("/test/experiment-mid-sync", "experiment-mid-sync")
+	require.NoError(t, err)
+	job, _ := createCompletedReview(t, db, repo.ID, "experiment-mid-sync-job", "author", "subject", "prompt", "output")
+
+	_, err = env.Pool.pool.Exec(t.Context(), fmt.Sprintf(`
+		CREATE FUNCTION roborev.wait_for_mid_sync_job() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.uuid = '%s' THEN
+				PERFORM pg_advisory_xact_lock(4731, 116);
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER wait_for_mid_sync_job BEFORE INSERT ON roborev.review_jobs
+		FOR EACH ROW EXECUTE FUNCTION roborev.wait_for_mid_sync_job()`, job.UUID))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, cleanupErr := env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `
+			DROP TRIGGER IF EXISTS wait_for_mid_sync_job ON roborev.review_jobs;
+			DROP FUNCTION IF EXISTS roborev.wait_for_mid_sync_job()`)
+		require.NoError(t, cleanupErr)
+	})
+
+	lockConn, err := env.Pool.pool.Acquire(t.Context())
+	require.NoError(t, err)
+	defer lockConn.Release()
+	lockTx, err := lockConn.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = lockTx.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = lockTx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(4731, 116)`)
+	require.NoError(t, err)
+
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	done := make(chan error, 1)
+	workerFinished := false
+	defer func() {
+		if !workerFinished {
+			_ = lockTx.Rollback(context.WithoutCancel(t.Context()))
+			<-done
+		}
+	}()
+	go func() {
+		_, syncErr := worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+		done <- syncErr
+	}()
+	// The PostgreSQL trigger blocks a real sync write, which lets this test add
+	// an assignment between the worker's snapshot and its later upload phase.
+	require.Eventually(t, func() bool {
+		var blocked bool
+		queryErr := env.Pool.pool.QueryRow(t.Context(), `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE pid <> pg_backend_pid() AND datname = current_database()
+				  AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+				  AND query ILIKE '%review_jobs%'
+			)`).Scan(&blocked)
+		return queryErr == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond, "sync job insert did not reach its PostgreSQL lock")
+
+	assignment := &ExperimentAssignmentInput{
+		ExperimentID: localDefinition.ExperimentID, DefinitionHash: localDefinition.DefinitionHash,
+		DefinitionJSON: localDefinition.DefinitionJSON, Arm: "experiment", SubjectHash: "local-subject",
+		EffectiveConfigHash: "local-config", EffectiveConfigJSON: `{"agent":"codex"}`,
+	}
+	require.NoError(t, insertExperimentAssignmentTx(t.Context(), db, ReviewUnitJob,
+		*job.UUID, assignment, machineID, time.Now().UTC()))
+	require.NoError(t, lockTx.Commit(t.Context()))
+	var syncErr error
+	// The sync is still finishing the PostgreSQL writes released by the lock.
+	require.Eventually(t, func() bool {
+		select {
+		case syncErr = <-done:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond, "sync did not finish after releasing its PostgreSQL lock")
+	workerFinished = true
+	require.NoError(t, syncErr)
+
+	var count int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
+		job.UUID.String()).Scan(&count))
+	assert.Zero(t, count, "an assignment added after the snapshot must remain local")
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, job.UUID.String()).Scan(&count))
+	assert.Equal(t, 1, count, "the unrelated job should still upload")
+	require.NoError(t, db.QueryRowContext(t.Context(), `
+		SELECT count(*) FROM experiment_assignments WHERE review_unit_uuid = ? AND synced_at IS NULL`,
+		job.UUID.String()).Scan(&count))
+	assert.Equal(t, 1, count, "the later assignment must remain pending")
+
+	_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM roborev.experiment_assignments WHERE review_unit_uuid = $1`,
+		job.UUID.String()).Scan(&count))
+	assert.Zero(t, count, "a conflicting definition must never upload its assignment")
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	assert.Equal(t, "experiment", held[0].Kind)
+	assert.Equal(t, localDefinition.ExperimentID, held[0].Label)
+}
+
 func TestIntegration_PullOnlyExperimentConflictIsHeld(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("experiment-pull-only.db")
