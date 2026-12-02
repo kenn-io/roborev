@@ -635,9 +635,6 @@ func (db *DB) resolveCIMetricsCursor(cursor string, legacy bool) (*ciMetricsCurs
 		version = ciMetricsLegacyCursorVersion
 	}
 	if decoded.Version != version {
-		if !decoded.Legacy && decoded.Version == ciMetricsLegacyCursorVersion {
-			return nil, errors.New("invalid ci metrics cursor: unsupported version 1; discard the cursor and backfill with --since")
-		}
 		return nil, fmt.Errorf("invalid ci metrics cursor: unsupported version %d", decoded.Version)
 	}
 	if decoded.DatabaseID == uuid.Nil() || (decoded.Legacy && (decoded.PostedAt == "" || decoded.PanelID <= 0)) {
