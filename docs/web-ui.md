@@ -273,12 +273,15 @@ each new commit. Adding a checkout that is already listed reinstalls any missing
 hooks. If a step fails, roborev puts the hooks and Git config back as they were
 and doesn't add the repository.
 
-- **Pause reviews** stops automatic reviews of new commits. The switch shows the
-    saved choice; it doesn't check that the hooks are installed. Commits made
-    while paused aren't reviewed later. `roborev review` still works.
-- **Remove** stops automatic reviews and hides the repository. Its reviews stay
-    in **Reviews**, and work already queued finishes. Adding it again brings it
-    back.
+- **Pause reviews** stops automatic reviews of new commits. It also skips
+    commits already waiting in a partial batch. Commits made while paused aren't
+    reviewed later. `roborev review` still works. The switch shows the saved
+    choice; it doesn't check that the hooks are installed.
+- **Remove** hides the repository and stops future automatic reviews of new
+    commits, scheduled analysis, and goal reviews. Queued work may still finish.
+    Manual reviews and CI polling remain available. Past reviews stay in
+    **Reviews**, and your files and commits don't change. Adding the repository
+    again brings it back.
 
 Pause and Remove are available only in Settings.
 

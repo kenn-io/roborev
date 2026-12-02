@@ -685,7 +685,7 @@ describe("SettingsView repositories", () => {
     await openRepositories();
     await fireEvent.click(screen.getByRole("button", { name: "Remove app" }));
     expect(
-      await screen.findByText(/Existing reviews stay in Reviews/),
+      await screen.findByText(/Past reviews stay in Reviews/),
     ).toBeInTheDocument();
     api.removeWebRepository.mockResolvedValue({ repositories: [] });
     await fireEvent.click(screen.getByRole("button", { name: "Remove" }));

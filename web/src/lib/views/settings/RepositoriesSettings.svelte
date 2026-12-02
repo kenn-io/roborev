@@ -261,8 +261,10 @@
   {@const repo = removing}
   <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
     <p class="confirm">
-      Roborev stops reviewing this checkout and hides it here. Existing reviews
-      stay in Reviews. Your files and commits are not changed.
+      This stops future automatic reviews of new commits, scheduled analysis,
+      and goal reviews. Queued work may still finish. Manual reviews and CI
+      polling remain available. Past reviews stay in Reviews. Your files and
+      commits don't change.
     </p>
     {#snippet footer()}
       <Button label="Cancel" onclick={() => (removing = null)} />
