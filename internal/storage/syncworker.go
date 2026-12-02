@@ -357,11 +357,15 @@ func (w *SyncWorker) FinalPush() error {
 	var totalJobs, totalReviews, totalResponses int
 	cur := pushCursor{}
 	for {
+		w.passError = nil
 		prevJob, prevReviewJob := cur.job, cur.reviewJob
 		prevCommentJob, prevCommentID := cur.commentJob, cur.commentID
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
+		}
+		if reportableSyncError(w.passError) {
+			return fmt.Errorf("final push: %w", w.passError)
 		}
 
 		totalJobs += stats.Jobs

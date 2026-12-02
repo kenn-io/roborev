@@ -1263,6 +1263,51 @@ func TestIntegration_FinalPushContinuesAfterRefusedComments(t *testing.T) { //no
 	assert.Len(t, held, syncBatchSize)
 }
 
+func TestIntegration_FinalPushStopsAfterRemoteFailure(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("finalpush-remote-failure.db")
+	repo, err := db.GetOrCreateRepo(env.TmpDir, "finalpush-remote-failure")
+	require.NoError(t, err)
+	job, err := tryCreateCompletedReviewWithoutCommit(t.Context(), db, repo.ID)
+	require.NoError(t, err)
+	worker := startSyncWorkerNoSync(t, db, env.pgURL, "finalpush-remote-failure", "1h")
+	_, err = worker.SyncNow()
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.reject_final_push_response() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.response = 'trigger outage' THEN
+				RAISE EXCEPTION 'injected permission error' USING ERRCODE = '42501';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER reject_final_push_response BEFORE INSERT ON roborev.responses
+		FOR EACH ROW EXECUTE FUNCTION roborev.reject_final_push_response()`)
+	require.NoError(t, err)
+	_, err = db.AddCommentToJob(job.ID, "user", "trigger outage")
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err = db.AddCommentToJob(job.ID, "user", "healthy after outage")
+		require.NoError(t, err)
+	}
+
+	err = worker.FinalPush()
+	assert.Error(t, err)
+	var uploaded int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM roborev.responses`).Scan(&uploaded))
+	assert.Zero(t, uploaded, "a later page must not pass the failed page during shutdown")
+	var pending int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM responses
+		WHERE job_id = ? AND synced_at IS NULL`, job.ID).Scan(&pending))
+	assert.Equal(t, syncBatchSize+1, pending)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	held, err := db.HeldSyncItems(t.Context(), machineID)
+	require.NoError(t, err)
+	assert.Empty(t, held, "a remote outage must not create data-refusal holds")
+}
+
 func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 
