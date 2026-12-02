@@ -41,7 +41,8 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shellFile := filepath.Join(t.TempDir(), "shell")
-			command := fmt.Sprintf("echo $$ > %s; echo $((20+22)); sleep 5 &%s", ShellEscape(shellFile), tc.suffix)
+			childFile := filepath.Join(t.TempDir(), "child")
+			command := fmt.Sprintf("echo $$ > %s; echo $((20+22)); sleep 5 & echo $! > %s;%s", ShellEscape(shellFile), ShellEscape(childFile), tc.suffix)
 			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 			var logs bytes.Buffer
 			b := NewBroadcaster()
@@ -49,6 +50,14 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 			hr.shutdownGrace = 200 * time.Millisecond
 			b.Broadcast(Event{Type: "review.completed"})
 			require.Eventually(t, func() bool { _, err := os.Stat(shellFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool { _, err := os.Stat(childFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+			childPID, err := os.ReadFile(childFile)
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(childPID)))
+			require.NoError(t, err)
+			child, err := os.FindProcess(pid)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
 			shellPID, err := os.ReadFile(shellFile)
 			require.NoError(t, err)
 			shellAlive := func() bool {
@@ -72,6 +81,7 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 				assert.Contains(t, logs.String(), "Hook error")
 			} else {
 				assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+				assert.Contains(t, logs.String(), "shell killed; child processes may continue")
 				assert.False(t, shellAlive())
 			}
 			assert.Contains(t, logs.String(), "\n42\n")
@@ -111,7 +121,7 @@ func TestHookRunnerWaitsForBackgroundOutput(t *testing.T) {
 	hr.WaitUntilIdle()
 	hr.Stop()
 	assert.FileExists(t, marker)
-	assert.Contains(t, logs.String(), "late-output")
+	assert.Contains(t, logs.String(), "): late-output\n")
 }
 
 func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
@@ -150,6 +160,7 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 	assert.GreaterOrEqual(t, time.Since(started), hookOutputWaitDelay)
 	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
+	assert.Contains(t, logs.String(), "shell killed; child processes may continue")
 	assert.Contains(t, logs.String(), "child-ready")
 }
 

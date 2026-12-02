@@ -409,7 +409,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 	_ = writer.Close()
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)", command, workDir)
+			hr.logger.Printf("Hook canceled before start at shutdown (cmd=%q dir=%q)", command, workDir)
 		} else {
 			hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
 		}
@@ -433,7 +433,7 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		}
 	}
 	if killed.Load() || errors.Is(err, context.Canceled) {
-		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q)\n%s", command, workDir, output)
+		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q): shell killed; child processes may continue\n%s", command, workDir, output)
 		return
 	}
 	if err != nil {
