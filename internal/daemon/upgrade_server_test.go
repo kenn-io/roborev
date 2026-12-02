@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -93,12 +94,15 @@ func TestUpgradeServerServesReads(t *testing.T) {
 	require.NoError(t, json.NewDecoder(queueSearch.Body).Decode(&queueResults))
 	require.Len(t, queueResults.Jobs, 1)
 	assert.EqualValues(t, 7, queueResults.Jobs[0].ID)
-	search := request(http.MethodGet, "/api/search?q=issues&mode=lexical", true)
-	require.Equal(t, http.StatusOK, search.StatusCode)
+	search := request(http.MethodGet, "/api/search?q=issues&mode=lexical&state=all&limit=20", true)
+	body, err := io.ReadAll(search.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, search.StatusCode, "%s", body)
 	var results storage.SearchResponse
-	require.NoError(t, json.NewDecoder(search.Body).Decode(&results))
+	require.NoError(t, json.Unmarshal(body, &results))
 	require.Len(t, results.Hits, 1)
 	assert.EqualValues(t, 7, results.Hits[0].JobID)
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, "/api/search?q=issues&limit=101", true).StatusCode)
 	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown", true).StatusCode)
 	assert.Equal(t, http.StatusOK, request(http.MethodPost, "/api/shutdown/interrupt", true).StatusCode)
 	stopped := false
@@ -280,13 +284,13 @@ func TestUpgradeServerMCPReadsAndRefusesWrites(t *testing.T) {
 			{"roborev_close_review", map[string]any{"job_id": 7}, true},
 			{"roborev_search_reviews", map[string]any{"query": "issues", "mode": "lexical"}, false},
 		} {
-			if index == 1 && !tc.unavailable {
+			if index == 1 && !tc.unavailable && tc.name != "roborev_search_reviews" {
 				continue
 			}
 			t.Run(tc.name, func(t *testing.T) {
 				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 				require.NoError(t, err)
-				assert.Equal(t, tc.unavailable, result.IsError)
+				require.Equal(t, tc.unavailable, result.IsError)
 				if tc.unavailable {
 					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "unavailable")
 				} else if tc.name == "roborev_search_reviews" {

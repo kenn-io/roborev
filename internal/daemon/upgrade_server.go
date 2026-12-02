@@ -185,7 +185,9 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 	huma.Get(api, "/api/status", s.humaUpgradeStatus)
 	huma.Get(api, "/api/jobs", s.humaListJobs)
 	huma.Get(api, "/api/review", s.humaGetReview)
-	huma.Get(api, "/api/search", s.humaSearchReviews)
+	huma.Get(api, "/api/search", s.humaSearchReviews, func(o *huma.Operation) {
+		o.SkipValidateParams = true
+	})
 	huma.Get(api, "/api/ui/review-projection", s.humaGetReviewProjection)
 	huma.Get(api, "/api/comments", s.humaListComments)
 	huma.Get(api, "/api/repos", s.humaListRepos)
