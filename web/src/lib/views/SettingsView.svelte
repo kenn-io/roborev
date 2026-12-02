@@ -36,7 +36,9 @@
   type WorkflowKey = "review" | "fix" | "analysis";
   type RequiredLimit = "max_workers" | "job_timeout_minutes";
   type LimitKey =
-    RequiredLimit | "prompt_retention_days" | "job_log_retention_days";
+    | RequiredLimit
+    | "prompt_retention_days"
+    | "job_log_retention_days";
 
   interface Draft {
     revision: string;

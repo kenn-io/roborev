@@ -201,8 +201,8 @@ func settingsValue(parser *unstable.Parser, value *unstable.Node, encoded []byte
 // settingsKeyParts keeps the agent name as one TOML key, including its dots.
 func settingsKeyParts(key string) []string {
 	const costs = "budget.agent_costs."
-	if strings.HasPrefix(key, costs) {
-		return []string{"budget", "agent_costs", strings.TrimPrefix(key, costs)}
+	if name, ok := strings.CutPrefix(key, costs); ok {
+		return []string{"budget", "agent_costs", name}
 	}
 	return strings.Split(key, ".")
 }
