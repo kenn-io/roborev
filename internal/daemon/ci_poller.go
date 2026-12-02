@@ -2667,8 +2667,8 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 
 // finalizePanelStatus records comment delivery and the final status intent
 // together, so a failed status write never requires another PR comment.
-func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) bool {
-	return p.finalizePanelStatusWithFailure(row, outcome, state, description, nil)
+func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) {
+	p.finalizePanelStatusWithFailure(row, outcome, state, description, nil)
 }
 
 func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome, state, description string, onFailure func()) bool {
