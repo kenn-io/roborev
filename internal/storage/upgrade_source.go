@@ -106,12 +106,36 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 			if err != nil {
 				return nil, err
 			}
+			_, jobCols, err := upgradeColumns(ctx, current.DB, "review_jobs")
+			if err != nil {
+				return nil, err
+			}
+			// Keep this projection over one table so SQLite can seek to the
+			// requested job instead of materializing the entire content view.
+			var jobProjection []string
+			for _, c := range jobCols {
+				expr := "NULL"
+				if c.defaultValue.Valid {
+					expr = c.defaultValue.String
+				}
+				if previous, ok := jobs[c.name]; ok {
+					expr = quoteUpgradeIdent(c.name)
+					if c.notNull && !previous.notNull && c.defaultValue.Valid {
+						expr = "COALESCE(" + expr + ", " + c.defaultValue.String + ")"
+					}
+				}
+				jobProjection = append(jobProjection, expr+" AS "+quoteUpgradeIdent(c.name))
+			}
 			prompt, diff := "NULL", "NULL"
 			if _, ok := jobs["prompt"]; ok {
-				prompt = "old.prompt"
+				prompt = "prompt"
 			}
 			if _, ok := jobs["diff_content"]; ok {
-				diff = "zstd_compress(old.diff_content)"
+				diff = "zstd_compress(j.diff_content)"
+			}
+			jobProjection = append(jobProjection, prompt+" AS prompt")
+			if _, ok := jobs["diff_content"]; ok {
+				jobProjection = append(jobProjection, "diff_content")
 			}
 			reviews, _, err := upgradeColumns(ctx, source.DB, "reviews")
 			if err != nil {
@@ -132,7 +156,7 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 				oldReviewExpr = `(SELECT NULLIF(rv.prompt, '') FROM main.reviews rv WHERE rv.job_id = j.id)`
 			}
 			promptExpr = strings.ReplaceAll(promptExpr, reviewExpr, oldReviewExpr)
-			ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT j.id AS job_id, zstd_compress(`+promptExpr+`) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM (SELECT review_jobs.*, `+prompt+` AS prompt FROM review_jobs JOIN main.review_jobs old ON old.id = review_jobs.id) j JOIN main.review_jobs old ON old.id = j.id`)
+			ddl = append(ddl, `CREATE TEMP VIEW job_content AS SELECT j.id AS job_id, zstd_compress(`+promptExpr+`) AS prompt, `+diff+` AS diff_content, NULL AS patch FROM (SELECT `+strings.Join(jobProjection, ", ")+` FROM main.review_jobs) j`)
 			continue
 		}
 		var selectCols []string
