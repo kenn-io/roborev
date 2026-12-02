@@ -3,7 +3,6 @@ package storage
 import (
 	"database/sql"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -1005,45 +1004,28 @@ func TestResetExhaustedHolds(t *testing.T) {
 	before, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
 	require.Len(t, before, 3)
-	commentBeforeIndex := slices.IndexFunc(before, func(item HeldSyncItem) bool {
-		return item.Kind == "comment" && item.ID == comment.ID
-	})
-	require.NotEqual(t, -1, commentBeforeIndex)
-	commentBefore := before[commentBeforeIndex]
-	assert.Equal(t, maxJobSyncRefusals, commentBefore.Attempts)
-	assert.True(t, commentBefore.Exhausted)
 	require.NoError(t, h.db.ResetExhaustedHolds(t.Context()))
 	after, err := h.db.HeldSyncItems(t.Context(), h.machineID)
 	require.NoError(t, err)
-	require.Len(t, after, 3)
-	commentAfterIndex := slices.IndexFunc(after, func(item HeldSyncItem) bool {
-		return item.Kind == "comment" && item.ID == comment.ID
-	})
-	require.NotEqual(t, -1, commentAfterIndex)
-	commentAfter := after[commentAfterIndex]
-	assert.Zero(t, commentAfter.Attempts)
-	assert.False(t, commentAfter.Exhausted)
-	assert.Equal(t, commentBefore.Since, commentAfter.Since)
-	assert.Equal(t, commentBefore.Reason, commentAfter.Reason)
-	exhaustedJobIndex := slices.IndexFunc(after, func(item HeldSyncItem) bool {
-		return item.Kind == "job" && item.ID == jobs[0].ID
-	})
-	require.NotEqual(t, -1, exhaustedJobIndex)
-	exhaustedJobBeforeIndex := slices.IndexFunc(before, func(item HeldSyncItem) bool {
-		return item.Kind == "job" && item.ID == jobs[0].ID
-	})
-	require.NotEqual(t, -1, exhaustedJobBeforeIndex)
-	assert.Zero(t, after[exhaustedJobIndex].Attempts)
-	assert.False(t, after[exhaustedJobIndex].Exhausted)
-	assert.Equal(t, before[exhaustedJobBeforeIndex].Since, after[exhaustedJobIndex].Since)
-	assert.Equal(t, before[exhaustedJobBeforeIndex].Reason, after[exhaustedJobIndex].Reason)
-	unexhaustedJobIndex := slices.IndexFunc(after, func(item HeldSyncItem) bool {
-		return item.Kind == "job" && item.ID == jobs[1].ID
-	})
-	require.NotEqual(t, -1, unexhaustedJobIndex)
-	unexhaustedJobBeforeIndex := slices.IndexFunc(before, func(item HeldSyncItem) bool {
-		return item.Kind == "job" && item.ID == jobs[1].ID
-	})
-	require.NotEqual(t, -1, unexhaustedJobBeforeIndex)
-	assert.Equal(t, before[unexhaustedJobBeforeIndex], after[unexhaustedJobIndex])
+	want := heldItemsByKindID(before)
+	for _, key := range []heldSyncItemKey{{"job", jobs[0].ID}, {"comment", comment.ID}} {
+		item := want[key]
+		require.True(t, item.Exhausted, key)
+		item.Attempts, item.Exhausted = 0, false
+		want[key] = item
+	}
+	assert.Equal(t, want, heldItemsByKindID(after))
+}
+
+type heldSyncItemKey struct {
+	kind string
+	id   int64
+}
+
+func heldItemsByKindID(items []HeldSyncItem) map[heldSyncItemKey]HeldSyncItem {
+	indexed := make(map[heldSyncItemKey]HeldSyncItem, len(items))
+	for _, item := range items {
+		indexed[heldSyncItemKey{kind: item.Kind, id: item.ID}] = item
+	}
+	return indexed
 }

@@ -457,12 +457,17 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	assert.Equal(t, 1, held[0].Attempts)
 	assert.Contains(t, held[0].Reason, "invalid byte sequence")
 	since := held[0].Since
-	var pgCount int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses`).Scan(&pgCount))
-	assert.Equal(t, syncBatchSize-1, pgCount)
 	var syncedCount int
 	require.NoError(t, nodeA.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM responses WHERE job_id = ? AND synced_at IS NOT NULL`, job.ID).Scan(&syncedCount))
 	assert.Equal(t, syncBatchSize-1, syncedCount)
+	nodeB := env.setupNode("comments-b", "comments-repo", "1h")
+	_, err = nodeB.Worker.SyncNow()
+	require.NoError(t, err)
+	var peerCount int
+	require.NoError(t, nodeB.DB.QueryRowContext(t.Context(), `
+		SELECT count(*) FROM responses r JOIN review_jobs j ON j.id = r.job_id WHERE j.uuid = ?
+	`, job.UUID).Scan(&peerCount))
+	assert.Equal(t, syncBatchSize-1, peerCount)
 	for range 2 {
 		err = nodeA.Worker.syncPass(syncPassTimeout, &pushCursor{})
 		require.NoError(t, err)
@@ -484,6 +489,49 @@ func TestIntegration_HeldComments(t *testing.T) { //nolint:paralleltest // owns 
 	require.NoError(t, err)
 	assert.Empty(t, held)
 	env.assertPgCount("responses", syncBatchSize)
+}
+
+func TestIntegration_BatchInsertResponsesStopsAfterTransientFallbackError(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("response-fallback", "response-fallback-repo", "1h")
+	job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "fallback", "author", "subject", "prompt", "output")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = node.DB.AddCommentToJob(job.ID, "user", "bad\x00comment")
+	require.NoError(t, err)
+	for _, body := range []string{"before outage", "transient failure", "after outage"} {
+		_, err := node.DB.AddCommentToJob(job.ID, "user", body)
+		require.NoError(t, err)
+	}
+	machineID, err := node.DB.GetMachineID()
+	require.NoError(t, err)
+	responses, err := node.DB.GetCommentsToSync(machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, responses, 4)
+
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.fail_transient_response() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.response = 'transient failure' THEN
+				RAISE EXCEPTION 'temporary storage outage' USING ERRCODE = '58030';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_transient_response BEFORE INSERT ON roborev.responses
+		FOR EACH ROW EXECUTE FUNCTION roborev.fail_transient_response()
+	`)
+	require.NoError(t, err)
+
+	rowErrors, err := node.Worker.pgPool.BatchInsertResponses(t.Context(), responses)
+	require.Error(t, err)
+	require.Len(t, rowErrors, len(responses))
+	assert.Error(t, rowErrors[0])
+	assert.NoError(t, rowErrors[1])
+	assert.Error(t, rowErrors[2])
+	assert.Error(t, rowErrors[3])
+	var afterOutageCount int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.responses WHERE response = 'after outage'`).Scan(&afterOutageCount))
+	assert.Zero(t, afterOutageCount)
 }
 
 func TestIntegration_SyncNowContinuesPastRefusedCommentPage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema

@@ -1041,7 +1041,7 @@ const commentsToSyncSelect = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
-		FROM responses r
+		FROM %s
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.source_machine_id = ?
 		AND r.uuid IS NOT NULL
@@ -1049,12 +1049,12 @@ const commentsToSyncSelect = `
 		AND r.synced_at IS NULL
 		AND j.synced_at IS NOT NULL`
 
-const commentsToSyncQuery = commentsToSyncSelect + `
+var commentsToSyncQuery = fmt.Sprintf(commentsToSyncSelect, "responses r") + `
 		ORDER BY r.id
 		LIMIT ?`
 
-const uploadableCommentsQuery = commentsToSyncSelect + `
-		AND (r.job_id > ? OR (r.job_id = ? AND r.id > ?))
+var uploadableCommentsQuery = fmt.Sprintf(commentsToSyncSelect, "responses r INDEXED BY idx_responses_job_id") + `
+		AND (r.job_id, r.id) > (?, ?)
 		AND r.job_id <= ?
 		AND NOT EXISTS (SELECT 1 FROM sync_state s WHERE s.key = 'held:comment:' || r.uuid AND CAST(substr(s.value, 1, 1) AS INTEGER) >= ?)
 		ORDER BY r.job_id, r.id
@@ -1066,7 +1066,7 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 }
 
 func (db *DB) uploadableComments(machineID uuid.UUID, afterJobID, afterCommentID, throughJobID int64, limit int) ([]SyncableResponse, error) {
-	return db.commentsToSync(uploadableCommentsQuery, machineID, afterJobID, afterJobID, afterCommentID, throughJobID, maxJobSyncRefusals, limit)
+	return db.commentsToSync(uploadableCommentsQuery, machineID, afterJobID, afterCommentID, throughJobID, maxJobSyncRefusals, limit)
 }
 
 func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, error) {
@@ -1101,7 +1101,9 @@ func (db *DB) commentsToSync(query string, args ...any) ([]SyncableResponse, err
 
 // MarkCommentSynced updates the synced_at timestamp for a comment
 func (db *DB) MarkCommentSynced(responseID int64) error {
-	return db.MarkCommentsSynced([]int64{responseID})
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := db.Exec(`UPDATE responses SET synced_at = ? WHERE id = ?`, now, responseID)
+	return err
 }
 
 // MarkCommentsSynced updates the synced_at timestamp for multiple comments

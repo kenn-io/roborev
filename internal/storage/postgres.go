@@ -1777,16 +1777,20 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 	if batchErr == nil {
 		return rowErrors, nil
 	}
-	if !syncDataError(batchErr) {
-		for i := range rowErrors {
-			rowErrors[i] = batchErr
-		}
-		return rowErrors, batchErr
-	}
 	var firstErr error
 	for i, response := range responses {
 		rowErrors[i] = p.InsertResponse(ctx, response)
-		if rowErrors[i] != nil && (firstErr == nil || !syncDataError(rowErrors[i])) {
+		if rowErrors[i] == nil {
+			continue
+		}
+		if !syncDataError(rowErrors[i]) {
+			for j := i + 1; j < len(rowErrors); j++ {
+				rowErrors[j] = rowErrors[i]
+			}
+			firstErr = rowErrors[i]
+			break
+		}
+		if firstErr == nil {
 			firstErr = rowErrors[i]
 		}
 	}

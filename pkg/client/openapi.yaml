@@ -2442,6 +2442,7 @@ components:
           format: int64
           type: integer
         kind:
+          description: "Hold category: job or comment."
           type: string
         label:
           type: string

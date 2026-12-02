@@ -78,6 +78,9 @@ and comments PostgreSQL rejected, the reason, and when each first failed. After
 three refusals, sync stops retrying the item until `roborev sync now` or a sync
 target change. Rerunning a job also releases that job's hold.
 
+`Pending push` counts every unsynced job, review, and comment, including held
+items. The held-item list shows which ones have stopped retrying.
+
 ## What Gets Synced
 
 - Completed jobs (done, failed, canceled)
