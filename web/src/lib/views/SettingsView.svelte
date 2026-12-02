@@ -335,7 +335,41 @@
 {#snippet days()}<span class="unit">days</span>{/snippet}
 
 {#if draft !== null && settings !== null}
-  <SettingsLayout {categories} bind:active>
+  {#snippet settingsFooter()}
+    <div class="footer">
+      <div class="footer__status">
+        {#if saveError}
+          <Notice
+            tone="error"
+            variant="inline"
+            message={saveError}
+            actionLabel={conflict ? "Reload settings" : undefined}
+            onaction={load}
+          />
+        {:else if saved}
+          <span class="saved" role="status">Saved</span>
+        {/if}
+      </div>
+      <Button
+        label="Discard"
+        disabled={!(dirty || addedRows) || locked}
+        onclick={discard}
+      />
+      <Button
+        label="Save"
+        surface="solid"
+        tone="info"
+        busy={saving}
+        disabled={!dirty || !editable}
+        onclick={save}
+      />
+    </div>
+  {/snippet}
+  <SettingsLayout
+    {categories}
+    bind:active
+    footer={active === "repositories" ? undefined : settingsFooter}
+  >
     {#snippet panel(id)}
       {#if !editable}
         <Notice
@@ -736,38 +770,6 @@
             />
           </div>
         </SettingsSection>
-      {/if}
-    {/snippet}
-    {#snippet footer()}
-      {#if active !== "repositories"}
-        <div class="footer">
-          <div class="footer__status">
-            {#if saveError}
-              <Notice
-                tone="error"
-                variant="inline"
-                message={saveError}
-                actionLabel={conflict ? "Reload settings" : undefined}
-                onaction={load}
-              />
-            {:else if saved}
-              <span class="saved" role="status">Saved</span>
-            {/if}
-          </div>
-          <Button
-            label="Discard"
-            disabled={!(dirty || addedRows) || locked}
-            onclick={discard}
-          />
-          <Button
-            label="Save"
-            surface="solid"
-            tone="info"
-            busy={saving}
-            disabled={!dirty || !editable}
-            onclick={save}
-          />
-        </div>
       {/if}
     {/snippet}
   </SettingsLayout>
