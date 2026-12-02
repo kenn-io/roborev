@@ -1160,6 +1160,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err != nil {
 		return fmt.Errorf("resolve fix commit metadata: %w", err)
 	}
+	review.Job = job
+	review, err = newKataPromptCache().Decorate(ctx, review)
+	if err != nil {
+		return fmt.Errorf("read Kata discussion: %w", err)
+	}
 
 	// Resolve the agent only after every check above that can return
 	// without invoking it. This keeps no-op paths (verdict P, bad
@@ -1169,9 +1174,9 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return err
 	}
 	implementationPrompt := buildGenericFixPromptWithMetadataForRef(review.Output, minSev, comments, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
+	builder := prompt.NewBuilderWithConfig(nil, fixCfg).ForRepo(repoRoot, 0)
 	if opts.plan || opts.planOnly {
 		review.Job = job
-		builder := prompt.NewBuilderWithConfig(nil, fixCfg).ForRepo(repoRoot, 0)
 		planningPrompt, planErr := builder.BuildPlanPrompt(review, comments, minSev)
 		if planErr != nil {
 			return planErr
@@ -1190,15 +1195,15 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		if opts.planOnly {
 			return nil
 		}
-		prepared, prepareErr := builder.Prepare(implementationPrompt, prompt.SnapshotTarget{})
-		if prepareErr != nil {
-			return prepareErr
-		}
-		if prepared.Cleanup != nil {
-			defer prepared.Cleanup()
-		}
-		implementationPrompt = prepared.Prompt
 	}
+	prepared, prepareErr := builder.Prepare(implementationPrompt, prompt.SnapshotTarget{})
+	if prepareErr != nil {
+		return prepareErr
+	}
+	if prepared.Cleanup != nil {
+		defer prepared.Cleanup()
+	}
+	implementationPrompt = prepared.Prompt
 	currentAgent, resuming := tracker.NextAgent()
 
 	if !opts.quiet {
@@ -1300,10 +1305,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 
 // batchEntry holds a fetched job and its review for batch processing.
 type batchEntry struct {
-	jobID    int64
-	job      *storage.ReviewJob
-	review   *storage.Review
-	comments []storage.Response
+	jobID          int64
+	job            *storage.ReviewJob
+	review         *storage.Review
+	originalOutput string
+	comments       []storage.Response
 }
 
 // runFixBatch discovers jobs (or uses provided IDs), splits them into batches
@@ -1470,7 +1476,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if commentsErr != nil && !opts.quiet {
 			cmd.Printf("Warning: could not fetch comments for job %d: %v\n", id, commentsErr)
 		}
-		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments})
+		entries = append(entries, batchEntry{jobID: id, job: job, review: review, originalOutput: review.Output, comments: comments})
 	}
 
 	if len(entries) == 0 {
@@ -1483,6 +1489,14 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 	cfg, err := loadClientConfig()
 	if err != nil {
 		return fmt.Errorf("load config %s: %w", config.GlobalConfigPath(), err)
+	}
+	cache := newKataPromptCache()
+	for i := range entries {
+		entries[i].review.Job = entries[i].job
+		entries[i].review, err = cache.Decorate(ctx, entries[i].review)
+		if err != nil {
+			return fmt.Errorf("read Kata discussion: %w", err)
+		}
 	}
 	metadata, err := config.ResolveFixCommitMetadata(roots.worktreeRoot, cfg)
 	if err != nil {
@@ -1536,7 +1550,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			for _, e := range batch {
 				cmd.Printf("Job %d findings:\n", e.jobID)
 				cmd.Println(strings.Repeat("-", 60))
-				streamfmt.PrintMarkdownOrPlain(w, e.review.Output)
+				streamfmt.PrintMarkdownOrPlain(w, e.originalOutput)
 				cmd.Println(strings.Repeat("-", 60))
 				cmd.Println()
 				if e.job.IsReadableReview() {
@@ -1570,12 +1584,12 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			if opts.planOnly {
 				continue
 			}
-			prepared, prepareErr := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(roots.worktreeRoot, 0).Prepare(fixPrompt, prompt.SnapshotTarget{})
-			if prepareErr != nil {
-				return prepareErr
-			}
-			fixPrompt, cleanupPrompt = prepared.Prompt, prepared.Cleanup
 		}
+		prepared, prepareErr := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(roots.worktreeRoot, 0).Prepare(fixPrompt, prompt.SnapshotTarget{})
+		if prepareErr != nil {
+			return prepareErr
+		}
+		fixPrompt, cleanupPrompt = prepared.Prompt, prepared.Cleanup
 
 		if !opts.quiet {
 			cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
