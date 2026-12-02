@@ -47,18 +47,44 @@ func executeEnqueueAliasCmd(
 	return stdout.String(), stderr.String(), err
 }
 
-func TestPostCommitSubmitsHEAD(t *testing.T) {
+func TestPostCommitSubmitsCommit(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueue(t, mux)
 
-	repo.CommitFile("file.txt", "content", "initial commit")
+	head := repo.CommitFile("file.txt", "content", "initial commit")
 
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 
 	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+	assert.Equal(t, head, req.GitRef)
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
+}
+
+func TestPostCommitReviewsHookCommitWhenBranchAdvances(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	first := repo.CommitFile("first.txt", "first", "first")
+	oldHook := testHookAfterBatchPlan
+	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
+	testHookAfterBatchPlan = func() {
+		testHookAfterBatchPlan = oldHook
+		repo.CommitFile("second.txt", "second", "second")
+	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, first, (<-requests).GitRef)
+}
+
+func TestPostCommitWarnsWhenCommitCannotResolve(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "commit not queued for review: resolve commit:")
+	assert.Empty(t, requests)
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
@@ -97,10 +123,10 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
+	first := repo.CommitFile("one.txt", "one", "one")
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err, "a hook failure must not fail the commit")
-	assert.Equal(t, "HEAD", (<-requests).GitRef)
+	assert.Equal(t, first, (<-requests).GitRef)
 	assert.Equal(t,
 		"roborev: commit not queued for review: daemon busy\n"+
 			"roborev: the next commit or push will retry it\n"+
@@ -114,10 +140,10 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 	assert.Equal(t, base+".."+head, (<-requests).GitRef,
 		"the retry reviews the missed commit together with the new one")
 
-	repo.CommitFile("three.txt", "three", "three")
+	third := repo.CommitFile("three.txt", "three", "three")
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Equal(t, "HEAD", (<-requests).GitRef, "a successful retry clears the pending range")
+	assert.Equal(t, third, (<-requests).GitRef, "a successful retry clears the pending range")
 }
 
 func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testing.T) {
@@ -130,8 +156,6 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		requests <- req
 		if calls.Add(1) == 1 {
-			// Another process commits on the branch while this hook waits.
-			later = repo.CommitFile("later.txt", "later", "later")
 			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
 			return
 		}
@@ -139,10 +163,22 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 	})
 
 	base := repo.CommitFile("base.txt", "base", "base")
-	repo.CommitFile("one.txt", "one", "one")
+	first := repo.CommitFile("one.txt", "one", "one")
+	oldHook := testHookAfterBatchPlan
+	t.Cleanup(func() { testHookAfterBatchPlan = oldHook })
+	testHookAfterBatchPlan = func() {
+		testHookAfterBatchPlan = oldHook
+		later = repo.CommitFile("later.txt", "later", "later")
+	}
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	<-requests
+	assert.Equal(t, first, (<-requests).GitRef)
+	path, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	state, exists, err := loadPostCommitBatchState(path)
+	require.NoError(t, err)
+	require.True(t, exists)
+	assert.Equal(t, first, state.Branches[gitrepo.CurrentBranch(t.Context(), repo.Dir)].Tip)
 
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
@@ -285,7 +321,7 @@ func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 	require.NoError(t, err)
 
 	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+	assert.Equal(t, repo.Run("rev-parse", "HEAD"), req.GitRef)
 }
 
 func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
@@ -470,13 +506,20 @@ func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
 func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueueCapture(t, mux)
-	repo.CommitFile("file.txt", "content", "initial")
+	first := repo.CommitFile("file.txt", "content", "initial")
 	unlock, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
 	require.NoError(t, err)
-	defer func() { _ = unlock() }()
 	old := postCommitBatchLockTimeout
 	postCommitBatchLockTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { postCommitBatchLockTimeout = old })
+
+	var second string
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		second = repo.CommitFile("second.txt", "second", "second")
+	}
 
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
 	// must fail open to a single-commit review instead of dropping it. No
@@ -486,7 +529,11 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+	assert.Equal(t, first, req.GitRef)
+	require.NoError(t, unlock())
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, second, (<-reqCh).GitRef)
 	statePath, err := postCommitBatchStatePath(repo.Dir)
 	require.NoError(t, err)
 	_, err = os.Stat(statePath)
@@ -526,7 +573,7 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	// the hook must still keep the commit pending once the lock is free.
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Equal(t, "HEAD", (<-requests).GitRef)
+	assert.Equal(t, repo.Run("rev-parse", "HEAD"), (<-requests).GitRef)
 	assert.Contains(t, stderr, "the next commit or push will retry it")
 
 	head := repo.CommitFile("two.txt", "two", "two")
@@ -1287,7 +1334,7 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	repo.CommitFile("three.txt", "three", "three")
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
-	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+	assert.Equal(t, repo.Run("rev-parse", "HEAD"), (<-reqCh).GitRef)
 }
 
 func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
@@ -1367,7 +1414,7 @@ func TestEnqueueAliasWorksIdentically(t *testing.T) {
 	require.NoError(t, err)
 
 	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+	assert.Equal(t, repo.Run("rev-parse", "HEAD"), req.GitRef)
 }
 
 func TestPostCommitLogsSuccess(t *testing.T) {

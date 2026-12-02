@@ -38,6 +38,9 @@ var hookLogPath = ""
 // request is built. Tests use it to simulate concurrent git activity.
 var testHookAfterBatchPlan = func() {}
 
+// testHookBeforeBatchLock simulates a commit while a hook waits for the lock.
+var testHookBeforeBatchLock = func() {}
+
 func postCommitCmd() *cobra.Command {
 	var (
 		repoPath    string
@@ -95,6 +98,18 @@ func postCommitCmd() *cobra.Command {
 				hookLog(root, "skip", "rebase in progress")
 				return nil
 			}
+
+			// Capture the hook's commit and branch before waiting for the lock.
+			var pendingBranch, pendingHead string
+			if !flush && flushBranch == "" {
+				pendingHead, err = git.ResolveSHACtx(ctx, root, "HEAD")
+				if err != nil {
+					notQueued(root, fmt.Sprintf("resolve commit: %v", err))
+					return nil
+				}
+				pendingBranch = git.GetCurrentBranch(root)
+			}
+			testHookBeforeBatchLock()
 
 			// Migrate stale relative core.hooksPath to absolute
 			// so linked worktrees resolve hooks correctly.
@@ -183,15 +198,6 @@ func postCommitCmd() *cobra.Command {
 			// immediate review has no range yet, so record one that starts at
 			// this commit; the next commit or push then reviews it. Writing
 			// state requires the batch lock this hook holds.
-			// Capture the commit before contacting the daemon: another
-			// process can advance the branch while this hook waits.
-			var pendingBranch, pendingHead string
-			if !batch.Track {
-				pendingBranch = git.GetCurrentBranch(root)
-				if pendingBranch != "" {
-					pendingHead, _ = git.ResolveSHACtx(ctx, root, "refs/heads/"+pendingBranch)
-				}
-			}
 			keepPending := func(singleCommit bool) string {
 				if batch.Track {
 					if batch.Reason != "" {
@@ -247,7 +253,10 @@ func postCommitCmd() *cobra.Command {
 				return failed(reason, reason, !batch.Enabled)
 			}
 
-			gitRef := "HEAD"
+			gitRef := pendingHead
+			if gitRef == "" {
+				gitRef = "HEAD" // Flushes use their planned range.
+			}
 			if batch.Enabled {
 				gitRef = batch.AccumulatedRef()
 			}
