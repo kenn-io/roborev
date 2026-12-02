@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,4 +247,37 @@ func TestRealRunStopsWaitingForChildOutput(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("kata command retained its output pipe")
 	}
+}
+
+func TestRealRunCommandTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script required")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "kata")
+	pidFile := filepath.Join(dir, "child.pid")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nsleep 5 &\necho $! > \""+pidFile+"\"\nwait\n"), 0o700))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err == nil {
+				process, err := os.FindProcess(pid)
+				if err == nil {
+					_ = process.Kill()
+				}
+			}
+		}
+	})
+	c := NewCLIClient(dir)
+	c.bin = script
+	//nolint:kennlint // deadlinetest: this test exercises a real subprocess deadline
+	c.CommandTimeout = 200 * time.Millisecond
+	_, err := realRun(t.Context(), c, []string{"list"}, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "kata list: gave up after 200ms")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 1\n"), 0o700))
+	c.CommandTimeout = 0
+	_, err = realRun(t.Context(), c, []string{"list"}, nil)
+	require.NoError(t, err)
 }

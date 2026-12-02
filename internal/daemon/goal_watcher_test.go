@@ -316,7 +316,6 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 
 func TestGoalWatchReviewsSlowCheckout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var deadlines []time.Duration
 		var visited, queued []string
 		watcher := newGoalWatcher(goalWatchDeps{
 			checkouts: func(context.Context) ([]goalCheckout, error) {
@@ -325,11 +324,8 @@ func TestGoalWatchReviewsSlowCheckout(t *testing.T) {
 			inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
 				visited = append(visited, checkout.root)
 				if checkout.root == "slow" {
-					deadline, ok := ctx.Deadline()
-					require.True(t, ok)
-					deadlines = append(deadlines, time.Until(deadline))
 					select {
-					case <-time.After(3 * time.Minute):
+					case <-time.After(16 * time.Minute):
 					case <-ctx.Done():
 						return goalWatchInput{}, ctx.Err()
 					}
@@ -347,7 +343,6 @@ func TestGoalWatchReviewsSlowCheckout(t *testing.T) {
 		watcher.poll(t.Context())
 		assert.Equal(t, []string{"slow", "healthy"}, queued)
 		watcher.poll(t.Context())
-		assert.Equal(t, []time.Duration{5 * time.Minute, 5 * time.Minute}, deadlines)
 		assert.Equal(t, []string{"slow", "healthy", "slow", "healthy"}, visited)
 	})
 }
@@ -362,8 +357,11 @@ func TestGoalWatchTimeoutDoesNotGrow(t *testing.T) {
 			},
 			inspect: func(ctx context.Context, checkout goalCheckout) (goalWatchInput, error) {
 				if checkout.root == "stuck" {
-					<-ctx.Done()
-					return goalWatchInput{}, ctx.Err()
+					err := goalWatchStep(ctx, "kata", func(ctx context.Context) error {
+						<-ctx.Done()
+						return ctx.Err()
+					})
+					return goalWatchInput{}, err
 				}
 				delays = append(delays, time.Since(passStart))
 				return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: goalreview.Snapshot{Source: "superpowers"}}, nil
@@ -381,28 +379,9 @@ func TestGoalWatchTimeoutDoesNotGrow(t *testing.T) {
 	})
 }
 
-func TestGoalWatchTimeoutIgnoresJobLimit(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"), []byte("job_timeout_minutes = 1\n"), 0o600))
-	watcher := server.newGoalWatcher()
-	synctest.Test(t, func(t *testing.T) {
-		var deadlines []time.Duration
-		watcher.deps.checkouts = func(context.Context) ([]goalCheckout, error) {
-			return []goalCheckout{{root: "stuck", configRoot: root}}, nil
-		}
-		watcher.deps.inspect = func(ctx context.Context, _ goalCheckout) (goalWatchInput, error) {
-			deadline, ok := ctx.Deadline()
-			require.True(t, ok)
-			deadlines = append(deadlines, time.Until(deadline))
-			<-ctx.Done()
-			return goalWatchInput{}, ctx.Err()
-		}
-		watcher.deps.report = func(string, error) {}
-		watcher.poll(t.Context())
-		watcher.poll(t.Context())
-		assert.Equal(t, []time.Duration{5 * time.Minute, 5 * time.Minute}, deadlines)
-	})
+func TestGoalWatchCaptureTimeout(t *testing.T) {
+	assert.Equal(t, 5*time.Minute, goalWatchCaptureTimeout(&config.RepoConfig{JobTimeoutMinutes: 1}, nil))
+	assert.Equal(t, 30*time.Minute, goalWatchCaptureTimeout(&config.RepoConfig{JobTimeoutMinutes: 30}, nil))
 }
 
 func TestGoalWatchBoundsEachCheckout(t *testing.T) {
@@ -495,7 +474,8 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 				script += "if [ \"$1\" != remote ] || [ \"$(pwd -P)\" != \"$GOAL_HANG_ROOT\" ]; then exec \"" + git + "\" \"$@\"; fi\n"
 			}
 			if tc.command == "kata" {
-				script += "exec sleep 5\n"
+				t.Setenv("GOAL_KATA_CALLS", filepath.Join(bin, "calls"))
+				script += "echo call >> \"$GOAL_KATA_CALLS\"\nexec sleep 5\n"
 			} else {
 				script += "sleep 5 &\nwait\n"
 			}
@@ -520,6 +500,17 @@ func TestGoalWatchContinuesAfterHungCommand(t *testing.T) {
 			require.Len(t, server.errorLog.Recent(), 1)
 			assert.Contains(t, server.errorLog.Recent()[0].Message, first.Path())
 			assert.Contains(t, server.errorLog.Recent()[0].Message, "200ms")
+			if tc.name == "kata" {
+				watcher.poll(ctx)
+				jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+				require.NoError(t, err)
+				require.Len(t, jobs, 1)
+				assert.Equal(t, second.Path(), jobs[0].RepoPath)
+				calls, err := os.ReadFile(filepath.Join(bin, "calls"))
+				require.NoError(t, err)
+				assert.Equal(t, "call\ncall\n", string(calls))
+				require.Len(t, server.errorLog.Recent(), 1)
+			}
 			if tc.name == "remote" || tc.name == "remote-project" {
 				registered, err := db.GetRepoByPath(first.Path())
 				require.NoError(t, err)
@@ -796,4 +787,70 @@ func TestGoalWatchSkipsBareRepositoryAndKeepsLinkedCheckout(t *testing.T) {
 		canonicalGoalCheckoutPaths(t, []string{linked}),
 		canonicalGoalCheckoutPaths(t, goalCheckoutPaths(roots)),
 	)
+}
+
+type timedGoalKata struct {
+	kata.Client
+	steps int
+	delay time.Duration
+}
+
+func (c timedGoalKata) Binding(context.Context) (kata.Binding, error) {
+	return kata.Binding{Project: "test"}, nil
+}
+
+func (c timedGoalKata) List(ctx context.Context, _ kata.ListOpts) ([]kata.Issue, error) {
+	for range c.steps {
+		select {
+		case <-time.After(c.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return []kata.Issue{{ShortID: "a", Status: "open"}}, nil
+}
+
+func TestGoalWatchCaptureLimits(t *testing.T) {
+	root := t.TempDir()
+	goalArtifacts(t, root)
+	for _, tc := range []struct {
+		name           string
+		minutes, steps int
+		delay, elapsed time.Duration
+		queued         bool
+	}{
+		{"floor", 1, 1, 85 * time.Second, 85 * time.Second, true},
+		{"large graph", 30, 8, 2 * time.Minute, 16 * time.Minute, true},
+		{"ceiling", 10, 8, 2 * time.Minute, 10 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var queued bool
+				var report error
+				watcher := newGoalWatcher(goalWatchDeps{
+					checkouts: func(context.Context) ([]goalCheckout, error) { return []goalCheckout{{root: root}}, nil },
+					inspect: func(ctx context.Context, _ goalCheckout) (goalWatchInput, error) {
+						snapshot, err := goalWatchCapture(ctx, root, goalreview.Selection{}, timedGoalKata{steps: tc.steps, delay: tc.delay}, goalWatchCaptureTimeout(&config.RepoConfig{JobTimeoutMinutes: tc.minutes}, nil))
+						return goalWatchInput{enabled: true, watch: []string{"goal"}, snapshot: snapshot}, err
+					},
+					completed: func(string, []string) (string, error) { return "", nil },
+					pending:   func(string, []string) ([]string, error) { return nil, nil },
+					enqueue: func(context.Context, goalCheckout, goalreview.Snapshot) (string, error) {
+						queued = true
+						return "admitted", nil
+					},
+					report: func(_ string, err error) { report = err },
+				})
+				watcher.poll(t.Context())
+				assert.Equal(t, tc.elapsed, time.Since(start))
+				assert.Equal(t, tc.queued, queued)
+				if tc.queued {
+					require.NoError(t, report)
+				} else {
+					require.ErrorContains(t, report, "goal review for "+root+": gave up after 10m0s")
+				}
+			})
+		})
+	}
 }

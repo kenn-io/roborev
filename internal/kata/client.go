@@ -22,10 +22,12 @@ import (
 
 // CLIClient implements Client by shelling out to the kata CLI.
 type CLIClient struct {
-	bin     string
-	workdir string
-	env     []string
-	run     func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
+	// CommandTimeout bounds each Kata command when set.
+	CommandTimeout time.Duration
+	bin            string
+	workdir        string
+	env            []string
+	run            func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
 }
 
 var _ Client = (*CLIClient)(nil)
@@ -58,6 +60,13 @@ func buildKataCmd(ctx context.Context, c *CLIClient, args []string, stdin io.Rea
 // realRun executes kata and returns stdout. A missing binary becomes
 // ErrUnavailable; a non-zero exit includes stderr.
 func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error) {
+	parent := ctx
+	if c.CommandTimeout > 0 {
+		//nolint:kennlint // deadlinetest: subprocess deadlines use the real clock
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.CommandTimeout)
+		defer cancel()
+	}
 	cmd := buildKataCmd(ctx, c, args, stdin)
 
 	verb := "kata"
@@ -72,6 +81,9 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 		}
 		// A cancelled or timed-out context surfaces as a killed-process
 		// ExitError; preserve ctx.Err so callers can errors.Is it.
+		if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
+			return nil, fmt.Errorf("kata %s: gave up after %s: %w", verb, c.CommandTimeout, context.DeadlineExceeded)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("kata %s: %w", verb, ctxErr)
 		}

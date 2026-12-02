@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,8 +26,7 @@ type goalWatchInput struct {
 	snapshot goalreview.Snapshot
 }
 
-// Capturing 2,001 issues and 1,999 links from compact Kata list results took
-// 85.0 and 76.7 seconds in two runs. Five minutes leaves room for slower captures.
+// Each external command and enqueue step gets at most five minutes.
 var goalWatchTimeout = 5 * time.Minute
 
 func goalWatchStep(ctx context.Context, label string, fn func(context.Context) error) error {
@@ -78,9 +78,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 		seen[root] = true
 		err := checkout.err
 		if err == nil {
-			err = goalWatchStep(ctx, fmt.Sprintf("goal review for %s", root), func(ctx context.Context) error {
-				return w.pollCheckout(ctx, checkout)
-			})
+			err = w.pollCheckout(ctx, checkout)
 		}
 		w.report(root, err)
 	}
@@ -102,38 +100,40 @@ func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout) e
 	if err != nil {
 		return err
 	}
-	if !input.enabled || len(input.watch) == 0 {
-		delete(w.fingerprints, root)
-		return nil
-	}
-	if _, loaded := w.fingerprints[root]; !loaded {
-		completed, err := w.deps.completed(root, input.watch)
+	return goalWatchStep(ctx, fmt.Sprintf("goal review for %s", root), func(ctx context.Context) error {
+		if !input.enabled || len(input.watch) == 0 {
+			delete(w.fingerprints, root)
+			return nil
+		}
+		if _, loaded := w.fingerprints[root]; !loaded {
+			completed, err := w.deps.completed(root, input.watch)
+			if err != nil {
+				return err
+			}
+			w.fingerprints[root] = completed
+		}
+		hash := input.snapshot.WatchID(input.watch)
+		if hash == w.fingerprints[root] {
+			return nil
+		}
+		pending, err := w.deps.pending(root, input.watch)
 		if err != nil {
 			return err
 		}
-		w.fingerprints[root] = completed
-	}
-	hash := input.snapshot.WatchID(input.watch)
-	if hash == w.fingerprints[root] {
+		if slices.Contains(pending, hash) {
+			w.fingerprints[root] = hash
+			return nil
+		}
+		if len(pending) > 0 {
+			return nil
+		}
+		admitted, err := w.deps.enqueue(ctx, checkout, input.snapshot)
+		if err != nil {
+			return err
+		}
+		w.fingerprints[root] = admitted
 		return nil
-	}
-	pending, err := w.deps.pending(root, input.watch)
-	if err != nil {
-		return err
-	}
-	if slices.Contains(pending, hash) {
-		w.fingerprints[root] = hash
-		return nil
-	}
-	if len(pending) > 0 {
-		return nil
-	}
-	admitted, err := w.deps.enqueue(ctx, checkout, input.snapshot)
-	if err != nil {
-		return err
-	}
-	w.fingerprints[root] = admitted
-	return nil
+	})
 }
 
 func (w *goalWatcher) report(root string, err error) {
@@ -281,6 +281,28 @@ func (s *Server) startGoalWatcher(ctx context.Context) {
 	go func() { defer close(done); watcher.run(watchCtx) }()
 }
 
+func goalWatchCaptureTimeout(repo *config.RepoConfig, global *config.Config) time.Duration {
+	minutes := config.ResolveJobTimeoutFromConfig(repo, global)
+	if int64(minutes) > math.MaxInt64/int64(time.Minute) {
+		return time.Duration(math.MaxInt64)
+	}
+	return max(goalWatchTimeout, time.Duration(minutes)*time.Minute)
+}
+
+func goalWatchCapture(ctx context.Context, root string, selection goalreview.Selection, client kata.Client, captureTimeout time.Duration) (goalreview.Snapshot, error) {
+	captureCtx, cancel := withWallClockTimeout(ctx, captureTimeout)
+	defer cancel()
+	snapshot, err := goalreview.Capture(captureCtx, root, selection, client)
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		limit := goalWatchTimeout
+		if errors.Is(captureCtx.Err(), context.DeadlineExceeded) {
+			limit = captureTimeout
+		}
+		return snapshot, fmt.Errorf("goal review for %s: gave up after %s", root, limit)
+	}
+	return snapshot, err
+}
+
 func (s *Server) newGoalWatcher() *goalWatcher {
 	return newGoalWatcher(goalWatchDeps{
 		checkouts: s.goalCheckouts,
@@ -298,7 +320,10 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			if err != nil {
 				return input, err
 			}
-			input.snapshot, err = goalreview.Capture(ctx, checkout.root, selection, kata.NewCLIClient(checkout.configRoot))
+			captureTimeout := goalWatchCaptureTimeout(repo, s.configWatcher.Config())
+			client := kata.NewCLIClient(checkout.configRoot)
+			client.CommandTimeout = goalWatchTimeout
+			input.snapshot, err = goalWatchCapture(ctx, checkout.root, selection, client, captureTimeout)
 			if errors.Is(err, goalreview.ErrNoSpecs) {
 				return goalWatchInput{}, nil
 			}
