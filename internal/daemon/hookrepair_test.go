@@ -232,15 +232,6 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 	})
 }
 
-func captureHookRepairLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logs bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(previous) })
-	return &logs
-}
-
 func TestLostPostCommitWarning(t *testing.T) {
 	for _, outside := range []bool{false, true} {
 		for _, state := range []string{"post-rewrite", "pre-push", "none", "installed", "unmanaged with companion", "unmanaged", "wrapper"} {
@@ -292,7 +283,10 @@ func TestLostPostCommitWarning(t *testing.T) {
 }
 
 func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
-	logs := captureHookRepairLog(t)
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
 	repo := testutil.NewTestRepo(t)
 	require.NoError(t, os.WriteFile(repo.GetHookPath("post-rewrite"), []byte("# roborev\n"), 0o755))
 	repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
