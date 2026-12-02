@@ -129,6 +129,66 @@ func TestPostCommitKeepsCommitWhenOtherBranchHasPendingRange(t *testing.T) {
 	assert.Equal(t, before, after)
 }
 
+func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
+	for _, format := range []struct{ name, option string }{
+		{"sha256", "--object-format=sha256"},
+		{"reftable", "--ref-format=reftable"},
+	} {
+		t.Run(format.name, func(t *testing.T) {
+			_, mux := setupTestEnvironment(t)
+			requests := mockEnqueueCapture(t, mux)
+			repo := &TestGitRepo{Dir: t.TempDir(), t: t}
+			init := exec.CommandContext(t.Context(), "git", "init", format.option, repo.Dir)
+			output, err := init.CombinedOutput()
+			if err != nil && (strings.Contains(string(output), "unknown option") || strings.Contains(string(output), "unknown hash algorithm")) {
+				t.Skipf("git does not support %s: %s", format.option, output)
+			}
+			require.NoError(t, err, "%s", output)
+			commit := func(name string) string {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, name), []byte(name), 0o644))
+				repo.Run("add", name)
+				repo.Run("commit", "-m", name)
+				return repo.Run("rev-parse", "HEAD")
+			}
+			commit("base")
+			repo.Run("checkout", "-b", "other")
+			other := commit("other")
+			recorded, err := rememberFailedPostCommit(t.Context(), repo.Dir, "other", other)
+			require.NoError(t, err)
+			require.True(t, recorded)
+			statePath, err := postCommitBatchStatePath(repo.Dir)
+			require.NoError(t, err)
+			before, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+			repo.Run("checkout", "-b", "first")
+			first := commit("first")
+			var second string
+			oldHook := testHookBeforeBatchLock
+			t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+			testHookBeforeBatchLock = func() {
+				testHookBeforeBatchLock = oldHook
+				second = commit("second")
+				repo.Run("checkout", "other")
+			}
+			_, _, err = executePostCommitCmd("--repo", repo.Dir)
+			require.NoError(t, err)
+			req := <-requests
+			assert.Equal(t, first, req.GitRef)
+			assert.Equal(t, "first", req.Branch)
+			after, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			repo.Run("checkout", "first")
+			_, _, err = executePostCommitCmd("--repo", repo.Dir)
+			require.NoError(t, err)
+			req = <-requests
+			assert.Equal(t, second, req.GitRef)
+			assert.Equal(t, "first", req.Branch)
+		})
+	}
+}
+
 func TestPostCommitStaleHookLeavesNewerPendingRange(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	requests := mockEnqueueCapture(t, mux)

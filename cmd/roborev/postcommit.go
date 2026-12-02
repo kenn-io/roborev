@@ -104,6 +104,11 @@ func postCommitCmd() *cobra.Command {
 			if !flush && flushBranch == "" {
 				if metadata, err := git.ReadCheckoutMetadata(root); err == nil {
 					pendingHead, pendingBranch = metadata.Head, metadata.Branch
+				} else {
+					reader := git.OpenEnqueueMetadataReader(ctx, root)
+					if head, err := reader.Resolve("HEAD"); err == nil {
+						pendingHead, pendingBranch = head, reader.CurrentBranch()
+					}
 				}
 			}
 			testHookBeforeBatchLock()
