@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -543,8 +544,35 @@ describe("SettingsView repositories", () => {
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).not.toBeChecked();
     expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toHaveAccessibleDescription(
+      /Scheduled analysis, goal reviews, and manual reviews continue/,
+    );
+    expect(
       screen.queryByRole("button", { name: "Save" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps an added repository when the initial load finishes later", async () => {
+    let finishLoad!: (value: { repositories: WebRepository[] }) => void;
+    api.getWebRepositories.mockImplementationOnce(
+      () => new Promise((resolve) => (finishLoad = resolve)),
+    );
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
+    api.addWebRepository.mockResolvedValue({ repositories: [app, lib] });
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Checkout path" }),
+      {
+        target: { value: "/work/lib" },
+      },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("/work/lib");
+    await act(async () => finishLoad({ repositories: [app] }));
+    expect(screen.getByText("/work/lib")).toBeInTheDocument();
   });
 
   it("adds the trimmed path and clears the input", async () => {

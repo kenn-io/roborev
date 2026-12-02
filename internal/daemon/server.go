@@ -3841,6 +3841,8 @@ func (s *Server) humaRegisterRepo(
 		)
 	}
 
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	repo, err := s.registerRepoPath(ctx, repoRoot)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())

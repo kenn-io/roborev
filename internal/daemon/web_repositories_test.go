@@ -133,6 +133,16 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	assert.False(ok)
 	_, ok = listedWebRepository(out, other.Path())
 	assert.True(ok)
+	for _, paused := range []bool{true, false} {
+		input := &WebRepositoryPausedInput{}
+		input.Body.RootPath = repo.Path()
+		input.Body.Paused = paused
+		_, err = server.humaSetWebRepositoryPaused(ctx, input)
+		require.Error(t, err)
+		state, stateErr := server.db.RepoReviewState(ctx, repo.Path())
+		require.NoError(t, stateErr)
+		assert.Equal(storage.RepoReviewsRemoved, state)
+	}
 	third := repo.CommitFile("a.txt", "c\n", "third")
 	response = postCommitEnqueue(t, server, repo, third)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())

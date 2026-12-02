@@ -39,6 +39,7 @@
   let removing = $state<WebRepository | null>(null);
   // Remounts the switches after a failed change so they show the saved state.
   let resets = $state(0);
+  let revision = 0;
   const requests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
 
   function run(
@@ -84,12 +85,19 @@
 
   function load(): void {
     loadError = false;
+    const loadedRevision = revision;
     run(
       "load repositories",
       (signal) => getWebRepositories({ signal }),
       "",
-      () => (loadError = true),
+      () => {
+        if (revision === loadedRevision) loadError = true;
+      },
       () => {},
+      () => {},
+      (result) => {
+        if (revision === loadedRevision) repositories = result.repositories;
+      },
     );
   }
 
@@ -104,7 +112,10 @@
       "Could not add the repository.",
       (message) => (addError = message),
       () => (adding = false),
-      () => (path = ""),
+      () => {
+        revision++;
+        path = "";
+      },
     );
   }
 
@@ -128,6 +139,7 @@
       () => delete pending[key],
       () => {},
       (result) => {
+        revision++;
         const updated = result.repositories.find(
           (item) => item.root_path === key,
         );
@@ -202,6 +214,11 @@
     <Notice tone="error" variant="inline" message={addError} />
   {/if}
 
+  <p class="hint" id="pause-reviews-hint">
+    Pausing stops automatic reviews of new commits. Scheduled analysis, goal
+    reviews, and manual reviews continue.
+  </p>
+
   {#if repositories === null}
     {#if loadError}
       <Notice
@@ -231,6 +248,7 @@
                 <Toggle
                   label="Pause reviews"
                   ariaLabel={`Pause reviews in ${repo.name}`}
+                  ariaDescribedby="pause-reviews-hint"
                   checked={repo.paused}
                   disabled={!editable || busy || adding}
                   onchange={(paused) => setPaused(repo, paused)}

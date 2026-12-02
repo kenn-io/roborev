@@ -184,6 +184,13 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
 	}
+	current, err := s.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if current == storage.RepoReviewsRemoved {
+		return nil, huma.Error404NotFound("repository not found")
+	}
 	if err := s.db.SetRepoReviewState(ctx, repo.RootPath, state); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
