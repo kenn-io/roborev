@@ -162,7 +162,8 @@ func TestIntegration_GetOrCreateCommits(t *testing.T) { //nolint:paralleltest //
 	require.NoError(t, err)
 	ids, success, err = env.Pool.GetOrCreateCommits(t.Context(), []commitLookup{{repoID, "invalid-batch", "Ren\xe9", "caf\xe9 fix", time.Now()}})
 	require.NoError(t, err)
-	require.Equal(t, []bool{true}, success)
+	require.Len(t, success, 1)
+	require.NoError(t, success[0])
 	require.Len(t, ids, 1)
 	for _, commitID := range []int64{id, ids[0]} {
 		var author, subject string
@@ -214,9 +215,10 @@ func TestIntegration_HeldJobs(t *testing.T) { //nolint:paralleltest // owns its 
 	db := env.openDB("held.db")
 	repo, err := db.GetOrCreateRepo("/test/repo", "held-repo")
 	require.NoError(t, err)
-	bad, _ := createCompletedReview(t, db, repo.ID, "3f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", string([]byte{0xff}), "subject", "prompt", "output")
-	bad2, _ := createCompletedReview(t, db, repo.ID, "4f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", "author", string([]byte{0xff}), "prompt", "output")
+	bad, _ := createCompletedReview(t, db, repo.ID, "3f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", "author", "subject", "prompt", "output")
+	bad2, _ := createCompletedReview(t, db, repo.ID, "4f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", "author", "subject", "prompt", "output")
 	good, _ := createCompletedReview(t, db, repo.ID, "good", "author", "subject", "prompt", "output")
+	env.rejectCommitWrites("NEW.sha IN ('3f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', '4f2a1c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a39')", "23514", "invalid commit")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
@@ -229,7 +231,7 @@ func TestIntegration_HeldJobs(t *testing.T) { //nolint:paralleltest // owns its 
 	assert.Equal(t, bad.ID, held[0].ID)
 	assert.Equal(t, bad2.ID, held[1].ID)
 	assert.Equal(t, "commit 3f2a1c9", held[0].Label)
-	assert.Contains(t, held[0].Reason, "UTF8")
+	assert.Contains(t, held[0].Reason, "invalid commit")
 	pending, err := db.GetJobsToSync(machineID, 10)
 	require.NoError(t, err)
 	require.Len(t, pending, 2)
@@ -337,16 +339,14 @@ func TestIntegration_HeldJobWriteFailure(t *testing.T) { //nolint:paralleltest /
 			db := env.openDB("hold-write.db")
 			repo, err := db.GetOrCreateRepo("/test/repo", "hold-write-repo")
 			require.NoError(t, err)
-			author := "author"
-			if location == "commit" {
-				author = string([]byte{0xff})
-			}
-			createCompletedReview(t, db, repo.ID, "held-write", author, "subject", "prompt", "output")
+			createCompletedReview(t, db, repo.ID, "held-write", "author", "subject", "prompt", "output")
 			machineID, err := db.GetMachineID()
 			require.NoError(t, err)
 			require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
 			if location == "job" {
 				env.rejectJobWrites("true", "23514", "invalid job", false)
+			} else {
+				env.rejectCommitWrites("NEW.sha = 'held-write'", "23514", "invalid commit")
 			}
 			_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_hold BEFORE INSERT ON sync_state WHEN NEW.key LIKE 'held:job:%' BEGIN SELECT RAISE(FAIL, 'hold write failed'); END`)
 			require.NoError(t, err)
@@ -363,8 +363,9 @@ func TestIntegration_HeldJobsStopRetrying(t *testing.T) { //nolint:paralleltest 
 	repo, err := db.GetOrCreateRepo("/test/repo", "retry-limit-repo")
 	require.NoError(t, err)
 	for i := range syncBatchSize + 1 {
-		createCompletedReview(t, db, repo.ID, fmt.Sprintf("bad-%d", i), string([]byte{0xff}), "subject", "prompt", "output")
+		createCompletedReview(t, db, repo.ID, fmt.Sprintf("bad-%d", i), "author", "subject", "prompt", "output")
 	}
+	env.rejectCommitWrites("NEW.sha LIKE 'bad-%'", "23514", "invalid commit")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
@@ -399,7 +400,8 @@ func TestIntegration_SyncNowRetriesHeldJob(t *testing.T) { //nolint:paralleltest
 	db := env.openDB("sync-now-held.db")
 	repo, err := db.GetOrCreateRepo("/test/repo", "sync-now-held-repo")
 	require.NoError(t, err)
-	job, _ := createCompletedReview(t, db, repo.ID, "sync-now-held", string([]byte{0xff}), "subject", "prompt", "output")
+	job, _ := createCompletedReview(t, db, repo.ID, "sync-now-held", "author", "subject", "prompt", "output")
+	env.rejectCommitWrites("NEW.sha = 'sync-now-held'", "23514", "invalid commit")
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.RegisterMachine(t.Context(), machineID, "test"))
@@ -408,7 +410,7 @@ func TestIntegration_SyncNowRetriesHeldJob(t *testing.T) { //nolint:paralleltest
 		_, err = worker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
 		require.NoError(t, err)
 	}
-	_, err = db.ExecContext(t.Context(), `UPDATE commits SET author = 'author' WHERE sha = ?`, "sync-now-held")
+	_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_commit_write ON roborev.commits`)
 	require.NoError(t, err)
 	worker = startSyncWorkerNoSync(t, db, env.pgURL, "test", "1h")
 	before, err := db.HeldSyncItems(t.Context(), machineID)

@@ -76,6 +76,26 @@ func (e *integrationEnv) rejectJobWrites(condition, errorCode, message string, c
 	})
 }
 
+func (e *integrationEnv) rejectCommitWrites(condition, errorCode, message string) {
+	e.T.Helper()
+	_, err := e.Pool.pool.Exec(e.T.Context(), fmt.Sprintf(`
+		CREATE FUNCTION roborev.reject_commit_write() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF %s THEN
+				RAISE EXCEPTION '%s' USING ERRCODE = '%s';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER reject_commit_write BEFORE INSERT ON roborev.commits
+		FOR EACH ROW EXECUTE FUNCTION roborev.reject_commit_write()`, condition, message, errorCode))
+	require.NoError(e.T, err)
+	e.T.Cleanup(func() {
+		_, _ = e.Pool.pool.Exec(context.WithoutCancel(e.T.Context()), `
+			DROP TRIGGER IF EXISTS reject_commit_write ON roborev.commits;
+			DROP FUNCTION IF EXISTS roborev.reject_commit_write()`)
+	})
+}
+
 // newIntegrationEnv creates a test environment: connects to Postgres, wipes and recreates the schema,
 // and provides a temp directory for SQLite databases.
 func newIntegrationEnv(t *testing.T) *integrationEnv {
