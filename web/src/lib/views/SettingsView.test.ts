@@ -319,6 +319,28 @@ describe("SettingsView", () => {
     });
   });
 
+  it("adds a price for a repository ACP agent", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Agent name" }), {
+      target: { value: "acp.repo-reviewer" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
+      {
+        target: { value: "0.23" },
+      },
+    );
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+    expect(
+      api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs,
+    ).toMatchObject({
+      "acp.repo-reviewer": 23,
+    });
+  });
+
   it("keeps budget values while routing is off", async () => {
     const save = await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));

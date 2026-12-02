@@ -93,6 +93,7 @@
   ];
 
   let active = $state("agents");
+  let newAgent = $state("");
   let settings = $state<WebSettings | null>(null);
   let draft = $state<Draft | null>(null);
   let loadError = $state(false);
@@ -136,6 +137,7 @@
           ...new Set([
             ...settings.agents.map((agent) => agent.name),
             ...Object.keys(settings.budget.agent_costs),
+            ...Object.keys(draft?.agent_costs ?? {}),
           ]),
         ].sort(),
   );
@@ -303,8 +305,16 @@
 
   function discard(): void {
     if (settings === null) return;
+    newAgent = "";
     draft = toDraft(settings);
     saveError = null;
+  }
+
+  function addPricedAgent(): void {
+    const name = newAgent.trim();
+    if (draft === null || !name || pricedAgents.includes(name)) return;
+    draft.agent_costs[name] = null;
+    newAgent = "";
   }
 
   function clearOverride(key: string): void {
@@ -602,6 +612,24 @@
                 </li>
               {/each}
             </ul>
+            <div class="costs__add">
+              <TextInput
+                ariaLabel="Agent name"
+                placeholder="Agent name, e.g. acp.reviewer"
+                value={newAgent}
+                disabled={locked || !draft.budget_enabled}
+                oninput={(name) => (newAgent = name)}
+                block
+              />
+              <Button
+                label="Add agent"
+                disabled={locked ||
+                  !draft.budget_enabled ||
+                  !newAgent.trim() ||
+                  pricedAgents.includes(newAgent.trim())}
+                onclick={addPricedAgent}
+              />
+            </div>
           </div>
         </SettingsSection>
         <SettingsSection
@@ -975,6 +1003,12 @@
     margin-top: var(--space-3);
     padding-top: var(--space-5);
     border-top: 1px solid var(--border-muted);
+  }
+
+  .costs__add {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
   }
 
   .costs__item {
