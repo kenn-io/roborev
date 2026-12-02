@@ -493,7 +493,9 @@
               {/if}
             </span>
             <NumberInput
-              class="number"
+              class={saving && editable && pinned === 0
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-workers"
               ariaDescribedby={workersHint}
               value={pinned > 0 ? pinned : draft.limits.max_workers}
@@ -518,7 +520,9 @@
               {/if}
             </span>
             <NumberInput
-              class="number"
+              class={saving && editable
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-timeout"
               ariaDescribedby={limitErrors.job_timeout_minutes
                 ? "settings-timeout-error"
@@ -550,6 +554,7 @@
               >
             </span>
             <Toggle
+              class={saving && editable ? "limits-save-pending" : ""}
               ariaLabel="Route by spend"
               disabled={locked}
               bind:checked={draft.budget_enabled}
@@ -560,7 +565,9 @@
               >Daily limit</label
             >
             <NumberInput
-              class="number"
+              class={saving && editable && draft.budget_enabled
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-daily-limit"
               value={draft.daily_limit}
               min={0}
@@ -580,7 +587,9 @@
               >
             </span>
             <NumberInput
-              class="number"
+              class={saving && editable && draft.budget_enabled
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-reserve"
               value={draft.reserve_floor}
               min={0}
@@ -607,7 +616,9 @@
                     >{name}</label
                   >
                   <NumberInput
-                    class="number"
+                    class={saving && editable && draft.budget_enabled
+                      ? "number limits-save-pending"
+                      : "number"}
                     id={`settings-cost-${name}`}
                     value={draft.agent_costs[name] ?? null}
                     min={0}
@@ -631,6 +642,9 @@
             >
               <span class="costs__new">
                 <TextInput
+                  class={saving && editable && draft.budget_enabled
+                    ? "limits-save-pending"
+                    : ""}
                   ariaLabel="Agent name"
                   ariaDescribedby={newAgentListed
                     ? "settings-new-agent-error"
@@ -677,7 +691,9 @@
               >
             </span>
             <NumberInput
-              class="number"
+              class={saving && editable
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-prompt-retention"
               value={draft.limits.prompt_retention_days}
               min={0}
@@ -694,7 +710,9 @@
               >Keep job logs</label
             >
             <NumberInput
-              class="number"
+              class={saving && editable
+                ? "number limits-save-pending"
+                : "number"}
               id="settings-log-retention"
               value={draft.limits.job_log_retention_days}
               min={0}
@@ -997,6 +1015,10 @@
   .textarea:disabled {
     cursor: not-allowed;
     opacity: 0.6;
+  }
+
+  :global(.limits-save-pending) {
+    --opacity-disabled: 1;
   }
 
   .row {
