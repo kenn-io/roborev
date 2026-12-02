@@ -101,8 +101,7 @@ func (db *DB) HoldComment(ctx context.Context, id int64, reason string) error {
 
 const experimentHoldPrefix = "held:experiment:"
 
-const reviewHoldPrefix = "held:review:"
-
+// heldReviewState is the sync_state value for a review this reader cannot decode.
 type heldReviewState struct {
 	ReviewUUID    uuid.UUID `json:"review_uuid"`
 	Since         time.Time `json:"since"`
@@ -110,127 +109,43 @@ type heldReviewState struct {
 	Reason        string    `json:"reason"`
 }
 
-type heldReview struct {
-	JobUUID uuid.UUID
-	State   heldReviewState
-}
+func reviewHoldKey(jobUUID uuid.UUID) string { return "held:review:" + jobUUID.String() }
 
-func reviewHoldKey(jobUUID uuid.UUID) string { return reviewHoldPrefix + jobUUID.String() }
-
-func parseHeldReviewState(value string) (heldReviewState, error) {
-	var state heldReviewState
-	if err := json.Unmarshal([]byte(value), &state); err != nil {
-		return heldReviewState{}, err
-	}
-	if state.ReviewUUID == uuid.Nil() || state.Since.IsZero() ||
-		state.ReaderVersion == "" || state.Reason == "" {
-		return heldReviewState{}, errors.New("held review state is incomplete")
-	}
-	return state, nil
-}
-
-func readHeldReview(ctx context.Context, store experimentStore, jobUUID uuid.UUID) (heldReviewState, bool, bool, error) {
-	var value string
-	err := store.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = ?`,
-		reviewHoldKey(jobUUID)).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		return heldReviewState{}, false, false, nil
-	}
-	if err != nil {
-		return heldReviewState{}, false, false, err
-	}
-	state, err := parseHeldReviewState(value)
-	if err != nil {
-		return heldReviewState{}, true, true, nil
-	}
-	return state, true, false, nil
-}
-
-func recordHeldReview(ctx context.Context, store experimentStore, jobUUID, reviewUUID uuid.UUID, reason string) (bool, error) {
-	old, found, malformed, err := readHeldReview(ctx, store, jobUUID)
-	if err != nil {
-		return false, err
-	}
-	if malformed {
-		return false, nil
-	}
-	since := time.Now().UTC()
-	if found && old.ReviewUUID == reviewUUID {
-		since = old.Since
-	}
-	state := heldReviewState{
-		ReviewUUID: reviewUUID, Since: since, ReaderVersion: version.Version, Reason: reason,
-	}
-	value, err := json.Marshal(state)
-	if err != nil {
-		return false, err
-	}
-	serialized := string(value)
-	if found {
-		var current string
-		if err := store.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = ?`,
-			reviewHoldKey(jobUUID)).Scan(&current); err != nil {
-			return false, err
-		}
-		if current == serialized {
-			return false, nil
-		}
-	}
-	_, err = store.ExecContext(ctx, `INSERT INTO sync_state (key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, reviewHoldKey(jobUUID), serialized)
-	return err == nil, err
-}
-
-func (db *DB) heldReviewsToRetry(ctx context.Context) ([]heldReview, error) {
-	rows, err := db.QueryContext(ctx, `SELECT substr(key, 13), value FROM sync_state
-		WHERE key >= 'held:review:' AND key < 'held:review;'`)
+// heldReviewsToRetry lists jobs whose held review this reader has not tried.
+func (db *DB) heldReviewsToRetry(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := db.QueryContext(ctx, `SELECT substr(key, 13) FROM sync_state
+		WHERE key >= 'held:review:' AND key < 'held:review;'
+		AND json_extract(value, '$.reader_version') <> ?`, version.Version)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var held []heldReview
+	var jobUUIDs []uuid.UUID
 	for rows.Next() {
-		var rawUUID, value string
-		if err := rows.Scan(&rawUUID, &value); err != nil {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		jobUUID, err := uuid.Parse(rawUUID) //nolint:forbidigo // sync_state TEXT value boundary.
-		if err != nil {
-			continue
-		}
-		state, err := parseHeldReviewState(value)
-		if err != nil || state.ReaderVersion == version.Version {
-			continue
-		}
-		held = append(held, heldReview{JobUUID: jobUUID, State: state})
+		jobUUIDs = append(jobUUIDs, id)
 	}
-	return held, rows.Err()
+	return jobUUIDs, rows.Err()
 }
 
 func (s *pullSession) clearHeldReview(ctx context.Context, jobUUID uuid.UUID) error {
-	_, found, malformed, err := readHeldReview(ctx, s, jobUUID)
-	if err != nil || !found || malformed {
-		return err
-	}
-	result, err := s.exec(ctx, `DELETE FROM sync_state WHERE key = ?`, reviewHoldKey(jobUUID))
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	s.changed = s.changed || rows > 0
-	return nil
+	_, err := s.exec(ctx, `DELETE FROM sync_state WHERE key = ?`, reviewHoldKey(jobUUID))
+	s.changed = s.changed || err == nil
+	return err
 }
 
-func (s *pullSession) holdUnreadableReview(ctx context.Context, jobUUID, reviewUUID uuid.UUID, reason string) error {
-	changed, err := recordHeldReview(ctx, s, jobUUID, reviewUUID, reason)
+func (s *pullSession) holdUnreadableReview(ctx context.Context, jobUUID uuid.UUID, state heldReviewState) error {
+	value, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	s.changed = s.changed || changed
-	return nil
+	_, err = s.exec(ctx, `INSERT INTO sync_state (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, reviewHoldKey(jobUUID), string(value))
+	s.changed = s.changed || err == nil
+	return err
 }
 
 func experimentHoldKey(id string) string { return experimentHoldPrefix + id }
@@ -288,13 +203,11 @@ func (db *DB) HeldSyncItems(ctx context.Context, machineID uuid.UUID) ([]HeldSyn
 			return nil, err
 		}
 		if item.Kind == "review" {
-			state, err := parseHeldReviewState(value)
-			if err != nil {
-				item.Reason = "held review state is invalid"
-			} else {
-				item.Since = state.Since
-				item.Reason = state.Reason
+			var state heldReviewState
+			if err := json.Unmarshal([]byte(value), &state); err != nil {
+				return nil, err
 			}
+			item.Since, item.Reason = state.Since, state.Reason
 			if sha != "" {
 				item.Label = "commit " + git.ShortSHA(sha)
 			}
@@ -1106,28 +1019,30 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 
 // SyncableReview contains review data needed for sync
 type SyncableReview struct {
+	// PreserveRemoteContent applies only the close state to the stored review.
+	PreserveRemoteContent bool
+
 	// MetadataOnly republishes an already-synced review after its parent upload.
 	// It repairs attempt identity without overwriting edits made by a peer.
-	MetadataOnly          bool
-	PreserveRemoteContent bool
-	JobEnqueuedAt         time.Time
-	JobSourceMachineID    uuid.UUID
-	JobEnqueuedAtRaw      string
-	UpdatedAtRaw          string
-	ID                    int64
-	UUID                  uuid.UUID
-	JobID                 int64
-	JobUUID               uuid.UUID
-	Agent                 string
-	Output                string
-	Closed                bool
-	VerdictBool           *bool
-	StructuredOutput      jsontext.Value
-	ReviewedFileCount     *int
-	ExcludedFileCount     *int
-	UpdatedByMachineID    uuid.UUID
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	MetadataOnly       bool
+	JobEnqueuedAt      time.Time
+	JobSourceMachineID uuid.UUID
+	JobEnqueuedAtRaw   string
+	UpdatedAtRaw       string
+	ID                 int64
+	UUID               uuid.UUID
+	JobID              int64
+	JobUUID            uuid.UUID
+	Agent              string
+	Output             string
+	Closed             bool
+	VerdictBool        *bool
+	StructuredOutput   jsontext.Value
+	ReviewedFileCount  *int
+	ExcludedFileCount  *int
+	UpdatedByMachineID uuid.UUID
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 const reviewsToSyncQuery = `
@@ -1139,7 +1054,7 @@ const reviewsToSyncQuery = `
 			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL),
 			r.updated_by_machine_id = ? AND r.synced_at IS NULL AND EXISTS (
 				SELECT 1 FROM sync_state s WHERE s.key = 'held:review:' || j.uuid
-				AND CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.review_uuid') ELSE '' END = r.uuid
+				AND json_extract(s.value, '$.review_uuid') = r.uuid
 			)
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
@@ -1572,16 +1487,17 @@ func (db *DB) upsertPulledReview(r PulledReview) (bool, error) {
 func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (bool, error) {
 	// First, find the job_id by uuid
 	var jobID int64
-	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt string
+	var jobType, threshold, enqueuedAt, status, reviewCreatedAt, reviewUpdatedAt, holdValue string
 	var locallyOwned, hasReview, sameReview, pendingReview bool
 	var sourceMachineID uuid.UUID
 	err := s.queryRow(ctx, `SELECT j.id, j.job_type, COALESCE(j.min_severity, ''), j.enqueued_at, j.status,
 		COALESCE(j.source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
 		rv.id IS NOT NULL, COALESCE(rv.uuid = ?, 0), COALESCE(rv.created_at, ''), COALESCE(rv.updated_at, ''), COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
-		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0)
+		COALESCE(rv.synced_at IS NULL AND rv.updated_by_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id'), 0),
+		COALESCE((SELECT value FROM sync_state WHERE key = 'held:review:' || j.uuid), '')
 		FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id WHERE j.uuid = ?`,
 		r.UUID, r.JobUUID).Scan(&jobID, &jobType, &threshold, &enqueuedAt, &status,
-		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview)
+		&locallyOwned, &hasReview, &sameReview, &reviewCreatedAt, &reviewUpdatedAt, &sourceMachineID, &pendingReview, &holdValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Job doesn't exist locally - skip this review (orphaned)
 		return false, nil
@@ -1589,20 +1505,8 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if err != nil {
 		return false, fmt.Errorf("find job for review: %w", err)
 	}
-	hold, hasHold, malformedHold, err := readHeldReview(ctx, s, r.JobUUID)
-	if err != nil {
-		return false, fmt.Errorf("read held review state: %w", err)
-	}
-	if malformedHold {
-		return false, nil
-	}
 	attemptOrder := compareJobAttempts(parseSQLiteTime(enqueuedAt), sourceMachineID, r.JobEnqueuedAt, r.JobSourceMachineID)
 	if attemptOrder > 0 {
-		if hasHold {
-			if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-				return false, err
-			}
-		}
 		return false, nil
 	}
 	if attemptOrder < 0 {
@@ -1610,22 +1514,23 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		// phases. Retain the review cursor until the next job pull catches up.
 		return false, fmt.Errorf("review attempt is newer than local job; retry after pulling jobs")
 	}
+	var hold heldReviewState
+	if holdValue != "" {
+		if err := json.Unmarshal([]byte(holdValue), &hold); err != nil {
+			return false, fmt.Errorf("read held review state: %w", err)
+		}
+	}
+	heldThisReview := holdValue != "" && hold.ReviewUUID == r.UUID
+	if holdValue != "" && !heldThisReview {
+		if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
+			return false, err
+		}
+	}
 	// The executor owns the current result. A peer may edit that same review,
 	// but cannot replace it with a previous attempt or resurrect a review for
 	// an unfinished/failed local attempt after its job has been uploaded.
 	if locallyOwned && !sameReview && (hasReview || status != "done") {
-		if hasHold {
-			if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-				return false, err
-			}
-		}
 		return false, nil
-	}
-	heldThisReview := hasHold && hold.ReviewUUID == r.UUID
-	if hasHold && !heldThisReview {
-		if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-			return false, err
-		}
 	}
 	if sameReview && pendingReview {
 		// A user can edit after the push phase or while parents are pulling.
@@ -1639,16 +1544,13 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 	// SQLite datetime() discards subsecond precision. Compare the stored
 	// timestamp directly so edits uploaded in the same second still arrive.
-	if sameReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) && !heldThisReview {
+	// A held review has no usable local copy of the peer's content, so import
+	// it even when the peer's clock is behind this machine's.
+	if sameReview && !heldThisReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
 		return false, nil
 	}
 	if hasReview && !sameReview {
 		if parseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
-			if heldThisReview {
-				if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-					return false, err
-				}
-			}
 			return false, nil
 		}
 	}
@@ -1662,16 +1564,15 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		if err != nil {
 			// Older clients cannot write Markdown review records.
 			if len(r.StructuredOutput) == 0 {
-				if heldThisReview {
-					if err := s.clearHeldReview(ctx, r.JobUUID); err != nil {
-						return false, err
-					}
-				}
 				return false, nil
 			}
 			if errors.Is(err, structuredreview.ErrUnknownMember) ||
 				errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
-				if err := s.holdUnreadableReview(ctx, r.JobUUID, r.UUID, err.Error()); err != nil {
+				state := heldReviewState{ReviewUUID: r.UUID, Since: time.Now().UTC(), ReaderVersion: version.Version, Reason: err.Error()}
+				if heldThisReview {
+					state.Since = hold.Since
+				}
+				if err := s.holdUnreadableReview(ctx, r.JobUUID, state); err != nil {
 					return false, fmt.Errorf("hold unreadable review: %w", err)
 				}
 				return false, nil
@@ -1685,11 +1586,6 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		} else if r.VerdictBool == nil && !doc.UnableToReview() {
 			r.VerdictBool = new(doc.Passed(threshold))
 		}
-	}
-	// A readable held review is the first usable copy from the peer, regardless
-	// of whether that peer's clock is behind this machine's.
-	if sameReview && !heldThisReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
-		return false, nil
 	}
 
 	if hasReview && !sameReview {

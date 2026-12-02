@@ -441,14 +441,7 @@ func Decode(raw jsontext.Value) (Document, error) {
 	var header struct {
 		SchemaVersion int `json:"schema_version"`
 	}
-	headerDec := jsontext.NewDecoder(bytes.NewReader(raw))
-	if err := json.UnmarshalDecode(headerDec, &header); err != nil {
-		return Document{}, fmt.Errorf("decode structured review: %w", err)
-	}
-	if err := ensureEOF(headerDec); err != nil {
-		return Document{}, err
-	}
-	if header.SchemaVersion > SchemaVersion {
+	if err := json.Unmarshal(raw, &header); err == nil && header.SchemaVersion > SchemaVersion {
 		return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, header.SchemaVersion)
 	}
 

@@ -94,7 +94,7 @@ func TestSyncStatusHeldItems(t *testing.T) {
 				})
 				response.Body.HeldBack = append(response.Body.HeldBack,
 					storage.HeldSyncItem{Kind: "review", ID: 8, Label: "commit def456", Reason: "unknown member risk_score", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)},
-					storage.HeldSyncItem{Kind: "review", ID: 9, Reason: "held review state is invalid"},
+					storage.HeldSyncItem{Kind: "review", ID: 9, Reason: "schema_version 5", Since: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local)},
 				)
 				assert.NoError(t, json.MarshalWrite(w, response.Body))
 			}))
@@ -108,7 +108,7 @@ func TestSyncStatusHeldItems(t *testing.T) {
 			assert.Contains(t, out.String(), "Held back: experiment prompt-v2 ("+detail+"), since Jan 2 15:04")
 			assert.Contains(t, out.String(), "2 reviews need a newer RoboRev")
 			assert.Contains(t, out.String(), "Held back: review job 8 (commit def456: unknown member risk_score), since Jan 2 15:04")
-			assert.Contains(t, out.String(), "Held back: review job 9 (held review state is invalid)")
+			assert.Contains(t, out.String(), "Held back: review job 9 (schema_version 5), since Jan 2 15:04")
 			if connected {
 				assert.Contains(t, out.String(), "PostgreSQL: connected (5 held back)")
 			} else {

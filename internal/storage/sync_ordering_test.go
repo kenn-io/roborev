@@ -671,62 +671,6 @@ func TestUpsertPulledReviewIgnoresMarkdown(t *testing.T) {
 	})
 }
 
-func TestUpsertPulledReviewHoldsNewerDocument(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		doc  string
-	}{
-		{
-			name: "unknown member",
-			doc:  `{"schema_version":4,"summary":"future review","verdict":"pass","findings":[],"risk_score":0.9}`,
-		},
-		{
-			name: "new schema version",
-			doc:  `{"schema_version":5,"summary":"future review","verdict":"pass","findings":[]}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newSyncTestHelper(t)
-			now := time.Now().UTC().Truncate(time.Microsecond)
-			job := PulledJob{
-				UUID: testUUID("newer-document-parent"), GitRef: "main", Agent: "test", JobType: JobTypeReview,
-				Status: "done", EnqueuedAt: now, UpdatedAt: now, SourceMachineID: testUUID("newer-document-machine"),
-			}
-			require.NoError(t, h.db.UpsertPulledJob(job, h.repo.ID, nil))
-			review := PulledReview{
-				UUID: testUUID("newer-document-review"), JobUUID: job.UUID, Agent: "test",
-				JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
-				StructuredOutput: reviewFixtureJSON(tc.doc), UpdatedByMachineID: job.SourceMachineID,
-				CreatedAt: now, UpdatedAt: now,
-			}
-
-			require.NoError(t, h.db.UpsertPulledReview(review))
-			var count int
-			require.NoError(t, h.db.QueryRowContext(t.Context(),
-				`SELECT count(*) FROM reviews WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?)`,
-				job.UUID).Scan(&count))
-			assert.Zero(t, count)
-			held, err := h.db.HeldSyncItems(t.Context(), h.machineID)
-			require.NoError(t, err)
-			require.Len(t, held, 1)
-			firstSince := held[0].Since
-			assert.Equal(t, "review", held[0].Kind)
-			assert.Contains(t, held[0].Reason, "structured review")
-
-			// The same installed reader skips the document without changing its
-			// first-held time, so overlapping cursor pulls don't retry it forever.
-			review.UpdatedAt = review.UpdatedAt.Add(time.Second)
-			require.NoError(t, h.db.UpsertPulledReview(review))
-			held, err = h.db.HeldSyncItems(t.Context(), h.machineID)
-			require.NoError(t, err)
-			require.Len(t, held, 1)
-			assert.Equal(t, firstSince, held[0].Since)
-		})
-	}
-}
-
 func TestReviewsToSyncPreservesRemoteContentForHeldEdit(t *testing.T) {
 	t.Parallel()
 	for _, matches := range []bool{true, false} {

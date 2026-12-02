@@ -95,12 +95,8 @@ func syncStatusCmd() *cobra.Command {
 					if item.Label != "" {
 						detail = item.Label + ": " + detail
 					}
-					if item.Since.IsZero() {
-						cmd.Printf("Held back: review job %d (%s)\n", item.ID, detail)
-					} else {
-						cmd.Printf("Held back: review job %d (%s), since %s\n",
-							item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
-					}
+					cmd.Printf("Held back: review job %d (%s), since %s\n",
+						item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
 					continue
 				}
 				detail := item.Reason

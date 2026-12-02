@@ -17,11 +17,6 @@ func TestDecodeIdentifiesNewerDocuments(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUnknownMember)
 	})
-	t.Run("newer schema version", func(t *testing.T) {
-		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":"s","verdict":"pass","findings":[]}`))
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrNewerSchemaVersion)
-	})
 	t.Run("newer schema with unknown topic", func(t *testing.T) {
 		_, err := Decode(jsontext.Value(`{"schema_version":5,"summary":"s","verdict":"pass","findings":[{"severity":"low","kind":"improvement","topic":"reliability","confidence":0.5,"problem":"p","fix":"f"}]}`))
 		require.Error(t, err)

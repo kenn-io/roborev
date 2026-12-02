@@ -115,11 +115,7 @@ func preparePullPlans(t *testing.T, pool *PgPool) (pgx.Tx, []pullPlanProbe) {
 
 func (p pullPlanProbe) explain(t *testing.T, tx pgx.Tx, machineID uuid.UUID, cursor string) []byte {
 	t.Helper()
-	args := fmt.Sprintf("'%s', %s, 100", machineID, cursor)
-	if p.name == "reviews" {
-		args = fmt.Sprintf("'%s', false, %s, 100", machineID, cursor)
-	}
-	query := fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s(%s)", p.name, args)
+	query := fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s('%s', %s, 100)", p.name, machineID, cursor)
 	var raw []byte
 	require.NoError(t, tx.QueryRow(t.Context(), query).Scan(&raw))
 	return raw

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1502,38 +1501,24 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		}
 	}
 
-	heldReviews, err := w.db.heldReviewsToRetry(ctx)
+	heldJobs, err := w.db.heldReviewsToRetry(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("list held reviews to retry: %w", err)
 	}
-	if len(heldReviews) > 0 {
-		jobUUIDs := make([]uuid.UUID, 0, len(heldReviews))
-		for _, held := range heldReviews {
-			jobUUIDs = append(jobUUIDs, held.JobUUID)
-		}
-		reviews, err := pool.PullReviewsForJobs(ctx, machineID, jobUUIDs)
+	heldReviews, err := pool.PullReviewsForJobs(ctx, heldJobs)
+	if err != nil {
+		return stats, fmt.Errorf("retry held reviews: %w", &syncSourceError{err})
+	}
+	for _, review := range heldReviews {
+		stored, err := w.pullReviewChanged(ctx, session, review)
 		if err != nil {
-			return stats, fmt.Errorf("retry held reviews: %w", &syncSourceError{err})
+			return stats, fmt.Errorf("retry held review %s: %w", review.UUID, err)
 		}
-		byJob := make(map[uuid.UUID]PulledReview, len(reviews))
-		for _, review := range reviews {
-			byJob[review.JobUUID] = review
+		if err := session.commit(ctx); err != nil {
+			return stats, fmt.Errorf("save held review %s: %w", review.UUID, err)
 		}
-		for _, held := range heldReviews {
-			review, ok := byJob[held.JobUUID]
-			if !ok {
-				continue
-			}
-			stored, err := w.pullReviewChanged(ctx, session, review)
-			if err != nil {
-				return stats, fmt.Errorf("retry held review %s: %w", review.UUID, err)
-			}
-			if err := session.commit(ctx); err != nil {
-				return stats, fmt.Errorf("save held review %s: %w", review.UUID, err)
-			}
-			if stored {
-				stats.Reviews++
-			}
+		if stored {
+			stats.Reviews++
 		}
 	}
 

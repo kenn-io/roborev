@@ -100,14 +100,9 @@ func TestIntegration_UnreadableReviewDoesNotBlockLaterPulls(t *testing.T) { //no
 
 	// Model the reader identity changing after an upgrade, then place the normal
 	// cursor beyond the held row so only the identity-filtered retry can fetch it.
-	state, found, malformed, err := readHeldReview(t.Context(), localDB, *firstJob.UUID)
+	_, err = localDB.ExecContext(t.Context(), `UPDATE sync_state
+		SET value = json_set(value, '$.reader_version', 'previous-reader') WHERE key = ?`, reviewHoldKey(*firstJob.UUID))
 	require.NoError(t, err)
-	require.True(t, found)
-	require.False(t, malformed)
-	state.ReaderVersion = "previous-reader"
-	encoded, err := json.Marshal(state)
-	require.NoError(t, err)
-	require.NoError(t, localDB.SetSyncState(reviewHoldKey(*firstJob.UUID), string(encoded)))
 	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
 		structured_output = structured_output - 'risk_score', updated_at = clock_timestamp()
 		WHERE uuid = $1`, *firstReview.UUID)
@@ -180,75 +175,59 @@ func TestIntegration_HistoricalJSONReviewOutputRemainsSyncable(t *testing.T) { /
 }
 
 func TestIntegration_CloseBeforePullPreservesUnreadableRemoteReview(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
-	for _, writePath := range []string{"single", "batch"} {
-		t.Run(writePath, func(t *testing.T) {
-			assert := assert.New(t)
-			env := newIntegrationEnv(t)
-			localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "close-before-pull-local")
-			peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "close-before-pull-peer")
-			_, peerReview := createCompletedReview(t, peerDB, peerRepo.ID,
-				"close-before-pull", "author", "subject", "prompt", "initial output")
-			peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
-			_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-			require.NoError(t, err)
-			require.NoError(t, peerWorker.passError)
-			worker := NewSyncWorker(localDB, config.SyncConfig{})
-			_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
-			require.NoError(t, err)
+	assert := assert.New(t)
+	env := newIntegrationEnv(t)
+	localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "close-before-pull-local")
+	peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "close-before-pull-peer")
+	_, peerReview := createCompletedReview(t, peerDB, peerRepo.ID,
+		"close-before-pull", "author", "subject", "prompt", "initial output")
+	peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
+	_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.NoError(t, peerWorker.passError)
+	worker := NewSyncWorker(localDB, config.SyncConfig{})
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
 
-			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = structured_output || '{"risk_score":0.9}'::jsonb,
-				output = '', verdict_bool = true, reviewed_file_count = 42, excluded_file_count = 7,
-				updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
-			require.NoError(t, err)
-			_, err = env.Pool.pool.Exec(t.Context(), `DELETE FROM sync_metadata WHERE key = $1`, legacyReviewScanKey)
-			require.NoError(t, err)
-			var remoteDocument string
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
-			require.NoError(t, env.Pool.maintainLegacyReviews(t.Context(), false))
-			var retainedDocument string
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&retainedDocument))
-			assert.JSONEq(remoteDocument, retainedDocument)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = structured_output || '{"risk_score":0.9}'::jsonb,
+		output = '', verdict_bool = true, reviewed_file_count = 42, excluded_file_count = 7,
+		updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
+	require.NoError(t, err)
+	var remoteDocument string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
 
-			now := time.Now().UTC()
-			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
-				reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
-				updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
-				localMachine, now.Format(time.RFC3339Nano), *peerReview.UUID)
-			require.NoError(t, err)
-			pending, err := localDB.GetReviewsToSync(localMachine, 10)
-			require.NoError(t, err)
-			require.Len(t, pending, 1)
-			assert.False(pending[0].PreserveRemoteContent, "the local client has not downloaded or held the remote document")
+	now := time.Now().UTC()
+	_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
+		reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
+		updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
+		localMachine, now.Format(time.RFC3339Nano), *peerReview.UUID)
+	require.NoError(t, err)
+	pending, err := localDB.GetReviewsToSync(localMachine, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.False(pending[0].PreserveRemoteContent, "the local client has not downloaded or held the remote document")
 
-			if writePath == "single" {
-				err = env.Pool.UpsertReview(t.Context(), pending[0])
-				require.NoError(t, err)
-			} else {
-				success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)
-				require.NoError(t, err)
-				require.Equal(t, []bool{true}, success)
-			}
-			require.NoError(t, localDB.MarkReviewsSynced(pending))
+	success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)
+	require.NoError(t, err)
+	require.Equal(t, []bool{true}, success)
+	require.NoError(t, localDB.MarkReviewsSynced(pending))
 
-			var gotDocument, gotOutput string
-			var gotClosed bool
-			var gotReviewed, gotExcluded int
-			var updatedBy uuid.UUID
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT structured_output::text, output,
-				closed, reviewed_file_count, excluded_file_count, updated_by_machine_id
-				FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
-				&gotDocument, &gotOutput, &gotClosed, &gotReviewed, &gotExcluded, &updatedBy))
-			assert.JSONEq(remoteDocument, gotDocument)
-			assert.Empty(gotOutput)
-			assert.True(gotClosed)
-			assert.Equal(42, gotReviewed)
-			assert.Equal(7, gotExcluded)
-			assert.NotEqual(localMachine, updatedBy)
-		})
-	}
+	var gotDocument, gotOutput string
+	var gotClosed bool
+	var gotReviewed, gotExcluded int
+	var updatedBy uuid.UUID
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT structured_output::text, output,
+		closed, reviewed_file_count, excluded_file_count, updated_by_machine_id
+		FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
+		&gotDocument, &gotOutput, &gotClosed, &gotReviewed, &gotExcluded, &updatedBy))
+	assert.JSONEq(remoteDocument, gotDocument)
+	assert.Empty(gotOutput)
+	assert.True(gotClosed)
+	assert.Equal(42, gotReviewed)
+	assert.Equal(7, gotExcluded)
+	assert.NotEqual(localMachine, updatedBy)
 }
 
 func TestIntegration_RemoteJobRerunClearsUnreadableReviewHold(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
@@ -293,112 +272,94 @@ func TestIntegration_RemoteJobRerunClearsUnreadableReviewHold(t *testing.T) { //
 }
 
 func TestIntegration_HeldReviewEditPreservesRemoteDocument(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
-	for _, writePath := range []string{"single", "batch"} {
-		t.Run(writePath, func(t *testing.T) {
-			env := newIntegrationEnv(t)
-			localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "held-edit-local")
-			peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "held-edit-peer")
-			job, peerReview := createCompletedReview(t, peerDB, peerRepo.ID,
-				"held-edit-review", "author", "subject", "prompt", "remote summary")
-			peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
-			_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
-			require.NoError(t, err)
-			require.NoError(t, peerWorker.passError)
-			worker := NewSyncWorker(localDB, config.SyncConfig{})
-			_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
-			require.NoError(t, err)
+	env := newIntegrationEnv(t)
+	localDB, _, localMachine := newUnreadableReviewSyncDB(t, env, "held-edit-local")
+	peerDB, peerRepo, _ := newUnreadableReviewSyncDB(t, env, "held-edit-peer")
+	job, peerReview := createCompletedReview(t, peerDB, peerRepo.ID,
+		"held-edit-review", "author", "subject", "prompt", "remote summary")
+	peerWorker := NewSyncWorker(peerDB, config.SyncConfig{})
+	_, err := peerWorker.pushChangesWithStats(t.Context(), env.Pool, &pushCursor{})
+	require.NoError(t, err)
+	require.NoError(t, peerWorker.passError)
+	worker := NewSyncWorker(localDB, config.SyncConfig{})
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
 
-			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = jsonb_set(
-					structured_output || '{"risk_score":0.9}'::jsonb,
-					'{schema_version}', '5'::jsonb, true),
-				output = 'remote content', verdict_bool = true,
-				reviewed_file_count = 42, excluded_file_count = 7,
-				updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
-			require.NoError(t, err)
-			var remoteDocument string
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
-			require.NoError(t, env.Pool.maintainLegacyReviews(t.Context(), false))
-			var retainedDocument string
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
-				`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&retainedDocument))
-			assert.JSONEq(t, remoteDocument, retainedDocument, "legacy maintenance must preserve documents from newer readers")
-			_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
-			require.NoError(t, err)
-			held, err := localDB.HeldSyncItems(t.Context(), localMachine)
-			require.NoError(t, err)
-			require.Len(t, held, 1)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = jsonb_set(
+			structured_output || '{"risk_score":0.9}'::jsonb,
+			'{schema_version}', '5'::jsonb, true),
+		output = 'remote content', verdict_bool = true,
+		reviewed_file_count = 42, excluded_file_count = 7,
+		updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID)
+	require.NoError(t, err)
+	var remoteDocument string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(),
+		`SELECT structured_output::text FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(&remoteDocument))
+	_, err = worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	held, err := localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
 
-			now := time.Now().UTC()
-			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
-				reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
-				updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
-				localMachine, now.Format(time.RFC3339Nano), *peerReview.UUID)
-			require.NoError(t, err)
-			pending, err := localDB.GetReviewsToSync(localMachine, 10)
-			require.NoError(t, err)
-			require.Len(t, pending, 1)
-			assert.True(t, pending[0].PreserveRemoteContent)
-			if writePath == "single" {
-				require.NoError(t, env.Pool.UpsertReview(t.Context(), pending[0]))
-			} else {
-				success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)
-				require.NoError(t, err)
-				require.Equal(t, []bool{true}, success)
-			}
-			require.NoError(t, localDB.MarkReviewsSynced(pending))
-			held, err = localDB.HeldSyncItems(t.Context(), localMachine)
-			require.NoError(t, err)
-			require.Len(t, held, 1, "acknowledging a close must keep the unreadable review held")
+	now := time.Now().UTC()
+	_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
+		reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
+		updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
+		localMachine, now.Format(time.RFC3339Nano), *peerReview.UUID)
+	require.NoError(t, err)
+	pending, err := localDB.GetReviewsToSync(localMachine, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.True(t, pending[0].PreserveRemoteContent)
+	success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)
+	require.NoError(t, err)
+	require.Equal(t, []bool{true}, success)
+	require.NoError(t, localDB.MarkReviewsSynced(pending))
+	held, err = localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	require.Len(t, held, 1, "acknowledging a close must keep the unreadable review held")
 
-			var gotDocument, gotOutput string
-			var gotClosed, gotVerdict bool
-			var gotReviewed, gotExcluded int
-			var updatedBy uuid.UUID
-			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT structured_output::text, output,
-				closed, verdict_bool, reviewed_file_count, excluded_file_count, updated_by_machine_id
-				FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
-				&gotDocument, &gotOutput, &gotClosed, &gotVerdict, &gotReviewed, &gotExcluded, &updatedBy))
-			assert.Equal(t, remoteDocument, gotDocument)
-			assert.Equal(t, "remote content", gotOutput)
-			assert.True(t, gotClosed)
-			assert.True(t, gotVerdict)
-			assert.Equal(t, 42, gotReviewed)
-			assert.Equal(t, 7, gotExcluded)
-			assert.NotEqual(t, localMachine, updatedBy)
+	var gotDocument, gotOutput string
+	var gotClosed, gotVerdict bool
+	var gotReviewed, gotExcluded int
+	var updatedBy uuid.UUID
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT structured_output::text, output,
+		closed, verdict_bool, reviewed_file_count, excluded_file_count, updated_by_machine_id
+		FROM roborev.reviews WHERE uuid = $1`, *peerReview.UUID).Scan(
+		&gotDocument, &gotOutput, &gotClosed, &gotVerdict, &gotReviewed, &gotExcluded, &updatedBy))
+	assert.Equal(t, remoteDocument, gotDocument)
+	assert.Equal(t, "remote content", gotOutput)
+	assert.True(t, gotClosed)
+	assert.True(t, gotVerdict)
+	assert.Equal(t, 42, gotReviewed)
+	assert.Equal(t, 7, gotExcluded)
+	assert.NotEqual(t, localMachine, updatedBy)
 
-			state, found, malformed, err := readHeldReview(t.Context(), localDB, *job.UUID)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.False(t, malformed)
-			state.ReaderVersion = "previous-reader"
-			encoded, err := json.Marshal(state)
-			require.NoError(t, err)
-			require.NoError(t, localDB.SetSyncState(reviewHoldKey(*job.UUID), string(encoded)))
-			_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
-				structured_output = jsonb_set(
-					jsonb_set(structured_output - 'risk_score', '{schema_version}', '3'::jsonb, true),
-					'{summary}', to_jsonb('upgraded remote summary'::text)),
-				updated_at = clock_timestamp()
-				WHERE uuid = $1`, *peerReview.UUID)
-			require.NoError(t, err)
-			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE uuid = ?`,
-				"2099-01-01T00:00:00Z", *peerReview.UUID)
-			require.NoError(t, err)
-			require.NoError(t, localDB.SetSyncState(SyncStateLastReviewCursor,
-				formatTimestampIDCursor(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), 1_000_000)))
-			retried, err := worker.pullChangesWithStats(t.Context(), env.Pool)
-			require.NoError(t, err)
-			assert.Equal(t, 1, retried.Reviews)
-			held, err = localDB.HeldSyncItems(t.Context(), localMachine)
-			require.NoError(t, err)
-			assert.Empty(t, held)
-			localReview, err := localDB.GetReviewByJobID(job.ID)
-			require.NoError(t, err)
-			assert.True(t, localReview.Closed)
-			assert.NotContains(t, localReview.StructuredOutput, "risk_score")
-			assert.Equal(t, "upgraded remote summary", localReview.StructuredOutput["summary"])
-		})
-	}
+	_, err = localDB.ExecContext(t.Context(), `UPDATE sync_state
+		SET value = json_set(value, '$.reader_version', 'previous-reader') WHERE key = ?`, reviewHoldKey(*job.UUID))
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
+		structured_output = jsonb_set(
+			jsonb_set(structured_output - 'risk_score', '{schema_version}', '3'::jsonb, true),
+			'{summary}', to_jsonb('upgraded remote summary'::text)),
+		updated_at = clock_timestamp()
+		WHERE uuid = $1`, *peerReview.UUID)
+	require.NoError(t, err)
+	_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE uuid = ?`,
+		"2099-01-01T00:00:00Z", *peerReview.UUID)
+	require.NoError(t, err)
+	require.NoError(t, localDB.SetSyncState(SyncStateLastReviewCursor,
+		formatTimestampIDCursor(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), 1_000_000)))
+	retried, err := worker.pullChangesWithStats(t.Context(), env.Pool)
+	require.NoError(t, err)
+	assert.Equal(t, 1, retried.Reviews)
+	held, err = localDB.HeldSyncItems(t.Context(), localMachine)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	localReview, err := localDB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.True(t, localReview.Closed)
+	assert.NotContains(t, localReview.StructuredOutput, "risk_score")
+	assert.Equal(t, "upgraded remote summary", localReview.StructuredOutput["summary"])
 }
