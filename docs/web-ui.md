@@ -268,9 +268,8 @@ tools to the agents that run reviews.
 ### Repositories
 
 **Settings > Repositories** lists the repositories roborev tracks, with their
-review counts. Paste a checkout path and press **Add repository** to do what
-`roborev init` does there: roborev ignores its snapshot folder in `.gitignore`,
-installs the Git hooks, and reviews each new commit. Adding a checkout that is
+review counts. Paste a checkout path and press **Add repository** to install
+the Git hooks and review each new commit. Adding a checkout that is
 already listed reinstalls any missing hooks. If a step fails, roborev puts the
 hooks and Git config back as they were and doesn't add the repository.
 

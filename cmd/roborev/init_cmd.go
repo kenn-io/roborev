@@ -10,6 +10,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
 
@@ -70,7 +71,7 @@ func initCmd() *cobra.Command {
 			}
 
 			// 4. Ensure the repo-local snapshot directory stays untracked.
-			if err := config.EnsureSnapshotDirIgnored(root); err != nil {
+			if err := ensureSnapshotDirIgnored(root); err != nil {
 				return fmt.Errorf("ensure snapshot dir gitignored: %w", err)
 			}
 
@@ -146,4 +147,31 @@ func initCmd() *cobra.Command {
 	cmd.AddCommand(ghActionCmd())
 
 	return cmd
+}
+
+func ensureSnapshotDirIgnored(root string) error {
+	snapshotDir, err := config.ResolveSnapshotDir(root)
+	if err != nil {
+		return err
+	}
+	if err := git.ValidateRepoLocalPathNoSymlinks(root, snapshotDir); err != nil {
+		return err
+	}
+	if err := git.EnsureNoTrackedFilesUnder(root, snapshotDir); err != nil {
+		return err
+	}
+	pattern, probe, err := git.IgnorePatternForDir(root, snapshotDir)
+	if err != nil {
+		return err
+	}
+	// Respect broader existing rules, e.g. .roborev/ or var/, before appending
+	// roborev's explicit snapshot directory entry.
+	ignored, err := git.CheckIgnoreNoIndex(root, probe)
+	if err != nil {
+		return err
+	}
+	if ignored {
+		return nil
+	}
+	return git.AppendIgnorePatternFile(filepath.Join(root, ".gitignore"), pattern)
 }

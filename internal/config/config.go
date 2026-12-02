@@ -2494,35 +2494,6 @@ func ResolveSnapshotDir(repoPath string) (string, error) {
 	return filepath.Join(repoPath, clean), nil
 }
 
-// EnsureSnapshotDirIgnored adds the repository's snapshot directory to its
-// .gitignore unless an existing rule already ignores it.
-func EnsureSnapshotDirIgnored(root string) error {
-	snapshotDir, err := ResolveSnapshotDir(root)
-	if err != nil {
-		return err
-	}
-	if err := git.ValidateRepoLocalPathNoSymlinks(root, snapshotDir); err != nil {
-		return err
-	}
-	if err := git.EnsureNoTrackedFilesUnder(root, snapshotDir); err != nil {
-		return err
-	}
-	pattern, probe, err := git.IgnorePatternForDir(root, snapshotDir)
-	if err != nil {
-		return err
-	}
-	// Respect broader existing rules, e.g. .roborev/ or var/, before appending
-	// roborev's explicit snapshot directory entry.
-	ignored, err := git.CheckIgnoreNoIndex(root, probe)
-	if err != nil {
-		return err
-	}
-	if ignored {
-		return nil
-	}
-	return git.AppendIgnorePatternFile(filepath.Join(root, ".gitignore"), pattern)
-}
-
 // ResolveACPAgentConfig returns the named ACP configuration effective for a
 // repository. A repository entry replaces the complete same-name global entry.
 func ResolveACPAgentConfig(name, repoPath string, globalCfg *Config) (ACPAgentConfig, bool) {
