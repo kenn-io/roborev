@@ -360,6 +360,8 @@ func (w *SyncWorker) FinalPush() error {
 		w.passError = nil
 		prevJob, prevReviewJob := cur.job, cur.reviewJob
 		prevCommentID := cur.commentID
+		prevCommentReplayPending := cur.commentReplayPending
+		prevCommentReplayActive := cur.commentReplayActive
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
@@ -376,7 +378,9 @@ func (w *SyncWorker) FinalPush() error {
 		// Keep scanning while a cursor moves so later healthy rows reach PostgreSQL.
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 &&
 			cur.job == prevJob && cur.reviewJob == prevReviewJob &&
-			cur.commentID == prevCommentID {
+			cur.commentID == prevCommentID &&
+			cur.commentReplayPending == prevCommentReplayPending &&
+			cur.commentReplayActive == prevCommentReplayActive {
 			break
 		}
 	}
@@ -469,6 +473,8 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	cur := pushCursor{}
 	for batchNum < maxPushBatches {
 		prevJob, prevCommentID := cur.job, cur.commentID
+		prevCommentReplayPending := cur.commentReplayPending
+		prevCommentReplayActive := cur.commentReplayActive
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			w.observeFailure(err)
@@ -481,7 +487,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		// A batch can advance past rows PostgreSQL refused without pushing any
 		// items. Keep scanning so those rows don't block healthy jobs behind them.
 		pushedNothing := pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0
-		if pushedNothing && (cur.job == prevJob && cur.commentID == prevCommentID || reportableSyncError(w.passError)) {
+		if pushedNothing && ((cur.job == prevJob && cur.commentID == prevCommentID &&
+			cur.commentReplayPending == prevCommentReplayPending &&
+			cur.commentReplayActive == prevCommentReplayActive) || reportableSyncError(w.passError)) {
 			break
 		}
 
@@ -826,6 +834,8 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 			return false, nil
 		}
 		prevJob, prevReview, prevCommentID := cur.job, cur.reviewJob, cur.commentID
+		prevCommentReplayPending := cur.commentReplayPending
+		prevCommentReplayActive := cur.commentReplayActive
 		err := syncPass()
 		if err == nil {
 			return true, nil
@@ -837,7 +847,9 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil || probe() != nil {
 			return false, nil
 		}
-		if cur.job != prevJob || cur.reviewJob != prevReview || cur.commentID != prevCommentID {
+		if cur.job != prevJob || cur.reviewJob != prevReview || cur.commentID != prevCommentID ||
+			cur.commentReplayPending != prevCommentReplayPending ||
+			cur.commentReplayActive != prevCommentReplayActive {
 			stalled = 0
 		} else {
 			stalled++
@@ -876,6 +888,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		w.passError = nil
 		prevJob, prevReview, prevCommentID := cur.job, cur.reviewJob, cur.commentID
 		prevCommentReplayPending := cur.commentReplayPending
+		prevCommentReplayActive := cur.commentReplayActive
 		stats, err := w.pushChangesWithStats(ctx, pool, cur)
 		if err == nil {
 			err = ctx.Err()
@@ -885,11 +898,20 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
+			replayStarted := cur.commentReplayActive && !prevCommentReplayActive
+			commentReplayPending := cur.commentReplayPending
+			commentReplayActive := cur.commentReplayActive || prevCommentReplayActive
 			cur.job, cur.reviewJob, cur.commentID = prevJob, prevReview, prevCommentID // replay the interrupted batch
-			cur.commentReplayPending = prevCommentReplayPending
+			if replayStarted {
+				cur.commentID = 0
+			}
+			cur.commentReplayPending = commentReplayPending
+			cur.commentReplayActive = commentReplayActive
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && (cur.job == prevJob && cur.commentID == prevCommentID || batchFailed) {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.commentID == prevCommentID &&
+			cur.commentReplayPending == prevCommentReplayPending &&
+			cur.commentReplayActive == prevCommentReplayActive) || batchFailed) {
 			break
 		}
 		totalJobs += stats.Jobs
@@ -951,6 +973,7 @@ type pushCursor struct {
 	job, reviewJob       int64
 	commentID            int64
 	commentReplayPending bool
+	commentReplayActive  bool
 	repoIDs              map[string]pushLookup
 	commitIDs            map[pgCommitKey]pushLookup
 }
@@ -1042,12 +1065,13 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if len(jobs) > 0 && cur.commentID > 0 {
 		cur.commentReplayPending = true
 	}
-	if len(jobs) < syncBatchSize && cur.commentReplayPending {
+	if len(jobs) < syncBatchSize && cur.commentReplayPending && !cur.commentReplayActive {
 		// Some earlier comments may have been skipped while their parent jobs
 		// were still pending. Once this query reaches the end of uploadable jobs,
-		// replay the range; synced rows and exhausted refusals stay out of it.
+		// replay the range; let an active replay drain before starting another.
 		cur.commentID = 0
 		cur.commentReplayPending = false
+		cur.commentReplayActive = true
 	}
 
 	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
@@ -1108,7 +1132,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	if len(responses) > 0 {
-		cur.advanceComments(responses)
+		if cur.commentReplayActive && len(responses) < syncBatchSize {
+			cur.commentID = responses[len(responses)-1].ID
+		} else {
+			cur.advanceComments(responses)
+		}
 		rowErrors, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
@@ -1134,6 +1162,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				log.Printf("Sync: failed to mark comments synced: %v", err)
 			}
 		}
+	}
+	if cur.commentReplayActive && len(responses) == 0 {
+		cur.commentReplayActive = false
 	}
 
 	return stats, nil

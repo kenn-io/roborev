@@ -5,6 +5,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -544,4 +545,151 @@ func TestIntegration_SyncNowUploadsCommentAfterLaterSyncedParent(t *testing.T) {
 				"advancing past a comment on an already-synced parent must not skip an earlier comment when its parent uploads later")
 		})
 	}
+}
+
+func TestIntegration_SyncReplaysPastRefusedCommentPage(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	for _, mode := range []string{"sync now", "background pass"} {
+		t.Run(mode, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			db := env.openDB("comment-replay-" + strings.ReplaceAll(mode, " ", "-") + ".db")
+			repo, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "comment-replay-repo"), "comment-replay-repo")
+			require.NoError(t, err)
+			worker := NewSyncWorker(db, config.SyncConfig{})
+			worker.pgPool = env.Pool
+			worker.mu.Lock()
+			worker.running = true
+			worker.mu.Unlock()
+
+			alreadySynced, _ := createCompletedReview(t, db, repo.ID, "comment-replay-parent", "author", "subject", "prompt", "output")
+			require.NoError(t, worker.syncPass(syncPassTimeout, &pushCursor{}))
+			for i := range syncBatchSize {
+				_, err := db.AddCommentToJob(alreadySynced.ID, "user", fmt.Sprintf("healthy comment %02d", i))
+				require.NoError(t, err)
+			}
+			for i := range syncBatchSize {
+				_, err := db.AddCommentToJob(alreadySynced.ID, "user", fmt.Sprintf("refused comment %02d", i))
+				require.NoError(t, err)
+			}
+			_, err = db.AddCommentToJob(alreadySynced.ID, "user", "healthy trailing comment")
+			require.NoError(t, err)
+
+			for i := range 2 * syncBatchSize {
+				createCompletedReview(t, db, repo.ID, fmt.Sprintf("pending-job-%02d", i), "author", "subject", "prompt", "output")
+			}
+			_, err = env.Pool.pool.Exec(t.Context(), `
+				CREATE FUNCTION roborev.reject_test_response() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					IF NEW.response LIKE 'refused comment %' THEN
+						RAISE EXCEPTION 'test response refused' USING ERRCODE = '23514';
+					END IF;
+					RETURN NEW;
+				END $$;
+				CREATE TRIGGER reject_test_response BEFORE INSERT ON roborev.responses
+				FOR EACH ROW EXECUTE FUNCTION roborev.reject_test_response()`)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `
+					DROP TRIGGER IF EXISTS reject_test_response ON roborev.responses;
+					DROP FUNCTION IF EXISTS roborev.reject_test_response()`)
+			})
+
+			if mode == "sync now" {
+				_, err = worker.SyncNow()
+			} else {
+				err = worker.syncPass(syncPassTimeout, &pushCursor{})
+			}
+			require.NoError(t, err)
+
+			var healthyCount, refusedCount int
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+				SELECT count(*) FROM roborev.responses
+				WHERE response LIKE 'healthy comment %' OR response = 'healthy trailing comment'`).Scan(&healthyCount))
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+				SELECT count(*) FROM roborev.responses WHERE response LIKE 'refused comment %'`).Scan(&refusedCount))
+			assert.Equal(t, syncBatchSize+1, healthyCount, "a refused replay page must not hide the healthy comment after it")
+			assert.Zero(t, refusedCount)
+		})
+	}
+}
+
+func TestIntegration_InitialSyncResumesInterruptedCommentReplay(t *testing.T) { //nolint:paralleltest // owns its PostgreSQL schema
+	env := newIntegrationEnv(t)
+	db := env.openDB("initial-comment-replay.db")
+	repo, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "initial-comment-replay-repo"), "initial-comment-replay-repo")
+	require.NoError(t, err)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	worker.pgPool = env.Pool
+
+	alreadySynced, _ := createCompletedReview(t, db, repo.ID, "initial-comment-parent", "author", "subject", "prompt", "output")
+	require.NoError(t, worker.syncPass(syncPassTimeout, &pushCursor{}))
+	var laterParent *ReviewJob
+	for i := range syncBatchSize + 1 {
+		laterParent, _ = createCompletedReview(t, db, repo.ID, fmt.Sprintf("initial-pending-job-%02d", i), "author", "subject", "prompt", "output")
+	}
+	laterComment, err := db.AddCommentToJob(laterParent.ID, "user", "comment on later parent")
+	require.NoError(t, err)
+	for i := range syncBatchSize {
+		_, err := db.AddCommentToJob(alreadySynced.ID, "user", fmt.Sprintf("earlier comment %02d", i))
+		require.NoError(t, err)
+	}
+	_, err = env.Pool.pool.Exec(t.Context(), `
+		CREATE FUNCTION roborev.slow_late_response() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.response = 'comment on later parent' THEN PERFORM pg_sleep(2); END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER slow_late_response BEFORE INSERT ON roborev.responses
+		FOR EACH ROW EXECUTE FUNCTION roborev.slow_late_response()`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `
+			DROP TRIGGER IF EXISTS slow_late_response ON roborev.responses;
+			DROP FUNCTION IF EXISTS roborev.slow_late_response()`)
+	})
+
+	cur := pushCursor{}
+	firstBatch, err := worker.pushChangesWithStats(t.Context(), env.Pool, &cur)
+	require.NoError(t, err)
+	assert.Equal(t, syncBatchSize, firstBatch.Jobs)
+	assert.Equal(t, syncBatchSize, firstBatch.Responses)
+	assert.Greater(t, cur.commentID, laterComment.ID, "the first page must pass the comment before its parent uploads")
+	attempts := 0
+	connected := initialSync(t.Context(), &cur, func() error {
+		attempts++
+		// The PostgreSQL trigger stalls a response insert, which runs outside synctest.
+		err := worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled response insert runs outside synctest
+		if attempts == 1 {
+			require.ErrorIs(t, err, errSyncPassDeadline)
+			assert.Zero(t, cur.commentID, "a newly interrupted replay restarts at its first response")
+			assert.False(t, cur.commentReplayPending)
+			assert.True(t, cur.commentReplayActive)
+			var remoteLaterParent int
+			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+				SELECT count(*) FROM roborev.review_jobs WHERE uuid = $1`, laterParent.UUID).Scan(&remoteLaterParent))
+			assert.Equal(t, 1, remoteLaterParent, "the parent must upload before its comment stalls")
+			env.assertPgCount("responses", syncBatchSize)
+		}
+		return err
+	}, func() error {
+		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
+			return err
+		}
+		_, err := env.Pool.pool.Exec(t.Context(), `
+			DROP TRIGGER slow_late_response ON roborev.responses;
+			DROP FUNCTION roborev.slow_late_response()`)
+		require.NoError(t, err)
+		machineID, idErr := db.GetMachineID()
+		require.NoError(t, idErr)
+		eligible, queryErr := db.uploadableComments(machineID, cur.commentID, syncBatchSize)
+		require.NoError(t, queryErr)
+		require.Len(t, eligible, 1)
+		assert.Equal(t, "comment on later parent", eligible[0].Response)
+		return nil
+	})
+	require.True(t, connected)
+	assert.Equal(t, 2, attempts)
+	var delivered int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM roborev.responses WHERE response = 'comment on later parent'`).Scan(&delivered))
+	assert.Equal(t, 1, delivered, "the resumed initial sync must replay from the start of the interrupted range")
 }
