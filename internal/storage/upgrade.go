@@ -38,6 +38,9 @@ func NeedsStagedUpgrade(ctx context.Context, path string) (bool, error) {
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
 		return false, err
 	}
+	if version > schemaMigrations[len(schemaMigrations)-1].version {
+		return false, nil
+	}
 	if version < 2 {
 		return true, nil
 	}

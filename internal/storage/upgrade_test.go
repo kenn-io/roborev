@@ -64,6 +64,42 @@ func TestNeedsStagedUpgradeForPendingHistoricalReviews(t *testing.T) {
 	assert.True(t, needed)
 }
 
+func TestNeedsStagedUpgradeForFutureSchema(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	db, err := Open(path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?; INSERT INTO schema_migrations (version, name, applied_at) VALUES (999, 'future', datetime('now'))`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	needed, err := NeedsStagedUpgrade(t.Context(), path)
+	require.NoError(t, err)
+	assert.False(t, needed)
+	_, err = Open(path)
+	assert.ErrorIs(t, err, ErrSchemaTooNew)
+}
+
+func TestUpgradeSourcePreservesFutureReview(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	testenv.CreateV071Database(t, path)
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `INSERT INTO legacy_reviews (id, job_id, agent, prompt, output, created_at, closed, structured_output, migration_error) VALUES (9, 9, 'test', 'prompt', 'archived output', datetime('now'), 0, '{"schema_version":999,"new_field":true}', 'pending')`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	source, err := OpenUpgradeSource(t.Context(), path)
+	require.NoError(t, err)
+	defer source.Close()
+	var document string
+	require.NoError(t, source.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE job_id = 9`).Scan(&document))
+	assert.JSONEq(t, `{"schema_version":999,"new_field":true}`, document)
+	_, err = source.GetReviewByJobID(9)
+	assert.Error(t, err)
+}
+
 func TestRemoveAbandonedUpgrades(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

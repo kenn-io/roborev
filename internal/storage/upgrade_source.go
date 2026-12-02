@@ -34,6 +34,12 @@ var registerUpgradeReviewFunction = sync.OnceValue(func() error {
 			if _, err := structuredreview.Decode(jsontext.Value(raw)); err == nil {
 				return raw, nil
 			}
+			var version struct {
+				SchemaVersion int `json:"schema_version"`
+			}
+			if json.Unmarshal([]byte(raw), &version) == nil && version.SchemaVersion > structuredreview.SchemaVersion {
+				return raw, nil
+			}
 			if output == "" {
 				output = raw
 			}
