@@ -63,21 +63,41 @@ func TestUpgradeBeforeOpenStopsDuringStaging(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", dir)
 	path := filepath.Join(dir, "reviews.db")
 	testenv.CreateV071Database(t, path)
+	stage, err := atomicfile.Create(path)
+	require.NoError(t, err)
+	stagePath := stage.TempName()
 	previousStage := stageDatabaseUpgrade
 	t.Cleanup(func() {
 		stageDatabaseUpgrade = previousStage
 		daemon.RemoveRuntimeForPID(os.Getpid())
 	})
 	entered := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
 	stageDatabaseUpgrade = func(ctx context.Context, _ string, _ *storage.DB) (*atomicfile.File, error) {
 		close(entered)
 		<-ctx.Done()
-		return nil, ctx.Err()
+		<-release
+		defer close(finished)
+		return stage, nil
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := upgradeBeforeOpen(t.Context(), nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
+		_, err := upgradeBeforeOpen(ctx, nil, path, &config.Config{ServerAddr: "127.0.0.1:0"}, "")
 		done <- err
+	}()
+	returned := false
+	released := false
+	defer func() {
+		cancel()
+		if !released {
+			close(release)
+		}
+		if !returned {
+			<-done
+		}
+		<-finished
 	}()
 	<-entered
 	runtime, err := daemon.ReadRuntime()
@@ -88,7 +108,25 @@ func TestUpgradeBeforeOpenStopsDuringStaging(t *testing.T) {
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	require.ErrorIs(t, <-done, errUpgradeStopped)
+	select {
+	case err := <-done:
+		returned = true
+		require.Equal(t, errUpgradeStopped, err)
+	case <-time.After(2 * time.Second): // The HTTP server and staging goroutine run outside synctest.
+		t.Fatal("shutdown waited for staging to finish")
+	}
+	needed, err := storage.NeedsStagedUpgrade(t.Context(), path)
+	require.NoError(t, err)
+	assert.True(t, needed)
+	assert.FileExists(t, stagePath)
+	close(release)
+	released = true
+	<-finished
+	// The staging goroutine removes the temporary file after it returns.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(stagePath)
+		return os.IsNotExist(err)
+	}, 2*time.Second, 10*time.Millisecond)
 }
 
 func TestUpgradeBeforeOpenCommit(t *testing.T) {

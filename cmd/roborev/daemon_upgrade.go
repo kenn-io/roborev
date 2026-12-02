@@ -57,7 +57,9 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 	}
 	defer func() {
 		if source != nil {
-			err = errors.Join(err, source.Close())
+			if closeErr := source.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
 		}
 	}()
 	fingerprint, err := storage.FingerprintUpgradeSource(path)
@@ -82,24 +84,26 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 	}()
 	stageCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	result := make(chan stageResult, 1)
-	go func() { file, err := stageDatabaseUpgrade(stageCtx, path, source); result <- stageResult{file, err} }()
+	result := make(chan stageResult)
+	go func() {
+		file, err := stageDatabaseUpgrade(stageCtx, path, source)
+		select {
+		case result <- stageResult{file, err}:
+		case <-stageCtx.Done():
+			if file != nil {
+				_ = file.Abort()
+			}
+		}
+	}()
 	var staged stageResult
-	stopped := false
 	select {
 	case staged = <-result:
 	case <-signals:
-		stopped = true
-		cancel()
-		staged = <-result
+		return nil, errUpgradeStopped
 	case <-server.ShutdownRequested():
-		stopped = true
-		cancel()
-		staged = <-result
+		return nil, errUpgradeStopped
 	case <-ctx.Done():
-		stopped = true
-		cancel()
-		staged = <-result
+		return nil, errUpgradeStopped
 	}
 	if staged.file != nil {
 		defer func() {
@@ -114,12 +118,6 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 	}
 	closeErr := source.Close()
 	source = nil
-	if stopped {
-		if err := closeErr; err != nil {
-			return nil, err
-		}
-		return nil, errUpgradeStopped
-	}
 	if err := errors.Join(staged.err, stageCtx.Err(), closeErr); err != nil {
 		return nil, err
 	}
