@@ -45,9 +45,18 @@ type LinkPeer struct {
 	Status      string `json:"status,omitempty"`
 }
 
-// Binding identifies the kata project a workspace is bound to.
+// ProjectAlias identifies a workspace independently of its current project name.
+type ProjectAlias struct {
+	Identity string
+	Kind     string
+}
+
+// Binding identifies the Kata project a workspace is bound to. Alias is set
+// for a version-1 workspace binding so a remote daemon can resolve the
+// registered project after a rename.
 type Binding struct {
 	Project string
+	Alias   *ProjectAlias
 }
 
 // ListOpts controls a List call.
@@ -89,4 +98,20 @@ type Client interface {
 	List(ctx context.Context, opts ListOpts) ([]Issue, error)
 	Show(ctx context.Context, ref string) (Issue, error)
 	Create(ctx context.Context, req CreateReq) (CreateResult, error)
+}
+
+// ProjectShower preserves the selected project while resolving a reference.
+type ProjectShower interface {
+	ShowInProject(ctx context.Context, project, ref string) (Issue, error)
+}
+
+// ListBoundProject keeps a previously selected project for API clients while
+// preserving the legacy CLI's workspace selection behavior.
+func ListBoundProject(ctx context.Context, client Client, project string, opts ListOpts) ([]Issue, error) {
+	if scoped, ok := client.(interface {
+		ListProject(context.Context, string, ListOpts) ([]Issue, error)
+	}); ok {
+		return scoped.ListProject(ctx, project, opts)
+	}
+	return client.List(ctx, opts)
 }

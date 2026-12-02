@@ -20,7 +20,7 @@ const (
 	StateReady                  State = "ready"
 )
 
-// Status is what Evaluate learned about the connection. It carries no
+// Status is what EvaluateWith learned about the connection. It carries no
 // credential and no endpoint, so it is safe to log and to return from the
 // daemon API.
 type Status struct {

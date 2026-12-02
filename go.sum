@@ -61,13 +61,8 @@ github.com/charmbracelet/colorprofile v0.4.3 h1:QPa1IWkYI+AOB+fE+mg/5/4HRMZcaXex
 github.com/charmbracelet/colorprofile v0.4.3/go.mod h1:/zT4BhpD5aGFpqQQqw7a+VtHCzu+zrQtt1zhMt9mR4Q=
 github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4 h1:hISLzUbwcvJbGoNR6A3L/TpguRRnACBmZOee8LcHLJw=
 github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
-<<<<<<< HEAD
 github.com/charmbracelet/x/ansi v0.11.10 h1:GjcX3+rAk+8wDX/jY0XwrZstxkjRcLkYU3TvwzZWiRA=
 github.com/charmbracelet/x/ansi v0.11.10/go.mod h1:DG/hpOnaI2QJ/KMMqLL2h0KVhluuJLazf8973P+Vy5w=
-=======
-github.com/charmbracelet/x/ansi v0.11.9 h1:kIrqLBxtTVbLyyHO2Evoi93EjQo1mylWmpNEsfPxXAM=
-github.com/charmbracelet/x/ansi v0.11.9/go.mod h1:DG/hpOnaI2QJ/KMMqLL2h0KVhluuJLazf8973P+Vy5w=
->>>>>>> f18acd66 (fix(kata): retain connection dependency versions)
 github.com/charmbracelet/x/exp/golden v0.0.0-20251109135125-8916d276318f h1:8CnFOYzrMArVN42jYaGvnBo3mxdONgt09fly+9B96GY=
 github.com/charmbracelet/x/exp/golden v0.0.0-20251109135125-8916d276318f/go.mod h1:V8n/g3qVKNxr2FR37Y+otCsMySvZr601T0C7coEP0bw=
 github.com/charmbracelet/x/exp/slice v0.0.0-20250327172914-2fdc97757edf h1:rLG0Yb6MQSDKdB52aGX55JT1oi0P0Kuaj7wi1bLUpnI=
@@ -365,17 +360,10 @@ github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
 gitlab.com/gitlab-org/api/client-go/v3 v3.40.0 h1:aWkVhgglUeNPqFVMiYDYv5tmfd8xPqDm7mCwwrsrBKE=
 gitlab.com/gitlab-org/api/client-go/v3 v3.40.0/go.mod h1:jBFhGkTHLKkgeHEdS/A8yA0tQ6UHq96QVsS5muu6flM=
-<<<<<<< HEAD
-go.kenn.io/kata v0.19.0 h1:zbIQUhOWxMIz9KENB09LoB81TNJ/soFWhr6VMkt3mUk=
-go.kenn.io/kata v0.19.0/go.mod h1:oP17iU1zQA6jHlRNbxZ4hn6qI57yjoNCA3BvogI6JJ4=
-go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4 h1:CMfLSMi/lx8oq7VGxhkvpbnvnBmhKtZVjlWPUJEDOX0=
-go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4/go.mod h1:1k0ebi/ghoVrKCovoqkPK0QrUdjDHL0oRj192xZMqI4=
-=======
 go.kenn.io/kata v0.24.0 h1:tWLZeGWFRtOCg5dUlffT68kbSD60YBE25WO/WTPSRKU=
 go.kenn.io/kata v0.24.0/go.mod h1:nHuuNQ5S+JF0TJCvJaaT2YTt67khDfHFNrBaGXHUudA=
-go.kenn.io/kit v0.60.0 h1:lJlIGLchU+XotWPZH+fR9jUxMqg8hkbCywhMIAw2Sm4=
-go.kenn.io/kit v0.60.0/go.mod h1:6m/WhWIJwuNR0JopZ6l+LchRhAnUxQmvPqJF3hbl3/A=
->>>>>>> a8dedd0b (fix(kata): align connection with current producer)
+go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4 h1:CMfLSMi/lx8oq7VGxhkvpbnvnBmhKtZVjlWPUJEDOX0=
+go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4/go.mod h1:1k0ebi/ghoVrKCovoqkPK0QrUdjDHL0oRj192xZMqI4=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=

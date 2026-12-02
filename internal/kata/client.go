@@ -140,6 +140,22 @@ func readKataProjectName(path string) (name string, found bool, err error) {
 	return doc.Project.Name, doc.Project.Name != "", nil
 }
 
+// WorkspaceBinding resolves the workspace selection for a daemon proxy. It
+// includes the registered alias for version-1 bindings.
+func WorkspaceBinding(ctx context.Context, workdir string) (Binding, error) {
+	selection, err := discoverWorkspace(workdir)
+	if err != nil {
+		return Binding{}, err
+	}
+	binding := Binding{Project: selection.name}
+	alias, err := workspaceAlias(ctx, selection)
+	if err != nil {
+		return Binding{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+	}
+	binding.Alias = &ProjectAlias{Identity: alias.Identity, Kind: alias.Kind}
+	return binding, nil
+}
+
 type workspaceProject struct {
 	name, root, gitRoot string
 }
