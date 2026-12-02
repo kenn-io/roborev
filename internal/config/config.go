@@ -23,7 +23,6 @@ import (
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
 	gitcmd "go.kenn.io/kit/git/cmd"
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
