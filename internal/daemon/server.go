@@ -134,6 +134,7 @@ type Server struct {
 	goalWatchDone           chan struct{}
 	postCommitScheduler     *postCommitScheduler
 	goalGate                *goalGate
+	hookBinary              func() (string, error) // roborev path baked into hooks; tests replace it
 }
 
 const dailyTelemetryInterval = 24 * time.Hour
@@ -229,6 +230,7 @@ func newServerWithLogs(
 		authKey:            cfg.AuthKey,
 		syncEnabledAtStart: cfg.Sync.Enabled,
 		goalGate:           newGoalGate(),
+		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
@@ -3237,6 +3239,19 @@ func (s *Server) humaEnqueue(
 		)
 	}
 
+	if req.Source == storage.JobSourcePostCommit {
+		state, err := s.db.RepoReviewState(ctx, repoRoot)
+		if err != nil {
+			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		}
+		if state != "" {
+			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+				Skipped: true,
+				Reason:  "reviews are paused for this repository",
+			})
+		}
+	}
+
 	var worktreePath string
 	if filepath.Clean(checkoutRoot) != filepath.Clean(repoRoot) {
 		worktreePath = filepath.Clean(checkoutRoot)
@@ -3819,22 +3834,37 @@ func (s *Server) humaRegisterRepo(
 		)
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
-	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
+	repo, err := s.registerRepoPath(ctx, repoRoot)
 	if err != nil {
-		if s.errorLog != nil {
-			s.errorLog.LogError(
-				"server",
-				fmt.Sprintf("register repo: %v", err),
-				0,
-			)
-		}
-		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("register repo: %v", err),
-		)
+		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
 	return &RegisterRepoOutput{Body: repo}, nil
+}
+
+// registerRepoPath records a main checkout and turns its automatic reviews
+// back on, since registering is an explicit opt-in. A failed create leaves
+// the stored review state as it was.
+func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storage.Repo, error) {
+	state, err := s.db.RepoReviewState(ctx, repoRoot)
+	if err == nil {
+		err = s.db.SetRepoReviewState(ctx, repoRoot, "")
+	}
+	var repo *storage.Repo
+	if err == nil {
+		repo, err = s.db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+		if err != nil && state != "" {
+			err = errors.Join(err, s.db.SetRepoReviewState(context.WithoutCancel(ctx), repoRoot, state))
+		}
+	}
+	if err != nil {
+		err = fmt.Errorf("register repo: %w", err)
+		if s.errorLog != nil {
+			s.errorLog.LogError("server", err.Error(), 0)
+		}
+		return nil, err
+	}
+	return repo, nil
 }
 
 func (s *Server) humaUpdateJobBranch(

@@ -28,7 +28,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 	if err != nil {
 		return false, nil
 	}
-	hooksDir, err := gitrepo.HooksPath(ctx, root)
+	hooksDir, err := repoHooksPath(ctx, root)
 	if err != nil {
 		return false, fmt.Errorf("get hooks path: %w", err)
 	}
@@ -61,7 +61,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 // working tree) use this to detect and warn about stale hooks that
 // NeedsUpgrade misses because the version marker is current.
 func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := repoHooksPath(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -84,7 +84,7 @@ func HookBinaryStale(ctx context.Context, repoPath, hookName, binaryPath string)
 // processes and automatic CLI maintenance must only write hooks when this
 // reports true. Explicit installation and repair may opt into other locations.
 func HooksInsideGitDir(ctx context.Context, repoPath string) (bool, error) {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := repoHooksPath(ctx, repoPath)
 	if err != nil {
 		return false, fmt.Errorf("get hooks path: %w", err)
 	}

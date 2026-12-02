@@ -7,13 +7,17 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WebSettings } from "../api/generated/models";
+import type { WebRepository, WebSettings } from "../api/generated/models";
 import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
 import SettingsView from "./SettingsView.svelte";
 
 const api = vi.hoisted(() => ({
   getWebSettings: vi.fn(),
   putWebSettings: vi.fn(),
+  getWebRepositories: vi.fn(),
+  addWebRepository: vi.fn(),
+  setWebRepositoryPaused: vi.fn(),
+  removeWebRepository: vi.fn(),
 }));
 const state = vi.hoisted(() => ({
   runtime: null as OwnedAppRuntime | null,
@@ -497,5 +501,221 @@ describe("SettingsView", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
 
     expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  });
+});
+
+describe("SettingsView repositories", () => {
+  const app: WebRepository = {
+    name: "app",
+    root_path: "/work/app",
+    reviews: 3,
+    paused: false,
+  };
+  const lib: WebRepository = {
+    name: "lib",
+    root_path: "/work/lib",
+    reviews: 1,
+    paused: false,
+  };
+
+  beforeEach(() => {
+    state.runtime = makeAppRuntime();
+    api.getWebSettings.mockResolvedValue(makeSettings());
+    api.getWebRepositories.mockResolvedValue({ repositories: [app] });
+    api.addWebRepository.mockReset();
+    api.setWebRepositoryPaused.mockReset();
+    api.removeWebRepository.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function openRepositories(editable = true) {
+    await renderLoaded(editable);
+    await fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
+    await screen.findByText("/work/app");
+  }
+
+  it("lists repositories without the save footer", async () => {
+    await openRepositories();
+    expect(screen.getByText("app")).toBeInTheDocument();
+    expect(screen.getByText("3 reviews")).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).not.toBeChecked();
+    expect(
+      screen.queryByRole("button", { name: "Save" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says adding a checkout sets up automatic reviews", async () => {
+    await openRepositories();
+    expect(
+      screen.getByText(
+        "Adding a checkout sets up automatic reviews of its commits.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/reviewed automatically/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("adds the trimmed path and clears the input", async () => {
+    await openRepositories();
+    api.addWebRepository.mockResolvedValue({ repositories: [app, lib] });
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "  /work/lib  " } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(api.addWebRepository.mock.calls[0]?.[0]).toEqual({
+      path: "/work/lib",
+    });
+    expect(await screen.findByText("/work/lib")).toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveValue(""));
+  });
+
+  it("shows the server's reason when adding fails", async () => {
+    await openRepositories();
+    api.addWebRepository.mockRejectedValue(
+      new Response(
+        JSON.stringify({
+          detail: "This checkout uses a custom Git hooks folder.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "/work/shared" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(
+      await screen.findByText("This checkout uses a custom Git hooks folder."),
+    ).toBeInTheDocument();
+    expect(input).toHaveValue("/work/shared");
+  });
+
+  it("pauses a repository", async () => {
+    await openRepositories();
+    api.setWebRepositoryPaused.mockResolvedValue({
+      repositories: [{ ...app, paused: true }],
+    });
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    expect(api.setWebRepositoryPaused.mock.calls[0]?.[0]).toEqual({
+      root_path: "/work/app",
+      paused: true,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in app" }),
+      ).toBeChecked(),
+    );
+  });
+
+  it("keeps both changes when pause responses arrive out of order", async () => {
+    api.getWebRepositories.mockResolvedValue({ repositories: [app, lib] });
+    await openRepositories();
+    let finishApp!: (value: { repositories: WebRepository[] }) => void;
+    let finishLib!: (value: { repositories: WebRepository[] }) => void;
+    api.setWebRepositoryPaused
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishApp = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishLib = resolve)),
+      );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in lib" }),
+    );
+    finishLib({
+      repositories: [
+        { ...app, paused: true },
+        { ...lib, paused: true },
+      ],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in lib" }),
+      ).toBeChecked(),
+    );
+    finishApp({ repositories: [{ ...app, paused: true }, lib] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in app" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in lib" }),
+    ).toBeChecked();
+  });
+
+  it("prevents adding while a row change is pending and vice versa", async () => {
+    await openRepositories();
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "/work/lib" } });
+    let finishPause!: (value: { repositories: WebRepository[] }) => void;
+    api.setWebRepositoryPaused.mockImplementationOnce(
+      () => new Promise((resolve) => (finishPause = resolve)),
+    );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Add repository" }),
+    ).toBeDisabled();
+    finishPause({ repositories: [{ ...app, paused: true }] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Add repository" }),
+      ).toBeEnabled(),
+    );
+    let finishAdd!: (value: { repositories: WebRepository[] }) => void;
+    api.addWebRepository.mockImplementationOnce(
+      () => new Promise((resolve) => (finishAdd = resolve)),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove app" })).toBeDisabled();
+    finishAdd({ repositories: [{ ...app, paused: true }, lib] });
+    await screen.findByText("/work/lib");
+  });
+
+  it("confirms removal with the review count", async () => {
+    await openRepositories();
+    await fireEvent.click(screen.getByRole("button", { name: "Remove app" }));
+    expect(
+      await screen.findByText(/Its 3 reviews stay in Reviews/),
+    ).toBeInTheDocument();
+    api.removeWebRepository.mockResolvedValue({ repositories: [] });
+    await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(api.removeWebRepository.mock.calls[0]?.[0]).toEqual({
+      root_path: "/work/app",
+    });
+    expect(await screen.findByText("No repositories yet.")).toBeInTheDocument();
+  });
+
+  it("shows the list read-only for a remote session", async () => {
+    await openRepositories(false);
+    expect(
+      screen.getByRole("textbox", { name: "Checkout path" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove app" })).toBeDisabled();
   });
 });

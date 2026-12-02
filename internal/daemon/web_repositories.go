@@ -1,0 +1,190 @@
+package daemon
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/internal/githook"
+	"go.kenn.io/roborev/internal/storage"
+)
+
+type WebRepository struct {
+	Name     string `json:"name"`
+	RootPath string `json:"root_path"`
+	Reviews  int    `json:"reviews"`
+	Paused   bool   `json:"paused"`
+}
+
+type WebRepositories struct {
+	Repositories []WebRepository `json:"repositories"`
+}
+
+type WebRepositoriesOutput struct {
+	Body WebRepositories
+}
+
+type WebRepositoryAddInput struct {
+	Body struct {
+		Path string `json:"path"`
+	}
+}
+
+type WebRepositoryPausedInput struct {
+	Body struct {
+		RootPath string `json:"root_path"`
+		Paused   bool   `json:"paused"`
+	}
+}
+
+type WebRepositoryRemoveInput struct {
+	Body struct {
+		RootPath string `json:"root_path"`
+	}
+}
+
+func requireLocalPrincipal(ctx context.Context) error {
+	principal, found := BrowserPrincipalFromContext(ctx)
+	if !found || !principal.Local {
+		return huma.Error403Forbidden("settings can only be changed from this computer")
+	}
+	return nil
+}
+
+func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebRepositoriesOutput, error) {
+	return s.webRepositories(ctx)
+}
+
+func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {
+	repos, _, err := s.db.ListReposWithReviewCounts()
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("list repositories: %v", err))
+	}
+	states, err := s.db.RepoReviewStates(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
+	for _, repo := range repos {
+		state := states[repo.RootPath]
+		if state == storage.RepoReviewsRemoved {
+			continue
+		}
+		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
+			Name:     repo.Name,
+			RootPath: repo.RootPath,
+			Reviews:  repo.Count,
+			Paused:   state == storage.RepoReviewsPaused,
+		})
+	}
+	return out, nil
+}
+
+// humaAddWebRepository installs hooks in a checkout and registers it. Any
+// failure puts the hooks and Git config back as they were and registers
+// nothing.
+func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryAddInput) (*WebRepositoriesOutput, error) {
+	if err := requireLocalPrincipal(ctx); err != nil {
+		return nil, err
+	}
+	path := strings.TrimSpace(input.Body.Path)
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, huma.Error500InternalServerError(fmt.Sprintf("find home folder: %v", err))
+		}
+		path = filepath.Join(home, path[1:])
+	}
+	if !filepath.IsAbs(path) {
+		return nil, huma.Error400BadRequest("Enter the full path to a checkout.")
+	}
+	checkoutRoot, err := gitrepo.Root(ctx, path)
+	if err != nil {
+		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
+	}
+	mainRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
+	if err != nil {
+		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
+	}
+
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	roots := []string{checkoutRoot}
+	if filepath.Clean(mainRoot) != filepath.Clean(checkoutRoot) {
+		roots = append(roots, mainRoot)
+	}
+	for _, root := range roots {
+		if err := githook.PrepareRepoInstall(ctx, root); err != nil {
+			switch {
+			case errors.Is(err, githook.ErrHooksOutsideGit):
+				return nil, huma.Error409Conflict("This checkout uses a custom Git hooks folder. To set up automatic reviews, run roborev init in a terminal in this checkout.")
+			case errors.Is(err, githook.ErrNonShellHook):
+				return nil, huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
+			}
+			return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+		}
+	}
+	binary, err := s.hookBinary()
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
+	}
+	var undos []func() error
+	for _, root := range roots {
+		var undo func() error
+		undo, err = githook.InstallRepoWithUndo(ctx, root, githook.InstallOptions{BinaryPath: binary})
+		if undo != nil {
+			undos = append(undos, undo)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if err == nil {
+		_, err = s.registerRepoPath(ctx, mainRoot)
+	}
+	if err != nil {
+		for i := len(undos) - 1; i >= 0; i-- {
+			err = errors.Join(err, undos[i]())
+		}
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("add repository: %v", err))
+	}
+	return s.webRepositories(ctx)
+}
+
+func (s *Server) humaSetWebRepositoryPaused(ctx context.Context, input *WebRepositoryPausedInput) (*WebRepositoriesOutput, error) {
+	state := ""
+	if input.Body.Paused {
+		state = storage.RepoReviewsPaused
+	}
+	return s.setWebRepositoryState(ctx, input.Body.RootPath, state)
+}
+
+func (s *Server) humaRemoveWebRepository(ctx context.Context, input *WebRepositoryRemoveInput) (*WebRepositoriesOutput, error) {
+	return s.setWebRepositoryState(ctx, input.Body.RootPath, storage.RepoReviewsRemoved)
+}
+
+func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state string) (*WebRepositoriesOutput, error) {
+	if err := requireLocalPrincipal(ctx); err != nil {
+		return nil, err
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	repo, err := s.db.GetRepoByPath(rootPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
+	}
+	if err := s.db.SetRepoReviewState(ctx, repo.RootPath, state); err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return s.webRepositories(ctx)
+}

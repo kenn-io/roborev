@@ -163,6 +163,23 @@ func TestInstallHookCmdCreatesHooksDirectory(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestInstallHookCmdForceReplacesNonShellHook(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.WriteHook("#!/usr/bin/env python3\nprint('mine')\n")
+	t.Cleanup(repo.Chdir())
+
+	installCmd := installHookCmd()
+	installCmd.SetArgs([]string{})
+	require.ErrorIs(t, installCmd.Execute(), githook.ErrNonShellHook)
+
+	installCmd = installHookCmd()
+	installCmd.SetArgs([]string{"--force"})
+	require.NoError(t, installCmd.Execute())
+	content, err := os.ReadFile(repo.HookPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), githook.PostCommitVersionMarker)
+}
+
 func TestInstallHookCmdCreatesPostRewriteHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test checks Unix exec bits, skipping on Windows")

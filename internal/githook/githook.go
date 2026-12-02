@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -102,7 +101,7 @@ var ReadFile = os.ReadFile
 // NeedsUpgrade checks whether a repo's named hook contains
 // roborev but is outdated (missing the given version marker).
 func NeedsUpgrade(ctx context.Context, repoPath, hookName, versionMarker string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := repoHooksPath(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -125,7 +124,7 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 // NotInstalled checks whether the named hook file is absent
 // or does not contain any roborev content.
 func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := repoHooksPath(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -143,7 +142,7 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := repoHooksPath(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -687,6 +686,22 @@ func InstallAllWithOptions(hooksDir string, opts InstallOptions) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// InstallRepo installs roborev's hooks in the checkout's effective hooks
+// directory, creating it if needed.
+func InstallRepo(ctx context.Context, root string, opts InstallOptions) error {
+	if err := normalizeRepoHooksPath(ctx, root); err != nil {
+		return fmt.Errorf("normalize hooks path: %w", err)
+	}
+	dir, err := repoHooksPath(ctx, root)
+	if err != nil {
+		return fmt.Errorf("get hooks path: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create hooks directory: %w", err)
+	}
+	return InstallAllWithOptions(dir, opts)
 }
 
 // Uninstall removes the roborev block from a hook file, or

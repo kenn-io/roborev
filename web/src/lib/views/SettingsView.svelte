@@ -27,6 +27,7 @@
     putWebSettings,
   } from "../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../runtime/context";
+  import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
     editable: boolean;
@@ -66,6 +67,7 @@
     { id: "agents", label: "Agents" },
     { id: "reviews", label: "Reviews" },
     { id: "limits", label: "Limits" },
+    { id: "repositories", label: "Repositories" },
   ];
   const workflows: { key: WorkflowKey; label: string }[] = [
     { key: "review", label: "Reviews" },
@@ -667,6 +669,8 @@
             />
           </div>
         </SettingsSection>
+      {:else if id === "repositories"}
+        <RepositoriesSettings {editable} />
       {:else if draft !== null}
         <SettingsSection title="Reviews">
           <div class="field">
@@ -735,34 +739,36 @@
       {/if}
     {/snippet}
     {#snippet footer()}
-      <div class="footer">
-        <div class="footer__status">
-          {#if saveError}
-            <Notice
-              tone="error"
-              variant="inline"
-              message={saveError}
-              actionLabel={conflict ? "Reload settings" : undefined}
-              onaction={load}
-            />
-          {:else if saved}
-            <span class="saved" role="status">Saved</span>
-          {/if}
+      {#if active !== "repositories"}
+        <div class="footer">
+          <div class="footer__status">
+            {#if saveError}
+              <Notice
+                tone="error"
+                variant="inline"
+                message={saveError}
+                actionLabel={conflict ? "Reload settings" : undefined}
+                onaction={load}
+              />
+            {:else if saved}
+              <span class="saved" role="status">Saved</span>
+            {/if}
+          </div>
+          <Button
+            label="Discard"
+            disabled={!(dirty || addedRows) || locked}
+            onclick={discard}
+          />
+          <Button
+            label="Save"
+            surface="solid"
+            tone="info"
+            busy={saving}
+            disabled={!dirty || !editable}
+            onclick={save}
+          />
         </div>
-        <Button
-          label="Discard"
-          disabled={!(dirty || addedRows) || locked}
-          onclick={discard}
-        />
-        <Button
-          label="Save"
-          surface="solid"
-          tone="info"
-          busy={saving}
-          disabled={!dirty || !editable}
-          onclick={save}
-        />
-      </div>
+      {/if}
     {/snippet}
   </SettingsLayout>
 {:else if loadError}

@@ -61,6 +61,36 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
 }
 
+func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
+	})
+	logFile := filepath.Join(t.TempDir(), "post-commit.log")
+	old := hookLogPath
+	hookLogPath = logFile
+	t.Cleanup(func() { hookLogPath = old })
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
+	repo.CommitFile("base.txt", "base", "base")
+	repo.CommitFile("one.txt", "one", "one")
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	head := repo.CommitFile("two.txt", "two", "two")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"outcome":"skip"`)
+	assert.Contains(t, string(data), "reviews are paused")
+	statePath, err := postCommitBatchStatePath(repo.Dir)
+	require.NoError(t, err)
+	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, err)
+	require.True(t, exists)
+	assert.Equal(t, head, state.Branches["main"].Checkpoint)
+}
+
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {

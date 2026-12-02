@@ -432,6 +432,34 @@ func TestMoveRepo(t *testing.T) {
 	})
 }
 
+func TestRepoReviewStateLifecycle(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := t.Context()
+	source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
+	target := createRepo(t, db, filepath.Join(t.TempDir(), "target"))
+	require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
+	newPath := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, db.MoveRepo(source.ID, newPath, ""))
+	state, err := db.RepoReviewState(ctx, newPath)
+	require.NoError(t, err)
+	assert.Equal(t, RepoReviewsPaused, state)
+	state, err = db.RepoReviewState(ctx, source.RootPath)
+	require.NoError(t, err)
+	assert.Empty(t, state)
+	_, err = db.MergeRepos(source.ID, target.ID)
+	require.NoError(t, err)
+	state, err = db.RepoReviewState(ctx, newPath)
+	require.NoError(t, err)
+	assert.Empty(t, state)
+	require.NoError(t, db.SetRepoReviewState(ctx, target.RootPath, RepoReviewsPaused))
+	require.NoError(t, db.DeleteRepo(target.ID, false))
+	state, err = db.RepoReviewState(ctx, target.RootPath)
+	require.NoError(t, err)
+	assert.Empty(t, state)
+}
+
 func TestListRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

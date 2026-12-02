@@ -39,7 +39,8 @@ The application has three workspaces:
     output, comments, and review actions.
 - **Analytics** summarizes cost, latency, failures, outcomes, and agent attempts
     from the daemon's SQLite history.
-- **Settings** chooses agents and review instructions for every repository.
+- **Settings** chooses agents and review instructions for every repository, and
+    adds, pauses, or removes the repositories roborev reviews.
 
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
@@ -263,6 +264,28 @@ message.
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
 tools to the agents that run reviews.
+
+### Repositories
+
+**Settings > Repositories** lists the repositories roborev tracks, with their
+review counts. Paste a checkout path and press **Add repository** to do what
+`roborev init` does there: roborev ignores its snapshot folder in `.gitignore`,
+installs the Git hooks, and reviews each new commit. Adding a checkout that is
+already listed reinstalls any missing hooks. If a step fails, roborev puts the
+hooks and Git config back as they were and doesn't add the repository.
+
+- **Paused** stops automatic reviews of new commits. The switch shows the saved
+    choice; it doesn't check that the hooks are installed. Commits made while
+    paused aren't reviewed later. `roborev review` still works.
+- **Remove** stops automatic reviews and hides the repository. Its reviews stay
+    in **Reviews**, and work already queued finishes. Adding it again brings it
+    back.
+
+The window can't add a checkout whose Git hooks folder is outside its `.git`
+folder, such as one set by a hook manager or shared by several checkouts, or one
+with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
+script. Run `roborev init` in those checkouts instead. As with the other
+settings, only a session on the daemon's own computer can make these changes.
 
 ## Private Network Access
 
