@@ -319,26 +319,111 @@ describe("SettingsView", () => {
     });
   });
 
-  it("adds a price for a repository ACP agent", async () => {
+  it("adds a price for a repository ACP agent and keeps it after saving", async () => {
     const save = await renderLoaded();
+    const discard = screen.getByRole("button", { name: "Discard" });
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
-    await fireEvent.input(screen.getByRole("textbox", { name: "Agent name" }), {
-      target: { value: "acp.repo-reviewer" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
-    await fireEvent.input(
-      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
-      {
-        target: { value: "0.23" },
-      },
-    );
-    api.putWebSettings.mockResolvedValue(makeSettings());
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: " acp.repo-reviewer " } });
+    await fireEvent.submit(name.closest("form") as HTMLFormElement);
+
+    const price = screen.getByRole("spinbutton", { name: "acp.repo-reviewer" });
+    await waitFor(() => expect(price).toHaveFocus());
+    expect(price).toHaveValue("");
+    expect(name).toHaveValue("");
+    expect(save).toBeDisabled();
+    expect(discard).toBeEnabled();
+
+    await fireEvent.input(price, { target: { value: "0.23" } });
+    const saved = makeSettings();
+    saved.revision = "saved-revision";
+    saved.budget.agent_costs["acp.repo-reviewer"] = 23;
+    api.putWebSettings.mockResolvedValue(saved);
     await fireEvent.click(save);
-    expect(
-      api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs,
-    ).toMatchObject({
+
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      codex: 12,
+      "acp.reviewer": 5,
       "acp.repo-reviewer": 23,
     });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(
+      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
+    ).toHaveValue("0.23");
+    expect(save).toBeDisabled();
+    expect(discard).toBeDisabled();
+  });
+
+  it.each(["codex", " acp.reviewer "])(
+    "refuses to add %s twice",
+    async (value) => {
+      await renderLoaded();
+      await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+      const name = screen.getByRole("textbox", { name: "Agent name" });
+      await fireEvent.input(name, { target: { value } });
+
+      expect(name).toHaveAttribute("aria-invalid", "true");
+      expect(name).toHaveAccessibleDescription("Already listed.");
+      expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+      expect(
+        screen.getAllByRole("spinbutton", { name: value.trim() }),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("removes an added price row on discard and on reload", async () => {
+    const save = await renderLoaded();
+    const discard = screen.getByRole("button", { name: "Discard" });
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    const add = screen.getByRole("button", { name: "Add agent" });
+
+    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
+    await fireEvent.click(add);
+    await fireEvent.click(discard);
+    expect(
+      screen.queryByRole("spinbutton", { name: "acp.repo-reviewer" }),
+    ).not.toBeInTheDocument();
+    expect(discard).toBeDisabled();
+
+    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
+    await fireEvent.click(add);
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
+      { target: { value: "0.23" } },
+    );
+    await fireEvent.input(name, { target: { value: "acp.other" } });
+    api.putWebSettings.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "Settings changed elsewhere." }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await fireEvent.click(save);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Reload settings" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("spinbutton", { name: "acp.repo-reviewer" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
+  });
+
+  it("disables adding a price while routing is off", async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Route by spend" }),
+    );
+
+    expect(name).toBeDisabled();
+    expect(name).toHaveValue("acp.repo-reviewer");
+    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
   });
 
   it("keeps budget values while routing is off", async () => {

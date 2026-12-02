@@ -12,7 +12,7 @@
     type SelectDropdownOption,
   } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
 
   import { executeRoborevRequest, RoborevHTTPError } from "../api/client";
   import type {
@@ -130,17 +130,24 @@
     return errors;
   });
   const invalid = $derived(Object.keys(limitErrors).length > 0);
-  const pricedAgents = $derived.by(() =>
+  const savedAgents = $derived(
     settings === null
-      ? []
-      : [
-          ...new Set([
-            ...settings.agents.map((agent) => agent.name),
-            ...Object.keys(settings.budget.agent_costs),
-            ...Object.keys(draft?.agent_costs ?? {}),
-          ]),
-        ].sort(),
+      ? new Set<string>()
+      : new Set([
+          ...settings.agents.map((agent) => agent.name),
+          ...Object.keys(settings.budget.agent_costs),
+        ]),
   );
+  const pricedAgents = $derived(
+    [
+      ...new Set([...savedAgents, ...Object.keys(draft?.agent_costs ?? {})]),
+    ].sort(),
+  );
+  // An added row stays blank until priced, so it leaves the saved budget
+  // unchanged; Discard still removes it.
+  const addedRows = $derived(pricedAgents.length > savedAgents.size);
+  const newAgentName = $derived(newAgent.trim());
+  const newAgentListed = $derived(pricedAgents.includes(newAgentName));
 
   load();
 
@@ -248,6 +255,7 @@
           Effect.sync(() => {
             settings = result;
             draft = toDraft(result);
+            newAgent = "";
             conflict = false;
             saveError = null;
           }),
@@ -310,11 +318,13 @@
     saveError = null;
   }
 
-  function addPricedAgent(): void {
-    const name = newAgent.trim();
-    if (draft === null || !name || pricedAgents.includes(name)) return;
+  async function addPricedAgent(): Promise<void> {
+    const name = newAgentName;
+    if (draft === null || !name || newAgentListed) return;
     draft.agent_costs[name] = null;
     newAgent = "";
+    await tick();
+    document.getElementById(`settings-cost-${name}`)?.focus();
   }
 
   function clearOverride(key: string): void {
@@ -612,24 +622,43 @@
                 </li>
               {/each}
             </ul>
-            <div class="costs__add">
-              <TextInput
-                ariaLabel="Agent name"
-                placeholder="Agent name, e.g. acp.reviewer"
-                value={newAgent}
-                disabled={locked || !draft.budget_enabled}
-                oninput={(name) => (newAgent = name)}
-                block
-              />
+            <form
+              class="costs__item costs__item--add"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void addPricedAgent();
+              }}
+            >
+              <span class="costs__new">
+                <TextInput
+                  ariaLabel="Agent name"
+                  ariaDescribedby={newAgentListed
+                    ? "settings-new-agent-error"
+                    : undefined}
+                  placeholder="Agent name, e.g. acp.reviewer"
+                  value={newAgent}
+                  invalid={newAgentListed}
+                  disabled={locked || !draft.budget_enabled}
+                  autocomplete="off"
+                  oninput={(name) => (newAgent = name)}
+                  block
+                />
+                {#if newAgentListed}
+                  <span class="hint hint--error" id="settings-new-agent-error"
+                    >Already listed.</span
+                  >
+                {/if}
+              </span>
               <Button
+                class="costs__add"
+                type="submit"
                 label="Add agent"
                 disabled={locked ||
                   !draft.budget_enabled ||
-                  !newAgent.trim() ||
-                  pricedAgents.includes(newAgent.trim())}
-                onclick={addPricedAgent}
+                  !newAgentName ||
+                  newAgentListed}
               />
-            </div>
+            </form>
           </div>
         </SettingsSection>
         <SettingsSection
@@ -760,7 +789,11 @@
             <span class="saved" role="status">Saved</span>
           {/if}
         </div>
-        <Button label="Discard" disabled={!dirty || locked} onclick={discard} />
+        <Button
+          label="Discard"
+          disabled={!(dirty || addedRows) || locked}
+          onclick={discard}
+        />
         <Button
           label="Save"
           surface="solid"
@@ -981,7 +1014,8 @@
   }
 
   .row :global(.number),
-  .costs__item :global(.number) {
+  .costs__item :global(.number),
+  .costs__item :global(.costs__add) {
     flex: none;
     width: 8.5rem;
   }
@@ -1005,12 +1039,6 @@
     border-top: 1px solid var(--border-muted);
   }
 
-  .costs__add {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
   .costs__item {
     display: flex;
     align-items: center;
@@ -1025,6 +1053,19 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .costs__item--add {
+    align-items: flex-start;
+  }
+
+  .costs__new {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+    max-width: 20rem;
   }
 
   .costs__name {
