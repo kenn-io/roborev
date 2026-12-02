@@ -67,11 +67,11 @@ describe("DaemonStatus", () => {
     render(DaemonStatus);
 
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("Upgrading database");
-    expect(status.textContent).toContain(
+    expect(status).toHaveTextContent("Upgrading database");
+    expect(status).toHaveTextContent(
       "Showing reviews saved before the upgrade",
     );
-    expect(status.textContent).toContain("Actions paused");
+    expect(status).toHaveTextContent("Actions paused");
     expect(screen.queryByTitle("Daemon version")).toBeNull();
   });
 

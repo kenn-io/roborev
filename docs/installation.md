@@ -252,8 +252,7 @@ Prepare before updating from 0.71.x or earlier:
     `VACUUM` needs additional space. In one synthetic example, the database
     files peaked at about 2.25 times the original database's size. That example
     is not a guarantee. See
-    [conversion and disk requirements](/docs/configuration/#stored-prompts-and-retention)
-    for the measurement and what it does not cover.
+    [conversion and disk requirements](/docs/configuration/#stored-prompts-and-retention).
 1. Upgrade through your usual installation method. If you use `roborev update`,
     add `--no-restart`. Without it, the update may restart a daemon that is
     already running. When no daemon is running, the update also repairs the

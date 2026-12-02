@@ -12,7 +12,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -158,7 +157,6 @@ type UpgradeServer struct {
 	shutdownOnce   sync.Once
 	browser        *Server
 	browserRuntime *BrowserRuntimeInfo
-	drained        bool
 	sourceMu       sync.Mutex
 	sourceClosed   bool
 	sourceReads    sync.WaitGroup
@@ -168,9 +166,6 @@ type UpgradeServer struct {
 func (u *UpgradeServer) ShutdownRequested() <-chan struct{} { return u.shutdown }
 
 func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Config, db *storage.DB, origins ...string) (*UpgradeServer, error) {
-	if _, ok := listener.(interface{ SetDeadline(time.Time) error }); !ok {
-		return nil, errors.New("listener does not support handoff")
-	}
 	s := &Server{db: db, authKey: cfg.AuthKey, endpoint: ep, daemonTLS: cfg.DaemonTLS, upgradeBrowser: true}
 	if len(origins) > 0 {
 		s.webDevOrigin = origins[0]
@@ -222,7 +217,7 @@ func StartUpgradeServer(listener net.Listener, ep DaemonEndpoint, cfg *config.Co
 			return
 		}
 		ctx, cancel := context.WithCancel(r.Context())
-		read := &upgradeRead{cancel: cancel, writer: w, method: r.Method, path: r.URL.Path, started: time.Now()}
+		read := &upgradeRead{cancel: cancel, writer: w}
 		u.sourceMu.Lock()
 		if u.sourceClosed {
 			u.sourceMu.Unlock()
@@ -274,10 +269,6 @@ func (u *UpgradeServer) BrowserHandoff() (BrowserEndpoint, *BrowserSessionManage
 }
 
 func (u *UpgradeServer) Drain(ctx context.Context) error {
-	if u.drained {
-		return nil
-	}
-	u.drained = true
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownCleanupTimeout)
 	defer cancel()
 	var browserErr error
@@ -315,11 +306,8 @@ func (s *Server) humaUpgradeStatus(_ context.Context, _ *GetStatusInput) (*GetSt
 }
 
 type upgradeRead struct {
-	cancel  context.CancelFunc
-	writer  http.ResponseWriter
-	method  string
-	path    string
-	started time.Time
+	cancel context.CancelFunc
+	writer http.ResponseWriter
 }
 
 func upgradeRetry(w http.ResponseWriter) {
@@ -346,13 +334,6 @@ func (u *UpgradeServer) CloseSource(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-wait.Done():
-		u.sourceMu.Lock()
-		reads := make([]string, 0, len(u.activeReads))
-		for read := range u.activeReads {
-			reads = append(reads, fmt.Sprintf("%s %s (%s)", read.method, read.path, time.Since(read.started).Round(time.Millisecond)))
-		}
-		u.sourceMu.Unlock()
-		slices.Sort(reads)
-		return fmt.Errorf("close upgrade source reads: %s: %w", strings.Join(reads, ", "), wait.Err())
+		return fmt.Errorf("close upgrade source reads: %w", wait.Err())
 	}
 }

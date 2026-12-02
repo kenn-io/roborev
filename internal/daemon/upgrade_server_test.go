@@ -230,7 +230,6 @@ func TestUpgradeBrowserSessionSurvivesHandoff(t *testing.T) {
 	origin := "http://127.0.0.1:9100"
 	upgrade, err := StartUpgradeServer(listener, ep, cfg, db, origin)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = upgrade.Drain(t.Context()) })
 	endpoint, sessions := upgrade.BrowserHandoff()
 	require.NotNil(t, sessions)
 	base := "http://" + endpoint.DialAddress

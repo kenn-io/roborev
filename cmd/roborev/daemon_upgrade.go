@@ -114,17 +114,6 @@ func upgradeBeforeOpen(ctx context.Context, signals <-chan os.Signal, path strin
 	}
 	closeErr := source.Close()
 	source = nil
-	if !stopped {
-		select {
-		case <-signals:
-			stopped = true
-		case <-server.ShutdownRequested():
-			stopped = true
-		case <-ctx.Done():
-			stopped = true
-		default:
-		}
-	}
 	if stopped {
 		if err := closeErr; err != nil {
 			return nil, err

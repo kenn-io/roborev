@@ -117,9 +117,6 @@ func OpenUpgradeSource(ctx context.Context, path string) (*DB, error) {
 				expr = `COALESCE("addressed", 0)`
 			}
 			if table == "reviews" && c.name == "structured_output" {
-				if old[c.name].name == "" {
-					expr = "NULL"
-				}
 				expr = `CASE WHEN json_valid(` + expr + `) AND json_type(` + expr + `, '$.schema_version') = 'integer' THEN ` + expr + ` ELSE json_object('schema_version', 0, 'legacy', json_object('markdown', output)) END`
 			}
 			if table == "review_jobs" && c.name == "review_closed" {

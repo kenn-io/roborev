@@ -2563,11 +2563,11 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 		// their own repo, branch, ref, panel, status, or finished-time index.
 		jobsTable += " INDEXED BY idx_review_jobs_closed_position"
 		queryFilters += " AND j.review_closed = 1"
-	} else if !options.upgradeSource && options.openFailedReviews {
+	} else if options.openFailedReviews {
 		// Without statistics, SQLite otherwise scans the repo's job index.
 		// NOT INDEXED keeps rowid lookups driven by the failed-review IN list.
 		jobsTable += " NOT INDEXED"
-	} else if !options.upgradeSource && options.failedReviewsSince != nil {
+	} else if options.failedReviewsSince != nil {
 		// Like analyticsRowsQuery, seek the finished window through the covering
 		// analytics index instead of scanning the repo in enqueue order.
 		jobsTable += " INDEXED BY idx_review_jobs_analytics"
