@@ -156,7 +156,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 	const agentName = "rubric-archive-structured"
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name:   agentName,
-		result: jsontext.Value(`{"schema_version":3,"summary":"No findings.","verdict":"pass","findings":[]}`),
+		result: jsontext.Value(`{"schema_version":4,"source_labels":[],"summary":"No findings.","verdict":"pass","findings":[]}`),
 	})
 	cfg := config.DefaultConfig()
 	cfg.KataRubrics.Mode = "current"
@@ -261,7 +261,7 @@ func TestPanelMembersArchiveDistinctRubrics(t *testing.T) {
 	const agentName = "panel-rubric-structured"
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name:   agentName,
-		result: jsontext.Value(`{"schema_version":3,"summary":"No findings.","verdict":"pass","findings":[]}`),
+		result: jsontext.Value(`{"schema_version":4,"source_labels":[],"summary":"No findings.","verdict":"pass","findings":[]}`),
 	})
 	cfg := config.DefaultConfig()
 	cfg.KataRubrics.Mode = "current"
