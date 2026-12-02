@@ -423,6 +423,20 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			wantStatus:  doctorOK,
 			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
 		},
+		{
+			name: "future enqueue does not hide a recent skip",
+			log: entry(time.Hour, "/repo", "skip", "rebase in progress") +
+				entry(-time.Hour, "/repo", "ok", "enqueued ref=abc branch=main"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+		},
+		{
+			name: "future skip does not replace a recent skip",
+			log: entry(time.Hour, "/repo", "skip", "rebase in progress") +
+				entry(-time.Hour, "/repo", "skip", "future skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

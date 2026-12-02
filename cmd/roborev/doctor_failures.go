@@ -146,12 +146,14 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 						total++
 						counts[truncateString(doctorFirstLine(e.Message), 200)]++
 					}
-					if e.Outcome == "skip" && !ts.Before(lastSkipTime) {
-						lastSkip = truncateString(doctorFirstLine(e.Message), 200)
-						lastSkipTime = ts
-					}
-					if e.Outcome == "ok" && strings.HasPrefix(e.Message, "enqueued ") {
-						queued = true
+					if !ts.After(env.now) {
+						if e.Outcome == "skip" && !ts.Before(lastSkipTime) {
+							lastSkip = truncateString(doctorFirstLine(e.Message), 200)
+							lastSkipTime = ts
+						}
+						if e.Outcome == "ok" && strings.HasPrefix(e.Message, "enqueued ") {
+							queued = true
+						}
 					}
 				}
 			}
