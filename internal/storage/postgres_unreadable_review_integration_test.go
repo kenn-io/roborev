@@ -200,12 +200,14 @@ func TestIntegration_MaintenancePreservesUnreadableAndHistoricalReviews(t *testi
 func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) { //nolint:paralleltest // owns the PostgreSQL schema
 	const outputOnlyFutureDocument = `{"schema_version":5,"summary":{"text":"future summary"},"verdict":"pass","findings":[]}`
 	for _, tc := range []struct {
-		name       string
-		holdReview bool
-		outputOnly bool
+		name           string
+		holdReview     bool
+		holdAfterClose bool
+		outputOnly     bool
 	}{
 		{name: "unknown member without local hold"},
 		{name: "newer schema after hold", holdReview: true},
+		{name: "newer schema after clock-ahead close", holdAfterClose: true},
 		{name: "output-only newer schema without local hold", outputOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,7 +229,7 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 					structured_output = NULL, output = $2, verdict_bool = true,
 					reviewed_file_count = 42, excluded_file_count = 7,
 					updated_at = clock_timestamp() WHERE uuid = $1`, *peerReview.UUID, outputOnlyFutureDocument)
-			} else if tc.holdReview {
+			} else if tc.holdReview || tc.holdAfterClose {
 				_, err = env.Pool.pool.Exec(t.Context(), `UPDATE roborev.reviews SET
 					structured_output = jsonb_set(
 						structured_output || '{"risk_score":0.9}'::jsonb,
@@ -258,6 +260,9 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 			}
 
 			now := time.Now().UTC()
+			if tc.holdAfterClose {
+				now = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+			}
 			_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET closed = 1,
 				reviewed_file_count = 11, excluded_file_count = 13, synced_at = NULL,
 				updated_by_machine_id = ?, updated_at = ? WHERE uuid = ?`,
@@ -273,7 +278,7 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 			success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)
 			require.NoError(t, err)
 			require.Equal(t, []bool{true}, success)
-			if tc.holdReview {
+			if tc.holdReview || tc.holdAfterClose {
 				require.NoError(t, localDB.MarkReviewsSynced(pending))
 			}
 
@@ -295,7 +300,7 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 				assert.JSONEq(t, remoteDocument, gotDocument)
 				assert.False(t, gotStructuredOutputIsNull)
 			}
-			if tc.holdReview {
+			if tc.holdReview || tc.holdAfterClose {
 				assert.Equal(t, "remote content", gotOutput)
 			}
 			assert.True(t, gotClosed)
@@ -303,7 +308,20 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 			assert.Equal(t, 7, gotExcluded)
 			assert.NotEqual(t, localMachine, updatedBy)
 
-			if tc.holdReview {
+			if tc.holdAfterClose {
+				pulled, err := worker.pullChangesWithStats(t.Context(), env.Pool)
+				require.NoError(t, err)
+				assert.Zero(t, pulled.Reviews)
+				held, err := localDB.HeldSyncItems(t.Context(), localMachine)
+				require.NoError(t, err)
+				require.Len(t, held, 1)
+				localReview, err := localDB.GetReviewByJobID(job.ID)
+				require.NoError(t, err)
+				require.NotNil(t, localReview)
+				assert.True(t, localReview.Closed, "the pending close must remain local while the review is held")
+			}
+
+			if tc.holdReview || tc.holdAfterClose {
 				_, err = localDB.ExecContext(t.Context(), `UPDATE sync_state
 					SET value = json_set(value, '$.reader_version', 'previous-reader') WHERE key = ?`, reviewHoldKey(*job.UUID))
 				require.NoError(t, err)
@@ -314,9 +332,11 @@ func TestIntegration_ReviewEditPreservesUnreadableRemoteDocument(t *testing.T) {
 					updated_at = clock_timestamp()
 					WHERE uuid = $1`, *peerReview.UUID)
 				require.NoError(t, err)
-				_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE uuid = ?`,
-					"2099-01-01T00:00:00Z", *peerReview.UUID)
-				require.NoError(t, err)
+				if !tc.holdAfterClose {
+					_, err = localDB.ExecContext(t.Context(), `UPDATE reviews SET updated_at = ? WHERE uuid = ?`,
+						"2099-01-01T00:00:00Z", *peerReview.UUID)
+					require.NoError(t, err)
+				}
 				require.NoError(t, localDB.SetSyncState(SyncStateLastReviewCursor,
 					formatTimestampIDCursor(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), 1_000_000)))
 				retried, err := worker.pullChangesWithStats(t.Context(), env.Pool)

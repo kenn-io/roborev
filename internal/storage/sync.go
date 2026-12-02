@@ -1532,14 +1532,50 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if locallyOwned && !sameReview && (hasReview || status != "done") {
 		return false, nil
 	}
-	if sameReview && pendingReview {
-		// A user can edit after the push phase or while parents are pulling.
-		// Keep that edit queued instead of replacing it with a server snapshot.
-		return false, nil
-	}
 	if heldThisReview && hold.ReaderVersion == version.Version {
 		// The cursor lookback can return this row again before the reader changes.
 		// Keep it held without decoding the same unsupported document again.
+		return false, nil
+	}
+	decodeReviewDocument := func() (structuredreview.Document, error) {
+		doc, err := structuredreview.Decode(r.StructuredOutput)
+		if err == nil && jobType == JobTypeSynthesis {
+			err = doc.RequireSources(len(doc.SourceLabels))
+		}
+		return doc, err
+	}
+	recordUnreadableReview := func(decodeErr error) error {
+		if len(r.StructuredOutput) == 0 ||
+			(!errors.Is(decodeErr, structuredreview.ErrUnknownMember) &&
+				!errors.Is(decodeErr, structuredreview.ErrNewerSchemaVersion)) {
+			return nil
+		}
+		state := heldReviewState{ReviewUUID: r.UUID, Since: time.Now().UTC(), ReaderVersion: version.Version, Reason: decodeErr.Error()}
+		if heldThisReview {
+			state.Since = hold.Since
+		}
+		if err := s.holdUnreadableReview(ctx, r.JobUUID, state); err != nil {
+			return fmt.Errorf("hold unreadable review: %w", err)
+		}
+		return nil
+	}
+	recordUnreadableBeforeSkip := func() error {
+		if !requiresReviewDocument(jobType) || len(r.StructuredOutput) == 0 {
+			return nil
+		}
+		_, err := decodeReviewDocument()
+		if !errors.Is(err, structuredreview.ErrUnknownMember) &&
+			!errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
+			return nil
+		}
+		return recordUnreadableReview(err)
+	}
+	if sameReview && pendingReview {
+		// A user can edit after the push phase or while parents are pulling.
+		// Keep that edit queued instead of replacing it with a server snapshot.
+		if err := recordUnreadableBeforeSkip(); err != nil {
+			return false, err
+		}
 		return false, nil
 	}
 	// SQLite datetime() discards subsecond precision. Compare the stored
@@ -1547,6 +1583,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// A held review has no usable local copy of the peer's content, so import
 	// it even when the peer's clock is behind this machine's.
 	if sameReview && !heldThisReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+		if err := recordUnreadableBeforeSkip(); err != nil {
+			return false, err
+		}
 		return false, nil
 	}
 	if hasReview && !sameReview {
@@ -1557,10 +1596,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 
 	legacyDocument := false
 	if requiresReviewDocument(jobType) {
-		doc, err := structuredreview.Decode(r.StructuredOutput)
-		if err == nil && jobType == JobTypeSynthesis {
-			err = doc.RequireSources(len(doc.SourceLabels))
-		}
+		doc, err := decodeReviewDocument()
 		if err != nil {
 			// Older clients cannot write Markdown review records.
 			if len(r.StructuredOutput) == 0 {
@@ -1568,12 +1604,8 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			}
 			if errors.Is(err, structuredreview.ErrUnknownMember) ||
 				errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
-				state := heldReviewState{ReviewUUID: r.UUID, Since: time.Now().UTC(), ReaderVersion: version.Version, Reason: err.Error()}
-				if heldThisReview {
-					state.Since = hold.Since
-				}
-				if err := s.holdUnreadableReview(ctx, r.JobUUID, state); err != nil {
-					return false, fmt.Errorf("hold unreadable review: %w", err)
+				if err := recordUnreadableReview(err); err != nil {
+					return false, err
 				}
 				return false, nil
 			}
