@@ -26,6 +26,7 @@ export interface SessionCapabilities {
   cancelAnyJob: boolean;
   cancelReviewJob: boolean;
   rerunJob: boolean;
+  editSettings: boolean;
 }
 
 interface CredentialBody {
@@ -36,6 +37,7 @@ interface CredentialBody {
     cancel_any_job: boolean;
     cancel_review_job: boolean;
     rerun_job: boolean;
+    edit_settings: boolean;
   };
 }
 
@@ -204,6 +206,7 @@ async function exchangeCredentials(
       cancelAnyJob: bodyValue.capabilities.cancel_any_job,
       cancelReviewJob: bodyValue.capabilities.cancel_review_job,
       rerunJob: bodyValue.capabilities.rerun_job,
+      editSettings: bodyValue.capabilities.edit_settings,
     },
   };
 }
@@ -227,6 +230,8 @@ function isCredentialBody(value: unknown): value is CredentialBody {
     typeof (candidate.capabilities as Record<string, unknown>)
       .cancel_review_job === "boolean" &&
     typeof (candidate.capabilities as Record<string, unknown>).rerun_job ===
+      "boolean" &&
+    typeof (candidate.capabilities as Record<string, unknown>).edit_settings ===
       "boolean"
   );
 }

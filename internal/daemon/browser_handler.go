@@ -41,6 +41,8 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 	{http.MethodGet, "/api/stream/events"}:        authenticatedRoute,
 	{http.MethodGet, "/api/ui/review-projection"}: authenticatedRoute,
 	{http.MethodGet, "/api/ui/analytics"}:         authenticatedRoute,
+	{http.MethodGet, "/api/ui/settings"}:          authenticatedRoute,
+	{http.MethodPut, "/api/ui/settings"}:          mutationRoute,
 	{http.MethodPost, "/api/job/cancel"}:          mutationRoute,
 	{http.MethodPost, "/api/job/rerun"}:           mutationRoute,
 	{http.MethodPost, "/api/review/close"}:        mutationRoute,
@@ -578,7 +580,7 @@ func writeBrowserCredentials(w http.ResponseWriter, credentials SessionCredentia
 
 func webSessionCapabilities(principal BrowserPrincipal) WebSessionCapabilities {
 	return WebSessionCapabilities{
-		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local,
+		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local, EditSettings: principal.Local,
 	}
 }
 

@@ -5248,6 +5248,17 @@ components:
         - pass_rate
         - resolution_rate
       type: object
+    WebBackupSettings:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        model:
+          type: string
+      required:
+        - agent
+        - model
+      type: object
     WebBootstrapInputBody:
       additionalProperties: false
       properties:
@@ -5282,12 +5293,15 @@ components:
           type: boolean
         cancel_review_job:
           type: boolean
+        edit_settings:
+          type: boolean
         rerun_job:
           type: boolean
       required:
         - cancel_any_job
         - cancel_review_job
         - rerun_job
+        - edit_settings
       type: object
     WebSessionCredentials:
       additionalProperties: false
@@ -5355,6 +5369,142 @@ components:
       required:
         - authentication
         - authenticated
+      type: object
+    WebSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        agents:
+          items:
+            $ref: "#/components/schemas/WebSettingsAgent"
+          type: array
+        analysis:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        auto_close_passing_reviews:
+          type: boolean
+        backup:
+          $ref: "#/components/schemas/WebBackupSettings"
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        fix:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
+        review:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        review_guidelines:
+          type: string
+        review_min_severity:
+          type: string
+        revision:
+          type: string
+      required:
+        - agents
+        - revision
+        - overrides
+        - review
+        - fix
+        - analysis
+        - backup
+        - review_guidelines
+        - exclude_patterns
+        - review_min_severity
+        - auto_close_passing_reviews
+      type: object
+    WebSettingsAgent:
+      additionalProperties: false
+      properties:
+        available:
+          type: boolean
+        name:
+          type: string
+      required:
+        - name
+        - available
+      type: object
+    WebSettingsOverride:
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: string
+      required:
+        - key
+        - label
+        - value
+      type: object
+    WebSettingsUpdate:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebSettingsUpdate.json
+          format: uri
+          readOnly: true
+          type: string
+        analysis:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        auto_close_passing_reviews:
+          type: boolean
+        backup:
+          $ref: "#/components/schemas/WebBackupSettings"
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        fix:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
+        review:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        review_guidelines:
+          type: string
+        review_min_severity:
+          type: string
+        revision:
+          type: string
+      required:
+        - revision
+        - overrides
+        - review
+        - fix
+        - analysis
+        - backup
+        - review_guidelines
+        - exclude_patterns
+        - review_min_severity
+        - auto_close_passing_reviews
+      type: object
+    WebWorkflowSettings:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        model:
+          type: string
+        reasoning:
+          type: string
+      required:
+        - agent
+        - model
+        - reasoning
       type: object
 info:
   title: roborev
@@ -8024,6 +8174,49 @@ paths:
       summary: Exchange a daemon token for a browser session
       tags:
         - web-session
+  /api/ui/settings:
+    get:
+      operationId: get-web-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Get global review settings
+      tags:
+        - web-ui
+    put:
+      operationId: put-web-settings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebSettingsUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Save global review settings
+      tags:
+        - web-ui
   /api/update/prepare:
     post:
       operationId: prepare-update

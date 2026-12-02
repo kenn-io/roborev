@@ -33,12 +33,13 @@ This opens `/reviews/42`, or the same route below `web.base_path` when a path
 prefix is configured. Job IDs belong to one daemon's SQLite database, so a
 numeric review URL is not portable between machines.
 
-The application has two workspaces:
+The application has three workspaces:
 
 - **Reviews** provides the live queue, filters, logs, prompts, rendered review
     output, comments, and review actions.
 - **Analytics** summarizes cost, latency, failures, outcomes, and agent attempts
     from the daemon's SQLite history.
+- **Settings** chooses agents and review instructions for every repository.
 
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
@@ -232,6 +233,34 @@ connection failures when loading jobs, reviews, branches, or analytics. If a
 refresh for the current filters fails, the page labels the existing snapshot as
 stale and offers a retry. It never displays results from old filters under a new
 filter selection.
+
+## Settings
+
+Open **Settings** in the application shell, or navigate directly to `/settings`
+(below `web.base_path` when configured). The page edits the global configuration
+file (`~/.roborev/config.toml`, or the file passed to
+`roborev daemon run --config`):
+
+- **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
+    analysis, and one backup agent used when the main agent fails or runs out of
+    quota. Choosing **Default** clears that setting. Review and fix agents or
+    models set for one reasoning level, and review and fix backup agents or
+    models, are listed under **Overrides**, where **Clear** removes one.
+- **Reviews** sets the review instructions, the files to skip, the lowest
+    severity that fails a review, and whether passing reviews close by
+    themselves.
+
+**Save** writes the file and the daemon applies it before answering, so the next
+review uses the new values. A repository's `.roborev.toml` still wins for the
+single-value settings it sets; its skip patterns are added to the global ones.
+Its review instructions are also added unless it sets
+`review_guidelines_supersede_global`. A value the daemon rejects, such as an
+unknown reasoning level, leaves the file unchanged and shows the daemon's
+message.
+
+Only a session on the daemon's own computer can save. Token and proxy sessions
+from another machine see the page read-only, because agent settings can grant
+tools to the agents that run reviews.
 
 ## Private Network Access
 

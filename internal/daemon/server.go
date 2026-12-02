@@ -51,6 +51,7 @@ import (
 
 // Server is the HTTP API server for the daemon
 type Server struct {
+	settingsMu              sync.Mutex
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.

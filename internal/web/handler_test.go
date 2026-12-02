@@ -30,6 +30,7 @@ func TestHandlerServesNavigationAndAssets(t *testing.T) {
 		{name: "root", method: http.MethodGet, path: "/", status: http.StatusTemporaryRedirect, cache: "no-store"},
 		{name: "review deep link", method: http.MethodGet, path: "/reviews/42", accept: "text/html", status: http.StatusOK, contentType: "text/html; charset=utf-8", cache: "no-store"},
 		{name: "analytics", method: http.MethodGet, path: "/analytics", accept: "text/html", status: http.StatusOK, contentType: "text/html; charset=utf-8", cache: "no-store"},
+		{name: "settings deep link", method: http.MethodGet, path: "/settings", accept: "text/html", status: http.StatusOK, contentType: "text/html; charset=utf-8", cache: "no-store"},
 		{name: "javascript", method: http.MethodGet, path: "/assets/index-a1b2c3.js", status: http.StatusOK, contentType: "text/javascript; charset=utf-8", cache: "public, max-age=31536000, immutable"},
 		{name: "head", method: http.MethodHead, path: "/assets/index-a1b2c3.css", status: http.StatusOK, contentType: "text/css; charset=utf-8", cache: "public, max-age=31536000, immutable"},
 	}

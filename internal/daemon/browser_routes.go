@@ -24,6 +24,7 @@ type WebSessionCapabilities struct {
 	CancelAnyJob    bool `json:"cancel_any_job"`
 	CancelReviewJob bool `json:"cancel_review_job"`
 	RerunJob        bool `json:"rerun_job"`
+	EditSettings    bool `json:"edit_settings"`
 }
 
 type WebSessionStatus struct {

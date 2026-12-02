@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
     cancelAnyJob: true,
     cancelReviewJob: true,
     rerunJob: true,
+    editSettings: true,
   },
 }));
 
@@ -140,6 +141,7 @@ describe("ReviewDrawer", () => {
       cancelAnyJob: true,
       cancelReviewJob: true,
       rerunJob: true,
+      editSettings: true,
     };
     vi.stubGlobal(
       "ResizeObserver",
@@ -318,6 +320,7 @@ describe("ReviewDrawer", () => {
       cancelAnyJob: false,
       cancelReviewJob: true,
       rerunJob: false,
+      editSettings: false,
     };
     const completedReview = render(ReviewDrawer);
     expect(screen.queryByRole("button", { name: "Rerun" })).toBeNull();

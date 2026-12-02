@@ -420,7 +420,7 @@ func TestConfigWatcherRejectsUnreadableWebTokenFile(t *testing.T) {
 	old.HookTimeoutSeconds = 17
 	watcher := NewConfigWatcher(path, old, NewBroadcaster(), nil)
 	require.NoError(t, os.WriteFile(path, []byte("hook_timeout_seconds = 29\n[web]\nauth_token_file = 'missing-token'\n"), 0o600))
-	watcher.reloadConfig()
+	require.Error(t, watcher.reloadConfig())
 	assert.Same(t, old, watcher.Config())
 	assert.Zero(t, watcher.ReloadCounter())
 }

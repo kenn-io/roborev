@@ -25,6 +25,7 @@
     cancelAnyJob: false,
     cancelReviewJob: false,
     rerunJob: false,
+    editSettings: false,
   });
 
   onMount(() => {
