@@ -196,14 +196,18 @@ func syncNowCmd() *cobra.Command {
 				}
 			}
 
-			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("error reading sync progress: %w", err)
-			}
 			if !completed {
 				if progressLineOpen {
 					fmt.Println()
 				}
-				return fmt.Errorf("sync ended before the daemon reported completion; retry 'roborev sync now', or run 'roborev sync status' to check the connection and pending pushes")
+				msg := "sync ended before the daemon reported completion; retry 'roborev sync now', or run 'roborev sync status' to check the connection and pending pushes"
+				if err := scanner.Err(); err != nil {
+					return fmt.Errorf("%s: %w", msg, err)
+				}
+				return fmt.Errorf("%s", msg)
+			}
+			if err := scanner.Err(); err != nil {
+				return fmt.Errorf("error reading sync progress: %w", err)
 			}
 
 			fmt.Println("Sync completed")

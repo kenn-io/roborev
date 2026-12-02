@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"testing"
 	"uuid"
@@ -39,6 +40,20 @@ func TestSyncNowFailsWithoutCompletion(t *testing.T) {
 			assert.Equal(t, tc.output, out)
 		})
 	}
+}
+
+func TestSyncNowReportsInterruptedStream(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, err := fmt.Fprintln(w, `{"type":"progress","phase":"push","batch":1}`)
+		assert.NoError(t, err)
+	}))
+	var err error
+	out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.ErrorContains(t, err, "before the daemon reported completion")
+	assert.ErrorContains(t, err, "roborev sync status")
+	assert.Equal(t, "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n", out)
 }
 
 func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
