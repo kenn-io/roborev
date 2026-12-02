@@ -438,6 +438,20 @@ type findingWire struct {
 }
 
 func Decode(raw jsontext.Value) (Document, error) {
+	var header struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	headerDec := jsontext.NewDecoder(bytes.NewReader(raw))
+	if err := json.UnmarshalDecode(headerDec, &header); err != nil {
+		return Document{}, fmt.Errorf("decode structured review: %w", err)
+	}
+	if err := ensureEOF(headerDec); err != nil {
+		return Document{}, err
+	}
+	if header.SchemaVersion > SchemaVersion {
+		return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, header.SchemaVersion)
+	}
+
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	var wire documentWire
 	if err := json.UnmarshalDecode(dec, &wire, json.RejectUnknownMembers(true)); err != nil {
@@ -455,9 +469,6 @@ func Decode(raw jsontext.Value) (Document, error) {
 			return Document{}, fmt.Errorf("legacy document cannot contain structured review fields")
 		}
 		return Document{SchemaVersion: LegacySchemaVersion, Legacy: wire.Legacy}, nil
-	}
-	if wire.SchemaVersion > SchemaVersion {
-		return Document{}, fmt.Errorf("%w: schema_version %d", ErrNewerSchemaVersion, wire.SchemaVersion)
 	}
 	if wire.Findings == nil {
 		return Document{}, fmt.Errorf("structured review findings is required")

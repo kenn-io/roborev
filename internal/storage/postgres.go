@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // PostgreSQL schema version - increment when schema changes
@@ -948,9 +950,19 @@ func (p *PgPool) UpsertReview(ctx context.Context, r SyncableReview) error {
 	if err := validateStructuredOutputForWrite(structuredOutput); err != nil {
 		return err
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	reviews := []SyncableReview{r}
+	if err := lockUnreadableRemoteReviewContent(ctx, tx, reviews); err != nil {
+		return fmt.Errorf("check remote review before upload: %w", err)
+	}
+	r = reviews[0]
 	verdictBool, noReview := syncedReviewVerdict(r)
 	var persisted, awaitingAssociation bool
-	err = p.pool.QueryRow(ctx, pgUpsertReviewSQL,
+	err = tx.QueryRow(ctx, pgUpsertReviewSQL,
 		r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
 		verdictBool, nullJSON(structuredOutput), r.ReviewedFileCount, r.ExcludedFileCount,
 		reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New(), r.PreserveRemoteContent).Scan(&persisted, &awaitingAssociation)
@@ -963,8 +975,60 @@ func (p *PgPool) UpsertReview(ctx context.Context, r SyncableReview) error {
 	if r.PreserveRemoteContent && !persisted {
 		return errReviewAttemptPending
 	}
-	_, err = p.pool.Exec(ctx, pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutput), r.MetadataOnly, r.PreserveRemoteContent)
-	return err
+	if _, err = tx.Exec(ctx, pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutput), r.MetadataOnly, r.PreserveRemoteContent); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func lockUnreadableRemoteReviewContent(ctx context.Context, tx pgx.Tx, reviews []SyncableReview) error {
+	jobUUIDs := make([]uuid.UUID, 0, len(reviews))
+	reviewUUIDs := make([]uuid.UUID, 0, len(reviews))
+	for _, review := range reviews {
+		jobUUIDs = append(jobUUIDs, review.JobUUID)
+		reviewUUIDs = append(reviewUUIDs, review.UUID)
+	}
+	jobRows, err := tx.Query(ctx, `SELECT uuid FROM review_jobs
+		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR SHARE`, jobUUIDs)
+	if err != nil {
+		return err
+	}
+	for jobRows.Next() {
+		var id uuid.UUID
+		if err := jobRows.Scan(&id); err != nil {
+			jobRows.Close()
+			return err
+		}
+	}
+	if err := jobRows.Err(); err != nil {
+		jobRows.Close()
+		return err
+	}
+	jobRows.Close()
+
+	reviewRows, err := tx.Query(ctx, `SELECT uuid, structured_output FROM reviews
+		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR UPDATE`, reviewUUIDs)
+	if err != nil {
+		return err
+	}
+	defer reviewRows.Close()
+	for reviewRows.Next() {
+		var id uuid.UUID
+		var raw []byte
+		if err := reviewRows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		_, err := structuredreview.Decode(jsontext.Value(raw))
+		if !errors.Is(err, structuredreview.ErrUnknownMember) && !errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
+			continue
+		}
+		for i := range reviews {
+			if reviews[i].UUID == id {
+				reviews[i].PreserveRemoteContent = true
+			}
+		}
+	}
+	return reviewRows.Err()
 }
 
 const pgResolveSyncedLegacySQL = `UPDATE legacy_reviews SET resolved_at = COALESCE(resolved_at, clock_timestamp())
@@ -1767,6 +1831,14 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 		}
 		structuredOutputs[i] = structuredOutput
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := lockUnreadableRemoteReviewContent(ctx, tx, reviews); err != nil {
+		return nil, fmt.Errorf("check remote reviews before upload: %w", err)
+	}
 	batch := &pgx.Batch{}
 	for i, r := range reviews {
 		verdictBool, noReview := syncedReviewVerdict(r)
@@ -1777,16 +1849,16 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 		batch.Queue(pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutputs[i]), r.MetadataOnly, r.PreserveRemoteContent)
 	}
 
-	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
+	br := tx.SendBatch(ctx, batch)
 
 	success := make([]bool, len(reviews))
 	var firstErr error
+	pendingAssociation := false
 	for i := range reviews {
 		var awaitingAssociation bool
 		err := br.QueryRow().Scan(&success[i], &awaitingAssociation)
 		if err == nil && awaitingAssociation {
-			err = errReviewAttemptPending
+			pendingAssociation = true
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -1796,15 +1868,22 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 		}
 	}
 
-	// SendBatch commits as a unit. A later failure rolls back earlier
-	// statements, so none of their snapshots may be acknowledged.
 	if err := br.Close(); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	if firstErr != nil {
 		clear(success)
+		return success, firstErr
 	}
-	return success, firstErr
+	if err := tx.Commit(ctx); err != nil {
+		clear(success)
+		return success, err
+	}
+	if pendingAssociation {
+		clear(success)
+		return success, errReviewAttemptPending
+	}
+	return success, nil
 }
 
 // BatchInsertResponses inserts multiple responses in a single batch operation.

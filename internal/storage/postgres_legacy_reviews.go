@@ -130,6 +130,7 @@ func (p *PgPool) migrateLegacyReviewsBatch(ctx context.Context, after *uuid.UUID
 		}
 		after = new(u.id)
 		scanned++
+		hasStructuredOutput := len(u.raw) > 0
 		if len(u.raw) == 0 {
 			u.raw = jsontext.Value(output)
 		}
@@ -140,6 +141,22 @@ func (p *PgPool) migrateLegacyReviewsBatch(ctx context.Context, after *uuid.UUID
 		if decodeErr != nil {
 			if errors.Is(decodeErr, structuredreview.ErrUnknownMember) ||
 				errors.Is(decodeErr, structuredreview.ErrNewerSchemaVersion) {
+				if hasStructuredOutput || hasReviewSchemaVersion(u.raw) {
+					continue
+				}
+				raw, err := json.Marshal(structuredreview.Document{
+					SchemaVersion: structuredreview.LegacySchemaVersion,
+					Legacy: &structuredreview.LegacyDocument{
+						Markdown:        output,
+						RecordedVerdict: storedVerdict,
+					},
+				})
+				if err != nil {
+					rows.Close()
+					return after, scanned, fmt.Errorf("preserve historical review output: %w", err)
+				}
+				u.raw = raw
+				updates = append(updates, u)
 				continue
 			}
 			u.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
@@ -198,4 +215,13 @@ func (p *PgPool) migrateLegacyReviewsBatch(ctx context.Context, after *uuid.UUID
 	}
 	p.legacyProgress.Add(int64(len(updates)))
 	return after, scanned, nil
+}
+
+func hasReviewSchemaVersion(raw jsontext.Value) bool {
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return false
+	}
+	_, found := fields["schema_version"]
+	return found
 }
