@@ -164,6 +164,7 @@ type CIPoller struct {
 	pollStopping       bool
 	eventsStopping     bool
 	prCommentIDs       map[ciPRKey]int64                // guarded by mu
+	refusedPanelPosts  map[int64]bool                   // guarded by mu
 	skipPublished      map[ciSkipKey]string             // guarded by mu
 	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
 	monitoredRepos     []string                         // last successful discovery; guarded by mu
@@ -228,6 +229,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		pollErrors:         make(map[ciPollTarget]ciPollFailure),
 		skipPublished:      make(map[ciSkipKey]string),
 		prCommentIDs:       make(map[ciPRKey]int64),
+		refusedPanelPosts:  make(map[int64]bool),
 		dispatchingRetries: make(map[ciPollTarget]int),
 		codeowners:         make(map[ciCodeownersKey]ciCodeowners),
 		trustedActors:      make(map[string]map[string]struct{}),
@@ -2665,16 +2667,17 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 
 // finalizePanelStatus records comment delivery and the final status intent
 // together, so a failed status write never requires another PR comment.
-func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) {
+func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) bool {
 	if err := p.db.MarkPanelPosted(row.ID, outcome, state, description); err != nil {
 		log.Printf("CI poller: error finalizing panel %d: %v", row.ID, err)
 		p.releasePanelClaim(row.ID)
-		return
+		return false
 	}
 	p.deliverPanelFinalStatus(storage.CIPanelFinalStatus{
 		PanelID: row.ID, GithubRepo: row.GithubRepo, HeadSHA: row.HeadSHA,
 		State: state, Description: description,
 	})
+	return true
 }
 
 func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
@@ -2685,6 +2688,13 @@ func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
 	}
 	if !won {
 		return // another path is posting this run
+	}
+	p.mu.Lock()
+	refused := p.refusedPanelPosts[row.ID]
+	p.mu.Unlock()
+	if refused {
+		p.finalizeRefusedPanel(row)
+		return
 	}
 
 	if !p.guardPanelPostTarget(ctx, row) {
@@ -3039,10 +3049,8 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	return panelCommentPublication{body: body, clean: prepared.IsClean(), whenClean: whenClean}, nil
 }
 
-// handlePanelPostError resolves a failed comment post: a permanent GitHub access
-// error abandons the run (error status + terminal attempt + posted_at, never
-// retry); any other (transient) error sets an error status and releases the
-// claim for a later sweep.
+// handlePanelPostError abandons permanent failures and releases the claim for
+// transient failures so a later sweep can retry.
 func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 	log.Printf("CI poller: error posting panel comment for %s#%d: %v",
 		row.GithubRepo, row.PRNumber, postErr)
@@ -3050,11 +3058,31 @@ func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 		p.abandonPanelPost(row, "Review failed to post", "inaccessible GitHub repo/PR")
 		return
 	}
-	if statusErr := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); statusErr != nil {
-		log.Printf("CI poller: failed to set error status for %s@%s: %v",
-			row.GithubRepo, row.HeadSHA, statusErr)
+	if isPermanentCommentRefusal(postErr) {
+		p.mu.Lock()
+		p.refusedPanelPosts[row.ID] = true
+		p.mu.Unlock()
+		p.finalizeRefusedPanel(row)
+		return
 	}
+	p.setPanelPostErrorStatus(row)
 	p.releasePanelClaim(row.ID)
+}
+
+func (p *CIPoller) setPanelPostErrorStatus(row *storage.CIPanel) {
+	if err := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); err != nil {
+		log.Printf("CI poller: failed to set error status for %s@%s: %v", row.GithubRepo, row.HeadSHA, err)
+	}
+}
+
+func (p *CIPoller) finalizeRefusedPanel(row *storage.CIPanel) {
+	if p.finalizePanelStatus(row, storage.PanelOutcomeAbandoned, "error", "Review failed to post") {
+		p.mu.Lock()
+		delete(p.refusedPanelPosts, row.ID)
+		p.mu.Unlock()
+	} else {
+		p.setPanelPostErrorStatus(row)
+	}
 }
 
 func (p *CIPoller) abandonPanelPost(row *storage.CIPanel, statusDesc, reason string) {
@@ -3772,6 +3800,27 @@ func isPermanentGitHubAccessError(err error) bool {
 	default:
 		return false
 	}
+}
+
+// isPermanentCommentRefusal excludes spam responses, which can succeed on retry.
+func isPermanentCommentRefusal(err error) bool {
+	var githubErr *googlegithub.ErrorResponse
+	if !errors.As(err, &githubErr) || githubErr.Response == nil || githubErr.Response.StatusCode != http.StatusUnprocessableEntity || githubErr.Response.Request == nil || githubErr.Response.Request.Method == http.MethodGet {
+		return false
+	}
+	isSpam := func(message string) bool {
+		message = strings.ToLower(message)
+		return strings.Contains(message, "too quickly") || strings.Contains(message, "spam")
+	}
+	if isSpam(githubErr.Message) {
+		return false
+	}
+	for _, detail := range githubErr.Errors {
+		if isSpam(detail.Message) {
+			return false
+		}
+	}
+	return true
 }
 
 func loadCIRepoConfig(repoPath string) (ciRepoConfigSource, error) {

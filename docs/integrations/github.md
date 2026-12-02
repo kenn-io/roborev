@@ -1157,6 +1157,11 @@ outcome:
 PR comments require usable review output. Failed attempts keep their agent
 errors and command output in local logs and state for diagnosis.
 
+If GitHub refuses a review comment with HTTP 422, roborev stops retrying it,
+records the run as `abandoned`, and sets the commit status to `error` with
+"Review failed to post". The daemon log includes GitHub's response. A 422 saying
+comments were submitted too quickly or flagged as spam keeps retrying.
+
 If panel members produced review output but the synthesis agent hits quota or a
 transient provider failure, roborev now retries the panel instead of posting the
 degraded raw-member fallback. Genuine synthesis failures still fall back to the
