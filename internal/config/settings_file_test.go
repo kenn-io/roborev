@@ -65,6 +65,7 @@ func TestUpdateGlobalFieldsBudgetBlockTables(t *testing.T) {
 		implicit           bool
 	}{
 		{"existing tables", "\"budget.enabled\" = 'keep'\n[budget]\nenabled = false # keep\n[budget.agent_costs]\n\"acp.reviewer\" = 12 # price\ncodex = 7\n[other]\nvalues = [{ x = 1 }, { x = 2 }]\n", BudgetConfig{Enabled: true, DailyLimitCents: 500, AgentCosts: BudgetAgentCosts{"acp.reviewer": 15, "gemini": 5}}, []string{"\"budget.enabled\" = 'keep'", "enabled = true # keep", "\"acp.reviewer\" = 15 # price", "values = [{ x = 1 }, { x = 2 }]"}, []string{"codex = 7"}, false},
+		{"equals in agent name", "[budget.agent_costs]\n\"acp.review=fast\" = 12 # price\n", BudgetConfig{AgentCosts: BudgetAgentCosts{"acp.review=fast": 15}}, []string{"\"acp.review=fast\" = 15 # price"}, nil, false},
 		{"missing tables", "[other]\nvalue = 7\n", BudgetConfig{DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 12}}, []string{"[other]\nvalue = 7", "[budget]"}, nil, false},
 		{"implicit parent", "max_workers = 9\nreview_agent = 'codex'\n# costs\n[budget.agent_costs]\ncodex = 12 # keep\n[other]\nvalue = 7\n", BudgetConfig{Enabled: true, DailyLimitCents: 100, AgentCosts: BudgetAgentCosts{"codex": 15}}, []string{"# costs\n[budget.agent_costs]", "codex = 15 # keep", "[other]\nvalue = 7"}, nil, true},
 		{"cost table before budget", "[budget.agent_costs]\ncodex = 3\n[budget]\nenabled = false\n", BudgetConfig{AgentCosts: BudgetAgentCosts{"codex": 3, "gemini": 5}}, []string{"codex = 3", "gemini = 5"}, nil, false},

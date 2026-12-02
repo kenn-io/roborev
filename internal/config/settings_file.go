@@ -254,7 +254,7 @@ func prepareBudgetSettings(data []byte, values map[string]any) ([]byte, map[stri
 				data = slices.Concat(data[:start], data[end:])
 				break
 			}
-			encoded, err := tomlv2.Marshal(map[string]any{parts[len(parts)-1]: value})
+			encoded, err := tomlv2.Marshal(map[string]any{"value": value})
 			if err != nil {
 				return nil, nil, err
 			}
