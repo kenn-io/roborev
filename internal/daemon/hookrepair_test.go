@@ -288,6 +288,24 @@ func TestLostPostCommitWarningUnreadableCompanion(t *testing.T) {
 	assert.Empty(t, lostPostCommitWarning(t.Context(), repo.Root))
 }
 
+func TestLostPostCommitWarningUserHookMentionsRoborev(t *testing.T) {
+	for _, uninstall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("uninstall=%t", uninstall), func(t *testing.T) {
+			repo := testutil.NewTestRepo(t)
+			path := repo.GetHookPath("post-rewrite")
+			custom := "#!/bin/sh\n# roborev is reviewed manually\necho custom\n"
+			require.NoError(t, os.WriteFile(path, []byte(custom), 0o755))
+			if uninstall {
+				require.NoError(t, githook.InstallAllWithOptions(filepath.Dir(path), githook.InstallOptions{BinaryPath: "roborev"}))
+				for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+					require.NoError(t, githook.Uninstall(repo.GetHookPath(name)))
+				}
+			}
+			assert.Empty(t, lostPostCommitWarning(t.Context(), repo.Root))
+		})
+	}
+}
+
 func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 	var logs bytes.Buffer
 	previous := log.Writer()
@@ -302,8 +320,7 @@ func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 				repo.Run("config", "core.hooksPath", hooksDir)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "post-rewrite"), []byte(githook.GeneratePostRewriteWithBinary("roborev")), 0o755))
-			want := lostPostCommitWarning(t.Context(), repo.Root)
-			require.NotEmpty(t, want)
+			want := fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", repo.Root)
 			logs.Reset()
 			repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
 			assert.Contains(t, logs.String(), want)

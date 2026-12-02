@@ -569,7 +569,7 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("Warning: %s", cost.Message)
 	}
 
-	// Diagnose registered hooks in CI mode without modifying them.
+	// Diagnose registered hooks, leaving them unchanged in CI mode.
 	if repos, err := s.db.ListRepos(); err == nil {
 		go repairRegisteredHooks(ctx, repos, s.ciPoller == nil)
 	}

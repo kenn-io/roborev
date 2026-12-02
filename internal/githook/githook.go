@@ -129,6 +129,11 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
+	return NotInstalledInDir(hooksDir, hookName)
+}
+
+// NotInstalledInDir checks whether a hook is absent or lacks roborev content.
+func NotInstalledInDir(hooksDir, hookName string) bool {
 	content, err := os.ReadFile(
 		filepath.Join(hooksDir, hookName),
 	)
@@ -140,14 +145,10 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	)
 }
 
-// Installed reports whether the named hook can be read and contains roborev.
-func Installed(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
-	if err != nil {
-		return false
-	}
-	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
-	return err == nil && strings.Contains(strings.ToLower(string(content)), "roborev")
+// ManagedInDir reports whether a readable hook has a roborev ownership marker.
+func ManagedInDir(hooksDir, hookName string) bool {
+	managed, err := hookFileHasRoborevMarker(filepath.Join(hooksDir, hookName), hookName)
+	return err == nil && managed
 }
 
 // Missing checks whether a repo has roborev installed
