@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 
 	kitdaemon "go.kenn.io/kit/daemon"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -45,7 +47,13 @@ func repairRegisteredHooks(ctx context.Context, repos []storage.Repo, repair boo
 func lostPostCommitWarning(ctx context.Context, root string) string {
 	if githook.NotInstalled(ctx, root, "post-commit") &&
 		(!githook.NotInstalled(ctx, root, "post-rewrite") || !githook.NotInstalled(ctx, root, "pre-push")) {
-		return fmt.Sprintf("Warning: post-commit hook in %s is missing or has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", root)
+		hooksDir, err := gitrepo.HooksPath(ctx, root)
+		if err == nil {
+			if _, err := os.Stat(filepath.Join(hooksDir, "post-commit")); os.IsNotExist(err) {
+				return fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", root)
+			}
+		}
+		return fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", root)
 	}
 	return ""
 }

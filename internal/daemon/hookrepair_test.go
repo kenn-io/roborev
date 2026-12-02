@@ -279,8 +279,10 @@ func TestLostPostCommitWarning(t *testing.T) {
 					assert.FileExists(t, marker)
 				}
 				want := ""
-				if state == "post-rewrite" || state == "pre-push" || state == "unmanaged with companion" || state == "wrapper" {
-					want = fmt.Sprintf("Warning: post-commit hook in %s is missing or has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
+				if state == "post-rewrite" || state == "pre-push" {
+					want = fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", repo.Root)
+				} else if state == "unmanaged with companion" || state == "wrapper" {
+					want = fmt.Sprintf("Warning: post-commit hook in %s has no RoboRev text; check hook-manager setup or run 'roborev init' and follow its instructions", repo.Root)
 				}
 				assert.Equal(t, want, lostPostCommitWarning(t.Context(), repo.Root))
 			})
@@ -294,7 +296,7 @@ func TestRepairRepoHooksLogsLostPostCommit(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	require.NoError(t, os.WriteFile(repo.GetHookPath("post-rewrite"), []byte("# roborev\n"), 0o755))
 	repairRepoHooksAtStartup(t.Context(), repo.Root, writeFakeBinary(t, "roborev"))
-	assert.Contains(t, logs.String(), lostPostCommitWarning(t.Context(), repo.Root))
+	assert.Contains(t, logs.String(), fmt.Sprintf("Warning: post-commit hook in %s is missing; commits won't trigger automatic reviews through this hook; run 'roborev init' and follow its instructions", repo.Root))
 }
 
 func TestRepairRegisteredHooksWithoutRepair(t *testing.T) {
