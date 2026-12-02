@@ -1663,10 +1663,18 @@ gigabytes can take several minutes. During conversion:
 In synthetic tests on a shared development host, a 4.35 GB database with 40,000
 jobs and 40,000 logs answered the first API request in 0.13-0.57 seconds and
 finished conversion in 2 minutes 28 seconds to 9 minutes 42 seconds. These runs
-also included restore batching. The fixture used the v0.56.0 schema, the oldest
-known input; the oldest version still in use is unknown. With a warm operating
+also included restore batching. Without batching, one promotion took 29 minutes
+35 seconds. Two runs on the earlier synchronous startup answered their first
+requests after 8 minutes 35 seconds and 35 minutes 15 seconds. A later start on
+the converted database answered in 0.36 seconds.
+
+During conversion, queue reads took 0.42-0.59 seconds, saved job and review
+reads took 2-6 ms, and 125 KB log reads took 1-30 ms. With a warm operating
 system file cache, the first lexical search took 12.2 seconds to build its
-index, and a repeat took 164 ms. Times vary with the history and machine.
+index, and a repeat took 164 ms. In a separate run, a 50-row queue read took 500
+ms while the index was building. The fixture used the v0.56.0 schema, the oldest
+known input; the oldest version still in use is unknown. Times vary with the
+history and machine.
 
 The conversion keeps the original database alongside the staged copy, and writes
 compressed rows and a write-ahead log. SQLite documents that
