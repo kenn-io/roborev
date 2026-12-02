@@ -270,8 +270,8 @@ tools to the agents that run reviews.
 **Settings > Repositories** lists the repositories roborev tracks. Paste a
 checkout path and press **Add repository** to install the Git hooks and review
 each new commit. Adding a checkout that is already listed reinstalls any missing
-hooks. If a step fails, roborev puts the hooks and Git config back as they were
-and doesn't add the repository.
+hooks. If setup or registration fails, roborev restores the hook files it
+changed, removes any directories it created, and doesn't add the repository.
 
 - **Pause reviews** stops automatic reviews of new commits. If commits are
     waiting in a partial batch when you pause, they're skipped when the next
