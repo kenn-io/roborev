@@ -53,6 +53,7 @@ import (
 type Server struct {
 	settingsMu                sync.Mutex
 	testBeforePostCommitCheck func()
+	testBeforeWebRepoStateSet func()
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.

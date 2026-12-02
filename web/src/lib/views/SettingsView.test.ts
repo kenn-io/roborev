@@ -546,7 +546,7 @@ describe("SettingsView repositories", () => {
     expect(
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).toHaveAccessibleDescription(
-      /Scheduled analysis, goal reviews, and manual reviews continue/,
+      /without catching up later.*Unfinished batches may be discarded.*Full-branch reviews can still include paused commits.*Scheduled analysis, goal reviews, and manual reviews continue/,
     );
     expect(
       screen.queryByRole("button", { name: "Save" }),
@@ -720,6 +720,9 @@ describe("SettingsView repositories", () => {
       root_path: "/work/app",
     });
     expect(await screen.findByText("No repositories yet.")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/without catching up later/),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the list read-only for a remote session", async () => {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
@@ -159,6 +160,63 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	row, ok = listedWebRepository(out, repo.Path())
 	require.True(t, ok)
 	assert.False(row.Paused)
+}
+
+func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
+	for _, state := range []string{storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
+		t.Run(state, func(t *testing.T) {
+			server, ctx := repositoriesTestServer(t)
+			repo, err := server.db.GetOrCreateRepo(t.TempDir())
+			require.NoError(t, err)
+			movedPath := filepath.Join(t.TempDir(), "moved")
+			ready, release := make(chan struct{}), make(chan struct{})
+			released := false
+			t.Cleanup(func() {
+				if !released {
+					close(release)
+				}
+			})
+			server.testBeforeWebRepoStateSet = func() {
+				close(ready)
+				<-release
+			}
+			stateDone := make(chan error, 1)
+			go func() {
+				_, err := server.setWebRepositoryState(ctx, repo.RootPath, state)
+				stateDone <- err
+			}()
+			testutil.ReceiveWithTimeout(t, ready, workerStartTimeout)
+			moveStarted, moveDone := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(moveStarted)
+				input := &MoveRepoInput{}
+				input.Body.RepoID, input.Body.Path = repo.ID, movedPath
+				_, err := server.humaMoveRepo(ctx, input)
+				moveDone <- err
+			}()
+			testutil.ReceiveWithTimeout(t, moveStarted, workerStartTimeout)
+			var early bool
+			select {
+			case err = <-moveDone:
+				early = true
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			released = true
+			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, workerStartTimeout))
+			if !early {
+				err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
+			}
+			require.NoError(t, err)
+			assert.False(t, early, "move completed while the state update was in progress")
+			oldState, err := server.db.RepoReviewState(ctx, repo.RootPath)
+			require.NoError(t, err)
+			assert.Empty(t, oldState)
+			movedState, err := server.db.RepoReviewState(ctx, movedPath)
+			require.NoError(t, err)
+			assert.Equal(t, state, movedState)
+		})
+	}
 }
 
 func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
