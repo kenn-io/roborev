@@ -159,6 +159,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 }
 
 func TestWaitUsesSelectedServer(t *testing.T) {
+	resetCLIUse(t)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
@@ -179,6 +180,7 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 }
 
 func TestWaitSelectedServerOutage(t *testing.T) {
+	resetCLIUse(t)
 	old := daemon.WaitOutageLimit
 	daemon.WaitOutageLimit = time.Nanosecond
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
