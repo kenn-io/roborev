@@ -281,7 +281,6 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-
 			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
@@ -315,9 +314,16 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			checkpointErr := advancePostCommitBatch(ctx, root, batch)
+			var skipped daemon.EnqueueSkippedResponse
+			_ = json.Unmarshal(body, &skipped)
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
 			)
+			outcome := "ok"
+			if skipped.Skipped {
+				outcome = "skip"
+				message = fmt.Sprintf("skipped ref=%s branch=%s reason=%s", gitRef, branchName, skipped.Reason)
+			}
 			if batch.Enabled {
 				message += fmt.Sprintf(" batch_commits=%d", batch.Pending)
 			}
@@ -327,7 +333,7 @@ func postCommitCmd() *cobra.Command {
 			if checkpointErr != nil {
 				message += " checkpoint_error=" + checkpointErr.Error()
 			}
-			hookLog(root, "ok", message)
+			hookLog(root, outcome, message)
 			return nil
 		},
 	}

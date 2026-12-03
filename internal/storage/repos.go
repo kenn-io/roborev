@@ -434,9 +434,14 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("resolve new path: %w", err)
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// Detect conflict: another repo already at this path
 	var existingID int64
-	err = db.QueryRow(`SELECT id FROM repos WHERE root_path = ?`, absPath).Scan(&existingID)
+	err = tx.QueryRow(`SELECT id FROM repos WHERE root_path = ?`, absPath).Scan(&existingID)
 	if err == nil && existingID != repoID {
 		return ErrRepoPathConflict
 	}
@@ -444,15 +449,19 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
+	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
+	if err != nil {
+		return fmt.Errorf("move repo review state: %w", err)
+	}
 	if newIdentity != "" {
-		_, err = db.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
 	} else {
-		_, err = db.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}
 	if err != nil {
 		return fmt.Errorf("update repo path: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListRepos returns all repos in the database
@@ -874,7 +883,7 @@ func deleteRepoLocalState(ctx context.Context, conn *sql.Conn, repoID int64) err
 	if _, err := conn.ExecContext(ctx, `DELETE FROM agent_hook_snoozes WHERE repo_id = ?`, repoID); err != nil {
 		return err
 	}
-	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?)`,
-		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID))
+	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?, (SELECT ? || root_path FROM repos WHERE id = ?))`,
+		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID), repoReviewStatePrefix, repoID)
 	return err
 }

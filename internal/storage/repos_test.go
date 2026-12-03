@@ -432,6 +432,37 @@ func TestMoveRepo(t *testing.T) {
 	})
 }
 
+func TestRepoReviewStateLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"move", "merge", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			defer db.Close()
+			ctx := t.Context()
+			source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
+			require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
+			switch operation {
+			case "move":
+				newPath := filepath.Join(t.TempDir(), "moved")
+				require.NoError(t, db.MoveRepo(source.ID, newPath, ""))
+				state, err := db.RepoReviewState(ctx, newPath)
+				require.NoError(t, err)
+				assert.Equal(t, RepoReviewsPaused, state)
+			case "merge":
+				target := createRepo(t, db, filepath.Join(t.TempDir(), "target"))
+				_, err := db.MergeRepos(source.ID, target.ID)
+				require.NoError(t, err)
+			case "delete":
+				require.NoError(t, db.DeleteRepo(source.ID, false))
+			}
+			state, err := db.RepoReviewState(ctx, source.RootPath)
+			require.NoError(t, err)
+			assert.Empty(t, state)
+		})
+	}
+}
+
 func TestListRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

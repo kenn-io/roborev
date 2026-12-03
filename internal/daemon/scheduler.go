@@ -85,6 +85,10 @@ func (w *analysisScheduler) poll(ctx context.Context, now time.Time) {
 }
 
 func (w *analysisScheduler) pollRepo(ctx context.Context, repo storage.Repo, global *config.Config, now time.Time) error {
+	state, err := w.server.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil || state == storage.RepoReviewsRemoved {
+		return err
+	}
 	w.server.scheduleRetryMu.Lock()
 	defer w.server.scheduleRetryMu.Unlock()
 	repoCfg, err := config.LoadRepoConfig(repo.RootPath)
@@ -504,6 +508,15 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 		return 0, err
 	}
 	defer unlock()
+	w.server.settingsMu.Lock()
+	defer w.server.settingsMu.Unlock()
+	state, err := w.server.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil {
+		return 0, err
+	}
+	if state == storage.RepoReviewsRemoved {
+		return 0, fmt.Errorf("scheduled repository was removed")
+	}
 	if w.testHookBeforeEnqueue != nil {
 		w.testHookBeforeEnqueue()
 	}

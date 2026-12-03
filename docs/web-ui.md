@@ -39,7 +39,8 @@ The application has three workspaces:
     output, comments, and review actions.
 - **Analytics** summarizes cost, latency, failures, outcomes, and agent attempts
     from the daemon's SQLite history.
-- **Settings** chooses agents and review instructions for every repository.
+- **Settings** chooses agents and review instructions for every repository, and
+    adds, pauses, or removes the repositories roborev reviews.
 
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
@@ -263,6 +264,33 @@ message.
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
 tools to the agents that run reviews.
+
+### Repositories
+
+**Settings > Repositories** lists the repositories roborev tracks. Paste a
+checkout path and press **Add repository** to install the Git hooks and review
+each new commit. Adding a checkout that is already listed reinstalls any missing
+hooks. If setup fails, fix the reported problem and press **Add repository**
+again.
+
+- **Pause reviews** skips automatic reviews of new commits. If
+    `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
+    waiting in a batch when you resume are reviewed with that batch.
+    `roborev review` still works. The switch shows the saved choice; it doesn't
+    check that the hooks are installed.
+- **Remove** hides the repository and stops future automatic reviews of new
+    commits, scheduled analysis, and goal reviews. Queued work may still finish.
+    Manual reviews and CI polling remain available. Past reviews stay in
+    **Reviews**, and your files and commits don't change. Adding the repository
+    again brings it back.
+
+Pause and Remove are available only in Settings.
+
+The window can't add a checkout whose Git hooks folder is outside its `.git`
+folder, such as one set by a hook manager or shared by several checkouts, or one
+with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
+script. Run `roborev init` in those checkouts instead. As with the other
+settings, only a session on the daemon's own computer can make these changes.
 
 ## Private Network Access
 

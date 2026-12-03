@@ -4892,6 +4892,71 @@ func (w WebLoginRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 
+type WebRepositories struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema       *string         `json:"$schema,omitempty"`
+	Repositories []WebRepository `json:"repositories" validate:"required"`
+}
+
+func (w WebRepositories) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Repositories, "required"); err != nil {
+		errors = errors.Append("Repositories", err)
+	}
+	for i, item := range w.Repositories {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Repositories[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebRepository struct {
+	Name     string `json:"name" validate:"required"`
+	Paused   bool   `json:"paused"`
+	RootPath string `json:"root_path" validate:"required"`
+}
+
+func (w WebRepository) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryAddInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Path   string  `json:"path" validate:"required"`
+}
+
+func (w WebRepositoryAddInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryPausedInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	Paused   bool    `json:"paused"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryPausedInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryRemoveInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryRemoveInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
 type WebSessionCapabilities struct {
 	CancelAnyJob    bool `json:"cancel_any_job"`
 	CancelReviewJob bool `json:"cancel_review_job"`

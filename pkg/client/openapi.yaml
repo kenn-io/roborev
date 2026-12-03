@@ -5313,6 +5313,85 @@ components:
       required:
         - token
       type: object
+    WebRepositories:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositories.json
+          format: uri
+          readOnly: true
+          type: string
+        repositories:
+          items:
+            $ref: "#/components/schemas/WebRepository"
+          type: array
+      required:
+        - repositories
+      type: object
+    WebRepository:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        paused:
+          type: boolean
+        root_path:
+          type: string
+      required:
+        - name
+        - root_path
+        - paused
+      type: object
+    WebRepositoryAddInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryAddInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        path:
+          type: string
+      required:
+        - path
+      type: object
+    WebRepositoryPausedInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryPausedInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        paused:
+          type: boolean
+        root_path:
+          type: string
+      required:
+        - root_path
+        - paused
+      type: object
+    WebRepositoryRemoveInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryRemoveInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        root_path:
+          type: string
+      required:
+        - root_path
+      type: object
     WebSessionCapabilities:
       additionalProperties: false
       properties:
@@ -8076,6 +8155,99 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Get a coherent SQLite analytics snapshot
+      tags:
+        - web-ui
+  /api/ui/repositories:
+    get:
+      operationId: get-web-repositories
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: List repositories and whether their automatic reviews are paused
+      tags:
+        - web-ui
+    post:
+      operationId: add-web-repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryAddInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Install hooks in a checkout and add it for automatic reviews
+      tags:
+        - web-ui
+  /api/ui/repositories/paused:
+    post:
+      operationId: set-web-repository-paused
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryPausedInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Pause or resume automatic reviews for a repository
+      tags:
+        - web-ui
+  /api/ui/repositories/remove:
+    post:
+      operationId: remove-web-repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryRemoveInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Stop automatic reviews for a repository and hide it, keeping its reviews
       tags:
         - web-ui
   /api/ui/review-projection:

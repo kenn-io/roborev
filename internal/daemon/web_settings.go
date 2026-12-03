@@ -131,9 +131,8 @@ func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSetting
 }
 
 func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput) (*WebSettingsOutput, error) {
-	principal, found := BrowserPrincipalFromContext(ctx)
-	if !found || !principal.Local {
-		return nil, huma.Error403Forbidden("settings can only be changed from this computer")
+	if err := requireLocalPrincipal(ctx); err != nil {
+		return nil, err
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()

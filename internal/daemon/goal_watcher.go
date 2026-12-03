@@ -229,6 +229,13 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+		if err != nil {
+			return nil, err
+		}
+		if state == storage.RepoReviewsRemoved {
+			continue
+		}
 		if _, err := os.Stat(repo.RootPath); os.IsNotExist(err) {
 			continue
 		}
@@ -377,6 +384,15 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 		succeeded: s.goalSucceeded,
 		completed: s.goalCompleted,
 		enqueue: func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
+			s.settingsMu.Lock()
+			defer s.settingsMu.Unlock()
+			state, err := s.db.RepoReviewState(ctx, checkout.configRoot)
+			if err != nil {
+				return pendingGoal{}, err
+			}
+			if state == storage.RepoReviewsRemoved {
+				return pendingGoal{}, nil
+			}
 			output, err := s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
 			if err != nil {
 				return pendingGoal{}, err

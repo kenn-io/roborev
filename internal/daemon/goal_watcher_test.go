@@ -266,6 +266,35 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 	assert.Len(t, jobs, 1)
 }
 
+func TestGoalWatchRespectsRepositoryState(t *testing.T) {
+	for _, state := range []string{storage.RepoReviewsRemoved, storage.RepoReviewsPaused} {
+		t.Run(state, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			registerGoalReviewPi(t, server.configWatcher.Config())
+			repo := testutil.NewGitRepo(t)
+			repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure")
+			goalArtifacts(t, repo.Path())
+			_, err := db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			watcher := server.newGoalWatcher()
+			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
+			watcher.poll(t.Context())
+			jobs, err := db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			require.NoError(t, err)
+			if state == storage.RepoReviewsPaused {
+				require.Len(t, jobs, 1)
+				return
+			}
+			require.Empty(t, jobs)
+			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
+			watcher.poll(t.Context())
+			jobs, err = db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+		})
+	}
+}
+
 func TestGoalWatchEnqueuesInspectedSnapshot(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	registerGoalReviewPi(t, server.configWatcher.Config())

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -182,4 +183,74 @@ func setAnalysisScheduleRetry(ctx context.Context, db interface {
 		return fmt.Errorf("set analysis schedule retry: %w", err)
 	}
 	return nil
+}
+
+// Repository review states. A repository with no state gets automatic reviews.
+const (
+	RepoReviewsPaused  = "paused"
+	RepoReviewsRemoved = "removed"
+)
+
+const repoReviewStatePrefix = "repo_reviews:"
+
+// RepoReviewState returns the stored review state for a repository path, or
+// "" when automatic reviews are on.
+func (db *DB) RepoReviewState(ctx context.Context, rootPath string) (string, error) {
+	var value string
+	err := db.QueryRowContext(ctx, `SELECT value FROM daemon_state WHERE key = ?`, repoReviewStatePrefix+normalizeRepoPathBestEffort(rootPath)).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get repo review state: %w", err)
+	}
+	return validateRepoReviewState(value)
+}
+
+func validateRepoReviewState(value string) (string, error) {
+	if value != RepoReviewsPaused && value != RepoReviewsRemoved {
+		return "", fmt.Errorf("unknown repo review state %q", value)
+	}
+	return value, nil
+}
+
+// SetRepoReviewState stores a repository's review state; "" clears it.
+func (db *DB) SetRepoReviewState(ctx context.Context, rootPath, state string) error {
+	key := repoReviewStatePrefix + normalizeRepoPathBestEffort(rootPath)
+	var err error
+	if state == "" {
+		_, err = db.ExecContext(ctx, `DELETE FROM daemon_state WHERE key = ?`, key)
+	} else {
+		_, err = db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, state)
+	}
+	if err != nil {
+		return fmt.Errorf("set repo review state: %w", err)
+	}
+	return nil
+}
+
+// RepoReviewStates returns every stored repository review state keyed by
+// normalized repository path.
+func (db *DB) RepoReviewStates(ctx context.Context) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT key, value FROM daemon_state WHERE substr(key, 1, ?) = ?`, len(repoReviewStatePrefix), repoReviewStatePrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list repo review states: %w", err)
+	}
+	defer rows.Close()
+	states := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("scan repo review state: %w", err)
+		}
+		if _, err := validateRepoReviewState(value); err != nil {
+			return nil, err
+		}
+		states[strings.TrimPrefix(key, repoReviewStatePrefix)] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list repo review states: %w", err)
+	}
+	return states, nil
 }

@@ -59,6 +59,34 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "HEAD", req.GitRef)
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
+
+	repo.CommitFile("file.txt", "updated", "second commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+	repo.CommitFile("file.txt", "updated again", "third commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+}
+
+func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
+	})
+	logFile := filepath.Join(t.TempDir(), "post-commit.log")
+	old := hookLogPath
+	hookLogPath = logFile
+	t.Cleanup(func() { hookLogPath = old })
+	repo.CommitFile("file.txt", "content", "initial")
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"outcome":"skip"`)
+	assert.Contains(t, string(data), "reviews are paused")
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
