@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,12 +44,13 @@ next_cursor value from a previous export to resume strictly after that
 position. --cursor cannot be used with --since; --until and --limit still
 apply.
 
-Cursor tokens are opaque and versioned. Export documents include
-database_id; a cursor from a different database is rejected with exit code
-3 so callers can discard it and backfill. Panels finalized before outcome
-persistence existed are backfilled at startup from their retained jobs;
-rows whose jobs were deleted export with outcome "unknown" and null
-first_attempt_at.
+A cursor that can no longer resume exits with code 3: it is from another
+database, or its panel was removed or changed. Discard it and backfill with
+--since. Other cursor errors exit 1.
+
+Panels finalized before outcome persistence existed are backfilled at startup
+from their retained jobs; rows whose jobs were deleted export with outcome
+"unknown" and null first_attempt_at.
 
 Use --legacy to export the frozen pre-panel CI era instead: review jobs
 from before the database's first panel activity, grouped per
@@ -69,10 +69,7 @@ export, or vice versa.`),
 
 			doc, err := fetchAllExportCIMetrics(getDaemonEndpoint(), opts, limitSet)
 			if err != nil {
-				if errors.Is(err, errExportCursorDatabaseReset) {
-					return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
-				}
-				return err
+				return exportCommandError(err)
 			}
 			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
 			return json.MarshalEncode(enc, doc)
@@ -112,7 +109,7 @@ func fetchAllExportCIMetrics(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts,
 		}
 		page, err := fetchExportCIMetricsPage(ep, opts, cursor, pageLimit)
 		if err != nil {
-			return nil, err
+			return nil, exportPageError(err, out != nil)
 		}
 		if out == nil {
 			copy := page
@@ -176,9 +173,8 @@ func fetchExportCIMetricsPage(ep daemon.DaemonEndpoint, opts exportCIMetricsOpts
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusConflict {
-			return daemon.ExportCIMetricsDocument{}, fmt.Errorf("%w: daemon returned %s: %s",
-				errExportCursorDatabaseReset, resp.Status, strings.TrimSpace(string(body)))
+		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
+			return daemon.ExportCIMetricsDocument{}, err
 		}
 		return daemon.ExportCIMetricsDocument{}, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}

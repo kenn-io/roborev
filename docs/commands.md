@@ -163,7 +163,7 @@ output.
 | 0 | Success, including displaying a completed FAIL review with `show`. |
 | 1 | Runtime failure, failed diagnosis, or a completed FAIL verdict from a waiting review command. |
 | 2 | Invocation error, such as unknown flags, missing arguments, or incompatible flags. |
-| 3 | Export cursor belongs to another database; discard the cursor and backfill. |
+| 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
 ### Environment
@@ -643,7 +643,7 @@ stable `database_id` for the local review database. `database_id` did not bump
 
 Within a `schema_version`, export evolution is strictly additive: existing
 fields are never removed, renamed, or changed in type or nullability, and
-existing CLI flag semantics and exit code `3` (cursor database reset) stay
+existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
 subagents, and nested objects (including `document` and its findings). Export
 `schema_version: 2` emits structured `document` objects in document version `3`
@@ -674,12 +674,16 @@ resolvable or reject them clearly. Every non-empty export includes a
 matching rows are available immediately. `--cursor <opaque>` resumes strictly
 after the cursor position, cannot be combined with `--since`, and still honors
 `--until`, `--limit`, `--profile`, `--closed-only`, `--updated-since`, `--repo`,
-and `--project`. A malformed, corrupt, stale, or no-longer-resolvable cursor
-fails instead of silently producing a full or empty export. Consumers should
-treat any cursor rejection as a signal to discard the cursor and retry with a
-completed-at window backfill. A cursor from a different `database_id` is
-rejected distinctly as a database reset, and the CLI exits with code `3` for
-that case so shell callers can branch without parsing stderr.
+and `--project`. A rejected cursor fails instead of silently producing a full or
+empty export.
+
+- **Exit code `3`:** the cursor cannot resume. It belongs to a different
+    `database_id`, or its review was rerun or removed. Discard it and backfill
+    with `--since`. A `database_id` change between pages of one export also
+    exits `3`.
+- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
+    cursor rejected on a later page was created by this export, so it also exits
+    `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -756,10 +760,11 @@ remains exportable with outcome `unknown` and unavailable fields set to `null`.
 Export documents use `schema_version: 1` and the same stable `database_id`
 contract as review exports. Rows are ordered by `(posted_at, panel_id)`
 ascending. Every non-empty export includes an opaque `next_cursor`; pass it to
-`--cursor` to resume strictly after the last panel. A cursor from a recreated
-database is rejected with exit code `3`, so callers can discard it and backfill
-from a time window. Other cursor rejections also require discarding the cursor.
-Date-only `--until` bounds include the full named UTC day.
+`--cursor` to resume strictly after the last panel. A cursor from a different
+database, or one whose panel was removed or changed, exits with code `3`;
+discard it and backfill with `--since`. Other cursor rejections exit with code
+`1`, as in review exports. Date-only `--until` bounds include the full named UTC
+day.
 
 `--legacy` exports the frozen pre-panel CI era as `legacy_review` pseudopanels,
 grouped from related completed review jobs before the database's first panel
@@ -801,10 +806,11 @@ Rows are ordered by `(finished_at, job_id)` ascending for stable pagination. A
 fresh export over an overlapping window returns current pricing for every
 matching job, so an idempotent consumer can pick up prices stored or backfilled
 after an earlier export. Documents use the same stable `database_id`, opaque
-cursor, and exit-code `3` database-reset behavior as the other exports. Without
-`--limit`, the CLI follows cursors and emits all matching rows in one document.
-With `--limit`, it stops after the requested number and preserves the daemon's
-`truncated` and `next_cursor` fields for resumption.
+cursor, and cursor exit codes as the other exports; exit code `3` also covers a
+cursor whose job was rerun or removed. Without `--limit`, the CLI follows
+cursors and emits all matching rows in one document. With `--limit`, it stops
+after the requested number and preserves the daemon's `truncated` and
+`next_cursor` fields for resumption.
 
 `--legacy` exports structurally identified CI review jobs from the frozen
 pre-panel era. It is intended for a one-time historical backfill. Legacy and

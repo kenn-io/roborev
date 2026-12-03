@@ -2239,10 +2239,7 @@ func (s *Server) humaExportReviews(
 		Limit:        limit,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	databaseID, err := s.db.GetDatabaseID()
 	if err != nil {
@@ -2273,6 +2270,16 @@ func (s *Server) humaExportReviews(
 	return resp, nil
 }
 
+func exportCursorError(err error) error {
+	if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
+		return huma.Error409Conflict(err.Error())
+	}
+	if errors.Is(err, storage.ErrExportCursorNotFound) {
+		return huma.Error410Gone(err.Error())
+	}
+	return huma.Error400BadRequest(err.Error())
+}
+
 func (s *Server) humaExportCIMetrics(
 	ctx context.Context, input *ExportCIMetricsInput,
 ) (*ExportCIMetricsOutput, error) {
@@ -2299,10 +2306,7 @@ func (s *Server) humaExportCIMetrics(
 		Legacy: input.Legacy,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	databaseID, err := s.db.GetDatabaseID()
 	if err != nil {
@@ -2351,10 +2355,7 @@ func (s *Server) humaExportCICosts(
 		Limit: input.Limit, Legacy: input.Legacy,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	if sinceOut == nil && !page.EffectiveSince.IsZero() {
 		value := page.EffectiveSince.UTC().Format(time.RFC3339)
