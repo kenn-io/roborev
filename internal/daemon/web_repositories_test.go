@@ -172,9 +172,12 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 
 	marker := filepath.Join(t.TempDir(), "hook-calls")
 	binary := filepath.Join(t.TempDir(), "roborev")
-	require.NoError(t, os.WriteFile(binary, []byte(fmt.Sprintf("#!/bin/sh\necho roborev >> %q\n", marker)), 0o755))
+	require.NoError(t, os.WriteFile(binary, []byte(fmt.Sprintf("#!/bin/sh\necho roborev \"$@\" >> %q\n", marker)), 0o755))
 	server.hookBinary = func() (string, error) { return binary, nil }
-	repo.WriteNamedHook("post-commit", fmt.Sprintf("#!/bin/sh\necho existing >> %q\n", marker))
+	repo.WriteNamedHook("post-commit", fmt.Sprintf("#!/bin/sh\necho existing-commit >> %q\n", marker))
+	pushInput := filepath.Join(t.TempDir(), "push-input")
+	repo.WriteNamedHook("pre-push", fmt.Sprintf("#!/bin/sh\necho existing-push >> %q\ncat > %q\n", marker, pushInput))
+	repo.WriteNamedHook("post-rewrite", fmt.Sprintf("#!/bin/sh\necho existing-rewrite >> %q\n", marker))
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), false)
 	repo.WriteFile("a.txt", "second\n")
@@ -182,7 +185,7 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	repo.Run("commit", "-m", "second")
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
-	assert.Equal(t, "roborev\nexisting\n", string(data))
+	assert.Equal(t, "roborev post-commit\nexisting-commit\n", string(data))
 
 	remove := &WebRepositoryRemoveInput{}
 	remove.Body.RootPath = repo.Path()
@@ -191,9 +194,16 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	repo.WriteFile("a.txt", "third\n")
 	repo.Run("add", "a.txt")
 	repo.Run("commit", "-m", "third")
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	runGitIn(t, repo.Path(), "init", "--bare", remote)
+	repo.Run("push", remote, "HEAD:refs/heads/main")
+	input, err := os.ReadFile(pushInput)
+	require.NoError(t, err)
+	assert.Contains(t, string(input), "refs/heads/main")
+	repo.Run("commit", "--amend", "--no-edit")
 	data, err = os.ReadFile(marker)
 	require.NoError(t, err)
-	assert.Equal(t, "roborev\nexisting\nexisting\n", string(data))
+	assert.Equal(t, "roborev post-commit\nexisting-commit\nexisting-commit\nexisting-push\nexisting-commit\nroborev remap --quiet\nexisting-rewrite\n", string(data))
 }
 
 func TestWebRepositoryResumeFailureKeepsPaused(t *testing.T) {
@@ -207,6 +217,7 @@ func TestWebRepositoryResumeFailureKeepsPaused(t *testing.T) {
 	input.Body.RootPath = repo.Path()
 	_, err = server.humaSetWebRepositoryPaused(ctx, input)
 	assert.Equal(t, http.StatusConflict, errorStatus(err))
+	assert.Contains(t, err.Error(), "resume reviews")
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, storage.RepoReviewsPaused, state)
@@ -405,10 +416,19 @@ func TestWebRepositoriesRefuseNonExecutableHook(t *testing.T) {
 	_, err := addWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusConflict, errorStatus(err))
 	assert.Contains(t, err.Error(), "post-commit")
-	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
+	assert.Contains(t, err.Error(), "press Add repository again")
 	repos, err := server.db.ListRepos()
 	require.NoError(t, err)
 	assert.Empty(t, repos)
+	_, err = server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
+	input := &WebRepositoryPausedInput{}
+	input.Body.RootPath = repo.Path()
+	_, err = server.humaSetWebRepositoryPaused(ctx, input)
+	require.Equal(t, http.StatusConflict, errorStatus(err))
+	assert.Contains(t, err.Error(), "turn off Pause reviews again")
+	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 }
 
 func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
