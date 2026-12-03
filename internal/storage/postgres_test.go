@@ -1113,6 +1113,8 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 
 	t.Run("partial failure with invalid FK", func(t *testing.T) {
 		validResponseUUID := uuid.New()
+		laterValidResponseUUID := uuid.New()
+		invalidResponseUUID := uuid.New()
 		responses := []SyncableResponse{
 			{
 				UUID:            validResponseUUID,
@@ -1123,10 +1125,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 				CreatedAt:       time.Now(),
 			},
 			{
-				UUID:            uuid.New(),
+				UUID:            invalidResponseUUID,
 				JobUUID:         uuid.Nil(), // Invalid FK
 				Responder:       "user",
 				Response:        "invalid response",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+			{
+				UUID:            laterValidResponseUUID,
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "later valid response",
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
@@ -1135,12 +1145,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		success, err := pool.BatchInsertResponses(ctx, responses)
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
-		assert.Equal(t, []bool{false, false}, success)
+		assert.Equal(t, []bool{true, false, true}, success)
 
-		var count int
-		err = pool.Pool().QueryRow(ctx, "SELECT COUNT(*) FROM responses WHERE uuid = $1", validResponseUUID).Scan(&count)
-		require.NoError(t, err)
-		assert.Zero(t, count)
+		for _, responseUUID := range []uuid.UUID{validResponseUUID, invalidResponseUUID, laterValidResponseUUID} {
+			var count int
+			err = pool.Pool().QueryRow(ctx, "SELECT COUNT(*) FROM responses WHERE uuid = $1", responseUUID).Scan(&count)
+			require.NoError(t, err)
+			if responseUUID == invalidResponseUUID {
+				assert.Zero(t, count)
+			} else {
+				assert.Equal(t, 1, count)
+			}
+		}
 	})
 }
 

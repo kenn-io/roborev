@@ -1796,9 +1796,30 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		firstErr = err
 	}
 	if firstErr != nil {
-		clear(success)
+		return p.insertResponsesIndividually(ctx, responses)
 	}
 
+	return success, firstErr
+}
+
+func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
+	success := make([]bool, len(responses))
+	var firstErr error
+	for i, r := range responses {
+		_, err := p.pool.Exec(ctx, `
+			INSERT INTO responses (
+				uuid, job_uuid, responder, response, source, source_machine_id, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (uuid) DO NOTHING
+		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		success[i] = true
+	}
 	return success, firstErr
 }
 
