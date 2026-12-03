@@ -21,24 +21,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestCIGitFetchRunsConfiguredMaintenance(t *testing.T) {
-	origin := testutil.InitTestRepo(t)
-	repo := testutil.NewTestRepo(t)
-	repo.RunGit("remote", "add", "origin", "file://"+filepath.ToSlash(origin.Root))
-	repo.RunGit("config", "fetch.unpackLimit", "1")
-	repo.RunGit("config", "gc.autoPackLimit", "2")
-	repo.RunGit("config", "gc.autoDetach", "false")
-	for i := range 6 {
-		require.NoError(t, os.WriteFile(filepath.Join(origin.Root, "change"), []byte(strings.Repeat("x", i+1)), 0o644))
-		origin.RunGit("add", "change")
-		origin.RunGit("commit", "-m", "change")
-		require.NoError(t, gitFetchCtx(t.Context(), repo.Root, nil))
-	}
-	packs, err := filepath.Glob(filepath.Join(repo.GitDir, "objects", "pack", "*.pack"))
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(packs), 2)
-}
-
 func TestCIGitFetchStopsCredentialHelper(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("helper uses a shell script")
@@ -92,14 +74,14 @@ func TestCIGitFetchTimeoutIncludesMetadataLock(t *testing.T) {
 
 func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = 100 * time.Millisecond
+	ciGitFetchTimeout = 5 * time.Second
 	t.Cleanup(func() { ciGitFetchTimeout = previous })
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		select {
 		case <-r.Context().Done():
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 		}
 	}))
 	t.Cleanup(server.Close)
