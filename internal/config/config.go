@@ -2917,24 +2917,10 @@ func ReadRoborevID(repoPath string) (string, error) {
 // The getRemoteURL parameter allows injection of git remote lookup for testing.
 // Pass nil to use the default git.GetRemoteURL function.
 func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
-	identity, _ := ResolveRepoIdentityWithSource(repoPath, getRemoteURL)
-	return identity
-}
-
-func IdentitySource(path, identity string) string {
-	current, source := ResolveRepoIdentityWithSource(path, nil)
-	if current == identity {
-		return source
-	}
-	return ""
-}
-
-// ResolveRepoIdentityWithSource returns the identity and where it came from.
-func ResolveRepoIdentityWithSource(repoPath string, getRemoteURL func(string, string) string) (string, string) {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
 	if err == nil && id != "" {
-		return id, "id_file"
+		return id
 	}
 	// If .roborev-id exists but is invalid, fall through (logged at call site if needed)
 
@@ -2945,7 +2931,7 @@ func ResolveRepoIdentityWithSource(repoPath string, getRemoteURL func(string, st
 	remoteURL := getRemoteURL(repoPath, "")
 	if remoteURL != "" {
 		// Strip credentials from URL to avoid persisting secrets
-		return stripURLCredentials(remoteURL), "remote"
+		return stripURLCredentials(remoteURL)
 	}
 
 	// 4. Fallback to local path
@@ -2953,7 +2939,7 @@ func ResolveRepoIdentityWithSource(repoPath string, getRemoteURL func(string, st
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath, "local"
+	return "local://" + absPath
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.
@@ -2984,20 +2970,4 @@ func stripURLCredentials(rawURL string) string {
 	// Clear the userinfo
 	parsed.User = nil
 	return parsed.String()
-}
-
-// DisplayRemote removes URL userinfo even when the URL cannot be parsed.
-func DisplayRemote(identity string) string {
-	scheme, rest, ok := strings.Cut(identity, "://")
-	if !ok || scheme == "local" {
-		return identity
-	}
-	authority, path, hasPath := strings.Cut(rest, "/")
-	if i := strings.LastIndex(authority, "@"); i >= 0 {
-		if hasPath {
-			path = "/" + path
-		}
-		return scheme + "://" + authority[i+1:] + path
-	}
-	return identity
 }

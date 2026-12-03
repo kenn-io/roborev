@@ -820,14 +820,13 @@ func TestHandleRegisterRepo(t *testing.T) {
 	})
 }
 
-func TestTrackedRemoteIdentitySources(t *testing.T) {
+func TestTrackedRemoteIdentity(t *testing.T) {
 	_, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
 	identity := config.ResolveRepoIdentity(repo.Path(), nil)
 	stored, err := db.GetOrCreateRepo(repo.Path(), identity)
 	require.NoError(t, err)
-	assert.Equal(t, "remote", stored.IdentitySource)
 	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
 	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
@@ -839,29 +838,6 @@ func TestTrackedRemoteIdentitySources(t *testing.T) {
 	assert.False(t, resolved.Tracked)
 	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)))
 	repo.RunGit("remote", "set-url", "origin", "git@example.com:team/other.git")
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
-}
-
-func TestTrackedRemoteIdentityUnknownSource(t *testing.T) {
-	_, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
-	identity := config.ResolveRepoIdentity(repo.Path(), nil)
-	stored, err := db.GetOrCreateRepo(repo.Path(), identity)
-	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE repos SET identity_source = NULL WHERE id = ?`, stored.ID)
-	require.NoError(t, err)
-	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
-	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.False(t, resolved.Tracked)
-	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)))
-	repo.RunGit("remote", "set-url", "origin", "git@example.com:team/project.git")
 	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.True(t, resolved.Tracked)

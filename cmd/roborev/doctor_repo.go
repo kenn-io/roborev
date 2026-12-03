@@ -97,18 +97,20 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	if id != "" || git.GetRemoteURL(path, "origin") == "" {
 		label = "its identity"
 	}
-	oldDisplay, newDisplay := config.DisplayRemote(registered), config.DisplayRemote(current)
-	if id == "" {
-		oldRemote, newRemote := config.RemoteIdentity(registered), config.RemoteIdentity(current)
-		if oldRemote != "" && newRemote != "" && oldRemote != newRemote {
-			oldDisplay, newDisplay = oldRemote, newRemote
-		}
-	}
-	quoted := daemon.ShellEscape(repo.RootPath)
 	return doctorCheck{ID: "repo.registered", Category: "repo", Status: doctorWarn,
-		Summary: fmt.Sprintf("registered as %s, but %s is now %s", oldDisplay, label, newDisplay),
+		Summary: fmt.Sprintf("registered as %s, but %s is now %s", doctorIdentity(registered), label, doctorIdentity(current)),
 		Details: []string{"Agent reminders are off for this checkout."},
-		Fix:     fmt.Sprintf("if this is the same repository under a new name, host or address form, run roborev repo move %s %s to confirm it; on this machine, it also puts this checkout's earlier reviews under the new identity. Do not run it if this is a different repository.", quoted, quoted)}
+		Fix:     "If this is the same repository under a new name, host, or address, run roborev repo move . . from the main checkout. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository."}
+}
+
+func doctorIdentity(identity string) string {
+	if strings.HasPrefix(identity, "local://") {
+		return identity
+	}
+	if remote := config.RemoteIdentity(identity); remote != "" {
+		return remote
+	}
+	return "an address roborev can't read"
 }
 
 // checkDoctorSnapshotDir checks the directory used to hand oversized diffs to

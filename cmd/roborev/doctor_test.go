@@ -96,14 +96,13 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
-	assert.Contains(t, check.Fix, "roborev repo move "+daemon.ShellEscape(repo.Root)+" "+daemon.ShellEscape(repo.Root))
+	assert.Contains(t, check.Fix, "roborev repo move . . from the main checkout")
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev-id"), []byte("new-id"), 0o644))
 	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
-	assert.Contains(t, check.Summary, "its identity is now new-id")
-	assert.NotContains(t, config.DisplayRemote("https://user:secret@bad%zz"), "secret")
+	assert.Contains(t, check.Summary, "its identity is now an address roborev can't read")
 	d.registered = nil
 	env.daemon = d
 	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
@@ -115,6 +114,16 @@ func TestDoctorChangedRepository(t *testing.T) {
 	assert.Contains(t, check.Details, "lookup failed")
 }
 
+func TestDoctorRedactsMalformedRemote(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.AddRemote("origin", "https://user:secret/part@example.com/team/new.git")
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("https://user:secret/part@example.com/team/old.git")}}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.NotContains(t, check.Summary, "secret")
+	assert.Contains(t, check.Summary, "an address roborev can't read")
+}
+
 func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	worktree := filepath.Join(t.TempDir(), "worktree")
@@ -124,7 +133,7 @@ func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, repo.Root, lookupPath)
-	assert.Contains(t, check.Fix, daemon.ShellEscape(repo.Root))
+	assert.Contains(t, check.Fix, "roborev repo move . . from the main checkout")
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {

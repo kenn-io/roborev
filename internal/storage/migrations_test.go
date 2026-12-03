@@ -371,18 +371,3 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 		assert.Equal(t, want[i], origin)
 	}
 }
-
-func TestRepoIdentitySourceUpgrade(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reviews.db")
-	raw, err := sql.Open("sqlite", path)
-	require.NoError(t, err)
-	db := &DB{DB: raw}
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
-	_, err = db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES ('/synthetic/repo', 'repo', 'git@example.com:team/project.git')`)
-	require.NoError(t, err)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
-	var source sql.NullString
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT identity_source FROM repos WHERE root_path = '/synthetic/repo'`).Scan(&source))
-	assert.False(t, source.Valid)
-	require.NoError(t, db.Close())
-}

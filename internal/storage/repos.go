@@ -8,8 +8,6 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
-
-	"go.kenn.io/roborev/internal/config"
 )
 
 func normalizeRepoPath(rootPath string) (string, error) {
@@ -73,10 +71,6 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		repoIdentity = identity[0]
 	}
 
-	source := ""
-	if repoIdentity != "" {
-		source = config.IdentitySource(absPath, repoIdentity)
-	}
 	basename := filepath.Base(absPath)
 	name := basename
 	if repoIdentity != "" {
@@ -86,23 +80,21 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// Try to find existing by path
 	var repo Repo
 	var createdAt string
-	var identityNullable, sourceNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &sourceNullable)
+	var identityNullable sql.NullString
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
 	if err == nil {
 		repo.Identity = identityNullable.String
-		repo.IdentitySource = sourceNullable.String
 		repo.CreatedAt = parseSQLiteTime(createdAt)
 
 		// Update identity if provided and not already set
 		if repoIdentity != "" && repo.Identity == "" {
-			_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = NULLIF(?, ''),
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, source, basename, name, repo.ID)
+			_, err = db.Exec(`UPDATE repos SET identity = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, repo.ID)
 			if err != nil {
 				return nil, fmt.Errorf("update identity: %w", err)
 			}
 			repo.Identity = repoIdentity
-			repo.IdentitySource = source
 			if repo.Name == basename {
 				repo.Name = name
 			}
@@ -116,7 +108,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// Create new — use INSERT OR IGNORE to handle concurrent inserts on the
 	// same root_path (UNIQUE constraint). If the row already exists, re-read it.
 	if repoIdentity != "" {
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, NULLIF(?, ''))`, absPath, name, repoIdentity, source)
+		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity) VALUES (?, ?, ?)`, absPath, name, repoIdentity)
 	} else {
 		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
 	}
@@ -128,25 +120,23 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// concurrently created by another caller).
 	var created Repo
 	var createdAtStr string
-	var idNullable, sourceCreated sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
-		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr, &sourceCreated)
+	var idNullable sql.NullString
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
+		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr)
 	if err != nil {
 		return nil, fmt.Errorf("re-read repo after insert: %w", err)
 	}
 	created.Identity = idNullable.String
-	created.IdentitySource = sourceCreated.String
 	created.CreatedAt = parseSQLiteTime(createdAtStr)
 
 	// Update identity if provided and not already set
 	if repoIdentity != "" && created.Identity == "" {
-		_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = NULLIF(?, ''),
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, source, basename, name, created.ID)
+		_, err = db.Exec(`UPDATE repos SET identity = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, created.ID)
 		if err != nil {
 			return nil, fmt.Errorf("update identity: %w", err)
 		}
 		created.Identity = repoIdentity
-		created.IdentitySource = source
 		if created.Name == basename {
 			created.Name = name
 		}
@@ -164,14 +154,13 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 
 	var repo Repo
 	var createdAt string
-	var identityNullable, sourceNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &sourceNullable)
+	var identityNullable sql.NullString
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
 	if err != nil {
 		return nil, err
 	}
 	repo.Identity = identityNullable.String
-	repo.IdentitySource = sourceNullable.String
 	repo.CreatedAt = parseSQLiteTime(createdAt)
 	return &repo, nil
 }
@@ -465,7 +454,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("move repo review state: %w", err)
 	}
 	if newIdentity != "" {
-		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ?, identity_source = NULLIF(?, '') WHERE id = ?`, absPath, newIdentity, config.IdentitySource(absPath, newIdentity), repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
 	} else {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}

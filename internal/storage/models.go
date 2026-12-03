@@ -13,12 +13,11 @@ import (
 )
 
 type Repo struct {
-	ID             int64     `json:"id"`
-	RootPath       string    `json:"root_path"`
-	Name           string    `json:"name"`
-	CreatedAt      time.Time `json:"created_at"`
-	IdentitySource string    `json:"-"`
-	Identity       string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
+	ID        int64     `json:"id"`
+	RootPath  string    `json:"root_path"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	Identity  string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
 }
 
 type Commit struct {

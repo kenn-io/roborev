@@ -3,12 +3,9 @@ package config
 import "strings"
 
 // TrackedIdentityMatches compares a recorded identity with the current identity.
-func TrackedIdentityMatches(stored, storedSource, current, currentSource string) bool {
+func TrackedIdentityMatches(stored, current string) bool {
 	if stored == current {
 		return true
-	}
-	if storedSource != "remote" || currentSource != "remote" {
-		return false
 	}
 	https := func(s string) bool { return strings.HasPrefix(s, "https://") }
 	ssh := func(s string) bool {

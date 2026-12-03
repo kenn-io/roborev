@@ -102,9 +102,9 @@ from the new directory.
 
 ### Changing a remote
 
-For newly registered checkouts, agent reminders continue when the same remote switches between HTTPS and `ssh://` or `git@host:path` addresses. Other identity changes stop reminders. Run `roborev doctor` to see the registered and current identities.
+Agent reminders continue when the same remote switches between HTTPS and `ssh://` or `git@host:path` addresses. Other identity changes stop reminders. Run `roborev doctor` to see the registered and current identities.
 
-If both addresses name the same repository, run `roborev repo move /path/to/repo /path/to/repo` to confirm the change. This moves the checkout's earlier reviews to the new identity on this machine. Do not run it for a different repository. Older registrations need this confirmation once after a transport switch.
+If both addresses name the same repository, run `roborev repo move . .` from the main checkout to confirm the change. This moves the checkout's earlier reviews to the new identity on this machine. Do not run it for a different repository.
 
 ### Consolidate Duplicates
 
