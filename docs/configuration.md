@@ -811,10 +811,9 @@ complete prompt can exceed `max_prompt_size` and uses the usual file handoff in
 that case.
 
 A type that fails to queue, for example when its agent is unavailable, retries
-at the next check, including after a daemon restart. A failed job retries at
-the next scheduled interval.
-Successfully queued types keep their normal interval. Disabling a schedule or
-removing a type clears its retries.
+at the next check, including after a daemon restart. A failed job retries at the
+next scheduled interval. Successfully queued types keep their normal interval.
+Disabling a schedule or removing a type clears its retries.
 
 ### Binary Evidence
 
