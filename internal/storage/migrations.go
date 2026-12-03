@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 )
 
 // SQLite schema changes are numbered migrations recorded in
@@ -92,7 +93,12 @@ func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
 		return err
 	}
 	for _, repo := range repos {
-		identity, source := config.ResolveRepoIdentitySource(repo.path, nil)
+		identity, source := config.ResolveRepoIdentitySource(repo.path, func(path, name string) string {
+			return git.GetRemoteURLCtx(ctx, path, name)
+		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if identity == repo.identity && source != "" {
 			if _, err := db.ExecContext(ctx, `UPDATE repos SET identity_source = ? WHERE root_path = ? AND identity = ? AND identity_source = ''`, source, repo.path, identity); err != nil {
 				return err
