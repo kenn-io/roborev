@@ -449,6 +449,10 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
+	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
+	if err != nil {
+		return fmt.Errorf("move repo review state: %w", err)
+	}
 	if newIdentity != "" {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
 	} else {
@@ -879,10 +883,7 @@ func deleteRepoLocalState(ctx context.Context, conn *sql.Conn, repoID int64) err
 	if _, err := conn.ExecContext(ctx, `DELETE FROM agent_hook_snoozes WHERE repo_id = ?`, repoID); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, `DELETE FROM repo_review_state WHERE repo_id = ?`, repoID); err != nil {
-		return err
-	}
-	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?)`,
-		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID))
+	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?, (SELECT ? || root_path FROM repos WHERE id = ?))`,
+		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID), repoReviewStatePrefix, repoID)
 	return err
 }

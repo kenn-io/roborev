@@ -313,9 +313,9 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	registered, err := server.db.GetOrCreateRepo(repo.Path())
+	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	_, err = server.db.ExecContext(ctx, `INSERT INTO repo_review_state (repo_id, value) VALUES (?, ?)`, registered.ID, "unknown")
+	_, err = server.db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, "repo_reviews:"+filepath.ToSlash(filepath.Clean(repo.Path())), "unknown")
 	require.NoError(t, err)
 	_, err = server.webRepositories(ctx)
 	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
