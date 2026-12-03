@@ -50,6 +50,7 @@ func ciReviewCmd() *cobra.Command {
 		reasoning      string
 		minSeverity    string
 		synthesisAgent string
+		synthesisModel string
 	)
 
 	cmd := &cobra.Command{
@@ -89,6 +90,7 @@ Flags override config values. When run inside GitHub ` +
 					reasoning:      reasoning,
 					minSeverity:    minSeverity,
 					synthesisAgent: synthesisAgent,
+					synthesisModel: synthesisModel,
 				})
 		},
 	}
@@ -126,6 +128,8 @@ Flags override config values. When run inside GitHub ` +
 		"minimum severity filter: critical, high, medium, low")
 	cmd.Flags().StringVar(&synthesisAgent, "synthesis-agent", "",
 		"agent for synthesis (overrides config)")
+	cmd.Flags().StringVar(&synthesisModel, "synthesis-model", "",
+		"model for synthesis (overrides config)")
 
 	return cmd
 }
@@ -143,6 +147,7 @@ type ciReviewOpts struct {
 	reasoning      string
 	minSeverity    string
 	synthesisAgent string
+	synthesisModel string
 }
 
 func runCIReview(ctx context.Context, opts ciReviewOpts) error {
@@ -381,7 +386,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	synthesis, synthErr := review.Synthesize(
 		ctx, results, review.SynthesizeOpts{
 			Agent:        synthAgent,
-			Model:        config.ResolveCISynthesisModel(globalCfg),
+			Model:        config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
 			Reasoning:    globalCfg.ProjectSynthesisReasoning(),
 			MinSeverity:  ciMinSev,
 			ShowAll:      config.ResolveCICommentShowAll(repoCfg, globalCfg),

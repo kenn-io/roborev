@@ -891,14 +891,15 @@ func ResolveCISynthesisAgent(
 	return resolve("", strings.TrimSpace(explicit), globalVal)
 }
 
-// ResolveCISynthesisModel returns the configured synthesis model override.
-// A scoped project override takes precedence over global [ci].synthesis_model.
+// ResolveCISynthesisModel returns the synthesis model override.
+// Priority: explicit > scoped project override > global [ci].synthesis_model.
 // An empty result leaves model selection to the synthesis agent.
-func ResolveCISynthesisModel(globalCfg *Config) string {
+func ResolveCISynthesisModel(explicit string, globalCfg *Config) string {
 	if globalCfg == nil {
-		return ""
+		return strings.TrimSpace(explicit)
 	}
-	return resolve("", strings.TrimSpace(globalCfg.project.SynthesisModel),
+	return resolve("", strings.TrimSpace(explicit),
+		strings.TrimSpace(globalCfg.project.SynthesisModel),
 		strings.TrimSpace(globalCfg.CI.SynthesisModel))
 }
 
