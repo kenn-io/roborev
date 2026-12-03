@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,34 +36,6 @@ func TestCIGitFetchRunsConfiguredMaintenance(t *testing.T) {
 	packs, err := filepath.Glob(filepath.Join(repo.GitDir, "objects", "pack", "*.pack"))
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(packs), 2)
-}
-
-func silentGitRemote(t *testing.T) (string, <-chan struct{}) {
-	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		_, _ = io.Copy(io.Discard, conn)
-	}()
-	t.Cleanup(func() { _ = listener.Close(); <-closed })
-	return "http://" + listener.Addr().String() + "/repo.git", closed
-}
-
-func requireGitClosed(t *testing.T, ch <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(3 * time.Second):
-		require.FailNow(t, "Git connection did not close")
-	}
 }
 
 func TestCIGitFetchStopsCredentialHelper(t *testing.T) {
