@@ -26,8 +26,10 @@ const (
 	exportReviewsCursorResetExitCode = 3
 )
 
-var errExportCursorDatabaseReset = errors.New("export cursor database reset")
-var errExportCursorStale = errors.New("export cursor reset")
+var (
+	errExportCursorDatabaseReset = errors.New("export cursor database reset")
+	errExportCursorStale         = errors.New("export cursor reset")
+)
 
 type exportReviewsOpts struct {
 	format           string
