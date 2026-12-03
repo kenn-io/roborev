@@ -75,6 +75,10 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 ```
 
 - **Daemon**: HTTP server on port 7373 (auto-finds available port if busy)
+- **Runtime info**: Daemon writes PID, address, and version to
+    `~/.roborev/runtime/daemon.<pid>.json` (kit runtime store); pre-v0.57
+    daemons wrote `~/.roborev/daemon.json`, which is still read for upgrade-time
+    stop and cleanup
 - **Workers**: Pool of 4 (configurable) parallel review workers. The daemon
     wakes idle workers when a job is queued, and they poll every 2 seconds as a
     fallback
@@ -85,32 +89,79 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 
 | Path | Purpose |
 |------|---------|
-| `cmd/roborev/main.go` | CLI entry point, all commands |
-| `internal/daemon/server.go` | HTTP API handlers |
-| `internal/daemon/worker.go` | Worker pool, job processing |
-| `internal/storage/` | SQLite operations |
-| `internal/agent/` | Agent interface + implementations |
-| `internal/config/config.go` | Config loading, agent resolution |
+| `cmd/roborev/main.go` | CLI entry point, Cobra command registration |
+| `cmd/roborev/tui/tui.go` | Bubble Tea terminal UI entry point |
+| `internal/daemon/server.go`, `routes.go` | HTTP API routes and handlers |
+| `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
+| `internal/storage/migrations.go` | Numbered SQLite schema migrations |
+| `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
+| `internal/agent/agent.go` | Agent interface, registry, alias and fallback resolution |
+| `internal/config/config.go` | Global/repo config structs and `Resolve*` helpers |
+| `internal/prompt/prompt.go`, `prepare.go` | Prompt construction and inline vs. snapshot-file transport |
+| `pkg/structuredreview/document.go` | Canonical JSON review document (public API; no `internal/` or third-party imports) |
+| `pkg/client/openapi.yaml` | Canonical daemon OpenAPI contract and generated Go client |
 
 ## Adding a New Agent
 
-1. Create `internal/agent/newagent.go`
-1. Implement the `Agent` interface:
+1. Create `internal/agent/newagent.go`.
+1. Implement the `Agent` interface in `internal/agent/agent.go`:
 
 ```go
 type Agent interface {
     Name() string
-    Review(ctx context.Context, repoPath, commitSHA, prompt string) (string, error)
+    Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error)
+    WithReasoning(level ReasoningLevel) Agent
+    WithAgentic(agentic bool) Agent
+    WithModel(model string) Agent
+    CommandLine() string
 }
 ```
 
-1. Call `Register()` in `init()`
+1. Call `Register()` in `init()`.
 
 ## Database Schema
 
-Tables: `repos`, `commits`, `review_jobs`, `reviews`, `responses`
+Core tables: `repos`, `commits`, `review_jobs`, `reviews`, `responses`,
+`ci_pr_batches`, `ci_pr_batch_jobs` (plus sync, panel, experiment, and search
+mirror tables).
 
-Job states: `queued` -> `running` -> `done`/`failed`
+Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
+| `rebased`.
+
+### Migrations
+
+- **SQLite** (`internal/storage/migrations.go`): Schema changes are numbered
+    migrations recorded in `schema_migrations`. Append the next version; never
+    edit, renumber, or remove a migration that has reached `main`. Migration 1
+    is a frozen baseline that runs the pre-versioning `schema` and `migrate()`
+    in `internal/storage/db.go`; do not change either or the helpers `migrate()`
+    calls. A migration is recorded only after it finishes, so make it safe to
+    rerun. The daemon refuses a database at a newer version than it knows.
+- **PostgreSQL** (`internal/storage/postgres.go` and
+    `internal/storage/schemas/postgres_v*.sql`): Keep schema changes minimal and
+    update both SQLite and PostgreSQL when synced tables or columns change.
+
+## Bundled Skills
+
+Embedded agent skills live under `internal/skills/`.
+
+- **Review setup changes**: Whenever you add or change user-configurable review
+    settings (custom review types, panels, subagents, review tool policies,
+    binary evidence, etc.), update `roborev-setup-review`. The skill carries its
+    own list of supported capabilities and does not read documentation at
+    runtime.
+- **CLI parity**: When modifying a CLI command with a skill counterpart (`fix`,
+    `refine`, `review`, `respond`, `snooze`), keep flags, default values (such
+    as `--max-iterations`), and review/fix/commit/re-review loop semantics in
+    sync.
+- **Source of truth and generation**: `internal/skills/derive.go` generates
+    `droid/`, `grok/`, and the derived `claude/` skills (`roborev-fix`,
+    `roborev-refine`, `roborev-respond`, `roborev-setup-review`,
+    `roborev-snooze`, `roborev-superpowers`) from `internal/skills/codex/`. Edit
+    `internal/skills/codex/` for derived skills (and both `codex/` and `claude/`
+    for hand-maintained `roborev-review*`, `roborev-design-review*`, and
+    `roborev-lookahead-review*` skills), then run
+    `go generate ./internal/skills/` to regenerate the derived variants.
 
 ## Conventions
 
@@ -144,6 +195,10 @@ lint job also restores main's custom golangci-lint binary and analysis cache.
 The exceptions are the seconds-long `CI gate`, `go-changes`, and
 `Sibling pins on main` jobs. They run on the Namespace profile
 `namespace-profile-linux-1cpu` so they do not wait in the GitHub-hosted queue.
+That profile uses Namespace's
+[Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
+which disables workload access to Namespace features and APIs; GitHub fork
+approvals, token permissions, and secrets are separate controls.
 
 Runner selection lives in `.github/workflows/ci.yml` and
 `.github/workflows/windows-migration.yml`. The PR dispatchers call the workflow
