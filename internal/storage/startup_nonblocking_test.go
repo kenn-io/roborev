@@ -530,17 +530,19 @@ func TestBackfillVerdictBatchAtomicWithReplacement(t *testing.T) {
 	`, revID, job.ID, `{"schema_version":2,"summary":"Failing.","verdict":"fail","findings":[{"severity":"high","problem":"Broken.","fix":"Fix it.","location":null}]}`, testUUID("fail-review"))
 	require.NoError(t, err)
 
-	// Start verdict backfill concurrently and wait until it is parked on the
-	// SQLite write gate before committing the replacement. If backfill read
-	// before acquiring the write gate, it would read the stale passing row
-	// before tx commits and then overwrite the failing replacement with pass.
+	// Start backfillVerdictBatch directly and wait until it is parked on the
+	// SQLite write gate before committing the replacement. Calling the batch
+	// helper directly avoids any preceding cleanup UPDATE masking the race: if
+	// backfill read before acquiring the write gate and updated only by id, it
+	// would read the stale passing row before tx commits and overwrite the
+	// failing replacement with pass.
 	type backfillResult struct {
 		updated int
 		err     error
 	}
 	backfillDone := make(chan backfillResult, 1)
 	go func() {
-		updated, err := db.BackfillVerdictBoolContext(ctx)
+		_, _, updated, err := db.backfillVerdictBatch(ctx, 0)
 		backfillDone <- backfillResult{updated: updated, err: err}
 	}()
 
