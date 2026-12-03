@@ -1779,7 +1779,6 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 	}
 
 	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
 
 	success := make([]bool, len(responses))
 	var firstErr error
@@ -1792,6 +1791,12 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 			continue
 		}
 		success[i] = true
+	}
+	if err := br.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if firstErr != nil {
+		clear(success)
 	}
 
 	return success, firstErr
