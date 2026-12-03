@@ -2372,7 +2372,7 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 		{"comments at limit", "comments", limit, false, false, false},
 		{"comments over limit", "comments", limit + 1, false, false, true},
 		{"refused job", "jobs", 1, true, false, false},
-		{"edited refused job", "jobs", 1, true, true, true},
+		{"edited refused job", "jobs", 2, true, true, true},
 		{"edited uploaded job", "jobs", 1, false, true, true},
 		{"edited uploaded review", "reviews", 1, false, true, true},
 		{"refused review", "reviews", 1, true, false, false},
