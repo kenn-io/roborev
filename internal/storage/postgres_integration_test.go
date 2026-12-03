@@ -2452,3 +2452,42 @@ func TestIntegration_SyncNowRevisitsCommentsAfterParentUploads(t *testing.T) { /
 	require.NoError(t, err)
 	assert.Equal(t, 26, stats.PushedResponses)
 }
+
+func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	for _, mode := range []string{"sync now", "background"} {
+		t.Run(mode, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			node := env.setupNode("source", "synthetic-repo", "1h")
+			var firstJob int64
+			for i := range 75 {
+				job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+				require.NoError(t, err)
+				require.NoError(t, node.DB.CancelJob(job.ID))
+				if i == 0 {
+					firstJob = job.ID
+				}
+			}
+			for range 26 {
+				_, err := node.DB.AddCommentToJob(firstJob, "human", "bad")
+				require.NoError(t, err)
+			}
+			var err error
+			for range 26 {
+				_, err := node.DB.AddCommentToJob(firstJob, "human", "good")
+				require.NoError(t, err)
+			}
+			env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
+			if mode == "sync now" {
+				_, err = node.Worker.SyncNow()
+			} else {
+				err = node.Worker.doSync()
+			}
+			require.NoError(t, err)
+			env.assertPgCount("responses", 26)
+			var attempts int
+			err = env.Pool.pool.QueryRow(t.Context(), "SELECT last_value FROM roborev.rejected_job_writes").Scan(&attempts)
+			require.NoError(t, err)
+			assert.Equal(t, 28, attempts, "each refused comment is retried individually after its batch fails")
+		})
+	}
+}

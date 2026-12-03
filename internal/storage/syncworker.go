@@ -1114,16 +1114,28 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if stats.Jobs > 0 {
 		cur.comment = 0
 	}
-	responses, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize)
-	if err != nil {
-		return stats, fmt.Errorf("get comments to sync: %w", err)
+	var responses []SyncableResponse
+	for len(responses) < syncBatchSize {
+		rows, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize-len(responses))
+		if err != nil {
+			return stats, fmt.Errorf("get comments to sync: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, response := range rows {
+			cur.comment = response.ID
+			if _, refused := cur.unsentComments[response.ID]; refused {
+				continue
+			}
+			responses = append(responses, response)
+		}
 	}
 
 	for _, response := range responses {
 		cur.unsentComments[response.ID] = struct{}{}
 	}
 	if len(responses) > 0 {
-		cur.comment = responses[len(responses)-1].ID
 		success, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
