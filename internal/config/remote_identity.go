@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // TrackedIdentityMatches compares a recorded identity with the current identity.
 func TrackedIdentityMatches(stored, current string) bool {
@@ -25,8 +28,18 @@ func TrackedIdentityMatches(stored, current string) bool {
 	if (!https(stored) || !ssh(current)) && (!ssh(stored) || !https(current)) {
 		return false
 	}
-	identity := projectRemoteIdentity(stored)
-	return identity != "" && identity == projectRemoteIdentity(current)
+	identity := func(remote string) string {
+		if strings.HasPrefix(remote, "ssh://") {
+			// Port 22 is the SSH default and does not change the remote host.
+			if parsed, err := url.Parse(remote); err == nil && parsed.Port() == "22" {
+				parsed.Host = strings.TrimSuffix(parsed.Host, ":22")
+				remote = parsed.String()
+			}
+		}
+		return projectRemoteIdentity(remote)
+	}
+	storedIdentity := identity(stored)
+	return storedIdentity != "" && storedIdentity == identity(current)
 }
 
 // RemoteIdentity returns a network remote's host and repository path.
