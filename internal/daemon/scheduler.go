@@ -115,6 +115,7 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 		}
 		w.lastRun[repo.ID] = last
 	}
+	rollover := last.IsZero() || now.Sub(last) >= schedule.Interval
 	var watched []storage.AnalysisScheduleEntry
 	only := map[string][]string{}
 	for _, entry := range entries {
@@ -131,6 +132,10 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 				watched = append(watched, entry)
 				continue
 			case storage.JobStatusFailed:
+				if !rollover {
+					watched = append(watched, entry)
+					continue
+				}
 			default:
 				continue
 			}
@@ -165,7 +170,7 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 	if err := w.server.db.SetAnalysisScheduleRetry(ctx, repo.ID, watched); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if !last.IsZero() && now.Sub(last) < schedule.Interval {
+	if !rollover {
 		return errors.Join(errs...)
 	}
 	result, err := w.scheduleRepo(ctx, repo, repoCfg, global, schedule, nil)
