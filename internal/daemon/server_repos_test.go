@@ -842,3 +842,20 @@ func TestTrackedRemoteIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resolved.Tracked)
 }
+
+func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {
+	_, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
+	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
+	require.NoError(t, err)
+	idPath := filepath.Join(repo.Path(), ".roborev-id")
+	require.NoError(t, os.WriteFile(idPath, []byte("https://example.com/team/project.git"), 0o644))
+	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+	require.NoError(t, err)
+	assert.False(t, resolved.Tracked)
+	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), "https://example.com/team/project.git"))
+	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+	require.NoError(t, err)
+	assert.True(t, resolved.Tracked)
+}
