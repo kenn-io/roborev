@@ -414,6 +414,7 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 }
 
 func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
+	t.Parallel()
 	db := openUnmigratedDB(t)
 	require.NoError(t, registerContentFunctions())
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:23]))
