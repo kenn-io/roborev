@@ -63,6 +63,7 @@ type SyncWorker struct {
 	skipInitialSync bool  // when true, skip the immediate doSync on connect
 	working         bool  // protected by syncMu; requires a completed push and pull
 	passError       error // protected by syncMu; remote errors swallowed during push
+	resumeComments  int64 // protected by syncMu; comment scan after a capped manual push
 	onSyncFailed    func(string)
 	afterPullWrite  func()
 	afterPull       func()
@@ -479,7 +480,8 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	w.resumeComments = 0
 	for batchNum < maxPushBatches {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
@@ -494,15 +496,15 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		stats.PushedReviews += pushed.Reviews
 		stats.PushedResponses += pushed.Responses
 
-		// If nothing was pushed, we're done with push phase
+		// A refused batch advances the scan and counts toward the push limit.
+		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 &&
+			(reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused)) {
+			break
+		}
+		batchNum++
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {
-			if reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused) {
-				break
-			}
 			continue
 		}
-
-		batchNum++
 		log.Printf("Sync: batch %d - pushed %d jobs, %d reviews, %d responses (total: %d/%d/%d)",
 			batchNum, pushed.Jobs, pushed.Reviews, pushed.Responses,
 			stats.PushedJobs, stats.PushedReviews, stats.PushedResponses)
@@ -536,6 +538,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
+		}
+		if batchNum == maxPushBatches && stats.UploadsRemaining {
+			w.resumeComments = cur.comment
 		}
 	}
 	if batchNum == maxPushBatches {
