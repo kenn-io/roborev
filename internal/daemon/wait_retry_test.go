@@ -72,7 +72,7 @@ func TestRetryWaitPoll(t *testing.T) {
 		require.ErrorAs(t, err, &unreachable)
 		assert.EqualValues(t, 7, unreachable.JobID)
 		require.ErrorIs(t, err, outage)
-		assert.ErrorContains(t, err, "job 7 may still be running")
+		require.ErrorContains(t, err, "job 7 may still be running")
 		assert.NotContains(t, err.Error(), "roborev job wait")
 
 		serverError := &StatusError{Code: http.StatusInternalServerError, Message: "database failed"}
@@ -265,7 +265,7 @@ func TestHTTPClientWaitForReviewStalledBody(t *testing.T) {
 					writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
 				}
 			})
-			client.httpClient.Timeout = 50 * time.Millisecond
+			client.httpClient.Timeout = 50 * time.Millisecond //nolint:kennlint // deadlinetest: the server stalls until this HTTP timeout interrupts its body
 			review, err := client.WaitForReview(t.Context(), 7)
 			require.NoError(t, err)
 			assert.Equal(t, "Review complete", review.Output)

@@ -292,9 +292,10 @@ func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
 	d := newRefineHistoryDaemon(t, initial)
 	d.allowBranchReview = true
 	d.onReview = func(r *storage.Review) {
-		if r.JobID == 8 {
+		switch r.JobID {
+		case 8:
 			r.VerdictBool = new(1)
-		} else if r.JobID == 9 {
+		case 9:
 			d.unreachableReview = true
 		}
 	}
