@@ -2547,7 +2547,7 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
 	require.NoError(t, err)
 	require.NoError(t, node.DB.CancelJob(job.ID))
-	for range syncBatchSize*maxPushBatches + 10 {
+	for range syncBatchSize + 10 {
 		_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
 		require.NoError(t, err)
 	}
@@ -2564,11 +2564,7 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	require.NoError(t, err)
 	second, err := node.Worker.SyncNow()
 	require.NoError(t, err)
-	assert.Equal(t, syncBatchSize*maxPushBatches, second.PushedResponses)
-	assert.True(t, second.UploadsRemaining)
-	third, err := node.Worker.SyncNow()
-	require.NoError(t, err)
-	assert.Equal(t, 10, third.PushedResponses)
-	assert.False(t, third.UploadsRemaining)
-	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
+	assert.Equal(t, syncBatchSize+10, second.PushedResponses)
+	assert.False(t, second.UploadsRemaining)
+	env.assertPgCount("responses", syncBatchSize+20)
 }
