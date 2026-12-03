@@ -336,25 +336,24 @@ func (db *DB) ClearAllSyncedAt() error {
 	return nil
 }
 
-// BackfillRepoIdentities computes and sets identity for repos that don't have one.
+// BackfillRepoIdentities resolves missing identities and their sources.
 // Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
 // Returns the number of repos backfilled.
 func (db *DB) BackfillRepoIdentities() (int, error) {
-	// Get repos without identity
-	rows, err := db.Query(`SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
+	rows, err := db.Query(`SELECT root_path, COALESCE(identity, '') FROM repos
+		WHERE identity IS NULL OR identity = '' OR (identity_source = '' AND root_path != identity)`)
 	if err != nil {
 		return 0, fmt.Errorf("query repos without identity: %w", err)
 	}
 	defer rows.Close()
 
 	type repoInfo struct {
-		id   int64
-		path string
+		path, identity string
 	}
 	var repos []repoInfo
 	for rows.Next() {
 		var r repoInfo
-		if err := rows.Scan(&r.id, &r.path); err != nil {
+		if err := rows.Scan(&r.path, &r.identity); err != nil {
 			return 0, fmt.Errorf("scan repo: %w", err)
 		}
 		repos = append(repos, r)
@@ -373,11 +372,14 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 			continue
 		}
 
-		if _, err := db.GetOrCreateRepo(r.path, identity, source); err != nil {
+		repo, err := db.GetOrCreateRepo(r.path, identity, source)
+		if err != nil {
 			// May fail due to duplicate identity - skip
 			continue
 		}
-		backfilled++
+		if r.identity == "" || (r.identity == identity && repo.IdentitySource != "") {
+			backfilled++
+		}
 	}
 
 	return backfilled, nil
@@ -1525,6 +1527,9 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity, s
 }
 
 func (s *pullSession) equivalentRepoIDs(ctx context.Context, identity string) ([]int64, error) {
+	if ids, ok := s.remoteMatches[identity]; ok {
+		return ids, nil
+	}
 	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND root_path != identity`)
 	if err != nil {
 		return nil, fmt.Errorf("find repos by remote: %w", err)
@@ -1544,6 +1549,10 @@ func (s *pullSession) equivalentRepoIDs(ctx context.Context, identity string) ([
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate repo remotes: %w", err)
 	}
+	if s.remoteMatches == nil {
+		s.remoteMatches = make(map[string][]int64)
+	}
+	s.remoteMatches[identity] = ids
 	return ids, nil
 }
 

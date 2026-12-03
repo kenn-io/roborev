@@ -10,11 +10,14 @@ import (
 	"math"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/semaphore"
 
@@ -884,6 +887,11 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+		w.syncMu.Release(1)
+		return fmt.Errorf("backfill job identity sources: %w", err)
+	}
+
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
 	failed := false
@@ -927,6 +935,80 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		w.observePass()
 	}
 	return nil
+}
+
+// Backfill only metadata verified by the machine that created the job.
+func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPool) error {
+	const marker = "job_identity_sources_backfilled"
+	progress, err := w.db.GetSyncState(marker)
+	if err != nil || progress == "done" {
+		return err
+	}
+	var after int64
+	if progress != "" {
+		after, err = strconv.ParseInt(progress, 10, 64)
+		if err != nil {
+			return err
+		}
+	}
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		return err
+	}
+	for {
+		rows, err := w.db.QueryContext(ctx, `SELECT j.id, j.uuid, r.identity, r.identity_source
+			FROM review_jobs j JOIN repos r ON r.id = j.repo_id
+			WHERE j.id > ? AND j.source_machine_id = ? AND j.synced_at IS NOT NULL
+			AND j.uuid IS NOT NULL AND r.identity_source != '' AND r.root_path != r.identity
+			ORDER BY j.id LIMIT ?`, after, machineID, syncBatchSize)
+		if err != nil {
+			return err
+		}
+		type jobSource struct {
+			id               int64
+			uuid             uuid.UUID
+			identity, source string
+		}
+		var jobs []jobSource
+		for rows.Next() {
+			var j jobSource
+			if err := rows.Scan(&j.id, &j.uuid, &j.identity, &j.source); err != nil {
+				rows.Close()
+				return err
+			}
+			jobs = append(jobs, j)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(jobs) == 0 {
+			break
+		}
+		batch := &pgx.Batch{}
+		for _, j := range jobs {
+			batch.Queue(`UPDATE review_jobs j SET repo_identity_source = $1
+				FROM repos r WHERE j.repo_id = r.id AND r.identity = $2 AND j.uuid = $3
+				AND j.source_machine_id = $4 AND j.repo_identity_source IS NULL`, j.source, j.identity, j.uuid, machineID)
+		}
+		results := pool.pool.SendBatch(ctx, batch)
+		for _, j := range jobs {
+			_, err := results.Exec()
+			if err != nil {
+				_ = results.Close()
+				return err
+			}
+			after = j.id
+		}
+		if err := results.Close(); err != nil {
+			return err
+		}
+		if err := w.db.SetSyncState(marker, strconv.FormatInt(after, 10)); err != nil {
+			return err
+		}
+	}
+	return w.db.SetSyncState(marker, "done")
 }
 
 func classifySyncDeadline(ctx context.Context, err error) error {

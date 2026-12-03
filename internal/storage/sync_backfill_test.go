@@ -77,6 +77,26 @@ func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 	}
 }
 
+func TestBackfillRepoIdentitySource(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	root := t.TempDir()
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", root).Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", root, "remote", "add", "origin", "https://example.com/team/project.git").Run())
+	repo, err := db.GetOrCreateRepo(root, "https://example.com/team/project.git")
+	require.NoError(t, err)
+	count, err := db.BackfillRepoIdentities()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	var source string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT identity_source FROM repos WHERE id = ?`, repo.ID).Scan(&source))
+	assert.Equal(t, "remote", source)
+	count, err = db.BackfillRepoIdentities()
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
 func TestBackfillRepoIdentities_LocalRepoFallback(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

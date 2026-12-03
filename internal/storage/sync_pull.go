@@ -13,15 +13,16 @@ const pullTxBudget = 500 * time.Microsecond
 // pullSession reuses one connection and its compiled statements across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
-	db      *DB
-	conn    *sql.Conn
-	stmts   statementCache
-	started time.Time
-	budget  time.Duration
-	jobs    bool
-	changed bool
-	cancels []func()
-	notify  func()
+	db            *DB
+	conn          *sql.Conn
+	stmts         statementCache
+	started       time.Time
+	budget        time.Duration
+	jobs          bool
+	changed       bool
+	cancels       []func()
+	notify        func()
+	remoteMatches map[string][]int64
 }
 
 func (db *DB) newPullSession(ctx context.Context) (*pullSession, error) {
@@ -90,6 +91,7 @@ func (s *pullSession) reset() {
 	s.started = time.Time{}
 	s.changed = false
 	s.cancels = nil
+	s.remoteMatches = nil
 }
 
 func (s *pullSession) rollback() {

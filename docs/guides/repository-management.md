@@ -178,8 +178,11 @@ host and path. An exact identity match takes priority. If multiple checkouts
 match equally, sync uses a placeholder repository. Jobs already pulled stay in
 their existing repository, along with their commits and later reviews. Equivalent
 remote matching requires both the job and checkout to have a Git remote identity.
-Absolute SSH paths, `.roborev-id` identities, and jobs synced before the identity
-source was recorded match only by exact identity.
+Absolute SSH paths and `.roborev-id` identities match only by exact identity.
+Older jobs can match equivalent remotes after their originating machine records
+their identity source and syncs. Jobs pulled before then keep their existing
+repository. A checkout whose source cannot be verified matches only by exact
+identity.
 
 ## How Repositories Are Tracked
 
