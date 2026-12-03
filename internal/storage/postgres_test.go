@@ -1112,9 +1112,12 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 	})
 
 	t.Run("partial failure with invalid FK", func(t *testing.T) {
+		validResponseUUID := uuid.New()
+		laterValidResponseUUID := uuid.New()
+		invalidResponseUUID := uuid.New()
 		responses := []SyncableResponse{
 			{
-				UUID:            uuid.New(),
+				UUID:            validResponseUUID,
 				JobUUID:         jobUUID, // Valid FK
 				Responder:       "user",
 				Response:        "valid response",
@@ -1122,10 +1125,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 				CreatedAt:       time.Now(),
 			},
 			{
-				UUID:            uuid.New(),
+				UUID:            invalidResponseUUID,
 				JobUUID:         uuid.Nil(), // Invalid FK
 				Responder:       "user",
 				Response:        "invalid response",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+			{
+				UUID:            laterValidResponseUUID,
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "later valid response",
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
@@ -1134,9 +1145,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		success, err := pool.BatchInsertResponses(ctx, responses)
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
-		assert.Len(t, success, 2)
-		assert.True(t, success[0], "Expected success[0]=true (valid FK)")
-		assert.False(t, success[1], "Expected success[1]=false (invalid FK)")
+		assert.Equal(t, []bool{true, false, true}, success)
+
+		for _, responseUUID := range []uuid.UUID{validResponseUUID, invalidResponseUUID, laterValidResponseUUID} {
+			var count int
+			err = pool.Pool().QueryRow(ctx, "SELECT COUNT(*) FROM responses WHERE uuid = $1", responseUUID).Scan(&count)
+			require.NoError(t, err)
+			if responseUUID == invalidResponseUUID {
+				assert.Zero(t, count)
+			} else {
+				assert.Equal(t, 1, count)
+			}
+		}
 	})
 }
 
