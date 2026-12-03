@@ -446,6 +446,9 @@ func (p *CIPoller) callSetBranchStatus(ctx context.Context, ghRepo, sha, state, 
 // GitHub would never be followed. Pull request reviews read their repository
 // configuration through origin/HEAD too, so they follow the change as well.
 func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath string) (string, error) {
+	if err := ciFetchStalled(ctx); err != nil {
+		return "", err
+	}
 	env := p.gitEnvForRepo(ghRepo)
 	out, err := runGitEnv(ctx, repoPath, env, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {

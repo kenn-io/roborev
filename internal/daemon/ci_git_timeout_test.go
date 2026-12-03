@@ -92,3 +92,53 @@ func TestCIPollStalledFetchRunsOnce(t *testing.T) {
 	require.Error(t, h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg))
 	assert.Equal(t, int32(1), connections.Load())
 }
+
+func TestCIGitFetchStalledSkipsMetadataLock(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	unlock := lockGitMetadata(repo.Root)
+	timer := time.AfterFunc(500*time.Millisecond, unlock)
+	defer timer.Stop()
+	stalled := error(context.DeadlineExceeded)
+	ctx := context.WithValue(t.Context(), ciFetchStalledKey{}, &stalled)
+	err := gitFetchCtx(ctx, repo.Root, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, timer.Stop())
+	unlock()
+}
+
+func TestCIGitFetchTimeoutIncludesMetadataLock(t *testing.T) {
+	previous := ciGitFetchTimeout
+	ciGitFetchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { ciGitFetchTimeout = previous })
+	repo := testutil.NewTestRepo(t)
+	unlock := lockGitMetadata(repo.Root)
+	defer unlock()
+	err := gitFetchCtx(t.Context(), repo.Root, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
+	previous := ciGitFetchTimeout
+	ciGitFetchTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ciGitFetchTimeout = previous })
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	t.Cleanup(server.Close)
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.stubProcessPRGit()
+	repo := testutil.InitTestGitRepo(t, h.RepoPath)
+	repo.RunGit("remote", "add", "origin", server.URL)
+	h.Poller.gitFetchFn = gitFetchCtx
+	h.Cfg.CI.ReviewDefaultBranch = true
+	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}}, nil
+	}
+	require.Error(t, h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg))
+	assert.Equal(t, int32(1), requests.Load())
+}

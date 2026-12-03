@@ -2515,6 +2515,13 @@ var ciGitFetchTimeout = 5 * time.Minute
 
 type ciFetchStalledKey struct{}
 
+func ciFetchStalled(ctx context.Context) error {
+	if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+		return *stalled
+	}
+	return nil
+}
+
 func ciGitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := (gitcmd.Runner{DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
 	cmd.Env = env
@@ -2529,7 +2536,7 @@ func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (
 	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
 	defer cancel()
 	out, err := ciGitCommand(fetchCtx, dir, env, args...).CombinedOutput()
-	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+	if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
 		if stalled != nil {
 			*stalled = err
@@ -2538,16 +2545,36 @@ func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (
 	return string(out), err
 }
 
+func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Context) error) error {
+	if err := ciFetchStalled(ctx); err != nil {
+		return err
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
+	defer cancel()
+	unlock, err := lockGitMetadataContext(fetchCtx, repoPath)
+	if err == nil {
+		defer unlock()
+		err = fetch(fetchCtx)
+	}
+	if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+			*stalled = err
+		}
+	}
+	return err
+}
+
 // gitFetchCtx runs git fetch in the repo with context for cancellation.
 func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	// Name origin: without a remote, fetch follows the checked-out branch's
-	// remote, which in a registered checkout can be a contributor's fork.
-	if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
-		return fmt.Errorf("%w: %s", err, out)
-	}
-	return nil
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		// Name origin: without a remote, fetch follows the checked-out branch's
+		// remote, which in a registered checkout can be a contributor's fork.
+		if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	})
 }
 
 // gitFetchPRHead makes the PR head commit the GitHub API reported available in
@@ -2555,15 +2582,15 @@ func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 // the commit by SHA. It does not use pull/<N>/head: GitHub can leave that ref
 // on an older commit for hours after a fork force-push.
 func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
-		return nil
-	}
-	if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA); err != nil {
-		return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(out))
-	}
-	return gitHasCommit(ctx, repoPath, headSHA, env)
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
+			return nil
+		}
+		if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA); err != nil {
+			return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(out))
+		}
+		return gitHasCommit(ctx, repoPath, headSHA, env)
+	})
 }
 
 // gitHasCommit reports, with git's diagnostics, whether sha names a commit
