@@ -513,6 +513,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
 			// Give comments a bounded scan even when jobs fill the push budget.
 			cur.commentsStarted = true
+			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
 			batchLimit += maxPushBatches
 		}
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {

@@ -2478,6 +2478,33 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 	}
 }
 
+func TestIntegration_SyncNowCapsReviewsDuringCommentScan(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	const limit = syncBatchSize * maxPushBatches
+	env := newIntegrationEnv(t)
+	node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
+	createBatchReviews(t, node.DB, node.Repo.ID, limit+1, "review", "Test", "Review")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = node.DB.ExecContext(t.Context(), "UPDATE reviews SET output = 'edited', updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now'), synced_at = NULL")
+	require.NoError(t, err)
+	for range limit {
+		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "pending", Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, node.DB.CancelJob(job.ID))
+	}
+
+	stats, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, limit, stats.PushedReviews)
+	assert.True(t, stats.UploadsRemaining)
+	stats, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.PushedReviews)
+	assert.False(t, stats.UploadsRemaining)
+}
+
 func TestIntegration_SyncNowRevisitsCommentsAfterParentUploads(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
 	node := env.setupNode("source", "synthetic-repo", "1h")
