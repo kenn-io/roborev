@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -36,16 +37,8 @@ const legacyReviewColumns = `id, job_id, agent, output, created_at, closed,
 // It bounds retained review bodies and transaction size, not document size.
 const legacyReviewBatchSize = 100
 
-// migrateLegacyReviews retires prose records without inventing findings. A
-// Markdown review that roborev wrote in a format it can read back exactly is
-// converted in place. The original row is retained even when conversion is
-// exact.
-func (db *DB) migrateLegacyReviews() error {
-	machineID, err := db.GetMachineID()
-	if err != nil {
-		return err
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS legacy_reviews (
+func (db *DB) ensureLegacyReviewsTable(ctx context.Context) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS legacy_reviews (
  archive_id INTEGER PRIMARY KEY,
  id INTEGER, job_id INTEGER NOT NULL, agent TEXT NOT NULL,
  output TEXT NOT NULL, created_at TEXT NOT NULL, closed INTEGER NOT NULL,
@@ -57,13 +50,33 @@ func (db *DB) migrateLegacyReviews() error {
 	}
 	// Panel-source lookup joins unresolved archives by job ID. Without this
 	// forward index, each lookup scans the growing archive table between batches.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_legacy_reviews_unresolved_job ON legacy_reviews(job_id) WHERE resolved_at IS NULL`); err != nil {
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_legacy_reviews_unresolved_job ON legacy_reviews(job_id) WHERE resolved_at IS NULL`)
+	return err
+}
+
+// migrateLegacyReviews retires prose records without inventing findings. A
+// Markdown review that roborev wrote in a format it can read back exactly is
+// converted in place. The original row is retained even when conversion is
+// exact.
+func (db *DB) migrateLegacyReviews() error {
+	return db.migrateLegacyReviewsContext(context.Background())
+}
+
+func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
+	machineID, err := db.GetMachineID()
+	if err != nil {
+		return err
+	}
+	if err := db.ensureLegacyReviewsTable(ctx); err != nil {
 		return err
 	}
 	var after int64
 	total := 0
 	for {
-		next, scanned, err := db.migrateLegacyReviewsBatch(after, machineID)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		next, scanned, err := db.migrateLegacyReviewsBatch(ctx, after, machineID)
 		if err != nil {
 			return fmt.Errorf("archive legacy reviews after review %d: %w", after, err)
 		}
@@ -76,9 +89,9 @@ func (db *DB) migrateLegacyReviews() error {
 	}
 }
 
-func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64, int, error) {
+func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID) (int64, int, error) {
 	scanned := 0
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return after, scanned, err
 	}

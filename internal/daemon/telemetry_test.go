@@ -138,7 +138,10 @@ func TestStartDailyTelemetryLoopCapturesImmediately(t *testing.T) {
 
 	server.startDailyTelemetryLoop(ctx, config.DefaultConfig())
 
-	require.Len(client.recordedEvents(), 1)
+	// Wall-clock wait: daily telemetry queries SQLite asynchronously.
+	require.Eventually(func() bool {
+		return len(client.recordedEvents()) == 1
+	}, 5*time.Second, time.Millisecond)
 	require.Len(client.recordedProperties(), 1)
 	assert.Equal("daemon_active", client.recordedEvents()[0])
 }

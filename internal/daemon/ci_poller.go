@@ -334,18 +334,6 @@ func (p *CIPoller) Start() error {
 	stopCh := p.stopCh
 	doneCh := p.doneCh
 
-	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
-		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
-	} else if rearmed > 0 {
-		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
-	}
-
-	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
-		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
-	} else if woke > 0 {
-		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
-	}
-
 	// Subscribe to events before starting poll to avoid missing early completions
 	if p.broadcaster != nil {
 		subID, eventCh := p.broadcaster.Subscribe("")
@@ -423,16 +411,14 @@ func (p *CIPoller) HealthCheck() (bool, string) {
 }
 
 // ReadinessCheck reports whether CI can poll for work. Outstanding PR review
-// failures affect HealthCheck until delivery, but do not prevent startup.
+// failures affect HealthCheck until delivery, and the initial background poll
+// reports progress without blocking daemon readiness.
 func (p *CIPoller) ReadinessCheck() (bool, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if !p.running {
 		return false, "not running"
-	}
-	if p.initialPollPending {
-		return false, "waiting for initial poll"
 	}
 	messages := make([]string, 0, len(p.pollErrors))
 	for target, failure := range p.pollErrors {
@@ -444,6 +430,9 @@ func (p *CIPoller) ReadinessCheck() (bool, string) {
 	if len(messages) > 0 {
 		slices.Sort(messages)
 		return false, strings.Join(messages, "; ")
+	}
+	if p.initialPollPending {
+		return true, "initial poll in progress"
 	}
 	return true, "running"
 }
@@ -483,6 +472,26 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 
 func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interval time.Duration) {
 	defer close(doneCh)
+
+	if ctx.Err() != nil {
+		return
+	}
+	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
+		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
+	} else if rearmed > 0 {
+		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
+		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
+	} else if woke > 0 {
+		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
+	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Poll immediately on start
 	p.poll(ctx)

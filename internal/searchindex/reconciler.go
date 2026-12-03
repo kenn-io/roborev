@@ -37,7 +37,10 @@ type searchDocumentStore interface {
 type ReconcilerConfig struct {
 	CredentialSource string
 	CredentialReason string
-	MirrorPageSize   int
+	// OpenIndex opens the disposable sidecar lazily in the background Run loop
+	// when NewReconciler is called with a nil Index.
+	OpenIndex      func(context.Context) (*Index, error)
+	MirrorPageSize int
 	// MaxFillBatches is the maximum number of pending documents kit Fill may
 	// start in one turn. Kit completes every started document, including
 	// those that span multiple provider calls.
@@ -58,6 +61,7 @@ type Reconciler struct {
 	wake     chan struct{}
 
 	mu                 sync.Mutex
+	indexClosed        bool
 	health             HealthSnapshot
 	mirrorCursor       int64
 	fillAfter          *string
@@ -163,6 +167,68 @@ func (r *Reconciler) signalWake() {
 	}
 }
 
+// Index returns the active sidecar index, or nil while background opening is
+// still pending or after CloseIndex has closed it.
+func (r *Reconciler) Index() *Index {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.index
+}
+
+// CloseIndex marks the reconciler closed and closes its opened sidecar, if any.
+// Callers must stop Run before calling CloseIndex.
+func (r *Reconciler) CloseIndex(closeFn func(*Index) error) error {
+	r.mu.Lock()
+	r.indexClosed = true
+	index := r.index
+	r.index = nil
+	r.mu.Unlock()
+	if index == nil {
+		return nil
+	}
+	if closeFn == nil {
+		return index.Close()
+	}
+	return closeFn(index)
+}
+
+func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
+	r.mu.Lock()
+	if r.index != nil {
+		index := r.index
+		r.mu.Unlock()
+		return index, nil
+	}
+	if r.indexClosed {
+		r.mu.Unlock()
+		return nil, context.Canceled
+	}
+	opener := r.config.OpenIndex
+	r.mu.Unlock()
+	if opener == nil {
+		return nil, errors.New("search sidecar is not configured")
+	}
+	index, err := opener(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if r.indexClosed || ctx.Err() != nil {
+		r.mu.Unlock()
+		_ = index.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
+	}
+	r.index = index
+	r.mu.Unlock()
+	if r.embedder != nil {
+		r.notePlannedGeneration(ctx)
+	}
+	return index, nil
+}
+
 // Health returns an immutable sanitized snapshot.
 func (r *Reconciler) Health() HealthSnapshot {
 	r.mu.Lock()
@@ -172,7 +238,7 @@ func (r *Reconciler) Health() HealthSnapshot {
 
 // Run reconciles immediately on startup, then on wakes and safety sweeps.
 func (r *Reconciler) Run(ctx context.Context) error {
-	if r.embedder != nil {
+	if r.embedder != nil && r.Index() != nil {
 		r.notePlannedGeneration(ctx)
 	}
 	for {
@@ -221,6 +287,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 
 func (r *Reconciler) reconcileTurn(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if _, err := r.ensureIndex(ctx); err != nil {
 		return false, err
 	}
 	mirrorMore, err := r.refreshMirror(ctx)
@@ -553,7 +622,11 @@ func setGenerationAvailability(health *HealthSnapshot, key, activeGeneration str
 // notePlannedGeneration reports the generation the next fill will target
 // before the first fill turn runs, so health can show a pending replacement.
 func (r *Reconciler) notePlannedGeneration(ctx context.Context) {
-	key, _, _, err := r.index.plannedGeneration(ctx, r.embedder.Space())
+	index := r.Index()
+	if index == nil {
+		return
+	}
+	key, _, _, err := index.plannedGeneration(ctx, r.embedder.Space())
 	if err != nil {
 		return
 	}
@@ -568,9 +641,10 @@ func (r *Reconciler) recordError(err error) {
 	category, status := errorCategory(err)
 	matchingActive := false
 	activeGeneration := ""
-	if r.embedder != nil && r.index != nil {
+	index := r.Index()
+	if r.embedder != nil && index != nil {
 		r.notePlannedGeneration(context.Background())
-		active, hasActive, activeErr := r.index.ActiveGeneration(context.Background())
+		active, hasActive, activeErr := index.ActiveGeneration(context.Background())
 		if activeErr == nil && hasActive {
 			activeGeneration = active.Key
 			matchingActive, activeErr = r.embedder.Space().Matches(active.Fingerprint)

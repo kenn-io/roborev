@@ -6,12 +6,14 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
 	"uuid"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -285,25 +287,31 @@ func (db *DB) GetDatabaseID() (uuid.UUID, error) {
 // BackfillSourceMachineID sets source_machine_id on existing rows that don't have one.
 // This should be called when sync is first enabled.
 func (db *DB) BackfillSourceMachineID() error {
+	return db.BackfillSourceMachineIDContext(context.Background())
+}
+
+// BackfillSourceMachineIDContext sets source_machine_id on existing rows that
+// don't have one, stopping promptly if ctx is canceled.
+func (db *DB) BackfillSourceMachineIDContext(ctx context.Context) error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return err
 	}
 
 	// Backfill review_jobs
-	_, err = db.Exec(`UPDATE review_jobs SET source_machine_id = ? WHERE source_machine_id IS NULL AND synced_at IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = ? WHERE source_machine_id IS NULL AND synced_at IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill review_jobs source_machine_id: %w", err)
 	}
 
 	// Backfill reviews (updated_by_machine_id)
-	_, err = db.Exec(`UPDATE reviews SET updated_by_machine_id = ? WHERE updated_by_machine_id IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE reviews SET updated_by_machine_id = ? WHERE updated_by_machine_id IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill reviews updated_by_machine_id: %w", err)
 	}
 
 	// Backfill responses
-	_, err = db.Exec(`UPDATE responses SET source_machine_id = ? WHERE source_machine_id IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE responses SET source_machine_id = ? WHERE source_machine_id IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill responses source_machine_id: %w", err)
 	}
@@ -336,12 +344,25 @@ func (db *DB) ClearAllSyncedAt() error {
 	return nil
 }
 
+var (
+	// repoIdentityGitTimeout bounds each git remote lookup during background
+	// repo-identity backfill so a stalled mount or subprocess cannot hang sync.
+	repoIdentityGitTimeout = 5 * time.Second
+	getRemoteURLContextFn  = git.GetRemoteURLCtx
+)
+
 // BackfillRepoIdentities computes and sets identity for repos that don't have one.
 // Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
 // Returns the number of repos backfilled.
 func (db *DB) BackfillRepoIdentities() (int, error) {
+	return db.BackfillRepoIdentitiesContext(context.Background())
+}
+
+// BackfillRepoIdentitiesContext computes and sets identity for repos that
+// don't have one, bounding each git remote lookup and respecting ctx.
+func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
 	// Get repos without identity
-	rows, err := db.Query(`SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
+	rows, err := db.QueryContext(ctx, `SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
 	if err != nil {
 		return 0, fmt.Errorf("query repos without identity: %w", err)
 	}
@@ -365,8 +386,27 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 
 	backfilled := 0
 	for _, r := range repos {
-		// Use the same resolver as new repo creation to ensure consistency
-		identity, source := config.ResolveRepoIdentitySource(r.path, nil)
+		if err := ctx.Err(); err != nil {
+			return backfilled, err
+		}
+		var timedOut bool
+		// Use the same resolver as new repo creation to ensure consistency.
+		identity, source := config.ResolveRepoIdentitySource(r.path, func(repoPath, remoteName string) string {
+			gitCtx, cancel := context.WithTimeout(ctx, repoIdentityGitTimeout)
+			defer cancel()
+			url := getRemoteURLContextFn(gitCtx, repoPath, remoteName)
+			if url == "" && ctx.Err() == nil && errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
+				timedOut = true
+			}
+			return url
+		})
+		if err := ctx.Err(); err != nil {
+			return backfilled, err
+		}
+		if timedOut {
+			log.Printf("Sync: timed out resolving git remote for repo %d; skipping identity backfill", r.id)
+			continue
+		}
 		if identity == "" {
 			// Shouldn't happen since ResolveRepoIdentity always returns something,
 			// but skip if it does

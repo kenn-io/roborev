@@ -519,6 +519,12 @@ func summaryFailures(q querier, from, where string, args []any) (FailureStats, e
 // retain their explicit blocking outcome even though no review was produced.
 // Returns the number of rows updated.
 func (db *DB) BackfillVerdictBool() (int, error) {
+	return db.BackfillVerdictBoolContext(context.Background())
+}
+
+// BackfillVerdictBoolContext fills missing verdicts in bounded batches,
+// stopping promptly if ctx is canceled.
+func (db *DB) BackfillVerdictBoolContext(ctx context.Context) (int, error) {
 	// Clear obsolete verdicts in the same bounded work units as the JSON
 	// backfill. Each update commits before the next batch begins.
 	clearedCount := int64(0)
@@ -530,7 +536,10 @@ func (db *DB) BackfillVerdictBool() (int, error) {
  WHERE r.verdict_bool IS NOT NULL AND j.job_type IN ('task', 'insights') ORDER BY r.id LIMIT ?)`,
 	} {
 		for {
-			result, err := db.Exec(query, legacyReviewBatchSize)
+			if err := ctx.Err(); err != nil {
+				return int(clearedCount), err
+			}
+			result, err := db.ExecContext(ctx, query, legacyReviewBatchSize)
 			if err != nil {
 				return int(clearedCount), err
 			}
@@ -548,7 +557,10 @@ func (db *DB) BackfillVerdictBool() (int, error) {
 	var after int64
 	total := int(clearedCount)
 	for {
-		next, scanned, updated, err := db.backfillVerdictBatch(after)
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		next, scanned, updated, err := db.backfillVerdictBatch(ctx, after)
 		if err != nil {
 			return total, err
 		}
@@ -560,9 +572,9 @@ func (db *DB) BackfillVerdictBool() (int, error) {
 	}
 }
 
-func (db *DB) backfillVerdictBatch(after int64) (int64, int, int, error) {
+func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int, int, error) {
 	scanned := 0
-	rows, err := db.Query(`
+	rows, err := db.QueryContext(ctx, `
 		SELECT rv.id, rv.structured_output, COALESCE(j.min_severity, '')
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
@@ -616,20 +628,20 @@ func (db *DB) backfillVerdictBatch(after int64) (int64, int, int, error) {
 		return after, scanned, 0, nil
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return after, scanned, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`UPDATE reviews SET verdict_bool = ? WHERE id = ?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE reviews SET verdict_bool = ? WHERE id = ?`)
 	if err != nil {
 		return after, scanned, 0, err
 	}
 	defer stmt.Close()
 
 	for _, u := range updates {
-		if _, err := stmt.Exec(u.verdict, u.id); err != nil {
+		if _, err := stmt.ExecContext(ctx, u.verdict, u.id); err != nil {
 			return after, scanned, 0, err
 		}
 	}

@@ -1525,6 +1525,11 @@ func TestCIPollerStartMakesTransientAttemptsDue(t *testing.T) {
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
 
 	require.NoError(t, p.Start())
+	// Wall-clock wait: startup attempt repair runs asynchronously in the poller loop.
+	require.Eventually(t, func() bool {
+		due, err := db.GetDueReviewAttempts("acme/api", time.Now())
+		return err == nil && len(due) == 1
+	}, 5*time.Second, time.Millisecond)
 	p.Stop()
 
 	due, err := db.GetDueReviewAttempts("acme/api", time.Now())

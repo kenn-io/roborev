@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -18,10 +17,12 @@ func TestDaemonRunAppliesInitialPauseBeforeWorkers(t *testing.T) {
 	for _, paused := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pause", false: "unpause"}[paused], func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			original := openDaemonSearchIndex
+			original := runDaemonServer
 			stop := errors.New("stop before starting workers")
-			openDaemonSearchIndex = func(context.Context, string) (*searchindex.Index, error) { return nil, stop }
-			t.Cleanup(func() { openDaemonSearchIndex = original })
+			runDaemonServer = func(_ context.Context, _ daemonLifecycle, search searchCloser) error {
+				return errors.Join(stop, search.Close())
+			}
+			t.Cleanup(func() { runDaemonServer = original })
 			cmd := daemonRunCmd()
 			cmd.SetArgs([]string{"--db", storage.DefaultDBPath(), "--queue-paused=" + map[bool]string{true: "true", false: "false"}[paused]})
 			require.ErrorIs(t, cmd.Execute(), stop)

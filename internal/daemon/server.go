@@ -98,6 +98,11 @@ type Server struct {
 	telemetry               telemetry.Client
 	telemetryOnce           sync.Once
 	telemetryStop           chan struct{}
+	telemetryWG             sync.WaitGroup
+	startupBgMu             sync.Mutex
+	startupBgCancel         context.CancelFunc
+	startupBgWG             sync.WaitGroup
+	startupBgStopped        bool
 	setupFinishedWake       chan struct{}
 	setupFinishedClaimed    atomic.Bool
 	setupWorkerMu           sync.Mutex
@@ -426,13 +431,20 @@ func (s *Server) Start(ctx context.Context) error {
 		serveErrCh <- s.httpServer.Serve(serveListener)
 	}()
 
-	if err := cleanupStaleCIWorktrees(ctx); err != nil {
-		log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
+	// Snapshot stale CI worktrees before starting workers so newly created live
+	// worktrees cannot be mistaken for leftovers. The slow permission repair,
+	// removal, and git worktree prune run asynchronously after readiness.
+	var staleCIWorktrees []string
+	if dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir()); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("Warning: failed to scan stale CI worktrees: %v", err)
+		}
+	} else {
+		staleCIWorktrees = dirs
 	}
 
 	// Start worker pool before advertising availability.
 	s.workerPool.Start()
-	s.startSearch(ctx)
 	s.startAutoDesignRepoScan()
 
 	ready, serveExited, err := waitForServerReady(ctx, ep, 2*time.Second, serveErrCh, s.startupAuth())
@@ -534,9 +546,6 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.browserMu.Unlock()
 
-	s.captureDaemonStartedTelemetry(ctx, cfg)
-	s.startDailyTelemetryLoop(ctx, cfg)
-
 	// Notify systemd that the daemon is ready. No-op when not running
 	// under systemd (NOTIFY_SOCKET is unset).
 	_, _ = daemon.SdNotify(false, daemon.SdNotifyReady)
@@ -574,18 +583,17 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("Warning: %s", cost.Message)
 	}
 
-	// Repair stale roborev-managed hooks in registered repos (skip in CI
-	// mode where repos are fetch-only and don't need local hooks).
-	if s.ciPoller == nil {
-		if repos, err := s.db.ListRepos(); err == nil {
-			go repairRegisteredHooks(ctx, repos)
-		}
-	}
+	// Start background search opening/reconciliation and post-readiness startup
+	// maintenance (SQLite backfills, stale CI worktree cleanup, telemetry, and
+	// hook repair) without blocking runtime publication or readiness.
+	s.startSearch(ctx)
+	s.startBackgroundStartupTasks(ctx, cfg, staleCIWorktrees)
 
 	s.readyOnce.Do(func() { close(s.readyCh) })
 
 	if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.configWatcher.Stop()
+		s.stopBackgroundStartupTasks()
 		s.stopAnalysisScheduler()
 		s.stopGoalWatcher()
 		s.postCommitScheduler.stop()
@@ -596,6 +604,54 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Config, staleCIWorktrees []string) {
+	s.startupBgMu.Lock()
+	if s.startupBgStopped || s.startupBgCancel != nil {
+		s.startupBgMu.Unlock()
+		return
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	s.startupBgCancel = cancel
+	s.startupBgWG.Go(func() {
+		if err := s.db.RunStartupMaintenance(bgCtx); err != nil && bgCtx.Err() == nil {
+			log.Printf("Warning: failed to run startup database maintenance: %v", err)
+		}
+	})
+	if len(staleCIWorktrees) > 0 {
+		s.startupBgWG.Go(func() {
+			if err := cleanupStaleCIWorktreeDirs(bgCtx, staleCIWorktrees); err != nil && bgCtx.Err() == nil {
+				log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
+			}
+		})
+	}
+	s.startupBgWG.Go(func() {
+		s.startStartupTelemetry(bgCtx, cfg)
+	})
+	if s.ciPoller == nil {
+		s.startupBgWG.Go(func() {
+			if bgCtx.Err() != nil {
+				return
+			}
+			if repos, err := s.db.ListRepos(); err == nil {
+				repairRegisteredHooks(bgCtx, repos)
+			}
+		})
+	}
+	s.startupBgMu.Unlock()
+}
+
+func (s *Server) stopBackgroundStartupTasks() {
+	s.startupBgMu.Lock()
+	s.startupBgStopped = true
+	cancel := s.startupBgCancel
+	s.startupBgCancel = nil
+	s.startupBgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.startupBgWG.Wait()
 }
 
 func (s *Server) startPanelSweep(ctx context.Context) {
@@ -789,8 +845,10 @@ func (s *Server) stopOnce0() error {
 			map[string]string{"uptime": formatDuration(uptime)},
 		)
 	}
-	// Stop telemetry loop
+	// Stop telemetry loop and background startup maintenance before draining.
 	close(s.telemetryStop)
+	s.stopBackgroundStartupTasks()
+	s.telemetryWG.Wait()
 	s.agentHealth.stop()
 	s.setupWorkerMu.Lock()
 	if s.setupWorkerCancel != nil {
@@ -1032,6 +1090,27 @@ func (s *Server) runSetupFinishedTelemetry(ctx context.Context) {
 	}
 }
 
+func (s *Server) startStartupTelemetry(ctx context.Context, cfg *config.Config) {
+	if s.telemetry == nil || !s.telemetry.Enabled() {
+		return
+	}
+	props := s.telemetryProperties(ctx, cfg)
+	if ctx.Err() != nil {
+		return
+	}
+	_ = s.telemetry.Capture(telemetry.EventDaemonStarted, props)
+	s.captureSetupFinishedTelemetry()
+	s.telemetryOnce.Do(func() {
+		if s.telemetry == nil || !s.telemetry.Enabled() {
+			return
+		}
+		_ = s.telemetry.Capture(telemetry.EventDaemonActive, props)
+		s.telemetryWG.Go(func() {
+			s.runDailyTelemetryLoop(ctx, cfg, false)
+		})
+	})
+}
+
 func (s *Server) startDailyTelemetryLoop(ctx context.Context, cfg *config.Config) {
 	if s.telemetry == nil || !s.telemetry.Enabled() {
 		return
@@ -1041,25 +1120,37 @@ func (s *Server) startDailyTelemetryLoop(ctx context.Context, cfg *config.Config
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
 		}
-
-		s.captureDailyTelemetry(ctx, cfg)
-
-		go func() {
-			ticker := time.NewTicker(dailyTelemetryInterval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-s.telemetryStop:
-					return
-				case <-ticker.C:
-					s.captureDailyTelemetry(ctx, cfg)
-				}
-			}
-		}()
+		s.telemetryWG.Go(func() {
+			s.runDailyTelemetryLoop(ctx, cfg, true)
+		})
 	})
+}
+
+func (s *Server) runDailyTelemetryLoop(ctx context.Context, cfg *config.Config, captureImmediately bool) {
+	if captureImmediately {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.telemetryStop:
+			return
+		default:
+		}
+		s.captureDailyTelemetry(ctx, cfg)
+	}
+
+	ticker := time.NewTicker(dailyTelemetryInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.telemetryStop:
+			return
+		case <-ticker.C:
+			s.captureDailyTelemetry(ctx, cfg)
+		}
+	}
 }
 
 func (s *Server) captureDailyTelemetry(ctx context.Context, cfg *config.Config) {
@@ -4343,6 +4434,7 @@ func (s *Server) humaGetHealth(
 	}
 	components = append(components, agents)
 
+	ready := allHealthy
 	if s.syncWorker != nil {
 		syncHealthy, syncMessage := s.syncWorker.HealthCheck()
 		if !syncHealthy {
@@ -4355,7 +4447,6 @@ func (s *Server) humaGetHealth(
 		})
 	}
 
-	ready := allHealthy
 	if s.ciPoller != nil {
 		ciReady, _ := s.ciPoller.ReadinessCheck()
 		ready = ready && ciReady

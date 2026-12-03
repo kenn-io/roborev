@@ -254,8 +254,22 @@ func DefaultDBPath() string {
 	return filepath.Join(config.DataDir(), "reviews.db")
 }
 
+// OpenOptions configures optional database initialization behavior.
+type OpenOptions struct {
+	// DeferMaintenance skips post-schema data backfills and non-structural
+	// index widening during Open so the caller (such as the daemon) can run
+	// them asynchronously via RunStartupMaintenance after publishing readiness.
+	DeferMaintenance bool
+}
+
 // Open opens or creates the database at the given path
 func Open(dbPath string) (*DB, error) {
+	return OpenWithOptions(dbPath, OpenOptions{})
+}
+
+// OpenWithOptions opens or creates the database at the given path with the
+// requested initialization options.
+func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -283,20 +297,11 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize database ID: %w", err)
 	}
-	done, err := wrapped.GetSyncState(SyncStateHistoricalReviewsMigrated)
-	if err != nil {
+	if err := wrapped.ensureLegacyReviewsTable(context.Background()); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("read historical review migration state: %w", err)
-	}
-	if done != "done" {
-		log.Printf("Database migration: converting historical reviews")
-		if err := wrapped.migrateLegacyReviews(); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
-		}
+		return nil, fmt.Errorf("ensure legacy_reviews table: %w", err)
 	}
 
-	log.Printf("Database migration: preserving job IDs")
 	if err := wrapped.migrateJobIDs(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("preserve job IDs: %w", err)
@@ -307,25 +312,52 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("preserve repository IDs: %w", err)
 	}
 
-	if done != "done" {
-		log.Printf("Database migration: restoring archived reviews")
-		if err := wrapped.restoreLegacyReviews(); err != nil {
+	if !opts.DeferMaintenance {
+		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("restore legacy reviews: %w", err)
-		}
-
-		log.Printf("Database migration: backfilling review verdicts")
-		if _, err := wrapped.BackfillVerdictBool(); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("backfill JSON verdicts: %w", err)
-		}
-		if err := wrapped.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("record historical review migration completion: %w", err)
+			return nil, err
 		}
 	}
 
 	return wrapped, nil
+}
+
+// RunStartupMaintenance executes post-schema data backfills. Safe to run in the
+// background after daemon readiness is published and safe to cancel and resume
+// on a later startup.
+func (db *DB) RunStartupMaintenance(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done, err := getSyncState(ctx, db, SyncStateHistoricalReviewsMigrated)
+	if err != nil {
+		return fmt.Errorf("read historical review migration state: %w", err)
+	}
+	if done == "done" {
+		return nil
+	}
+
+	log.Printf("Database migration: converting historical reviews")
+	if err := db.migrateLegacyReviewsContext(ctx); err != nil {
+		return fmt.Errorf("migrate legacy reviews: %w", err)
+	}
+
+	log.Printf("Database migration: restoring archived reviews")
+	if err := db.restoreLegacyReviewsContext(ctx); err != nil {
+		return fmt.Errorf("restore legacy reviews: %w", err)
+	}
+
+	log.Printf("Database migration: backfilling review verdicts")
+	if _, err := db.BackfillVerdictBoolContext(ctx); err != nil {
+		return fmt.Errorf("backfill JSON verdicts: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := db.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
+		return fmt.Errorf("record historical review migration completion: %w", err)
+	}
+	return nil
 }
 
 // OpenReadOnly opens an existing database without creating directories,

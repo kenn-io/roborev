@@ -328,7 +328,8 @@ func cloneCICheckRepo(ctx context.Context, repoPath, checkout, dir string) (repo
 
 func ciCheckCleanup(checkout string, closeCheckout func()) func() {
 	return func() {
-		if err := makeCIWorktreeWritable(checkout); err != nil {
+		// Cleanup must finish after the checker context is canceled.
+		if err := makeCIWorktreeWritable(context.Background(), checkout); err != nil {
 			log.Printf("Warning: restore checker worktree permissions: %v", err)
 		}
 		closeCheckout()

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gitworktree "go.kenn.io/kit/git/worktree"
 
@@ -22,6 +23,14 @@ const (
 	ciWorktreeDirName    = "ci-worktrees"
 	ciWorktreePrefix     = "roborev-ci-"
 	ciWorktreeRepoMarker = "roborev-ci-parent"
+)
+
+var (
+	// ciWorktreeGitOpTimeout bounds each git worktree remove/prune subprocess
+	// during background stale-worktree cleanup so a stalled repo cannot hang
+	// cleanup or daemon shutdown.
+	ciWorktreeGitOpTimeout  = 30 * time.Second
+	removeStaleCIWorktreeFn = removeStaleCIWorktree
 )
 
 func ciWorktreeParentDir() string {
@@ -119,10 +128,19 @@ func cleanupStaleCIWorktrees(ctx context.Context) error {
 		}
 		return fmt.Errorf("read CI worktree parent: %w", err)
 	}
+	return cleanupStaleCIWorktreeDirs(ctx, dirs)
+}
 
+func cleanupStaleCIWorktreeDirs(ctx context.Context, dirs []string) error {
 	var errs []error
 	for _, dir := range dirs {
-		if err := removeStaleCIWorktree(ctx, dir); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := removeStaleCIWorktreeFn(ctx, dir); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			errs = append(errs, err)
 		}
 	}
@@ -198,7 +216,10 @@ func isLinkedWorktree(dir string) bool {
 }
 
 func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
-	if err := makeCICheckRootsWritable(worktreeDir); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := makeCICheckRootsWritable(ctx, worktreeDir); err != nil {
 		return fmt.Errorf("restore CI worktree permissions: %w", err)
 	}
 	repoPath, err := readCIWorktreeMarker(worktreeDir)
@@ -216,8 +237,18 @@ func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
 	defer unlock()
 
 	wt := &gitworktree.Worktree{Dir: worktreeDir, Repo: repoPath}
-	closeErr := wt.Close(ctx)
-	pruneErr := pruneGitWorktrees(ctx, repoPath)
+	closeCtx, cancelClose := context.WithTimeout(ctx, ciWorktreeGitOpTimeout)
+	closeErr := wt.Close(closeCtx)
+	cancelClose()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pruneCtx, cancelPrune := context.WithTimeout(ctx, ciWorktreeGitOpTimeout)
+	pruneErr := pruneGitWorktrees(pruneCtx, repoPath)
+	cancelPrune()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if closeErr != nil {
 		if _, statErr := os.Stat(worktreeDir); statErr == nil {
 			return fmt.Errorf("remove stale CI worktree %s: %w", worktreeDir, closeErr)
@@ -230,7 +261,7 @@ func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
 }
 
 // Only checker roots contain caches and scratch files that need permission repair.
-func makeCICheckRootsWritable(worktreeDir string) error {
+func makeCICheckRootsWritable(ctx context.Context, worktreeDir string) error {
 	entries, err := os.ReadDir(worktreeDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -239,8 +270,11 @@ func makeCICheckRootsWritable(worktreeDir string) error {
 		return err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), "roborev-ci-check-") {
-			if err := makeCIWorktreeWritable(filepath.Join(worktreeDir, entry.Name())); err != nil {
+			if err := makeCIWorktreeWritable(ctx, filepath.Join(worktreeDir, entry.Name())); err != nil {
 				return err
 			}
 		}
@@ -250,8 +284,11 @@ func makeCICheckRootsWritable(worktreeDir string) error {
 
 // PR tests and Go caches can leave read-only directories. Restore owner access
 // before removal, without following symlinks into files outside the worktree.
-func makeCIWorktreeWritable(dir string) error {
+func makeCIWorktreeWritable(ctx context.Context, dir string) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

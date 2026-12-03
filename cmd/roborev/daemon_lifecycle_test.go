@@ -368,6 +368,21 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	search, err := newDaemonSearch(t.Context(), db, dbPath, config.DefaultConfig())
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), "reviews.search.db"), search.path)
+	assert.NoFileExists(t, search.path, "construction must not synchronously open the search sidecar")
+
+	_, err = search.service.Search(t.Context(), searchindex.SearchParams{
+		Query: "needle", Mode: searchindex.ModeLexical, Limit: 20,
+	})
+	var modeErr *searchindex.ModeError
+	require.ErrorAs(t, err, &modeErr)
+	assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
+	assert.Equal(t, searchindex.ReasonIndexInitializing, modeErr.Reason)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- search.reconciler.Run(ctx) }()
+	// Wall-clock wait: reconciler opens a real SQLite sidecar on disk.
+	require.Eventually(t, func() bool { return search.reconciler.Health().MirrorComplete }, 5*time.Second, time.Millisecond)
 	assert.FileExists(t, search.path)
 
 	result, err := search.service.Search(t.Context(), searchindex.SearchParams{
@@ -377,12 +392,18 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	assert.Empty(t, result.Hits)
 	assert.Equal(t, searchindex.ModeLexical, result.Mode)
 
+	opened := search.reconciler.Index()
+	require.NotNil(t, opened)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+
 	require.NoError(t, search.Close())
-	_, _, err = search.index.ActiveGeneration(t.Context())
+	assert.Nil(t, search.reconciler.Index())
+	_, _, err = opened.ActiveGeneration(t.Context())
 	require.Error(t, err)
 }
 
-func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
+func TestDaemonSearchDoesNotOpenSidecarOnConstructionFailures(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(*config.Config)
@@ -413,20 +434,20 @@ func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-			originalClose := closeDaemonSearchIndex
-			closeCalls := 0
-			closeDaemonSearchIndex = func(index *searchindex.Index) error {
-				closeCalls++
-				return originalClose(index)
+			originalOpen := openDaemonSearchIndex
+			openCalls := 0
+			openDaemonSearchIndex = func(ctx context.Context, path string) (*searchindex.Index, error) {
+				openCalls++
+				return originalOpen(ctx, path)
 			}
-			t.Cleanup(func() { closeDaemonSearchIndex = originalClose })
+			t.Cleanup(func() { openDaemonSearchIndex = originalOpen })
 
 			cfg := config.DefaultConfig()
 			tc.configure(cfg)
 			_, err = newDaemonSearch(t.Context(), db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			assert.Equal(t, 1, closeCalls)
+			assert.Zero(t, openCalls)
 		})
 	}
 }

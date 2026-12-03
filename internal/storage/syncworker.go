@@ -62,6 +62,8 @@ type SyncWorker struct {
 	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
 	connectMu       sync.Mutex          // serializes connect operations
+	backfillMu      sync.Mutex          // serializes one-time startup backfills
+	backfilled      bool
 	running         bool
 	skipInitialSync bool  // when true, skip the immediate doSync on connect
 	working         bool  // protected by syncMu; requires a completed push and pull
@@ -474,6 +476,11 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	w.passError = nil
 	stats := &SyncStats{}
 
+	w.ensureStartupBackfills(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// Push local changes (limited batches to ensure pull still runs)
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
@@ -577,6 +584,12 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 		cancel()
 		<-cancelDone
 	}()
+
+	w.ensureStartupBackfills(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+
 	for {
 		policy := backoff.NewExponentialBackOff()
 		policy.InitialInterval = time.Second
@@ -612,6 +625,40 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 		if pool != nil {
 			pool.Close()
 		}
+	}
+}
+
+// ensureStartupBackfills runs one-time local sync backfills inside the
+// background worker so daemon startup never blocks on full-table updates or
+// per-repo git remote subprocesses.
+func (w *SyncWorker) ensureStartupBackfills(ctx context.Context) {
+	if w.db == nil {
+		return
+	}
+	w.backfillMu.Lock()
+	defer w.backfillMu.Unlock()
+	if w.backfilled || ctx.Err() != nil {
+		return
+	}
+	if err := w.db.BackfillSourceMachineIDContext(ctx); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("Warning: failed to backfill source_machine_id: %v", err)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if count, err := w.db.BackfillRepoIdentitiesContext(ctx); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("Warning: failed to backfill repo identities: %v", err)
+	} else if count > 0 {
+		log.Printf("Backfilled %d repo identities from git remotes", count)
+	}
+	if ctx.Err() == nil {
+		w.backfilled = true
 	}
 }
 

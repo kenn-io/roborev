@@ -39,6 +39,8 @@ const (
 	ReasonEmbeddingsUnconfigured = "embeddings are not configured"
 	ReasonSemanticUnavailable    = "semantic search is unavailable"
 	ReasonSemanticCeiling        = semanticProbeReason
+	ReasonIndexInitializing      = "search index is initializing"
+	ReasonIndexUnavailable       = "search index is unavailable"
 )
 
 // SearchMode selects the retrieval legs used for review search.
@@ -129,6 +131,10 @@ type searchRuntime interface {
 	Wake()
 }
 
+type indexProvider interface {
+	Index() *Index
+}
+
 // Service ranks reviews from the disposable sidecar and loads the canonical
 // review data for the page it returns from reviews.db.
 type Service struct {
@@ -152,6 +158,16 @@ func NewService(store canonicalSearchStore, index *Index, embedder Embedder, run
 		embedder = observedEmbedder{Embedder: embedder, observer: observer}
 	}
 	return &Service{store: store, index: index, embedder: embedder, runtime: runtime}
+}
+
+func (service *Service) currentIndex() *Index {
+	if service.index != nil {
+		return service.index
+	}
+	if provider, ok := service.runtime.(indexProvider); ok {
+		return provider.Index()
+	}
+	return nil
 }
 
 const reciprocalRankConstant = 60
@@ -210,6 +226,18 @@ type semanticQuery struct {
 func (service *Service) Search(ctx context.Context, params SearchParams) (SearchResult, error) {
 	params = normalizeSearchParams(params)
 	health := service.health()
+	index := service.currentIndex()
+	if index == nil {
+		reason := ReasonIndexInitializing
+		if health.LastError != "" {
+			reason = ReasonIndexUnavailable
+		}
+		return SearchResult{}, &ModeError{Status: 503, Reason: reason}
+	}
+	bound := *service
+	bound.index = index
+	service = &bound
+
 	result := SearchResult{
 		Query: params.Query, Coverage: service.coverage(ctx, health),
 	}

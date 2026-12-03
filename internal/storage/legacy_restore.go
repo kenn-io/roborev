@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -22,6 +23,10 @@ var ErrInvalidReviewDocument = errors.New("invalid review document")
 // Unresolved archive records remain optional conversion inputs. Repeated opens
 // never replace active reviews.
 func (db *DB) restoreLegacyReviews() error {
+	return db.restoreLegacyReviewsContext(context.Background())
+}
+
+func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 	restored, unstructured := 0, 0
 	var after int64
 	machineID, err := db.GetMachineID()
@@ -29,6 +34,9 @@ func (db *DB) restoreLegacyReviews() error {
 		return err
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		records, err := db.unresolvedLegacyReviews(after, legacyReviewBatchSize, true)
 		if err != nil {
 			return err
@@ -36,7 +44,7 @@ func (db *DB) restoreLegacyReviews() error {
 		if len(records) == 0 {
 			break
 		}
-		tx, err := db.Begin()
+		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
