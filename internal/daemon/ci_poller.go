@@ -23,6 +23,7 @@ import (
 	"uuid"
 
 	googlegithub "github.com/google/go-github/v93/github"
+	gitcmd "go.kenn.io/kit/git/cmd"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -564,6 +565,7 @@ func (p *CIPoller) poll(ctx context.Context) {
 }
 
 func (p *CIPoller) pollRepo(ctx context.Context, ghRepo string, cfg *config.Config) error {
+	ctx = context.WithValue(ctx, ciFetchStalledKey{}, new(error))
 	// Clear the cache so heads not yet reviewed, including those skipped by
 	// the author filter, see current ownership on each poll.
 	p.forgetCodeowners(ghRepo)
@@ -2508,19 +2510,41 @@ func (p *CIPoller) listOpenPRs(ctx context.Context, ghRepo string) ([]ghPR, erro
 	return prs, nil
 }
 
+// ciGitFetchTimeout bounds the serial poll pass to one default poll interval per stalled repo.
+var ciGitFetchTimeout = 5 * time.Minute
+
+type ciFetchStalledKey struct{}
+
+func ciGitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := (gitcmd.Runner{Env: env, DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
+	cmd.Env = env
+	return cmd
+}
+
+func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	stalled, _ := ctx.Value(ciFetchStalledKey{}).(*error)
+	if stalled != nil && *stalled != nil {
+		return "", *stalled
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
+	defer cancel()
+	out, err := ciGitCommand(fetchCtx, dir, env, args...).CombinedOutput()
+	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		if stalled != nil {
+			*stalled = err
+		}
+	}
+	return string(out), err
+}
+
 // gitFetchCtx runs git fetch in the repo with context for cancellation.
 func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 	unlock := lockGitMetadata(repoPath)
 	defer unlock()
-	// Name origin: without a remote, fetch follows the checked-out branch's
-	// remote, which in a registered checkout can be a contributor's fork.
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "--prune", "origin")
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, string(out))
+	// Name origin: the checked-out branch may track a contributor's fork.
+	if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
+		return fmt.Errorf("%w: %s", err, out)
 	}
 	return nil
 }
@@ -2535,13 +2559,8 @@ func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string)
 	if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "origin", headSHA)
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
+	if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA); err != nil {
+		return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(out))
 	}
 	return gitHasCommit(ctx, repoPath, headSHA, env)
 }

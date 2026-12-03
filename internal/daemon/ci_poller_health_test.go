@@ -1212,3 +1212,60 @@ func TestHealthCIPollerForkHeadWithStalePullRef(t *testing.T) {
 		})
 	}
 }
+
+func TestCIPollFetchStallContinuesAndRecovers(t *testing.T) {
+	previous := ciGitFetchTimeout
+	ciGitFetchTimeout = time.Second
+	t.Cleanup(func() { ciGitFetchTimeout = previous })
+	h, server := newCIHealthHarness(t)
+	h.stubProcessPRGit()
+	h.Cfg.CI.Repos = []string{"acme/api", "acme/repo2", "acme/repo3"}
+	h.Cfg.CI.Agents = []string{"test"}
+	h.Cfg.CI.ReviewTypes = []string{"security"}
+	stalled, err := h.DB.GetOrCreateRepo(t.TempDir(), "https://github.com/acme/repo2.git")
+	require.NoError(t, err)
+	_, err = h.DB.GetOrCreateRepo(t.TempDir(), "https://github.com/acme/repo3.git")
+	require.NoError(t, err)
+	remote, accepted, closed := silentGitRemote(t)
+	testutil.InitTestGitRepo(t, stalled.RootPath).RunGit("remote", "add", "origin", remote)
+	var visited []string
+	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
+		visited = append(visited, repo)
+		return []ghPR{{Number: 1, HeadRefOid: "head-" + repo, BaseRefName: "main"}}, nil
+	}
+	stall, calls := true, 0
+	var fetchElapsed time.Duration
+	h.Poller.gitFetchFn = func(ctx context.Context, path string, env []string) error {
+		if path == stalled.RootPath {
+			calls++
+			if stall {
+				start := time.Now()
+				err := gitFetchCtx(ctx, path, env)
+				fetchElapsed = time.Since(start)
+				return err
+			}
+		}
+		return nil
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	close(stop)
+	h.Poller.run(t.Context(), stop, done, time.Hour)
+	assert.Equal(t, h.Cfg.CI.Repos, visited)
+	assert.GreaterOrEqual(t, fetchElapsed, ciGitFetchTimeout)
+	assert.Less(t, fetchElapsed, 3*time.Second)
+	require.NoError(t, t.Context().Err())
+	requireGitClosed(t, accepted)
+	requireGitClosed(t, closed)
+	for _, repo := range []string{"acme/api", "acme/repo3"} {
+		panel, err := h.DB.GetCIPanelByPRSHA(repo, 1, "head-"+repo)
+		require.NoError(t, err)
+		require.NotNil(t, panel)
+	}
+	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+	assert.Contains(t, health.Components, storage.ComponentHealth{Name: "ci", Healthy: false, Message: "polling failed for acme/repo2"})
+	stall = false
+	h.Poller.poll(t.Context())
+	assert.Equal(t, 2, calls)
+	health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+	assert.Contains(t, health.Components, storage.ComponentHealth{Name: "ci", Healthy: true, Message: "running"})
+}

@@ -461,7 +461,7 @@ func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath str
 	// branch that became the default after it was cloned.
 	tracking := "refs/remotes/origin/" + branch
 	if local, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", tracking+"^{commit}"); err != nil || local != head {
-		if _, err := runGitEnv(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
+		if _, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
 			return "", fmt.Errorf("fetch origin/%s: %w", branch, err)
 		}
 	}
