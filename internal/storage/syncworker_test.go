@@ -127,6 +127,21 @@ func TestInitialSyncProgressAndStalledPasses(t *testing.T) {
 				cur.reviewJob++
 			}
 		}},
+		{"comment progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.comment++
+			}
+		}},
+		{"refused comment progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.refusedComments = map[int64]struct{}{1: {}}
+			}
+		}},
+		{"acknowledged progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.acknowledged++
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

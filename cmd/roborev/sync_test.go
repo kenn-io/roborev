@@ -58,23 +58,27 @@ func TestSyncNowReportsInterruptedStream(t *testing.T) {
 
 func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, progress, message, output string
+		name, progress, message, expectedMessage, output string
 	}{
-		{"push", `{"type":"progress","phase":"push","batch":1}`, "Sync completed", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
-		{"pull", `{"type":"progress","phase":"pull","total_jobs":1}`, "Sync completed", "\rPulled: 1 jobs, 0 reviews, 0 comments     \n"},
-		{"incomplete", `{"type":"progress","phase":"push","batch":1}`, "Sync incomplete: more work is waiting", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
+		{"push", `{"type":"progress","phase":"push","batch":1}`, "", "Sync completed", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
+		{"pull", `{"type":"progress","phase":"pull","total_jobs":1}`, "Sync completed", "Sync completed", "\rPulled: 1 jobs, 0 reviews, 0 comments     \n"},
+		{"incomplete", `{"type":"progress","phase":"push","batch":1}`, "Sync incomplete: more work is waiting", "Sync incomplete: more work is waiting", "\rPushing: batch 1 (total: 0 jobs, 0 reviews, 0 comments)     \n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, err := fmt.Fprintln(w, tc.progress)
 				assert.NoError(t, err)
-				_, err = fmt.Fprintf(w, `{"type":"complete","message":%q,"pushed":{"jobs":2,"reviews":3,"responses":4},"pulled":{"jobs":1,"reviews":0,"responses":0}}`+"\n", tc.message)
+				message := ""
+				if tc.message != "" {
+					message = fmt.Sprintf(`,"message":%q`, tc.message)
+				}
+				_, err = fmt.Fprintf(w, `{"type":"complete"%s,"pushed":{"jobs":2,"reviews":3,"responses":4},"pulled":{"jobs":1,"reviews":0,"responses":0}}`+"\n", message)
 				assert.NoError(t, err)
 			}))
 			var err error
 			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
 			require.NoError(t, err)
-			assert.Equal(t, tc.output+tc.message+"\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n", out)
+			assert.Equal(t, tc.output+tc.expectedMessage+"\nPushed: 2 jobs, 3 reviews, 4 comments\nPulled: 1 jobs, 0 reviews, 0 comments\n", out)
 		})
 	}
 }
