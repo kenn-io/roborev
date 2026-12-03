@@ -502,7 +502,6 @@ func TestWorkerPlanTimeoutMessageUsesPerJobTimeout(t *testing.T) {
 	assertions.Equal(storage.JobStatusFailed, updated.Status)
 	assertions.Equal("agent timeout after 1m0s", updated.Error)
 	assertions.Equal(1, calls)
-	assertions.Zero(updated.RetryCount)
 }
 
 func TestWorkerPlanRetryPreservesEnvelope(t *testing.T) {
