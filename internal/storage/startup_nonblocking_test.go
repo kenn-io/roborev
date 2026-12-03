@@ -3,10 +3,12 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json/jsontext"
 	"fmt"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,8 +20,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"modernc.org/sqlite"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 //nolint:paralleltest // Mutates package-level repoIdentityGitTimeout and getRemoteURLContextFn hooks.
@@ -376,7 +380,7 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	h.clearRepoIdentity(job.RepoID)
 	worker.repoIdentitiesBackfilled.Store(false)
 
-	pgPool := openStubSyncPgPool(t, "sync push reached")
+	pgPool, _ := openStubSyncPgPool(t, "sync push reached")
 	worker.mu.Lock()
 	worker.running = true
 	worker.pgPool = pgPool
@@ -439,11 +443,12 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	assert.True(worker.repoIdentitiesBackfilled.Load())
 }
 
-func openStubSyncPgPool(t *testing.T, queryErrMsg string) *PgPool {
+func openStubSyncPgPool(t *testing.T, queryErrMsg string) (*PgPool, *atomic.Int32) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
+	var queries atomic.Int32
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
@@ -469,6 +474,7 @@ func openStubSyncPgPool(t *testing.T, queryErrMsg string) *PgPool {
 					}
 					switch msg.(type) {
 					case *pgproto3.Query, *pgproto3.Sync:
+						queries.Add(1)
 						backend.Send(&pgproto3.ErrorResponse{
 							Severity: "ERROR",
 							Code:     "08006",
@@ -493,7 +499,7 @@ func openStubSyncPgPool(t *testing.T, queryErrMsg string) *PgPool {
 	pool, err := pgxpool.New(t.Context(), "postgres://test:test@"+listener.Addr().String()+"/test?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	return &PgPool{pool: pool}
+	return &PgPool{pool: pool}, &queries
 }
 
 func TestBackfillVerdictBatchAtomicWithReplacement(t *testing.T) {
@@ -559,6 +565,176 @@ func TestBackfillVerdictBatchAtomicWithReplacement(t *testing.T) {
 	var gotVerdict int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool FROM reviews WHERE id = ?`, revID).Scan(&gotVerdict))
 	assert.Equal(t, 0, gotVerdict, "backfill must preserve the replacement review's failing verdict")
+}
+
+type execHookConnector struct {
+	driver.Connector
+	onExec func(ctx context.Context, query string) error
+}
+
+func (c *execHookConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &execHookConn{sqliteGateConn: conn.(sqliteGateConn), onExec: c.onExec}, nil
+}
+
+type execHookConn struct {
+	sqliteGateConn
+	onExec func(ctx context.Context, query string) error
+}
+
+func (c *execHookConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.onExec != nil {
+		if err := c.onExec(ctx, query); err != nil {
+			return nil, err
+		}
+	}
+	return c.sqliteGateConn.ExecContext(ctx, query, args)
+}
+
+func openHookedTestDB(t *testing.T, path string, onExec func(ctx context.Context, query string) error) *DB {
+	t.Helper()
+	require.NoError(t, registerContentFunctions())
+	base, err := sqlite.NewConnector(fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)", path, sqliteWriteWait.Milliseconds()))
+	require.NoError(t, err)
+	gateConn := newWriteGateConnector(&execHookConnector{Connector: base, onExec: onExec})
+	wrapped := &DB{DB: sql.OpenDB(gateConn), gate: gateConn.gate}
+	t.Cleanup(func() { require.NoError(t, wrapped.Close()) })
+	return wrapped
+}
+
+func TestGetPanelMemberReviewsPreservesPendingLegacyProse(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := Open(path)
+	require.NoError(t, err)
+
+	repo := createRepo(t, db, t.TempDir())
+	runID := testUUID("pending-legacy-panel")
+	member, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:           repo.ID,
+		GitRef:           "panel-head",
+		Agent:            "test",
+		ReviewType:       "security",
+		PanelRunUUID:     &runID,
+		PanelRole:        PanelRoleMember,
+		PanelMemberName:  "sec",
+		PanelMemberIndex: 0,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, member.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+		VALUES (?, 'test', 'High: missing lock on shared map.', NULL, 0, ?)
+	`, member.ID, testUUID("pending-legacy-member-review"))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+	// Before deferred historical conversion finishes, GetPanelMemberReviews
+	// must still return the unconverted member's Markdown and legacy JSON so
+	// queued synthesis jobs preserve its findings and verdict.
+	members, err := deferred.GetPanelMemberReviews(runID)
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	assert.Contains(members[0].Output, "High: missing lock on shared map.")
+	require.NotNil(t, members[0].VerdictBool)
+	assert.Equal(0, *members[0].VerdictBool)
+	doc, err := structuredreview.Decode(members[0].StructuredOutput)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Legacy)
+	assert.Equal("High: missing lock on shared map.", doc.Legacy.Markdown)
+	require.NotNil(t, doc.Legacy.RecordedVerdict)
+	assert.False(*doc.Legacy.RecordedVerdict)
+}
+
+func TestSyncWorkerCancelStartupBackfillsInterruptsActiveWriteAndPreservesFinalPush(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	setupDB, err := Open(path)
+	require.NoError(t, err)
+	repo, err := setupDB.GetOrCreateRepo(t.TempDir(), "https://example.com/team/sync-cancel.git")
+	require.NoError(t, err)
+	job, err := setupDB.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "sync-cancel", Agent: "test"})
+	require.NoError(t, err)
+	_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	// Seed a second completed job owned by this machine so FinalPush has work
+	// to push after startup backfills are canceled.
+	readyJob, err := setupDB.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "sync-ready", Agent: "test"})
+	require.NoError(t, err)
+	_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, readyJob.ID)
+	require.NoError(t, err)
+	require.NoError(t, setupDB.Close())
+
+	pausedInUpdate := make(chan struct{})
+	var once sync.Once
+	db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
+		if !strings.Contains(query, "SET source_machine_id = ?") {
+			return nil
+		}
+		if execCtx.Done() == nil {
+			return fmt.Errorf("backfill update dropped caller context")
+		}
+		once.Do(func() { close(pausedInUpdate) })
+		<-execCtx.Done()
+		return execCtx.Err()
+	})
+
+	worker := NewSyncWorker(db, config.SyncConfig{
+		Enabled:        true,
+		Interval:       "1h",
+		ConnectTimeout: "1s",
+	})
+	pgPool, pgQueries := openStubSyncPgPool(t, "final push reached")
+	worker.mu.Lock()
+	worker.pgPool = pgPool
+	worker.mu.Unlock()
+
+	backfillDone := make(chan struct{})
+	go func() {
+		defer close(backfillDone)
+		worker.ensureStartupBackfills(ctx)
+	}()
+
+	entered := false
+	select {
+	case <-pausedInUpdate:
+		entered = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, entered, "sync startup backfill did not reach source_machine_id update")
+
+	// Queue a shutdown drain write behind the active sync backfill.
+	drainDone := make(chan error, 1)
+	go func() {
+		drainDone <- db.SetShutdownDraining(true)
+	}()
+	// Wall-clock wait: drain write queues behind sync backfill on the SQLite write gate.
+	require.Eventually(t, func() bool {
+		return db.writeGateWaiters() > 0
+	}, 5*time.Second, time.Millisecond)
+
+	// CancelStartupBackfills interrupts the SQLite update so SetShutdownDraining
+	// completes promptly while leaving the PostgreSQL pool usable for FinalPush.
+	worker.CancelStartupBackfills()
+	<-backfillDone
+	require.NoError(t, <-drainDone)
+	require.NoError(t, worker.FinalPush())
+	assert.Positive(t, pgQueries.Load(), "FinalPush must still query the connected PostgreSQL pool after CancelStartupBackfills")
 }
 
 func TestRestoreLegacyPageSkipsArchiveRetiredByRerun(t *testing.T) {

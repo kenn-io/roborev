@@ -4659,6 +4659,9 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	// Cancel deferred startup maintenance before writing shutdown state so a
 	// long-running SQLite maintenance pass releases the write gate promptly.
 	s.cancelBackgroundStartupTasks()
+	if s.syncWorker != nil {
+		s.syncWorker.CancelStartupBackfills()
+	}
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
 	s.workerPool.attemptTransitionsMu.Lock()
@@ -4690,6 +4693,9 @@ func (s *Server) beginShutdownDrain() error {
 	// Cancel deferred startup maintenance before writing shutdown state so
 	// /api/shutdown and Stop do not time out behind SQLite maintenance.
 	s.cancelBackgroundStartupTasks()
+	if s.syncWorker != nil {
+		s.syncWorker.CancelStartupBackfills()
+	}
 	if s.updateDrain == nil {
 		if err := s.db.SetShutdownDraining(true); err != nil {
 			return fmt.Errorf("block job claims for shutdown: %w", err)

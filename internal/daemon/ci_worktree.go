@@ -122,11 +122,13 @@ func repoPathFromLinkedWorktree(worktreeDir string) (string, error) {
 
 type staleCIWorktreeCandidate struct {
 	path string
-	// emptyDirOnly marks an ambiguous empty roborev-ci-* top-level directory
-	// that could be an empty repo-named parent populated by a worker after the
-	// startup snapshot. Cleanup removes it non-recursively with os.Remove so
+	// unlinkedParent marks a top-level roborev-ci-* directory that is not a
+	// linked worktree and could be a repo-named parent populated by a worker
+	// after the startup snapshot. Cleanup deletes only staleChildren recorded
+	// at startup and then removes path non-recursively with os.Remove so any
 	// live checkouts created underneath survive.
-	emptyDirOnly bool
+	unlinkedParent bool
+	staleChildren  []string
 }
 
 func cleanupStaleCIWorktrees(ctx context.Context) error {
@@ -146,8 +148,11 @@ func cleanupStaleCIWorktreeCandidates(ctx context.Context, candidates []staleCIW
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if candidate.emptyDirOnly {
-			if err := removeEmptyCIWorktreeParent(candidate.path); err != nil {
+		if candidate.unlinkedParent {
+			if err := cleanupUnlinkedCIWorktreeParent(ctx, candidate); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				errs = append(errs, err)
 			}
 			continue
@@ -158,6 +163,39 @@ func cleanupStaleCIWorktreeCandidates(ctx context.Context, candidates []staleCIW
 			}
 			errs = append(errs, err)
 		}
+	}
+	return errors.Join(errs...)
+}
+
+func cleanupUnlinkedCIWorktreeParent(ctx context.Context, candidate staleCIWorktreeCandidate) error {
+	var errs []error
+	for _, name := range candidate.staleChildren {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		childPath := filepath.Join(candidate.path, name)
+		info, statErr := os.Lstat(childPath)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr == nil && info.IsDir() {
+			if err := makeCICheckRootsWritable(ctx, childPath); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				errs = append(errs, fmt.Errorf("restore CI worktree permissions: %w", err))
+				continue
+			}
+		}
+		if err := removeCIWorktreeDir(childPath); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := removeEmptyCIWorktreeParent(candidate.path); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -201,8 +239,8 @@ func staleCIWorktreeDirs(parentDir string) ([]string, error) {
 // matches the prefix; classifying that parent as a flat worktree would
 // delete it (and the worktrees nested inside it) wholesale without first
 // closing or pruning them. Such a parent is recursed into like any other
-// repo directory instead, and an empty top-level roborev-ci-* directory is
-// marked emptyDirOnly so background cleanup uses non-recursive os.Remove.
+// repo directory instead, and any unlinked top-level roborev-ci-* directory
+// records only its startup children and removes the parent non-recursively.
 func staleCIWorktreeCandidates(parentDir string) ([]staleCIWorktreeCandidate, error) {
 	entries, err := os.ReadDir(parentDir)
 	if err != nil {
@@ -229,15 +267,22 @@ func staleCIWorktreeCandidates(parentDir string) ([]staleCIWorktreeCandidate, er
 			continue
 		}
 		// Top-level roborev-ci-* dir that is neither a linked worktree nor a
-		// populated repo parent: empty dirs could be a repo-named parent that a
-		// worker populates before background cleanup runs, so mark them for
-		// non-recursive removal; non-empty orphaned flat dirs are removed directly.
+		// populated repo parent: record only entries present at startup so
+		// background cleanup never recursively deletes a live checkout created
+		// inside a prefixed repo parent after the snapshot.
 		if hasPrefix {
 			childEntries, readErr := os.ReadDir(dirPath)
-			emptyDir := readErr == nil && len(childEntries) == 0
+			var childNames []string
+			if readErr == nil {
+				childNames = make([]string, 0, len(childEntries))
+				for _, child := range childEntries {
+					childNames = append(childNames, child.Name())
+				}
+			}
 			candidates = append(candidates, staleCIWorktreeCandidate{
-				path:         dirPath,
-				emptyDirOnly: emptyDir,
+				path:           dirPath,
+				unlinkedParent: true,
+				staleChildren:  childNames,
 			})
 		}
 	}

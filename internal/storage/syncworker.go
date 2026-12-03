@@ -61,10 +61,13 @@ type SyncWorker struct {
 	stopCh                    chan struct{}
 	doneCh                    chan struct{}
 	readyCh                   <-chan struct{}
-	mu                        sync.Mutex          // protects running, pgPool, health state, and callbacks
-	syncMu                    *semaphore.Weighted // queues sync operations in arrival order
-	connectMu                 sync.Mutex          // serializes connect operations
-	backfillSem               *semaphore.Weighted // serializes background startup backfills with ctx cancellation
+	mu                        sync.Mutex                    // protects running, pgPool, health state, and callbacks
+	syncMu                    *semaphore.Weighted           // queues sync operations in arrival order
+	connectMu                 sync.Mutex                    // serializes connect operations
+	backfillSem               *semaphore.Weighted           // serializes background startup backfills with ctx cancellation
+	backfillCancels           map[uint64]context.CancelFunc // protected by mu; cancels in-flight startup backfills on shutdown drain
+	backfillSeq               uint64                        // protected by mu; unique key for backfillCancels
+	backfillCanceled          bool                          // protected by mu; prevents starting new startup backfills once shutdown drain starts
 	sourceMachineIDBackfilled atomic.Bool
 	repoIdentitiesBackfilled  atomic.Bool
 	running                   bool
@@ -92,6 +95,46 @@ func (w *SyncWorker) SetReadySignal(ch <-chan struct{}) {
 	w.mu.Lock()
 	w.readyCh = ch
 	w.mu.Unlock()
+}
+
+// CancelStartupBackfills interrupts any in-flight background startup backfill
+// so shutdown drain writes do not wait behind a long SQLite update, while
+// leaving the sync worker and its PostgreSQL pool open for FinalPush.
+func (w *SyncWorker) CancelStartupBackfills() {
+	w.mu.Lock()
+	w.backfillCanceled = true
+	cancels := make([]context.CancelFunc, 0, len(w.backfillCancels))
+	for _, cancel := range w.backfillCancels {
+		cancels = append(cancels, cancel)
+	}
+	clear(w.backfillCancels)
+	w.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (w *SyncWorker) withBackfillCancel(ctx context.Context) (context.Context, func()) {
+	bfCtx, cancel := context.WithCancel(ctx)
+	w.mu.Lock()
+	if w.backfillCanceled {
+		w.mu.Unlock()
+		cancel()
+		return bfCtx, func() {}
+	}
+	if w.backfillCancels == nil {
+		w.backfillCancels = make(map[uint64]context.CancelFunc)
+	}
+	w.backfillSeq++
+	id := w.backfillSeq
+	w.backfillCancels[id] = cancel
+	w.mu.Unlock()
+	return bfCtx, func() {
+		w.mu.Lock()
+		delete(w.backfillCancels, id)
+		w.mu.Unlock()
+		cancel()
+	}
 }
 
 // observeFailure records a pass that stopped before completing push and pull.
@@ -318,6 +361,7 @@ func (w *SyncWorker) Start() error {
 	w.doneCh = doneCh
 
 	w.running = true
+	w.backfillCanceled = false
 	// Snapshot skipInitialSync under lock so the goroutine reads
 	// an immutable copy — no race with a hypothetical late setter.
 	skipSync := w.skipInitialSync
@@ -666,19 +710,26 @@ func (w *SyncWorker) ensureStartupBackfills(ctx context.Context) {
 	if w.sourceMachineIDBackfilled.Load() && w.repoIdentitiesBackfilled.Load() {
 		return
 	}
-	if err := w.backfillSem.Acquire(ctx, 1); err != nil {
+	bfCtx, cleanup := w.withBackfillCancel(ctx)
+	defer cleanup()
+	if err := w.backfillSem.Acquire(bfCtx, 1); err != nil {
 		return
 	}
 	defer w.backfillSem.Release(1)
-	w.runStartupBackfillsLocked(ctx)
+	w.runStartupBackfillsLocked(bfCtx)
 }
 
 func (w *SyncWorker) ensureSourceMachineIDBackfill(ctx context.Context) {
 	if w.db == nil || w.sourceMachineIDBackfilled.Load() || ctx.Err() != nil {
 		return
 	}
-	if err := w.db.BackfillSourceMachineIDContext(ctx); err != nil {
-		if ctx.Err() == nil {
+	bfCtx, cleanup := w.withBackfillCancel(ctx)
+	defer cleanup()
+	if bfCtx.Err() != nil {
+		return
+	}
+	if err := w.db.BackfillSourceMachineIDContext(bfCtx); err != nil {
+		if bfCtx.Err() == nil {
 			log.Printf("Warning: failed to backfill source_machine_id: %v", err)
 		}
 		return
@@ -690,11 +741,13 @@ func (w *SyncWorker) tryRepoIdentitiesBackfill(ctx context.Context) {
 	if w.db == nil || w.repoIdentitiesBackfilled.Load() || ctx.Err() != nil {
 		return
 	}
-	if !w.backfillSem.TryAcquire(1) {
+	bfCtx, cleanup := w.withBackfillCancel(ctx)
+	defer cleanup()
+	if bfCtx.Err() != nil || !w.backfillSem.TryAcquire(1) {
 		return
 	}
 	defer w.backfillSem.Release(1)
-	w.runStartupBackfillsLocked(ctx)
+	w.runStartupBackfillsLocked(bfCtx)
 }
 
 func (w *SyncWorker) runStartupBackfillsLocked(ctx context.Context) {

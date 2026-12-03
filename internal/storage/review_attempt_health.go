@@ -35,7 +35,7 @@ func (db *DB) GetFailedReviewAttemptStates(repos []string) ([]FailedReviewAttemp
 		for _, attempt := range attempts {
 			state := FailedReviewAttemptState{Attempt: attempt}
 			if attempt.State == "pending" {
-				if err := readFailedReviewWork(tx, &state); err != nil {
+				if err := readFailedReviewWork(tx, &state, db.allowPendingLegacyReviews); err != nil {
 					return nil, err
 				}
 			}
@@ -45,7 +45,7 @@ func (db *DB) GetFailedReviewAttemptStates(repos []string) ([]FailedReviewAttemp
 	return states, tx.Commit()
 }
 
-func readFailedReviewWork(q querier, state *FailedReviewAttemptState) error {
+func readFailedReviewWork(q querier, state *FailedReviewAttemptState, allowPendingLegacy bool) error {
 	a := state.Attempt
 	panel, err := getActiveCIPanelByPRSHA(q, a.GithubRepo, a.PRNumber, a.HeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -72,7 +72,7 @@ func readFailedReviewWork(q querier, state *FailedReviewAttemptState) error {
 			panel.PanelRunUUID).Scan(&state.HasLiveMembers)
 	}
 	if synth.Status == JobStatusDone || synth.Status == JobStatusFailed {
-		state.Members, err = getPanelMemberReviews(q, panel.PanelRunUUID)
+		state.Members, err = getPanelMemberReviews(q, panel.PanelRunUUID, allowPendingLegacy)
 	}
 	return err
 }
