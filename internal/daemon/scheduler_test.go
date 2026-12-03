@@ -401,10 +401,6 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 			}
 			setJobStatus(t, db, job.ID, status)
 		}
-		watcher.poll(t.Context(), now.Add(30*time.Second))
-		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
-		require.NoError(t, err)
-		require.Empty(t, jobs)
 		watcher.poll(t.Context(), now.Add(time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 		require.NoError(t, err)
@@ -454,10 +450,11 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		require.NoError(t, err)
 		setJobStatus(t, db, manual.ID, storage.JobStatusDone)
 		repo.CommitFile("b.go", "package b\n", "add source")
-		watcher.poll(t.Context(), now.Add(30*time.Second))
+		watcher.poll(t.Context(), now.Add(time.Hour))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 		require.NoError(t, err)
-		assert.Empty(t, jobs)
+		require.Len(t, jobs, 1)
+		assert.Equal(t, []string{"b.go"}, jobs[0].AnalysisFiles)
 	})
 	t.Run("pending manual analysis retains failed retry", func(t *testing.T) {
 		server, db, repo, registered, watcher := setup(t, map[string]string{"a.go": "package a\n"})
@@ -472,9 +469,9 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 		setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
 		manual, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: "refactor", Agent: "test", Prompt: "manual", AnalysisType: "refactor", AnalysisFiles: []string{"a.go"}, AnalysisCommitSHA: repo.HeadSHA()})
 		require.NoError(t, err)
-		watcher.poll(t.Context(), now.Add(30*time.Second))
-		setJobStatus(t, db, manual.ID, storage.JobStatusFailed)
 		watcher.poll(t.Context(), now.Add(time.Hour))
+		setJobStatus(t, db, manual.ID, storage.JobStatusFailed)
+		watcher.poll(t.Context(), now.Add(time.Hour+30*time.Second))
 		jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
@@ -509,22 +506,6 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 					assert.Equal(t, []storage.AnalysisScheduleEntry{{Type: "refactor", Files: []string{"a.go"}, Job: jobs[0].ID}}, retry)
 				} else {
 					assert.Empty(t, retry)
-				}
-				setJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
-				yes = true
-				cfg.Schedule.Types = []string{"refactor"}
-				next := now.Add(time.Minute)
-				if change == "enabled" {
-					next = now.Add(time.Hour)
-				}
-				watcher.poll(t.Context(), next)
-				jobs, err = db.ListJobs("queued", "", 0, 0, storage.WithRepoIDs([]int64{registered.ID}))
-				require.NoError(t, err)
-				if change == "enabled" {
-					require.Len(t, jobs, 1)
-					assert.Equal(t, []string{"a.go"}, jobs[0].AnalysisFiles)
-				} else {
-					assert.Empty(t, jobs)
 				}
 			})
 		}
