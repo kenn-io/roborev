@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -286,38 +287,8 @@ func TestSplitDragPersistsWidth(t *testing.T) { //nolint:paralleltest // t.Seten
 		"releasing the divider should persist the width")
 }
 
-func TestSplitDragBackToStartKeepsAutomaticWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
-	setupTuiTestEnv(t)
-	m := splitModel(withDimensions(150, 40))
-	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
-	g := m.splitGeometry(m.width, m.height, footerLines)
-	startX := g.ListOuterW - 1
-
-	res, _ := m.Update(mouseLeftClick(startX, 5))
-	m = res.(model)
-	res, _ = m.Update(mouseMotionAt(startX+10, 5))
-	m = res.(model)
-	res, _ = m.Update(mouseMotionAt(startX, 5))
-	m = res.(model)
-	require.Zero(t, m.splitListWidth,
-		"returning to the starting divider should restore the automatic width")
-
-	res, cmd := m.Update(mouseLeftReleaseAt(startX, 5))
-	m = res.(model)
-	for _, msg := range collectMsgs(cmd) {
-		if errMsg, ok := msg.(configSaveErrMsg); ok {
-			require.NoError(t, errMsg.err)
-		}
-	}
-	assert.Zero(t, m.splitListWidth)
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err)
-	assert.Zero(t, cfg.TUI.SplitListWidth,
-		"a drag that ends where it started must not write config")
-}
-
 func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
-	setupTuiTestEnv(t)
+	tmpDir := setupTuiTestEnv(t)
 	m := splitModel(withDimensions(150, 40))
 	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
 	g := m.splitGeometry(m.width, m.height, footerLines)
@@ -329,13 +300,13 @@ func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:p
 	assert.Nil(t, cmd, "a press without motion must not write config")
 	assert.Equal(t, 0, m.splitListWidth)
 
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err)
-	assert.Equal(t, 0, cfg.TUI.SplitListWidth)
+	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
+	assert.True(t, os.IsNotExist(err),
+		"a press without motion must not create or rewrite the config file")
 }
 
 func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
-	setupTuiTestEnv(t)
+	tmpDir := setupTuiTestEnv(t)
 	_, m := mockServerModel(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Job-Status", "running")
 		w.Header().Set("X-Log-Offset", "0")
@@ -388,10 +359,9 @@ func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //no
 	assert.Equal(t, m.paneLogWidth(), m.paneLogFmtr.Width(),
 		"the live log must be re-wrapped at the restored pane width")
 
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err)
-	assert.Zero(t, cfg.TUI.SplitListWidth,
-		"returning to the starting position must not persist a width")
+	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
+	assert.True(t, os.IsNotExist(err),
+		"returning to the starting position must not create or rewrite the config file")
 }
 
 // splitFirstDataRowY renders the split screen and locates the on-screen row
