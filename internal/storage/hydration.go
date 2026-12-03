@@ -265,7 +265,7 @@ func (db *DB) scanReview(scanner sqlScanner) (Review, error) {
 }
 
 func (db *DB) applyReviewScan(review *Review, fields reviewScanFields) error {
-	return applyReviewScanWithPending(review, fields, db.historicalReviewsPending.Load())
+	return applyReviewScanWithPending(review, fields, db.allowPendingLegacyReviews)
 }
 
 func applyReviewScan(review *Review, fields reviewScanFields) error {

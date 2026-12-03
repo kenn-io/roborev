@@ -290,11 +290,28 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(state)
 
+	// Open a multi-row query snapshot before deferred conversion completes and
+	// verify scanning its pre-conversion prose rows still succeeds after
+	// RunStartupMaintenance marks historical_reviews_migrated = "done".
+	preCompletionRows, err := deferred.QueryContext(ctx, `
+		SELECT `+reviewSelectColumns+`
+		FROM reviews rv
+		WHERE rv.job_id = ?
+	`, seededJobIDs[totalLegacy-1])
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = preCompletionRows.Close() })
+
 	// Resuming RunStartupMaintenance finishes the remaining reviews and sets "done".
 	require.NoError(t, deferred.RunStartupMaintenance(ctx))
 	state, err = deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	assert.Equal("done", state)
+
+	require.True(t, preCompletionRows.Next())
+	snapshotReview, err := deferred.scanReview(preCompletionRows)
+	require.NoError(t, err)
+	assert.Contains(snapshotReview.Output, fmt.Sprintf("Unstructured finding %d", totalLegacy-1))
+	require.NoError(t, preCompletionRows.Close())
 
 	unresolved, err = deferred.UnresolvedLegacyReviews()
 	require.NoError(t, err)
@@ -513,16 +530,29 @@ func TestBackfillVerdictBatchAtomicWithReplacement(t *testing.T) {
 	`, revID, job.ID, `{"schema_version":2,"summary":"Failing.","verdict":"fail","findings":[{"severity":"high","problem":"Broken.","fix":"Fix it.","location":null}]}`, testUUID("fail-review"))
 	require.NoError(t, err)
 
-	// Start verdict backfill concurrently; it must wait on the write gate and
-	// observe only the committed failing replacement.
-	backfillDone := make(chan error, 1)
+	// Start verdict backfill concurrently and wait until it is parked on the
+	// SQLite write gate before committing the replacement. If backfill read
+	// before acquiring the write gate, it would read the stale passing row
+	// before tx commits and then overwrite the failing replacement with pass.
+	type backfillResult struct {
+		updated int
+		err     error
+	}
+	backfillDone := make(chan backfillResult, 1)
 	go func() {
-		_, err := db.BackfillVerdictBoolContext(ctx)
-		backfillDone <- err
+		updated, err := db.BackfillVerdictBoolContext(ctx)
+		backfillDone <- backfillResult{updated: updated, err: err}
 	}()
 
+	// Wall-clock wait: goroutine acquires the real SQLite write gate semaphore.
+	require.Eventually(t, func() bool {
+		return db.writeGateWaiters() > 0
+	}, 5*time.Second, time.Millisecond)
+
 	require.NoError(t, tx.Commit())
-	require.NoError(t, <-backfillDone)
+	got := <-backfillDone
+	require.NoError(t, got.err)
+	assert.Zero(t, got.updated, "backfill must not update a row already replaced with a failing verdict")
 
 	var gotVerdict int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool FROM reviews WHERE id = ?`, revID).Scan(&gotVerdict))

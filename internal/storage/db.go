@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -240,10 +239,21 @@ type DB struct {
 	*sql.DB
 	analytics statementCache
 	attempts  jobAttempts
+	gate      *writeGate
 
-	machineIDMu              sync.Mutex
-	machineID                uuid.UUID
-	historicalReviewsPending atomic.Bool
+	machineIDMu sync.Mutex
+	machineID   uuid.UUID
+	// allowPendingLegacyReviews stays true for the lifetime of a handle opened
+	// with DeferMaintenance while historical review conversion is still pending,
+	// so multi-row snapshots started before completion never fail mid-iteration.
+	allowPendingLegacyReviews bool
+}
+
+func (db *DB) writeGateWaiters() int32 {
+	if db == nil || db.gate == nil {
+		return 0
+	}
+	return db.gate.waiters.Load()
 }
 
 // Close closes the cached prepared statements and then the database.
@@ -287,9 +297,10 @@ func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db := sql.OpenDB(newWriteGateConnector(connector))
+	gateConnector := newWriteGateConnector(connector)
+	db := sql.OpenDB(gateConnector)
 
-	wrapped := &DB{DB: db}
+	wrapped := &DB{DB: db, gate: gateConnector.gate}
 
 	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
 		db.Close()
@@ -320,7 +331,7 @@ func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 			db.Close()
 			return nil, fmt.Errorf("read historical review migration state: %w", err)
 		}
-		wrapped.historicalReviewsPending.Store(done != "done")
+		wrapped.allowPendingLegacyReviews = done != "done"
 	} else {
 		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
@@ -343,7 +354,6 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 		return fmt.Errorf("read historical review migration state: %w", err)
 	}
 	if done == "done" {
-		db.historicalReviewsPending.Store(false)
 		return nil
 	}
 
@@ -367,7 +377,6 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 	if err := db.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
 		return fmt.Errorf("record historical review migration completion: %w", err)
 	}
-	db.historicalReviewsPending.Store(false)
 	return nil
 }
 

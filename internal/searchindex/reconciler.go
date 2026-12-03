@@ -87,6 +87,7 @@ func NewReconciler(store searchDocumentStore, index *Index, embedder Embedder, c
 		CredentialSource:     config.CredentialSource,
 		CredentialReason:     config.CredentialReason,
 		VectorState:          "unconfigured",
+		IndexPending:         index == nil && config.OpenIndex != nil,
 	}
 	if config.CredentialReason != "" {
 		state.Credential = "missing"
@@ -212,6 +213,9 @@ func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
 	index, err := opener(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
+			r.mu.Lock()
+			r.health.IndexOpenFailed = true
+			r.mu.Unlock()
 			log.Printf("Warning: %v", err)
 		}
 		return nil, err
@@ -226,6 +230,8 @@ func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
 		return nil, context.Canceled
 	}
 	r.index = index
+	r.health.IndexPending = false
+	r.health.IndexOpenFailed = false
 	r.mu.Unlock()
 	if r.embedder != nil {
 		r.notePlannedGeneration(ctx)

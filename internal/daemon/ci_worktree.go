@@ -120,24 +120,39 @@ func repoPathFromLinkedWorktree(worktreeDir string) (string, error) {
 	return filepath.Dir(commonGitDir), nil
 }
 
+type staleCIWorktreeCandidate struct {
+	path string
+	// emptyDirOnly marks an ambiguous empty roborev-ci-* top-level directory
+	// that could be an empty repo-named parent populated by a worker after the
+	// startup snapshot. Cleanup removes it non-recursively with os.Remove so
+	// live checkouts created underneath survive.
+	emptyDirOnly bool
+}
+
 func cleanupStaleCIWorktrees(ctx context.Context) error {
-	dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+	candidates, err := staleCIWorktreeCandidates(ciWorktreeParentDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read CI worktree parent: %w", err)
 	}
-	return cleanupStaleCIWorktreeDirs(ctx, dirs)
+	return cleanupStaleCIWorktreeCandidates(ctx, candidates)
 }
 
-func cleanupStaleCIWorktreeDirs(ctx context.Context, dirs []string) error {
+func cleanupStaleCIWorktreeCandidates(ctx context.Context, candidates []staleCIWorktreeCandidate) error {
 	var errs []error
-	for _, dir := range dirs {
+	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeStaleCIWorktreeFn(ctx, dir); err != nil {
+		if candidate.emptyDirOnly {
+			if err := removeEmptyCIWorktreeParent(candidate.path); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := removeStaleCIWorktreeFn(ctx, candidate.path); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -147,7 +162,34 @@ func cleanupStaleCIWorktreeDirs(ctx context.Context, dirs []string) error {
 	return errors.Join(errs...)
 }
 
-// staleCIWorktreeDirs returns candidate CI worktree directories under
+func removeEmptyCIWorktreeParent(dir string) error {
+	err := os.Remove(dir)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// If a worker created a live checkout inside this repo parent after the
+	// startup snapshot, leave the newly populated directory intact.
+	if entries, readErr := os.ReadDir(dir); readErr == nil && len(entries) > 0 {
+		return nil
+	}
+	return err
+}
+
+// staleCIWorktreeDirs returns candidate CI worktree directory paths under
+// parentDir.
+func staleCIWorktreeDirs(parentDir string) ([]string, error) {
+	candidates, err := staleCIWorktreeCandidates(parentDir)
+	if err != nil {
+		return nil, err
+	}
+	dirs := make([]string, len(candidates))
+	for i, c := range candidates {
+		dirs[i] = c.path
+	}
+	return dirs, nil
+}
+
+// staleCIWorktreeCandidates returns candidate CI worktree directories under
 // parentDir. It handles the current repo-nested layout
 // (<parent>/<repo>/roborev-ci-*) and the legacy flat layout
 // (<parent>/roborev-ci-*) that older daemons produced, so a transition
@@ -159,13 +201,14 @@ func cleanupStaleCIWorktreeDirs(ctx context.Context, dirs []string) error {
 // matches the prefix; classifying that parent as a flat worktree would
 // delete it (and the worktrees nested inside it) wholesale without first
 // closing or pruning them. Such a parent is recursed into like any other
-// repo directory instead.
-func staleCIWorktreeDirs(parentDir string) ([]string, error) {
+// repo directory instead, and an empty top-level roborev-ci-* directory is
+// marked emptyDirOnly so background cleanup uses non-recursive os.Remove.
+func staleCIWorktreeCandidates(parentDir string) ([]staleCIWorktreeCandidate, error) {
 	entries, err := os.ReadDir(parentDir)
 	if err != nil {
 		return nil, err
 	}
-	var dirs []string
+	var candidates []staleCIWorktreeCandidate
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -174,21 +217,31 @@ func staleCIWorktreeDirs(parentDir string) ([]string, error) {
 		hasPrefix := strings.HasPrefix(entry.Name(), ciWorktreePrefix)
 		// Legacy flat worktree: a real linked worktree directly under parent.
 		if hasPrefix && isLinkedWorktree(dirPath) {
-			dirs = append(dirs, dirPath)
+			candidates = append(candidates, staleCIWorktreeCandidate{path: dirPath})
 			continue
 		}
 		// Repo-named parent (current layout): collect nested worktrees so each
 		// is closed and pruned individually rather than removed wholesale.
 		if nested := nestedCIWorktreeDirs(dirPath); len(nested) > 0 {
-			dirs = append(dirs, nested...)
+			for _, dir := range nested {
+				candidates = append(candidates, staleCIWorktreeCandidate{path: dir})
+			}
 			continue
 		}
-		// Orphaned flat dir left by an older daemon: remove directly.
+		// Top-level roborev-ci-* dir that is neither a linked worktree nor a
+		// populated repo parent: empty dirs could be a repo-named parent that a
+		// worker populates before background cleanup runs, so mark them for
+		// non-recursive removal; non-empty orphaned flat dirs are removed directly.
 		if hasPrefix {
-			dirs = append(dirs, dirPath)
+			childEntries, readErr := os.ReadDir(dirPath)
+			emptyDir := readErr == nil && len(childEntries) == 0
+			candidates = append(candidates, staleCIWorktreeCandidate{
+				path:         dirPath,
+				emptyDirOnly: emptyDir,
+			})
 		}
 	}
-	return dirs, nil
+	return candidates, nil
 }
 
 // nestedCIWorktreeDirs returns the roborev-ci-* worktree directories nested

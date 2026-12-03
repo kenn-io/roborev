@@ -140,11 +140,17 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	waitStarted(maintStarted, "deferred startup maintenance")
 	waitStarted(telemetryStarted, "startup telemetry")
 
-	// Health reports ready while background startup tasks run.
+	// Health reports ready while search sidecar initialization degrades healthy.
 	healthResp := executeHealthCheck(t.Context(), server, http.MethodGet)
 	require.Equal(t, http.StatusOK, healthResp.Code)
 	health := decodeHealthStatus(t, healthResp)
 	assert.True(health.Ready)
+	assert.False(health.Healthy, "initializing search sidecar must degrade overall health")
+	assert.Contains(health.Components, storage.ComponentHealth{
+		Name:    "search",
+		Healthy: false,
+		Message: searchindex.ReasonIndexInitializing,
+	})
 
 	// Search returns 503 while the sidecar is still initializing.
 	ep := DaemonEndpoint{Network: info.Network, Address: info.Address}
@@ -456,7 +462,7 @@ func TestServerStopOnServeErrorCancelsCIPollerBeforeWaitingStartupTasks(t *testi
 	server.SetCIPoller(h.Poller)
 	require.NoError(t, h.Poller.Start())
 	server.workerPool.Start()
-	server.startBackgroundStartupTasks(t.Context(), h.Cfg, []string{"/tmp/stale-ci-worktree"})
+	server.startBackgroundStartupTasks(t.Context(), h.Cfg, []staleCIWorktreeCandidate{{path: "/tmp/stale-ci-worktree"}})
 
 	waitChan := func(ch <-chan struct{}, label string) {
 		t.Helper()
@@ -480,4 +486,139 @@ func TestServerStopOnServeErrorCancelsCIPollerBeforeWaitingStartupTasks(t *testi
 	}()
 	waitChan(done, "stopOnServeError completion")
 	require.NoError(t, server.Close())
+}
+
+func TestShutdownCancelsStartupMaintenanceBeforeDrainWrite(t *testing.T) {
+	testenv.SetDataDir(t)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.OpenWithOptions(dbPath, storage.OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.Web.Enabled = false
+	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+	server := NewServer(db, cfg, "")
+
+	// Hold the SQLite write gate in deferred startup maintenance until ctx is canceled.
+	maintHoldingWrite := make(chan struct{})
+	server.startupMaintenanceFn = func(ctx context.Context) error {
+		tx, txErr := db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return txErr
+		}
+		defer func() { _ = tx.Rollback() }()
+		close(maintHoldingWrite)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(t.Context()) }()
+
+	ready := false
+	select {
+	case <-server.Ready():
+		ready = true
+	case startErr := <-errCh:
+		require.NoError(t, startErr)
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, ready, "server did not reach ready state")
+
+	holding := false
+	select {
+	case <-maintHoldingWrite:
+		holding = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, holding, "startup maintenance did not acquire write lock")
+
+	// /api/shutdown must cancel background startup maintenance before writing
+	// shutdown_draining so it succeeds promptly rather than timing out on SQLite.
+	out, err := server.humaShutdown(t.Context(), &struct{}{})
+	require.NoError(t, err)
+	assert.Equal(t, "shutting down", out.Body.Status)
+
+	stopTestServer(t, server, errCh)
+}
+
+func TestHealthSearchOpenFailureDegradesHealthyWithoutBlockingReady(t *testing.T) {
+	assert := assert.New(t)
+	testenv.SetDataDir(t)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	var attempts atomic.Int32
+	failedOnce := make(chan struct{})
+	allowOpen := make(chan struct{})
+	reconciler := searchindex.NewReconciler(db, nil, nil, searchindex.ReconcilerConfig{
+		OpenIndex: func(ctx context.Context) (*searchindex.Index, error) {
+			if attempts.Add(1) == 1 {
+				close(failedOnce)
+				return nil, errors.New("permission denied opening search sidecar")
+			}
+			select {
+			case <-allowOpen:
+				return searchindex.Open(ctx, searchindex.PathFor(dbPath))
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+		MinBackoff:    time.Millisecond,
+		MaxBackoff:    time.Millisecond,
+		SweepInterval: time.Hour,
+	})
+	service := searchindex.NewService(db, nil, nil, reconciler)
+	t.Cleanup(func() { require.NoError(t, reconciler.CloseIndex(nil)) })
+
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	server.search = service
+	server.searchReconciler = reconciler
+	server.startSearch(t.Context())
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+	// Wait for the initial open failure to be observed in health.
+	failed := false
+	select {
+	case <-failedOnce:
+		failed = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, failed, "reconciler did not attempt sidecar open")
+
+	// Wall-clock wait: reconciler records open failure in background goroutine.
+	require.Eventually(t, func() bool {
+		return reconciler.Health().IndexOpenFailed
+	}, 5*time.Second, time.Millisecond)
+
+	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+	assert.True(health.Ready, "search open failure must not block daemon readiness")
+	assert.False(health.Healthy, "search open failure must degrade overall daemon health")
+	assert.Contains(health.Components, storage.ComponentHealth{
+		Name:    "search",
+		Healthy: false,
+		Message: searchindex.ReasonIndexUnavailable,
+	})
+
+	// Once sidecar opening succeeds on retry, overall health recovers even with
+	// optional semantic search unconfigured.
+	close(allowOpen)
+	// Wall-clock wait: reconciler opens real SQLite sidecar on disk.
+	require.Eventually(t, func() bool {
+		return !reconciler.Health().IndexPending
+	}, 5*time.Second, time.Millisecond)
+
+	health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+	assert.True(health.Ready)
+	assert.True(health.Healthy)
+	assert.False(hasComponent(health.Components, "search"))
 }

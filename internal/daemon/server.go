@@ -42,6 +42,7 @@ import (
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
+	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -436,8 +437,8 @@ func (s *Server) Start(ctx context.Context) error {
 	// Snapshot stale CI worktrees before starting workers so newly created live
 	// worktrees cannot be mistaken for leftovers. The slow permission repair,
 	// removal, and git worktree prune run asynchronously after readiness.
-	var staleCIWorktrees []string
-	if dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir()); err != nil {
+	var staleCIWorktrees []staleCIWorktreeCandidate
+	if dirs, err := staleCIWorktreeCandidates(ciWorktreeParentDir()); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("Warning: failed to scan stale CI worktrees: %v", err)
 		}
@@ -625,7 +626,7 @@ func (s *Server) Ready() <-chan struct{} {
 	return s.readyCh
 }
 
-func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Config, staleCIWorktrees []string) {
+func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Config, staleCIWorktrees []staleCIWorktreeCandidate) {
 	s.startupBgMu.Lock()
 	if s.startupBgStopped || s.startupBgCancel != nil {
 		s.startupBgMu.Unlock()
@@ -638,7 +639,7 @@ func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Co
 	})
 	if len(staleCIWorktrees) > 0 {
 		s.startupBgWG.Go(func() {
-			if err := cleanupStaleCIWorktreeDirs(bgCtx, staleCIWorktrees); err != nil && bgCtx.Err() == nil {
+			if err := cleanupStaleCIWorktreeCandidates(bgCtx, staleCIWorktrees); err != nil && bgCtx.Err() == nil {
 				log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
 			}
 		})
@@ -4526,7 +4527,20 @@ func (s *Server) humaGetHealth(
 
 	var searchHealth *storage.SearchHealth
 	if s.searchReconciler != nil {
-		searchHealth = searchHealthFromSnapshot(s.searchReconciler.Health())
+		snapshot := s.searchReconciler.Health()
+		searchHealth = searchHealthFromSnapshot(snapshot)
+		if snapshot.IndexPending {
+			allHealthy = false
+			message := searchindex.ReasonIndexInitializing
+			if snapshot.IndexOpenFailed {
+				message = searchindex.ReasonIndexUnavailable
+			}
+			components = append(components, storage.ComponentHealth{
+				Name:    "search",
+				Healthy: false,
+				Message: message,
+			})
+		}
 	}
 
 	if !callerVerified(ctx) {
@@ -4642,6 +4656,9 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	if s.updateDrain != nil {
 		return ErrUpdateDrainActive
 	}
+	// Cancel deferred startup maintenance before writing shutdown state so a
+	// long-running SQLite maintenance pass releases the write gate promptly.
+	s.cancelBackgroundStartupTasks()
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
 	s.workerPool.attemptTransitionsMu.Lock()
@@ -4670,6 +4687,9 @@ func (s *Server) beginShutdownDrain() error {
 	if s.shutdownDraining {
 		return nil
 	}
+	// Cancel deferred startup maintenance before writing shutdown state so
+	// /api/shutdown and Stop do not time out behind SQLite maintenance.
+	s.cancelBackgroundStartupTasks()
 	if s.updateDrain == nil {
 		if err := s.db.SetShutdownDraining(true); err != nil {
 			return fmt.Errorf("block job claims for shutdown: %w", err)
