@@ -60,9 +60,11 @@ type SyncWorker struct {
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
 	connectMu       sync.Mutex          // serializes connect operations
 	running         bool
-	skipInitialSync bool  // when true, skip the immediate doSync on connect
-	working         bool  // protected by syncMu; requires a completed push and pull
-	passError       error // protected by syncMu; remote errors swallowed during push
+	skipInitialSync bool               // when true, skip the immediate doSync on connect
+	working         bool               // protected by syncMu; requires a completed push and pull
+	passError       error              // protected by syncMu; remote errors swallowed during push
+	resumeComments  int64              // protected by syncMu; resume after a capped manual push
+	refusedComments map[int64]struct{} // protected by syncMu; skipped until the resumed push finishes
 	onSyncFailed    func(string)
 	afterPullWrite  func()
 	afterPull       func()
@@ -477,7 +479,10 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// if new jobs keep arriving during sync.
 	const maxPushBatches = 20
 	batchNum := 0
-	cur := pushCursor{}
+	cur := pushCursor{comment: w.resumeComments, unsentComments: w.refusedComments}
+	resuming := w.resumeComments != 0
+	w.resumeComments = 0
+	w.refusedComments = nil
 	for batchNum < maxPushBatches {
 		prevJob, prevComment := cur.job, cur.comment
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
@@ -523,7 +528,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			return stats, nil
 		}
 	}
-	if batchNum == maxPushBatches && !reportableSyncError(w.passError) {
+	if (batchNum == maxPushBatches || resuming) && !reportableSyncError(w.passError) {
 		machineID, err := w.db.GetMachineID()
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
@@ -531,6 +536,10 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
+		}
+		if batchNum == maxPushBatches && stats.UploadsRemaining {
+			w.resumeComments = cur.comment
+			w.refusedComments = cur.unsentComments
 		}
 	}
 	if batchNum == maxPushBatches {
@@ -1026,6 +1035,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if cur.unsentJobs == nil {
 		cur.unsentJobs = make(map[int64]JobSyncMark)
 		cur.unsentReviews = make(map[int64]string)
+	}
+	if cur.unsentComments == nil {
 		cur.unsentComments = make(map[int64]struct{})
 	}
 	for _, job := range jobs {

@@ -2497,6 +2497,31 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 	}
 }
 
+func TestIntegration_SyncNowResumesAfterRefusedComments(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("source", "synthetic-repo", "1h")
+	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	require.NoError(t, node.DB.CancelJob(job.ID))
+	for range 510 {
+		_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
+		require.NoError(t, err)
+	}
+	for range 10 {
+		_, err := node.DB.AddCommentToJob(job.ID, "human", "good")
+		require.NoError(t, err)
+	}
+	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
+	first, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.True(t, first.UploadsRemaining)
+	second, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 10, second.PushedResponses)
+	assert.False(t, second.UploadsRemaining)
+	env.assertPgCount("responses", 10)
+}
+
 func TestIntegration_SyncNowPullsWhenJobAndReviewWritesFail(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
 	source := env.setupNode("source", "synthetic-repo", "1h")
