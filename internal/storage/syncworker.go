@@ -482,8 +482,11 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		prevJob, prevComment := cur.job, cur.comment
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
-			w.observeFailure(err)
-			return nil, fmt.Errorf("push: %w", err)
+			if !reportableSyncError(w.passError) {
+				w.observeFailure(err)
+				return nil, fmt.Errorf("push: %w", err)
+			}
+			log.Printf("Sync: push stopped after upload failure: %v", err)
 		}
 		stats.PushedJobs += pushed.Jobs
 		stats.PushedReviews += pushed.Reviews
@@ -976,10 +979,11 @@ type pgCommitKey struct {
 // pushCursor lasts one push pass, or the initial passes that resume one another.
 // Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
-	job, reviewJob, comment    int64
-	unsentJobs, unsentComments map[int64]struct{}
-	repoIDs                    map[string]int64 // 0 marks a repository PostgreSQL rejected
-	commitIDs                  map[pgCommitKey]int64
+	job, reviewJob, comment int64
+	unsentJobs              map[int64]JobSyncMark
+	unsentComments          map[int64]struct{}
+	repoIDs                 map[string]int64 // 0 marks a repository PostgreSQL rejected
+	commitIDs               map[pgCommitKey]int64
 }
 
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
@@ -1019,11 +1023,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	if cur.unsentJobs == nil {
-		cur.unsentJobs = make(map[int64]struct{})
+		cur.unsentJobs = make(map[int64]JobSyncMark)
 		cur.unsentComments = make(map[int64]struct{})
 	}
 	for _, job := range jobs {
-		cur.unsentJobs[job.ID] = struct{}{}
+		cur.unsentJobs[job.ID] = NewJobSyncMark(job)
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
@@ -1176,7 +1180,7 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 		return false, err
 	}
 	for _, job := range jobs {
-		if _, found := cur.unsentJobs[job.ID]; !found {
+		if previous, found := cur.unsentJobs[job.ID]; !found || previous != NewJobSyncMark(job) {
 			return true, nil
 		}
 	}

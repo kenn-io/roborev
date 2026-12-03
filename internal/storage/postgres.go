@@ -847,9 +847,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	for i, c := range commits {
 		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
 		if err != nil {
-			if firstErr == nil || !syncDataError(err) {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		ids[i], success[i] = id, true
@@ -1801,14 +1799,19 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 	return p.insertResponsesIndividually(ctx, responses)
 }
 
+func preferredSyncError(first, next error) error {
+	if first == nil || (syncDataError(first) && !syncDataError(next)) {
+		return next
+	}
+	return first
+}
+
 func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
 	success := make([]bool, len(responses))
 	var firstErr error
 	for i, response := range responses {
 		if err := p.InsertResponse(ctx, response); err != nil {
-			if firstErr == nil || (syncDataError(firstErr) && !syncDataError(err)) {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		success[i] = true
@@ -1873,24 +1876,18 @@ func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs
 	for i, jw := range jobs {
 		batch := &pgx.Batch{}
 		if err := queueJobUpsert(batch, jw); err != nil {
-			if firstErr == nil || (syncDataError(firstErr) && !syncDataError(err)) {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		br := p.pool.SendBatch(ctx, batch)
 		_, execErr := br.Exec()
 		closeErr := br.Close()
 		if execErr != nil {
-			if firstErr == nil || (syncDataError(firstErr) && !syncDataError(execErr)) {
-				firstErr = execErr
-			}
+			firstErr = preferredSyncError(firstErr, execErr)
 			continue
 		}
 		if closeErr != nil {
-			if firstErr == nil || (syncDataError(firstErr) && !syncDataError(closeErr)) {
-				firstErr = closeErr
-			}
+			firstErr = preferredSyncError(firstErr, closeErr)
 			continue
 		}
 		success[i] = true

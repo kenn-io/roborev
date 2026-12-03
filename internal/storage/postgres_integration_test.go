@@ -2491,3 +2491,67 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 		})
 	}
 }
+
+func TestIntegration_SyncNowPullsWhenJobAndReviewWritesFail(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	source := env.setupNode("source", "synthetic-repo", "1h")
+	target := env.setupNode("target", "synthetic-repo", "1h")
+	local, _ := createCompletedReview(t, target.DB, target.Repo.ID, "local", "Test", "Test", "prompt", "review")
+	_, err := target.Worker.SyncNow()
+	require.NoError(t, err)
+	require.NoError(t, target.DB.MarkReviewClosedByJobID(local.ID, true))
+	job, err := target.DB.EnqueueJob(EnqueueOpts{RepoID: target.Repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	require.NoError(t, target.DB.CancelJob(job.ID))
+	_, remoteReview := createCompletedReview(t, source.DB, source.Repo.ID, "remote", "Test", "Test", "prompt", "review")
+	_, err = source.Worker.SyncNow()
+	require.NoError(t, err)
+	env.rejectWrites("review_jobs", "TRUE", "42501", "job write denied", false)
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review write denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_review BEFORE INSERT OR UPDATE ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.reject_review()`)
+	require.NoError(t, err)
+	var pulled bool
+	stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+		if p.Phase == "pull" {
+			pulled = true
+		}
+		return false
+	})
+	require.EqualError(t, err, "PostgreSQL authentication or permission denied; some work wasn't uploaded")
+	assert.Nil(t, stats)
+	assert.True(t, pulled)
+	review, err := target.DB.GetReviewByCommitSHA("remote")
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	assert.Equal(t, remoteReview.UUID, review.UUID)
+}
+
+func TestIntegration_SyncNowCountsChangedRefusedJob(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("source", "synthetic-repo", "1h")
+	var first int64
+	for i := range 500 {
+		ref := "good"
+		if i == 0 {
+			ref = "bad"
+		}
+		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, node.DB.CancelJob(job.ID))
+		if i == 0 {
+			first = job.ID
+		}
+	}
+	env.rejectWrites("review_jobs", "NEW.git_ref = 'bad' AND NEW.token_usage IS NULL", "23514", "invalid row", false)
+	stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+		if p.Phase == "push" && p.BatchNum == 1 {
+			_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ? WHERE id = ?`, `{"total_tokens":42}`, first)
+			require.NoError(t, err)
+		}
+		return true
+	})
+	require.NoError(t, err)
+	assert.True(t, stats.UploadsRemaining)
+	stats, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.PushedJobs)
+}
