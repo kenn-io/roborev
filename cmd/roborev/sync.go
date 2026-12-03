@@ -122,6 +122,8 @@ func syncNowCmd() *cobra.Command {
 
 			// Read streaming progress
 			scanner := bufio.NewScanner(resp.Body)
+			completed := false
+			progressLineOpen := false
 			var finalPushed, finalPulled struct {
 				Jobs      int `json:"jobs"`
 				Reviews   int `json:"reviews"`
@@ -164,18 +166,23 @@ func syncNowCmd() *cobra.Command {
 						totalResps := getInt(msg, "total_resps")
 						fmt.Printf("\rPushing: batch %d (total: %d jobs, %d reviews, %d comments)     ",
 							batch, totalJobs, totalRevs, totalResps)
+						progressLineOpen = true
 					case "pull":
 						totalJobs := getInt(msg, "total_jobs")
 						totalRevs := getInt(msg, "total_revs")
 						totalResps := getInt(msg, "total_resps")
 						fmt.Printf("\rPulled: %d jobs, %d reviews, %d comments     \n",
 							totalJobs, totalRevs, totalResps)
+						progressLineOpen = false
 					}
 				case "error":
 					fmt.Println()
 					return fmt.Errorf("sync failed: %s", getString(msg, "error"))
 				case "complete":
-					fmt.Println() // Clear the progress line
+					completed = true
+					if progressLineOpen {
+						fmt.Println()
+					}
 					if pushed, ok := msg["pushed"].(map[string]any); ok {
 						finalPushed.Jobs = getInt(pushed, "jobs")
 						finalPushed.Reviews = getInt(pushed, "reviews")
@@ -189,6 +196,16 @@ func syncNowCmd() *cobra.Command {
 				}
 			}
 
+			if !completed {
+				if progressLineOpen {
+					fmt.Println()
+				}
+				msg := "sync ended before the daemon reported completion; retry 'roborev sync now', or run 'roborev sync status' to check the connection and pending pushes"
+				if err := scanner.Err(); err != nil {
+					return fmt.Errorf("%s: %w", msg, err)
+				}
+				return fmt.Errorf("%s", msg)
+			}
 			if err := scanner.Err(); err != nil {
 				return fmt.Errorf("error reading sync progress: %w", err)
 			}
