@@ -229,6 +229,10 @@ func (db *DB) GetOrCreateSyncStateValueWith(key string, create func() (string, e
 // GetMachineID returns this machine's unique identifier, creating one if it doesn't exist.
 // Caches the first successful read and regenerates empty stored values.
 func (db *DB) GetMachineID() (uuid.UUID, error) {
+	return db.GetMachineIDContext(context.Background())
+}
+
+func (db *DB) GetMachineIDContext(ctx context.Context) (uuid.UUID, error) {
 	db.machineIDMu.Lock()
 	defer db.machineIDMu.Unlock()
 	if db.machineID != uuid.Nil() {
@@ -237,7 +241,7 @@ func (db *DB) GetMachineID() (uuid.UUID, error) {
 
 	// Try to insert a new ID, ignoring if one already exists
 	newID := uuid.New()
-	_, err := db.Exec(`
+	_, err := db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO sync_state (key, value) VALUES (?, ?)
 	`, SyncStateMachineID, newID)
 	if err != nil {
@@ -246,14 +250,14 @@ func (db *DB) GetMachineID() (uuid.UUID, error) {
 
 	// Always select the stored value (either ours or a concurrent caller's)
 	var id string
-	err = db.QueryRow(`SELECT value FROM sync_state WHERE key = ?`, SyncStateMachineID).Scan(&id)
+	err = db.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = ?`, SyncStateMachineID).Scan(&id)
 	if err != nil {
 		return uuid.Nil(), fmt.Errorf("get machine ID: %w", err)
 	}
 
 	// Treat empty value as missing (could happen from manual edits or past bugs)
 	if id == "" {
-		_, err = db.Exec(`UPDATE sync_state SET value = ? WHERE key = ?`, newID, SyncStateMachineID)
+		_, err = db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ?`, newID, SyncStateMachineID)
 		if err != nil {
 			return uuid.Nil(), fmt.Errorf("update empty machine ID: %w", err)
 		}
@@ -419,8 +423,12 @@ func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, sk
 			continue
 		}
 
-		if _, err := db.GetOrCreateRepo(r.path, identity, source); err != nil {
-			// May fail due to duplicate identity - skip
+		if _, err := db.GetOrCreateRepoContext(ctx, r.path, identity, source); err != nil {
+			if ctx.Err() != nil {
+				return backfilled, skipped, ctx.Err()
+			}
+			skipped++
+			log.Printf("Sync: failed to save identity for repo %d: %v", r.id, err)
 			continue
 		}
 		backfilled++

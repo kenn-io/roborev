@@ -2378,6 +2378,9 @@ func (s *Server) humaExportReviews(
 		Limit:        limit,
 	})
 	if err != nil {
+		if errors.Is(err, storage.ErrHistoricalReviewRestorationPending) {
+			return nil, huma.Error503ServiceUnavailable(err.Error())
+		}
 		return nil, exportCursorError(err)
 	}
 	databaseID, err := s.db.GetDatabaseID()

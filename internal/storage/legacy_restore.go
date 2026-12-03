@@ -29,7 +29,7 @@ func (db *DB) restoreLegacyReviews() error {
 func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 	restored, unstructured := 0, 0
 	var after int64
-	machineID, err := db.GetMachineID()
+	machineID, err := db.GetMachineIDContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -37,7 +37,7 @@ func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		records, err := db.unresolvedLegacyReviews(after, legacyReviewBatchSize, true)
+		records, err := db.unresolvedLegacyReviewsContext(ctx, after, legacyReviewBatchSize, true)
 		if err != nil {
 			return err
 		}
@@ -48,7 +48,7 @@ func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		n, u, err := restoreLegacyPage(tx, records, machineID)
+		n, u, err := restoreLegacyPageContext(ctx, tx, records, machineID)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -68,6 +68,10 @@ func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 }
 
 func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) (restored, unstructured int, err error) {
+	return restoreLegacyPageContext(context.Background(), tx, records, machineID)
+}
+
+func restoreLegacyPageContext(ctx context.Context, tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) (restored, unstructured int, err error) {
 	for _, record := range records {
 		if record.JobType == "" {
 			continue
@@ -75,14 +79,14 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 		// Recheck archive eligibility inside the write transaction so archives
 		// retired by a concurrent rerun after the page query stay archived.
 		var unresolved bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM legacy_reviews WHERE archive_id = ? AND resolved_at IS NULL)`, record.ID).Scan(&unresolved); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM legacy_reviews WHERE archive_id = ? AND resolved_at IS NULL)`, record.ID).Scan(&unresolved); err != nil {
 			return restored, unstructured, err
 		}
 		if !unresolved {
 			continue
 		}
 		var active bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviews WHERE job_id = ? OR uuid = ?)`, record.JobID, record.uuid).Scan(&active); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM reviews WHERE job_id = ? OR uuid = ?)`, record.JobID, record.uuid).Scan(&active); err != nil {
 			return restored, unstructured, err
 		}
 		if active {
@@ -90,7 +94,7 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 		}
 		raw, refusal := convertLegacyRecord(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
 		if refusal == nil {
-			if err := resolveLegacyReview(tx, record.ID, raw, machineID); err != nil {
+			if err := resolveLegacyReviewContext(ctx, tx, record.ID, raw, machineID); err != nil {
 				return restored, unstructured, err
 			}
 		} else {
@@ -104,7 +108,7 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 			}
 			// Review IDs may have been reused after archival. Keep them when
 			// available; the archived numeric job ID stays unchanged.
-			_, err = tx.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
+			_, err = tx.ExecContext(ctx, `INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at)
  SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END,
  job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
@@ -130,16 +134,16 @@ func (db *DB) MigrateReview(id int64, raw jsontext.Value) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := migrateReview(tx, id, raw, machineID); err != nil {
+	if err := migrateReviewContext(context.Background(), tx, id, raw, machineID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func migrateReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
+func migrateReviewContext(ctx context.Context, tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
 	var current, threshold, jobType string
 	var jobID int64
-	if err := tx.QueryRow(`SELECT r.structured_output, r.job_id, j.job_type, COALESCE(j.min_severity, '')
+	if err := tx.QueryRowContext(ctx, `SELECT r.structured_output, r.job_id, j.job_type, COALESCE(j.min_severity, '')
  FROM reviews r JOIN review_jobs j ON j.id = r.job_id WHERE r.id = ?`, id).Scan(&current, &jobID, &jobType, &threshold); err != nil {
 		return err
 	}
@@ -158,7 +162,7 @@ func migrateReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID
 		return fmt.Errorf("%w: import requires a structured review document", ErrInvalidReviewDocument)
 	}
 	if jobType == JobTypeSynthesis {
-		sources, err := legacySynthesisSources(tx, jobID)
+		sources, err := legacySynthesisSourcesContext(ctx, tx, jobID)
 		if err != nil {
 			return err
 		}
@@ -175,9 +179,9 @@ func migrateReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID
 	if !doc.UnableToReview() {
 		verdict = verdictToBool(VerdictFromPassed(doc.Passed(threshold)))
 	}
-	if _, err := tx.Exec(`UPDATE reviews SET structured_output = ?, output = '', verdict_bool = ?, updated_at = datetime('now'), updated_by_machine_id = ?, synced_at = NULL WHERE id = ?`, string(raw), verdict, machineID, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE reviews SET structured_output = ?, output = '', verdict_bool = ?, updated_at = datetime('now'), updated_by_machine_id = ?, synced_at = NULL WHERE id = ?`, string(raw), verdict, machineID, id); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE legacy_reviews SET resolved_at = datetime('now') WHERE uuid = (SELECT uuid FROM reviews WHERE id = ?)`, id)
+	_, err = tx.ExecContext(ctx, `UPDATE legacy_reviews SET resolved_at = datetime('now') WHERE uuid = (SELECT uuid FROM reviews WHERE id = ?)`, id)
 	return err
 }

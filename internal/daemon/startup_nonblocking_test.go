@@ -702,3 +702,40 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 
 	stopTestServer(t, server, errCh)
 }
+
+func TestHumaExportReviewsReturns503WhileArchivedRestorationPending(t *testing.T) {
+	testenv.SetDataDir(t)
+	ctx := t.Context()
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	setupDB, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	repo, err := setupDB.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	job, err := setupDB.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "export-503", Agent: "test"})
+	require.NoError(t, err)
+	_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	_, err = setupDB.ExecContext(ctx, `
+		INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, verdict_bool, structured_output, uuid, migration_error, resolved_at)
+		VALUES (?, 'test', 'Archived prose.', datetime('now'), 0, 1, NULL, '00000000-0000-4000-8000-000000000503', 'unstructured', NULL)
+	`, job.ID)
+	require.NoError(t, err)
+	_, err = setupDB.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, setupDB.Close())
+
+	deferred, err := storage.OpenWithOptions(dbPath, storage.OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+	cfg := config.DefaultConfig()
+	cfg.Web.Enabled = false
+	server := NewServer(deferred, cfg, "")
+
+	_, err = server.humaExportReviews(ctx, &ExportReviewsInput{})
+	require.Error(t, err)
+	var statusErr interface{ GetStatus() int }
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+}
