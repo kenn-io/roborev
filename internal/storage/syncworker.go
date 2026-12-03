@@ -1142,9 +1142,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 
-	for _, response := range responses {
-		cur.unsentComments[response.ID] = struct{}{}
-	}
 	if len(responses) > 0 {
 		success, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
@@ -1161,6 +1158,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				delete(cur.unsentComments, responses[i].ID)
 				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
 				stats.Responses++
+			} else if syncDataError(err) {
+				cur.unsentComments[responses[i].ID] = struct{}{}
 			}
 		}
 		if len(syncedResponseIDs) > 0 {

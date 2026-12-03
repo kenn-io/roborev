@@ -613,6 +613,38 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	assert.Zero(t, pending)
 }
 
+func TestIntegration_InitialSyncRetriesInterruptedComments(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("source", "synthetic-repo", "1h")
+	job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "initial", "Test", "Review", "prompt", "review")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err = node.DB.AddCommentToJob(job.ID, "human", "bad")
+		require.NoError(t, err)
+	}
+	_, err = node.DB.AddCommentToJob(job.ID, "human", "slow")
+	require.NoError(t, err)
+	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.slow_comment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.response = 'slow' THEN PERFORM pg_sleep(2); END IF; RETURN NEW; END $$; CREATE TRIGGER slow_comment BEFORE INSERT ON roborev.responses FOR EACH ROW EXECUTE FUNCTION roborev.slow_comment()`)
+	require.NoError(t, err)
+	cur := pushCursor{}
+	attempts := 0
+	connected := initialSync(t.Context(), &cur, func() error {
+		attempts++
+		return node.Worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+	}, func() error {
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_comment ON roborev.responses`)
+		return err
+	})
+	require.True(t, connected)
+	assert.Equal(t, 2, attempts)
+	env.assertPgCount("responses", 1)
+	var rejected int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT last_value FROM roborev.rejected_job_writes`).Scan(&rejected))
+	assert.Equal(t, 1+syncBatchSize, rejected)
+}
+
 func TestIntegration_SyncStopsScanningAfterRemoteWriteFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := newIntegrationEnv(t)
 	db := env.openDB("remote-write-failure.db")
