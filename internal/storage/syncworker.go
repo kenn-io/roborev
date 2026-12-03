@@ -932,6 +932,10 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		w.syncMu.Release(1)
 		if err != nil {
 			cur.job, cur.reviewJob, cur.comment = prevJob, prevReview, prevComment // replay the interrupted batch
+			if stats.Jobs > 0 {
+				// Those jobs stay marked synced, so retry must revisit their comments.
+				cur.comment = 0
+			}
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
 		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.comment == prevComment) || batchFailed) {
