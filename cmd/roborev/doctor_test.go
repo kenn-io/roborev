@@ -97,6 +97,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
 	assert.Contains(t, check.Fix, repo.Path())
+	assert.Contains(t, check.Fix, "run roborev repo move . . from the main checkout")
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
@@ -143,7 +144,7 @@ func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, repo.Path(), lookupPath)
-	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Path(), runtime.GOOS))
+	assert.Contains(t, check.Fix, "run roborev repo move . . from the main checkout at "+repo.Path())
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
@@ -807,8 +808,4 @@ func TestDoctorCICommentSilenceAdvice(t *testing.T) {
 	assert.Equal(t, doctorInfo, got.Status)
 	assert.Equal(t, []string{"Requires commit status-write permission for your GitHub App or personal token."}, got.Details)
 	assert.NotContains(t, got.Summary, "App required")
-}
-
-func TestDoctorMoveCommandWindows(t *testing.T) {
-	assert.Equal(t, `roborev repo move "C:\work space\repo" "C:\work space\repo"`, doctorMoveCommand(`C:\work space\repo`, "windows"))
 }

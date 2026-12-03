@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -109,17 +108,8 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 		ID: "repo.registered", Category: "repo", Status: doctorWarn,
 		Summary: fmt.Sprintf("registered as %s, but %s is now %s", registeredName, label, currentName),
 		Details: []string{"Agent reminders are off for this checkout."},
-		Fix:     fmt.Sprintf("If this is the same repository at %s, run %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", path, doctorMoveCommand(path, runtime.GOOS)),
+		Fix:     fmt.Sprintf("If this is the same repository, run roborev repo move . . from the main checkout at %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", path),
 	}
-}
-
-func doctorMoveCommand(path, goos string) string {
-	quoted := daemon.ShellEscape(path)
-	if goos == "windows" {
-		// Double quotes work in both cmd.exe and PowerShell.
-		quoted = `"` + path + `"`
-	}
-	return "roborev repo move " + quoted + " " + quoted
 }
 
 func doctorFullIdentity(identity string) string {
