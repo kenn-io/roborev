@@ -198,7 +198,7 @@ roborev review --branch --type security  # Security review of branch
 | `design` | Completeness, feasibility, task scoping, missing considerations |
 | `exhaustive` | The default review, told to report every problem it can support, including concrete low-severity ones, and how many findings a change of this size usually has (6 per 100 changed lines, at most 40). Expect more findings and longer, costlier reviews than the default. |
 | `lookahead` | Time-series look-ahead bias (a.k.a. peekahead / future-data leakage): window/lag direction, train/test ordering, fit-on-full-series, as-of join alignment, point-in-time correctness, label/target leakage |
-| `test-value` | Added or modified tests that protect nothing or belong in benchmarks: tests of dependency behavior, self-confirming assertions, static text checks, unreachable scenarios, duplicate coverage, fixtures that bypass the behavior under test, and smuggled benchmarks, timing gates, or production-scale fixtures. Findings are low severity unless the test fails to detect a serious defect, leaves important behavior unguarded, or smuggles a benchmark, timing gate, or production-scale fixture. |
+| `test-value` | Added or modified tests that protect nothing or belong in benchmarks: tests of dependency behavior, self-confirming assertions, static text checks, unreachable scenarios, duplicate coverage, fixtures that bypass the behavior under test, and performance measurements or production-scale fixtures run as ordinary tests. Findings are low severity unless the test fails to detect a serious defect, leaves important behavior unguarded, or runs a performance measurement or production-scale fixture in the default test suite. |
 
 Review types work with all review modes (`--branch`, `--dirty`, `--since`,
 single commits, ranges).
@@ -211,8 +211,11 @@ at the severity supported by the evidence.
 `exhaustive` uses the same agent and model settings as the default review.
 
 `test-value` is opt-in. It recommends removing tests that protect no behavior
-the repository owns; it never recommends adding tests or expanding coverage.
-Normal code reviews keep their existing testing guidance.
+the repository owns and moving performance measurements or production-scale
+fixtures out of the default test suite; it never recommends adding tests or
+expanding coverage. Normal code reviews still check for missing test coverage
+using small injected boundary sizes and avoid requesting production-scale
+fixtures or PR-suite benchmarks.
 
 The `security` and `design` types can have their own agent and model
 configuration via `{type}_agent` and `{type}_model` in `.roborev.toml` or global
