@@ -718,6 +718,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 						return nil
 					}
 					if err != nil {
+						if waitAbandoned(ctx, err) {
+							return err
+						}
 						return fmt.Errorf("branch review failed: %w", err)
 					}
 				}
@@ -1352,6 +1355,9 @@ func runRefineAllBranches(
 	}
 
 	if waitErr != nil {
+		if len(failedBranches) > 0 {
+			return fmt.Errorf("refine failed on %d branch(es): %s: %w", len(failedBranches), strings.Join(failedBranches, ", "), waitErr)
+		}
 		return waitErr
 	}
 	if len(failedBranches) > 0 {

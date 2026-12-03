@@ -292,6 +292,35 @@ func TestRefineWaitStopsAfterOutage(t *testing.T) {
 	assert.Zero(t, d.enqueues)
 }
 
+func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	d.allowBranchReview = true
+	d.onReview = func(r *storage.Review) {
+		if r.JobID == 8 {
+			r.VerdictBool = new(1)
+		} else if r.JobID == 9 {
+			d.unreachableReview = true
+		}
+	}
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
+		NameStr: "refine-branch-wait-test",
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
+			return "Fixed", nil
+		},
+	})
+	var unreachable *daemon.DaemonUnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.EqualValues(t, 10, unreachable.JobID)
+	assert.NotContains(t, err.Error(), "branch review failed")
+}
+
 func runRefineHistoryTest(t *testing.T, repo *TestGitRepo, base string, rounds int, review agent.Agent) error {
 	t.Helper()
 	originalUnsafe := agent.AllowUnsafeAgents()

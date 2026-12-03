@@ -18,8 +18,7 @@ import (
 )
 
 // The daemon restarts mid-wait (an update, a crash, a service restart). Its
-// startup requeues the running job, so the review still finishes. `roborev
-// wait` and `roborev review --wait` give up on the first failed poll.
+// startup requeues the running job, so the review still finishes.
 func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 	setupFastPolling(t)
 	var polls atomic.Int32
@@ -80,6 +79,23 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	cmd := &cobra.Command{}
 	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false))
 	assert.EqualValues(t, 2, reviews.Load())
+}
+
+func TestWaitForJobReviewFetchOutage(t *testing.T) {
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs" {
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
+	require.ErrorContains(t, err, "fetch the review for job 7")
+	assert.NotContains(t, err.Error(), "may still be running")
 }
 
 func TestReviewWaitRecoversFailedPoll(t *testing.T) {

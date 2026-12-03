@@ -74,6 +74,11 @@ func TestRetryWaitPoll(t *testing.T) {
 		assert.ErrorContains(t, err, "job 7 may still be running")
 		assert.NotContains(t, err.Error(), "roborev job wait")
 
+		serverError := &StatusError{Code: http.StatusInternalServerError, Message: "database failed"}
+		_, err = RetryWaitPoll(t.Context(), 7, func() (int, error) { return 0, serverError })
+		require.ErrorIs(t, err, serverError)
+		assert.NotErrorAs(t, err, &unreachable)
+
 		ctx, cancel = context.WithCancel(t.Context())
 		calls = 0
 		_, err = RetryWaitPoll(ctx, 7, func() (int, error) { calls++; cancel(); return 0, outage })
@@ -107,6 +112,22 @@ func TestHTTPClientWaitForReviewRecovers(t *testing.T) {
 	assert.Equal(t, "Review complete", review.Output)
 	assert.EqualValues(t, 2, jobs.Load())
 	assert.EqualValues(t, 2, reviews.Load())
+}
+
+func TestHTTPClientWaitForReviewFetchOutage(t *testing.T) {
+	old := WaitOutageLimit
+	WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { WaitOutageLimit = old })
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs" {
+			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := client.WaitForReview(t.Context(), 7)
+	require.ErrorContains(t, err, "fetch the review for job 7")
+	assert.NotContains(t, err.Error(), "may still be running")
 }
 
 func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {

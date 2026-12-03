@@ -65,9 +65,8 @@ type Client interface {
 // DefaultPollInterval is the default polling interval for WaitForReview.
 // Tests can override this to speed up polling-based tests.
 var (
-	DefaultPollInterval  = 2 * time.Second
-	WaitOutageLimit      = 10 * time.Minute
-	WaitRetryMaxInterval = 5 * time.Second
+	DefaultPollInterval = 2 * time.Second
+	WaitOutageLimit     = 10 * time.Minute
 )
 
 type StatusError struct {
@@ -78,20 +77,32 @@ type StatusError struct {
 func (e *StatusError) Error() string { return e.Message }
 
 type DaemonUnreachableError struct {
-	JobID int64
-	Err   error
+	JobID          int64
+	Err            error
+	ReviewComplete bool
 }
 
 func (e *DaemonUnreachableError) Error() string {
+	if e.ReviewComplete {
+		return fmt.Sprintf("cannot reach the roborev daemon to fetch the review for job %d: %v", e.JobID, e.Err)
+	}
 	return fmt.Sprintf("cannot reach the roborev daemon; job %d may still be running: %v", e.JobID, e.Err)
 }
 
 func (e *DaemonUnreachableError) Unwrap() error { return e.Err }
 
+// ReviewFetchError records that a job completed before its review became unreachable.
+func ReviewFetchError(err error) error {
+	if unreachable, ok := errors.AsType[*DaemonUnreachableError](err); ok {
+		return &DaemonUnreachableError{JobID: unreachable.JobID, Err: unreachable.Err, ReviewComplete: true}
+	}
+	return err
+}
+
 // RetryWaitPoll retries transient failures for one continuous outage.
 func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, error)) (T, error) {
 	policy := backoff.NewExponentialBackOff()
-	policy.MaxInterval = WaitRetryMaxInterval
+	policy.MaxInterval = 5 * time.Second
 	value, err := backoff.Retry(ctx, func() (T, error) {
 		if err := ctx.Err(); err != nil {
 			var zero T
@@ -114,7 +125,7 @@ func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, erro
 			return value, err
 		}
 		return value, backoff.Permanent(err)
-	}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(WaitOutageLimit))
+	}, backoff.WithBackOff(policy), backoff.WithMaxElapsedTime(WaitOutageLimit))
 	if err == nil {
 		return value, nil
 	}
@@ -124,6 +135,9 @@ func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, erro
 	retryErr := backoff.AsRetryError(err)
 	if retryErr.LastErr != nil {
 		if errors.Is(err, backoff.ErrPermanent) {
+			return value, retryErr.LastErr
+		}
+		if status, ok := errors.AsType[*StatusError](retryErr.LastErr); ok && status.Code == http.StatusInternalServerError {
 			return value, retryErr.LastErr
 		}
 		return value, &DaemonUnreachableError{JobID: jobID, Err: retryErr.LastErr}
@@ -309,7 +323,7 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 		case storage.JobStatusDone:
 			review, err := RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return c.GetReviewByJobID(ctx, jobID) })
 			if err != nil {
-				return nil, err
+				return nil, ReviewFetchError(err)
 			}
 			if review != nil {
 				return review, nil

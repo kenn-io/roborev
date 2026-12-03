@@ -128,7 +128,7 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		return fmt.Errorf("no review found for job %d", jobID)
 	}
 	if err != nil {
-		return err
+		return daemon.ReviewFetchError(err)
 	}
 
 	if !quiet {
