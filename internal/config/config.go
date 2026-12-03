@@ -477,7 +477,8 @@ type Config struct {
 	DroidHook DroidHookConfig `toml:"droid_hook"`
 
 	// Kata task-context integration for review prompts
-	KataContext KataContextConfig `toml:"kata_context"`
+	KataContext    KataContextConfig    `toml:"kata_context"`
+	SessionContext SessionContextConfig `toml:"session_context"`
 	// Optional connections to other services. Global-only: credentials and
 	// endpoints are the daemon owner's choice, never a repository's.
 	Integrations IntegrationsConfig `toml:"integrations"`
@@ -757,6 +758,9 @@ func (c *Config) Validate() (err error) {
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := c.Budget.Validate(); err != nil {
 		return err
 	}
@@ -977,7 +981,8 @@ type RepoConfig struct {
 	Hooks []HookConfig `toml:"hooks,omitempty"`
 
 	// Kata task-context integration for review prompts (per-repo)
-	KataContext KataContextConfig `toml:"kata_context"`
+	KataContext    KataContextConfig    `toml:"kata_context"`
+	SessionContext SessionContextConfig `toml:"session_context"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -998,6 +1003,9 @@ func (c *RepoConfig) Validate() (err error) {
 		err = markConfigValidationError(err)
 	}()
 	if err := c.Schedule.Validate(); err != nil {
+		return err
+	}
+	if err := c.SessionContext.Validate(); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
