@@ -146,15 +146,14 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
 	}
-	undo, err := githook.InstallRepoWithUndo(ctx, mainRoot, githook.InstallOptions{BinaryPath: binary})
-	if err == nil {
-		_, err = s.registerRepoPath(ctx, mainRoot)
+	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and press Add repository again.", err))
 	}
-	if err != nil {
-		if undo != nil {
-			err = errors.Join(err, undo())
-		}
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("add repository: %v", err))
+	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and press Add repository again.", err))
+	}
+	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press Add repository again to finish setup.", err))
 	}
 	return s.webRepositories(ctx)
 }

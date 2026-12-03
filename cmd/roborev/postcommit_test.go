@@ -70,37 +70,6 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 }
 
-func TestPostCommitMoveDuringEnqueueRetriesImmediateCommit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows cannot move the checkout while its lock file is open")
-	}
-	repo, mux := setupTestEnvironment(t)
-	moved := filepath.Join(t.TempDir(), "moved")
-	requests := make(chan daemon.EnqueueRequest, 2)
-	var calls atomic.Int32
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req daemon.EnqueueRequest
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		requests <- req
-		if calls.Add(1) == 1 {
-			assert.NoError(t, os.Rename(repo.Dir, moved))
-			http.Error(w, "repository moved", http.StatusConflict)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-	base := repo.CommitFile("base", "base", "base")
-	head := repo.CommitFile("next", "next", "next")
-	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Contains(t, stderr, "the next commit or push will retry it")
-	assert.Equal(t, "HEAD", (<-requests).GitRef)
-	_, stderr, err = executePostCommitCmd("--repo", moved, "--flush")
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
-	assert.Equal(t, base+".."+head, (<-requests).GitRef)
-}
-
 func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
@@ -375,68 +344,6 @@ func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 	base := repo.Run("rev-parse", head+"~5")
 	assert.Equal(t, base+".."+head, req.GitRef)
 	assert.Empty(t, requests, "batch must enqueue exactly once")
-}
-
-func TestPostCommitBatchSkipsPausedCommits(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	paused := true
-	mux.HandleFunc("/api/post-commit/paused", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]bool{"paused": paused})
-	})
-	repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
-	for _, name := range []string{"one", "two"} {
-		repo.CommitFile(name, name, name)
-		_, _, err := executePostCommitCmd("--repo", repo.Dir)
-		require.NoError(t, err)
-	}
-	pausedHead := repo.Run("rev-parse", "HEAD")
-	paused = false
-	repo.CommitFile("three", "three", "three")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Empty(t, requests)
-	repo.CommitFile("four", "four", "four")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("five", "five", "five")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	require.Len(t, requests, 1)
-	assert.Equal(t, pausedHead+".."+head, (<-requests).GitRef)
-}
-
-func TestPostCommitBatchRetriesPauseCheck(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueueCapture(t, mux)
-	var calls atomic.Int32
-	var paused atomic.Bool
-	paused.Store(true)
-	mux.HandleFunc("/api/post-commit/paused", func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]bool{"paused": paused.Load()})
-	})
-	repo.CommitFile("base", "base", "base")
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 3`)
-	one := repo.CommitFile("one", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	paused.Store(false)
-	for _, name := range []string{"two", "three"} {
-		repo.CommitFile(name, name, name)
-		_, _, err = executePostCommitCmd("--repo", repo.Dir)
-		require.NoError(t, err)
-	}
-	assert.Empty(t, requests)
-	four := repo.CommitFile("four", "four", "four")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	require.Len(t, requests, 1)
-	assert.Equal(t, one+".."+four, (<-requests).GitRef)
 }
 
 func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(

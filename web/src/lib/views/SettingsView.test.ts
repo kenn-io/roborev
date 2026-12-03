@@ -546,7 +546,7 @@ describe("SettingsView repositories", () => {
     expect(
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).toHaveAccessibleDescription(
-      /without catching up later.*Unfinished batches may be discarded.*Full-branch reviews can still include paused commits.*Scheduled analysis, goal reviews, and manual reviews continue/,
+      /Pausing skips automatic reviews of new commits.*Commits waiting in a batch when you resume are reviewed with that batch.*Scheduled analysis, goal reviews, and manual reviews continue/,
     );
     expect(
       screen.queryByRole("button", { name: "Save" }),

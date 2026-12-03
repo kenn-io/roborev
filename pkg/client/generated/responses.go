@@ -266,10 +266,6 @@ type PingResponse = PingInfo
 
 type PingErrorResponse = ErrorModel
 
-type GetPostCommitPausedResponse = PostCommitPausedOutputBody
-
-type GetPostCommitPausedErrorResponse = ErrorModel
-
 type SchedulePostCommitErrorResponse = ErrorModel
 
 type PauseQueueResponse = QueuePauseOutputBody
@@ -807,14 +803,6 @@ type PingResp struct {
 	StatusCode                        int
 	JSON200                           *PingResponse
 	ApplicationProblemPlusJSONDefault *PingErrorResponse
-}
-
-type GetPostCommitPausedResp struct {
-	HTTPResponse                      *http.Response
-	Body                              []byte
-	StatusCode                        int
-	JSON200                           *GetPostCommitPausedResponse
-	ApplicationProblemPlusJSONDefault *GetPostCommitPausedErrorResponse
 }
 
 type SchedulePostCommitResp struct {
@@ -1756,21 +1744,6 @@ func (c *RawClient) PingRaw(ctx context.Context, reqEditors ...runtime.RequestEd
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/ping",
 		Method:     "GET",
-	}, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-	return c.doer.Do(ctx, req)
-}
-
-func (c *RawClient) GetPostCommitPausedRaw(ctx context.Context, options *GetPostCommitPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
-	if options == nil {
-		options = &GetPostCommitPausedRequestOptions{}
-	}
-	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
-		RequestURL: c.apiClient.GetBaseURL() + "/api/post-commit/paused",
-		Method:     "GET",
-		Options:    options,
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

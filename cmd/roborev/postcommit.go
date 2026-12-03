@@ -20,7 +20,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
-	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 // hookHTTPClient returns an HTTP client for hook requests with the given
@@ -163,26 +162,6 @@ func postCommitCmd() *cobra.Command {
 			}
 			upgradeDeferred := false
 			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
-				if batch.Track {
-					paused, err := postCommitPaused(ctx, root)
-					if err != nil {
-						if err = ensureDaemon(); err == nil {
-							paused, err = postCommitPaused(ctx, root)
-						}
-					}
-					if err != nil {
-						hookLog(root, "fail", fmt.Sprintf("check pause state: %v", err))
-						return nil
-					}
-					if paused {
-						if err := advancePostCommitBatch(ctx, root, batch); err != nil {
-							hookLog(root, "fail", fmt.Sprintf("advance paused batch: %v", err))
-							return nil
-						}
-						hookLog(root, "skip", "reviews are paused")
-						return nil
-					}
-				}
 				hookLog(root, "skip", fmt.Sprintf(
 					"batch pending branch=%s commits=%d threshold=%d",
 					batch.Branch, batch.Pending, batchSize,
@@ -217,11 +196,7 @@ func postCommitCmd() *cobra.Command {
 					pendingHead, _ = git.ResolveSHACtx(ctx, root, "refs/heads/"+pendingBranch)
 				}
 			}
-			var immediatePending postCommitBatchDecision
 			keepPending := func(singleCommit bool) string {
-				if immediatePending.Track {
-					return "the next commit or push will retry it"
-				}
 				if batch.Track {
 					if batch.Reason != "" {
 						return ""
@@ -306,24 +281,6 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-			// Record an immediate review before contacting the daemon. The
-			// checkout may move while the request is in flight, making its
-			// original path unavailable when the daemon rejects the request.
-			if locked && !batch.Track && singleCommit && pendingHead != "" {
-				recorded, recordErr := rememberFailedPostCommit(ctx, root, pendingBranch, pendingHead)
-				if recordErr != nil {
-					hookLog(root, "fail", fmt.Sprintf("record pending commit: %v", recordErr))
-				} else if recorded {
-					statePath, pathErr := postCommitBatchStatePath(root)
-					if pathErr == nil {
-						state, _, stateErr := loadPostCommitBatchState(statePath)
-						if stateErr == nil {
-							immediatePending = postCommitBatchDecision{Track: true, ClearCheckpoint: true, Branch: pendingBranch, Head: pendingHead, statePath: statePath, state: state}
-						}
-					}
-				}
-			}
-
 			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
@@ -357,9 +314,6 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			checkpointErr := advancePostCommitBatch(ctx, root, batch)
-			if err := advancePostCommitBatch(ctx, root, immediatePending); err != nil {
-				checkpointErr = errors.Join(checkpointErr, err)
-			}
 			var skipped daemon.EnqueueSkippedResponse
 			_ = json.Unmarshal(body, &skipped)
 			message := fmt.Sprintf(
@@ -585,17 +539,4 @@ func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitB
 		return fmt.Errorf("daemon returned HTTP %d", response.StatusCode)
 	}
 	return nil
-}
-
-func postCommitPaused(ctx context.Context, root string) (bool, error) {
-	global, _ := config.LoadGlobal()
-	ep := getDaemonEndpoint()
-	response, err := newDaemonAPI(ep.BaseURL(), hookHTTPClient(ep, config.ResolveHookTimeout(root, global))).GetPostCommitPaused(ctx, &generated.GetPostCommitPausedRequestOptions{Query: &generated.GetPostCommitPausedQuery{RepoPath: root}})
-	if err != nil {
-		return false, err
-	}
-	if response == nil {
-		return false, errors.New("empty pause response")
-	}
-	return response.Paused, nil
 }

@@ -230,10 +230,9 @@
     <span class="hint">No repositories yet.</span>
   {:else}
     <p class="hint" id="pause-reviews-hint">
-      Pausing skips automatic reviews of new commits without catching up later.
-      Unfinished batches may be discarded. Full-branch reviews can still include
-      paused commits. Scheduled analysis, goal reviews, and manual reviews
-      continue.
+      Pausing skips automatic reviews of new commits. Commits waiting in a batch
+      when you resume are reviewed with that batch. Scheduled analysis, goal
+      reviews, and manual reviews continue.
     </p>
     <ul class="list">
       {#each repositories as repo (repo.root_path)}

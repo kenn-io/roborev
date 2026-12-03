@@ -237,54 +237,6 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 	}
 }
 
-func TestPostCommitRepositoryMovedBeforeEnqueue(t *testing.T) {
-	for _, panel := range []bool{false, true} {
-		for _, state := range []string{"", storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
-			t.Run(fmt.Sprintf("panel=%v/state=%s", panel, state), func(t *testing.T) {
-				server, ctx := repositoriesTestServer(t)
-				repo := testutil.NewGitRepo(t)
-				if panel {
-					repo.WriteFile(".roborev.toml", panelTOML)
-				}
-				sha := repo.CommitFile("a.txt", "a", "first")
-				registered, err := server.db.GetOrCreateRepo(repo.Path())
-				require.NoError(t, err)
-				if state != "" {
-					_, err = server.setWebRepositoryState(ctx, repo.Path(), state)
-					require.NoError(t, err)
-				}
-				server.testBeforePostCommitCheck = func() {
-					input := &MoveRepoInput{}
-					input.Body.RepoID = registered.ID
-					input.Body.Path = filepath.Join(t.TempDir(), "moved")
-					_, err := server.humaMoveRepo(ctx, input)
-					require.NoError(t, err)
-				}
-				response := postCommitEnqueue(t, server, repo, sha)
-				require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
-				assert.Contains(t, response.Body.String(), "repository moved")
-				jobs, err := server.db.ListJobs("", "", 0, 0)
-				require.NoError(t, err)
-				assert.Empty(t, jobs)
-			})
-		}
-	}
-}
-
-func TestPostCommitPausedAfterRemove(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	_, err := addWebRepository(ctx, server, repo.Path())
-	require.NoError(t, err)
-	input := &WebRepositoryRemoveInput{}
-	input.Body.RootPath = repo.Path()
-	_, err = server.humaRemoveWebRepository(ctx, input)
-	require.NoError(t, err)
-	state, err := server.humaPostCommitPaused(ctx, &PostCommitPausedInput{RepoPath: repo.Path()})
-	require.NoError(t, err)
-	assert.True(t, state.Body.Paused)
-}
-
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
@@ -402,21 +354,6 @@ func TestWebRepositoriesRefuseNonExecutableHook(t *testing.T) {
 	_, err := addWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusConflict, errorStatus(err))
 	assert.Contains(t, err.Error(), "post-commit")
-	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
-	repos, err := server.db.ListRepos()
-	require.NoError(t, err)
-	assert.Empty(t, repos)
-}
-
-func TestWebRepositoriesFailedAddRestoresCheckout(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_repo_insert BEFORE INSERT ON repos BEGIN SELECT RAISE(FAIL, 'injected'); END`)
-	require.NoError(t, err)
-	before := checkoutFiles(t, repo.Path())
-	_, err = addWebRepository(ctx, server, repo.Path())
-	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
-	assert.Contains(t, err.Error(), "injected")
 	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 	repos, err := server.db.ListRepos()
 	require.NoError(t, err)

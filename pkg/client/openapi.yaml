@@ -3252,21 +3252,6 @@ components:
         - service
         - version
       type: object
-    PostCommitPausedOutputBody:
-      additionalProperties: false
-      properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/PostCommitPausedOutputBody.json
-          format: uri
-          readOnly: true
-          type: string
-        paused:
-          type: boolean
-      required:
-        - paused
-      type: object
     PostCommitScheduleRequest:
       additionalProperties: false
       properties:
@@ -7204,32 +7189,6 @@ paths:
       summary: Get daemon liveness identity
       tags:
         - daemon
-  /api/post-commit/paused:
-    get:
-      operationId: get-post-commit-paused
-      parameters:
-        - explode: false
-          in: query
-          name: repo_path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PostCommitPausedOutputBody"
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ErrorModel"
-          description: Error
-      summary: Check whether automatic commit reviews are paused
-      tags:
-        - jobs
   /api/post-commit/schedule:
     post:
       operationId: schedule-post-commit

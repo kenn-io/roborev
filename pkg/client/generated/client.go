@@ -183,10 +183,6 @@ type ClientInterface interface {
 	Ping(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*PingResponse, error)
 	PingWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*PingResp, error)
 
-	// GetPostCommitPaused Check whether automatic commit reviews are paused
-	GetPostCommitPaused(ctx context.Context, options *GetPostCommitPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPostCommitPausedResponse, error)
-	GetPostCommitPausedWithResponse(ctx context.Context, options *GetPostCommitPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPostCommitPausedResp, error)
-
 	// SchedulePostCommit Schedule a pending post-commit batch after its quiet period
 	SchedulePostCommit(ctx context.Context, options *SchedulePostCommitRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
 	SchedulePostCommitWithResponse(ctx context.Context, options *SchedulePostCommitRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SchedulePostCommitResp, error)
@@ -2854,74 +2850,6 @@ func (c *Client) Ping(ctx context.Context, reqEditors ...runtime.RequestEditorFn
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ping")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// GetPostCommitPaused Check whether automatic commit reviews are paused
-func (c *Client) GetPostCommitPaused(ctx context.Context, options *GetPostCommitPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPostCommitPausedResponse, error) {
-	var err error
-
-	queryEncoding := map[string]runtime.QueryEncoding{
-		"repo_path": {Style: "form", Explode: &[]bool{false}[0]},
-	}
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:    c.apiClient.GetBaseURL() + "/api/post-commit/paused",
-		Method:        "GET",
-		Options:       options,
-		QueryEncoding: queryEncoding,
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetPostCommitPausedResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(GetPostCommitPausedErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "GetPostCommitPausedErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(GetPostCommitPausedResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "GetPostCommitPausedResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/post-commit/paused")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

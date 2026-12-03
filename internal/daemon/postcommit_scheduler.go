@@ -147,28 +147,3 @@ func (s *Server) flushPostCommitBatch(ctx context.Context, root, branch, head st
 	}
 	return err
 }
-
-// PostCommitPausedInput identifies the checkout whose automatic reviews are checked.
-type PostCommitPausedInput struct {
-	RepoPath string `query:"repo_path" required:"true"`
-}
-
-type PostCommitPausedOutput struct {
-	Body struct {
-		Paused bool `json:"paused"`
-	}
-}
-
-func (s *Server) humaPostCommitPaused(ctx context.Context, input *PostCommitPausedInput) (*PostCommitPausedOutput, error) {
-	root, err := gitrepo.MainRoot(ctx, input.RepoPath)
-	if err != nil {
-		return nil, huma.Error400BadRequest("not a git repository")
-	}
-	state, err := s.db.RepoReviewState(ctx, root)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	out := &PostCommitPausedOutput{}
-	out.Body.Paused = state != ""
-	return out, nil
-}

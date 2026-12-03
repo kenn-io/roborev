@@ -16,14 +16,12 @@ import type {
   GetJobLogParams,
   GetJobOutputParams,
   GetJobPatchParams,
-  GetPostCommitPausedParams,
   JobIDRequest,
   JobInvocationsOutputBody,
   JobStatusOutputBody,
   ListJobsOutputBody,
   ListJobsParams,
   PanelEnqueueResponse,
-  PostCommitPausedOutputBody,
   PostCommitScheduleRequest,
   RemapRequest,
   RemapResult,
@@ -655,40 +653,6 @@ export const startPanelSynthesis = async (
     },
     body: JSON.stringify(startPanelSynthesisInputBody),
   });
-};
-
-export const getGetPostCommitPausedUrl = (
-  params: GetPostCommitPausedParams,
-) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : String(value));
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/post-commit/paused?${stringifiedParams}`
-    : `/api/post-commit/paused`;
-};
-
-/**
- * @summary Check whether automatic commit reviews are paused
- */
-export const getPostCommitPaused = async (
-  params: GetPostCommitPausedParams,
-  options?: RequestInit,
-): Promise<PostCommitPausedOutputBody> => {
-  return roborevFetch<PostCommitPausedOutputBody>(
-    getGetPostCommitPausedUrl(params),
-    {
-      ...options,
-      method: "GET",
-    },
-  );
 };
 
 export const getSchedulePostCommitUrl = () => {
