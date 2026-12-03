@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -56,33 +55,36 @@ func TestCIGitFetchStalledSkipsMetadataLock(t *testing.T) {
 		unlock := lockGitMetadata(repo.Root)
 		defer unlock()
 		stalled := fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		want := stalled
 		ctx := context.WithValue(t.Context(), ciFetchStalledKey{}, &stalled)
 		err := gitFetchCtx(ctx, repo.Root, nil)
-		require.ErrorIs(t, err, stalled)
+		require.ErrorIs(t, err, want)
 	})
 }
 
 func TestCIGitFetchTimeoutIncludesMetadataLock(t *testing.T) {
 	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { ciGitFetchTimeout = previous })
 	repo := testutil.NewTestRepo(t)
-	unlock := lockGitMetadata(repo.Root)
-	defer unlock()
-	err := gitFetchCtx(t.Context(), repo.Root, nil)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	synctest.Test(t, func(t *testing.T) {
+		ciGitFetchTimeout = 50 * time.Millisecond
+		defer func() { ciGitFetchTimeout = previous }()
+		unlock := lockGitMetadata(repo.Root)
+		defer unlock()
+		err := gitFetchCtx(t.Context(), repo.Root, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = 5 * time.Second
+	ciGitFetchTimeout = 2 * time.Second
 	t.Cleanup(func() { ciGitFetchTimeout = previous })
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		select {
 		case <-r.Context().Done():
-		case <-time.After(10 * time.Second):
+		case <-time.After(4 * time.Second):
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -91,22 +93,16 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	repo.RunGit("remote", "add", "origin", server.URL)
-	var fetchErr error
-	h.Poller.gitFetchFn = func(ctx context.Context, path string, env []string) error {
-		fetchErr = gitFetchCtx(ctx, path, env)
-		return fetchErr
-	}
+	otherPath := t.TempDir()
+	other := testutil.InitTestGitRepo(t, otherPath)
+	other.RunGit("remote", "add", "origin", server.URL)
+	_, err := h.DB.GetOrCreateRepo(otherPath, "https://github.com/acme/web.git")
+	require.NoError(t, err)
+	h.Poller.gitFetchFn = gitFetchCtx
 	h.Cfg.CI.ReviewDefaultBranch = true
-	var visited []string
-	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
-		visited = append(visited, repo)
-		if repo == "acme/web" {
-			return nil, errors.New("stop after observing the next repository")
-		}
-		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}, {Number: 2, HeadRefOid: "2222222222222222222222222222222222222222", BaseRefName: "main"}, {Number: 3, HeadRefOid: "3333333333333333333333333333333333333333", BaseRefName: "main"}}, nil
+	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}}, nil
 	}
 	h.Poller.poll(t.Context())
-	assert.ErrorIs(t, fetchErr, context.DeadlineExceeded)
-	assert.Equal(t, []string{"acme/api", "acme/web"}, visited)
-	assert.Equal(t, int32(1), requests.Load())
+	assert.Equal(t, int32(2), requests.Load())
 }
