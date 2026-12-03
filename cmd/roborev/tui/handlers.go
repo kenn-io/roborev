@@ -14,6 +14,10 @@ import (
 
 // handleKeyMsg dispatches key events to view-specific handlers.
 func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.splitDragging && msg.String() == "esc" {
+		return m.cancelSplitDrag()
+	}
+
 	// Fix panel captures input when focused in review view
 	if m.currentView == viewReview && m.reviewFixPanelOpen && m.reviewFixPanelFocused {
 		return m.handleReviewFixPanelKey(msg)

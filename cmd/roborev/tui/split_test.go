@@ -207,6 +207,150 @@ func mouseWheelAt(x, y int, btn tea.MouseButton) tea.MouseMsg {
 	})
 }
 
+func mouseMotionAt(x, y int) tea.MouseMsg {
+	return tea.MouseMotionMsg(tea.Mouse{
+		X:      x,
+		Y:      y,
+		Button: tea.MouseLeft,
+	})
+}
+
+func mouseLeftReleaseAt(x, y int) tea.MouseMsg {
+	return tea.MouseReleaseMsg(tea.Mouse{
+		X:      x,
+		Y:      y,
+		Button: tea.MouseLeft,
+	})
+}
+
+func TestSplitDragResizesPanes(t *testing.T) {
+	t.Parallel()
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	require.Equal(t, 50, g.ListOuterW)
+
+	startX := g.ListOuterW - 1
+	startY := 5
+	prevSelected := m.selectedJobID
+	prevIdx := m.selectedIdx
+
+	res, _ := m.Update(mouseLeftClick(startX, startY))
+	m = res.(model)
+	require.True(t, m.splitDragging, "divider press should start a drag")
+	require.Equal(t, 0, m.splitListWidth,
+		"a press without motion must not create an override")
+
+	res, _ = m.Update(mouseMotionAt(startX+10, startY))
+	m = res.(model)
+	require.Equal(t, 60, m.splitListWidth)
+
+	res, _ = m.Update(mouseLeftReleaseAt(startX+10, startY))
+	m = res.(model)
+	assert.False(t, m.splitDragging)
+	assert.Equal(t, prevSelected, m.selectedJobID,
+		"dragging the divider must not change the selected job")
+	assert.Equal(t, prevIdx, m.selectedIdx,
+		"dragging the divider must not change the selected row")
+
+	g = m.splitGeometry(m.width, m.height, footerLines)
+	assert.Equal(t, 60, g.ListOuterW)
+	assert.Equal(t, 90, g.DetailOuterW)
+}
+
+func TestSplitDragPersistsWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	startX := g.ListOuterW - 1
+
+	res, _ := m.Update(mouseLeftClick(startX, 5))
+	m = res.(model)
+	res, _ = m.Update(mouseMotionAt(startX+12, 5))
+	m = res.(model)
+	require.Equal(t, 62, m.splitListWidth)
+
+	res, cmd := m.Update(mouseLeftReleaseAt(startX+12, 5))
+	m = res.(model)
+	require.NotNil(t, cmd, "a moved drag should persist on release")
+	for _, msg := range collectMsgs(cmd) {
+		if errMsg, ok := msg.(configSaveErrMsg); ok {
+			require.NoError(t, errMsg.err)
+		}
+	}
+
+	cfg, err := config.LoadGlobal()
+	require.NoError(t, err)
+	assert.Equal(t, 62, cfg.TUI.SplitListWidth,
+		"releasing the divider should persist the width")
+}
+
+func TestSplitDragBackToStartKeepsAutomaticWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	startX := g.ListOuterW - 1
+
+	res, _ := m.Update(mouseLeftClick(startX, 5))
+	m = res.(model)
+	res, _ = m.Update(mouseMotionAt(startX+10, 5))
+	m = res.(model)
+	res, _ = m.Update(mouseMotionAt(startX, 5))
+	m = res.(model)
+	require.Zero(t, m.splitListWidth,
+		"returning to the starting divider should restore the automatic width")
+
+	res, cmd := m.Update(mouseLeftReleaseAt(startX, 5))
+	m = res.(model)
+	assert.Nil(t, cmd, "a drag that ends where it started must not write config")
+	assert.Zero(t, m.splitListWidth)
+}
+
+func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+
+	res, _ := m.Update(mouseLeftClick(g.ListOuterW-1, 5))
+	m = res.(model)
+	res, cmd := m.Update(mouseLeftReleaseAt(g.ListOuterW-1, 5))
+	m = res.(model)
+	assert.Nil(t, cmd, "a press without motion must not write config")
+	assert.Equal(t, 0, m.splitListWidth)
+
+	cfg, err := config.LoadGlobal()
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.TUI.SplitListWidth)
+}
+
+func TestSplitDragCancelRestoresWidth(t *testing.T) {
+	t.Parallel()
+	m := splitModel(withDimensions(150, 40))
+	m.splitListWidth = 60
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	require.Equal(t, 60, g.ListOuterW)
+
+	startX := g.ListOuterW - 1
+	res, _ := m.Update(mouseLeftClick(startX, 5))
+	m = res.(model)
+	require.True(t, m.splitDragging)
+
+	res, _ = m.Update(mouseMotionAt(startX+10, 5))
+	m = res.(model)
+	require.Equal(t, 70, m.splitListWidth)
+
+	res, _ = m.Update(keySpecialMsg(tea.KeyEsc))
+	m = res.(model)
+	assert.False(t, m.splitDragging)
+	assert.Equal(t, 60, m.splitListWidth,
+		"Esc should restore the width from before the drag")
+	assert.Equal(t, 60, m.splitGeometry(m.width, m.height, footerLines).ListOuterW)
+}
+
 // splitFirstDataRowY renders the split screen and locates the on-screen row
 // index of the first queue data row (identified by a marker unique to it,
 // e.g. a job's GitRef) rather than hardcoding the chrome offset, so a future

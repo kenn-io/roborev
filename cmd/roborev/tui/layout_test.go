@@ -56,6 +56,35 @@ func TestSplitGeometry(t *testing.T) {
 	assert.Equal(35, g.DetailInnerH)
 }
 
+func TestSplitGeometryHonorsConfiguredListWidth(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		width      int
+		configured int
+		wantList   int
+		wantDetail int
+	}{
+		{"configured inside range", 180, 70, 70, 110},
+		{"configured leaves minimum detail", 140, 70, 70, 70},
+		{"clamped to detail floor", 120, 70, 60, 60},
+		{"clamped to list floor", 100, 70, 40, 60},
+		{"clamped to detail floor on wide terminal", 180, 200, 120, 60},
+		{"below list floor", 180, 10, 40, 140},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := initTestModel()
+			m.splitListWidth = tc.configured
+			g := m.splitGeometry(tc.width, 40, 2)
+			assert.Equal(t, tc.wantList, g.ListOuterW)
+			assert.Equal(t, tc.wantDetail, g.DetailOuterW)
+			assert.Equal(t, tc.width, g.ListOuterW+g.DetailOuterW)
+		})
+	}
+}
+
 func TestSplitGeometryWithDetailFocus(t *testing.T) {
 	t.Parallel()
 	m := splitModel(withReview(splitTestReview()), withDimensions(180, 40))
