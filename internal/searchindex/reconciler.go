@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"net/http"
 	"sync"
@@ -210,6 +211,9 @@ func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
 	}
 	index, err := opener(ctx)
 	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("Warning: %v", err)
+		}
 		return nil, err
 	}
 	r.mu.Lock()
@@ -248,6 +252,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				return ctx.Err()
 			}
 			r.recordError(err)
+			if _, permanent := errors.AsType[*CapabilityError](err); permanent {
+				// Missing SQLite runtime modules cannot be resolved by retrying.
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			delay := r.backoffFor(err)
 			timer := time.NewTimer(delay)
 			select {
@@ -289,20 +298,21 @@ func (r *Reconciler) reconcileTurn(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if _, err := r.ensureIndex(ctx); err != nil {
+	index, err := r.ensureIndex(ctx)
+	if err != nil {
 		return false, err
 	}
-	mirrorMore, err := r.refreshMirror(ctx)
+	mirrorMore, err := r.refreshMirror(ctx, index)
 	if err != nil {
 		return false, err
 	}
 	if mirrorMore || r.embedder == nil {
 		return mirrorMore, nil
 	}
-	return r.fillGeneration(ctx)
+	return r.fillGeneration(ctx, index)
 }
 
-func (r *Reconciler) refreshMirror(ctx context.Context) (bool, error) {
+func (r *Reconciler) refreshMirror(ctx context.Context, index *Index) (bool, error) {
 	r.mu.Lock()
 	fullScan := r.mirrorSeen != nil || r.mirrorRequested
 	sweep := r.changesRequested || !r.config.Now().Before(r.nextSweep)
@@ -311,10 +321,10 @@ func (r *Reconciler) refreshMirror(ctx context.Context) (bool, error) {
 	}
 	r.mu.Unlock()
 	if fullScan {
-		return r.scanMirrorPage(ctx)
+		return r.scanMirrorPage(ctx, index)
 	}
 	if sweep {
-		more, err := r.drainChanges(ctx)
+		more, err := r.drainChanges(ctx, index)
 		if err != nil {
 			r.mu.Lock()
 			r.changesRequested = true
@@ -322,10 +332,10 @@ func (r *Reconciler) refreshMirror(ctx context.Context) (bool, error) {
 		}
 		return more, err
 	}
-	return r.refreshJobs(ctx)
+	return r.refreshJobs(ctx, index)
 }
 
-func (r *Reconciler) scanMirrorPage(ctx context.Context) (bool, error) {
+func (r *Reconciler) scanMirrorPage(ctx context.Context, index *Index) (bool, error) {
 	r.mu.Lock()
 	if r.mirrorSeen == nil {
 		head, err := r.store.SearchChangesHead(ctx)
@@ -349,7 +359,7 @@ func (r *Reconciler) scanMirrorPage(ctx context.Context) (bool, error) {
 	for i, source := range sources {
 		docs[i] = searchdoc.Render(source)
 	}
-	if _, err := r.index.RefreshMirrorPage(ctx, docs, seen); err != nil {
+	if _, err := index.RefreshMirrorPage(ctx, docs, seen); err != nil {
 		return false, err
 	}
 	if len(sources) > 0 {
@@ -357,14 +367,14 @@ func (r *Reconciler) scanMirrorPage(ctx context.Context) (bool, error) {
 	}
 	complete := len(sources) < r.config.MirrorPageSize
 	if complete {
-		if _, err := r.index.DeleteMissing(ctx, seen); err != nil {
+		if _, err := index.DeleteMissing(ctx, seen); err != nil {
 			return false, err
 		}
 		if err := r.store.DeleteSearchChanges(ctx, r.mirrorHead); err != nil {
 			return false, err
 		}
 	}
-	indexed, err := r.index.mirrorCount(ctx)
+	indexed, err := index.mirrorCount(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -397,7 +407,7 @@ func (r *Reconciler) scanMirrorPage(ctx context.Context) (bool, error) {
 
 const mirrorKeysForJobSQL = `SELECT doc_key FROM review_mirror WHERE job_id = ?`
 
-func (r *Reconciler) refreshJobs(ctx context.Context) (more bool, err error) {
+func (r *Reconciler) refreshJobs(ctx context.Context, index *Index) (more bool, err error) {
 	r.mu.Lock()
 	jobs := make(map[int64]struct{})
 	for id := range r.pendingJobs {
@@ -421,11 +431,11 @@ func (r *Reconciler) refreshJobs(ctx context.Context) (more bool, err error) {
 		}
 	}()
 	for id := range jobs {
-		if err := r.refreshJob(ctx, id, false); err != nil {
+		if err := r.refreshJob(ctx, index, id, false); err != nil {
 			return false, err
 		}
 	}
-	indexed, err := r.index.mirrorCount(ctx)
+	indexed, err := index.mirrorCount(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -438,29 +448,29 @@ func (r *Reconciler) refreshJobs(ctx context.Context) (more bool, err error) {
 	return more, nil
 }
 
-func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
-	key, err := r.index.ResolveGeneration(ctx, r.embedder.Space())
+func (r *Reconciler) fillGeneration(ctx context.Context, index *Index) (bool, error) {
+	key, err := index.ResolveGeneration(ctx, r.embedder.Space())
 	if err != nil {
 		return false, err
 	}
-	var store vector.Store[string, string] = r.index.vectors
+	var store vector.Store[string, string] = index.vectors
 	var sharing *sharingStore
 	if shared := r.sharedVectors(); shared != nil {
 		space, err := sharedSpace(r.embedder.Space())
 		if err != nil {
 			return false, err
 		}
-		if err := r.publishPending(ctx, shared, space, key); err != nil {
+		if err := r.publishPending(ctx, index, shared, space, key); err != nil {
 			return false, err
 		}
-		sharing = newSharingStore(store, r.index, shared, space)
+		sharing = newSharingStore(store, index, shared, space)
 		store = sharing
 	}
-	counts, err := r.index.GenerationCounts(ctx, key)
+	counts, err := index.GenerationCounts(ctx, key)
 	if err != nil {
 		return false, err
 	}
-	activeInfo, hasActive, err := r.index.ActiveGeneration(ctx)
+	activeInfo, hasActive, err := index.ActiveGeneration(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -470,7 +480,7 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 	}
 	r.beginGeneration(key, counts, activeGeneration)
 	if counts.Backlog == 0 {
-		if err := r.index.ActivateGeneration(ctx, key); err != nil {
+		if err := index.ActivateGeneration(ctx, key); err != nil {
 			return false, err
 		}
 		r.updateGenerationHealth(key, counts, key)
@@ -482,7 +492,7 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 	r.mu.Lock()
 	limiter := &turnLimitedStore{Store: store, remaining: r.config.MaxFillBatches, resume: r.fillAfter}
 	r.mu.Unlock()
-	_, err = r.index.Fill(
+	_, err = index.Fill(
 		fillCtx,
 		limiter,
 		key,
@@ -499,11 +509,11 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 		}
 		r.mu.Unlock()
 	}
-	countsAfter, countErr := r.index.GenerationCounts(ctx, key)
+	countsAfter, countErr := index.GenerationCounts(ctx, key)
 	if countErr == nil {
 		counts = countsAfter
 		if counts.Backlog == 0 && err == nil {
-			if activateErr := r.index.ActivateGeneration(ctx, key); activateErr != nil {
+			if activateErr := index.ActivateGeneration(ctx, key); activateErr != nil {
 				return false, activateErr
 			}
 			activeGeneration = key
@@ -717,20 +727,20 @@ func (r *Reconciler) backoffFor(err error) time.Duration {
 	return min(delay, r.config.MaxBackoff)
 }
 
-func (r *Reconciler) refreshJob(ctx context.Context, id int64, publish bool) error {
+func (r *Reconciler) refreshJob(ctx context.Context, index *Index, id int64, publish bool) error {
 	source, err := r.store.GetSearchDocumentForJob(ctx, id)
 	if err != nil {
 		return err
 	}
 	seen := make(map[string]struct{})
 	if source != nil {
-		if _, err := r.index.RefreshMirrorPage(ctx, []searchdoc.Document{searchdoc.Render(*source)}, seen); err != nil {
+		if _, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{searchdoc.Render(*source)}, seen); err != nil {
 			return err
 		}
 	}
 	// Remove a deleted review or an old document key after UUID assignment,
 	// without treating the rest of the corpus as missing.
-	if _, err := r.index.deleteMissing(ctx, seen, mirrorKeysForJobSQL, id); err != nil {
+	if _, err := index.deleteMissing(ctx, seen, mirrorKeysForJobSQL, id); err != nil {
 		return err
 	}
 	if publish && source != nil && source.ReviewUUID != "" {
@@ -739,7 +749,7 @@ func (r *Reconciler) refreshJob(ctx context.Context, id int64, publish bool) err
 	return nil
 }
 
-func (r *Reconciler) drainChanges(ctx context.Context) (bool, error) {
+func (r *Reconciler) drainChanges(ctx context.Context, index *Index) (bool, error) {
 	jobs, through, err := r.store.ListSearchChanges(ctx, r.config.MirrorPageSize)
 	if err != nil {
 		return false, err
@@ -752,7 +762,7 @@ func (r *Reconciler) drainChanges(ctx context.Context) (bool, error) {
 		r.mu.Unlock()
 	}
 	for _, id := range jobs {
-		if err := r.refreshJob(ctx, id, true); err != nil {
+		if err := r.refreshJob(ctx, index, id, true); err != nil {
 			return false, err
 		}
 	}
@@ -764,7 +774,7 @@ func (r *Reconciler) drainChanges(ctx context.Context) (bool, error) {
 		}
 	}
 	if len(jobs) > 0 {
-		indexed, err := r.index.mirrorCount(ctx)
+		indexed, err := index.mirrorCount(ctx)
 		if err != nil {
 			return false, err
 		}

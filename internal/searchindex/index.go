@@ -88,10 +88,10 @@ func openOnce(ctx context.Context, path string) (_ *Index, err error) {
 	if err := db.PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("ping search sidecar: %w", err)
 	}
-	if err := checkIntegrity(ctx, db); err != nil {
+	if err := checkCapabilities(ctx, db); err != nil {
 		return nil, err
 	}
-	if err := checkCapabilities(ctx, db); err != nil {
+	if err := checkIntegrity(ctx, db); err != nil {
 		return nil, err
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL`); err != nil {

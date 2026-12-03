@@ -345,8 +345,9 @@ func (db *DB) ClearAllSyncedAt() error {
 }
 
 var (
-	// repoIdentityGitTimeout bounds each git remote lookup during background
-	// repo-identity backfill so a stalled mount or subprocess cannot hang sync.
+	// repoIdentityGitTimeout bounds each repository's git remote lookup during
+	// background repo-identity backfill so a stalled mount or subprocess cannot
+	// hang sync.
 	repoIdentityGitTimeout = 5 * time.Second
 	getRemoteURLContextFn  = git.GetRemoteURLCtx
 )
@@ -359,12 +360,17 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 }
 
 // BackfillRepoIdentitiesContext computes and sets identity for repos that
-// don't have one, bounding each git remote lookup and respecting ctx.
+// don't have one, bounding each repository's git remote lookup and respecting ctx.
 func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
+	backfilled, _, err := db.backfillRepoIdentitiesContext(ctx)
+	return backfilled, err
+}
+
+func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, skipped int, err error) {
 	// Get repos without identity
 	rows, err := db.QueryContext(ctx, `SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
 	if err != nil {
-		return 0, fmt.Errorf("query repos without identity: %w", err)
+		return 0, 0, fmt.Errorf("query repos without identity: %w", err)
 	}
 	defer rows.Close()
 
@@ -376,18 +382,17 @@ func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
 	for rows.Next() {
 		var r repoInfo
 		if err := rows.Scan(&r.id, &r.path); err != nil {
-			return 0, fmt.Errorf("scan repo: %w", err)
+			return 0, 0, fmt.Errorf("scan repo: %w", err)
 		}
 		repos = append(repos, r)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	backfilled := 0
 	for _, r := range repos {
 		if err := ctx.Err(); err != nil {
-			return backfilled, err
+			return backfilled, skipped, err
 		}
 		var timedOut bool
 		// Use the same resolver as new repo creation to ensure consistency.
@@ -401,9 +406,10 @@ func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
 			return url
 		})
 		if err := ctx.Err(); err != nil {
-			return backfilled, err
+			return backfilled, skipped, err
 		}
 		if timedOut {
+			skipped++
 			log.Printf("Sync: timed out resolving git remote for repo %d; skipping identity backfill", r.id)
 			continue
 		}
@@ -420,7 +426,7 @@ func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
 		backfilled++
 	}
 
-	return backfilled, nil
+	return backfilled, skipped, nil
 }
 
 // SetRepoIdentity sets the identity for a repo.

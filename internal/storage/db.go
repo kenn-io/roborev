@@ -338,7 +338,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 	}
 
 	log.Printf("Database migration: converting historical reviews")
-	if err := db.migrateLegacyReviewsContext(ctx); err != nil {
+	if err := db.migrateLegacyReviewsContext(ctx, true); err != nil {
 		return fmt.Errorf("migrate legacy reviews: %w", err)
 	}
 

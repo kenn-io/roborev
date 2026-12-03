@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -69,11 +71,44 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
 	server := NewServer(db, cfg, "", WithSearch(searchService, reconciler))
 
+	maintStarted := make(chan struct{})
+	releaseMaint := make(chan struct{})
+	server.startupMaintenanceFn = func(ctx context.Context) error {
+		close(maintStarted)
+		select {
+		case <-releaseMaint:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	telemetryStarted := make(chan struct{})
+	releaseTelemetry := make(chan struct{})
+	var telemetryOnce atomic.Bool
+	server.SetTelemetry(&fakeTelemetryClient{
+		enabled: true,
+		onCapture: func(string) {
+			if telemetryOnce.CompareAndSwap(false, true) {
+				close(telemetryStarted)
+				<-releaseTelemetry
+			}
+		},
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseTelemetry:
+		default:
+			close(releaseTelemetry)
+		}
+	})
+
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(t.Context()) }()
 
-	// Server must publish runtime and signal ready while both stale CI worktree
-	// cleanup and search sidecar opening remain blocked.
+	// Server must publish runtime and signal ready while stale CI worktree
+	// cleanup, search sidecar opening, deferred maintenance, and startup
+	// telemetry remain blocked.
 	var startErr error
 	ready := false
 	select {
@@ -89,24 +124,23 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(os.Getpid(), info.PID)
 
-	// Both background tasks must have started after readiness without blocking it.
-	cleanupBegan := false
-	select {
-	case <-cleanupStarted:
-		cleanupBegan = true
-	case <-time.After(5 * time.Second):
+	// All four background tasks must start after readiness without blocking it.
+	waitStarted := func(ch <-chan struct{}, name string) {
+		t.Helper()
+		began := false
+		select {
+		case <-ch:
+			began = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, began, "%s did not start", name)
 	}
-	require.True(t, cleanupBegan, "stale CI worktree cleanup did not start")
+	waitStarted(cleanupStarted, "stale CI worktree cleanup")
+	waitStarted(searchOpenStarted, "search sidecar open")
+	waitStarted(maintStarted, "deferred startup maintenance")
+	waitStarted(telemetryStarted, "startup telemetry")
 
-	searchBegan := false
-	select {
-	case <-searchOpenStarted:
-		searchBegan = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, searchBegan, "search sidecar open did not start")
-
-	// Health reports ready while background search open and worktree cleanup run.
+	// Health reports ready while background startup tasks run.
 	healthResp := executeHealthCheck(t.Context(), server, http.MethodGet)
 	require.Equal(t, http.StatusOK, healthResp.Code)
 	health := decodeHealthStatus(t, healthResp)
@@ -124,7 +158,9 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&problem))
 	assert.Equal(searchindex.ReasonIndexInitializing, problem["detail"])
 
-	// Stop cancels both blocked background tasks and returns cleanly.
+	// Unblock the telemetry client (Capture takes no context), then Stop
+	// cancels all remaining context-aware background tasks and returns cleanly.
+	close(releaseTelemetry)
 	stopTestServer(t, server, errCh)
 }
 
@@ -187,6 +223,18 @@ func TestCIPollerStartDoesNotBlockOnStartupAttemptRepair(t *testing.T) {
 		h.Cfg.CI.Repos = []string{"acme/api"}
 		h.Poller.repoResolver.canonicalRepoFn = nil
 
+		repairStarted := make(chan struct{})
+		releaseRepair := make(chan struct{})
+		h.Poller.startupRepairFn = func(ctx context.Context) {
+			close(repairStarted)
+			select {
+			case <-releaseRepair:
+			case <-ctx.Done():
+				return
+			}
+			h.Poller.rearmAndWakeStartupAttempts(ctx)
+		}
+
 		pollStarted := make(chan struct{})
 		releasePoll := make(chan struct{})
 		h.Poller.listOpenPRsFn = func(ctx context.Context, _ string) ([]ghPR, error) {
@@ -208,9 +256,21 @@ func TestCIPollerStartDoesNotBlockOnStartupAttemptRepair(t *testing.T) {
 		`, nowStr, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), nowStr)
 		require.NoError(t, err)
 
+		// Start must return while startupRepairFn is still blocked on releaseRepair.
 		require.NoError(t, h.Poller.Start())
 		t.Cleanup(h.Poller.Stop)
 
+		<-repairStarted
+		synctest.Wait()
+		pollBeganEarly := false
+		select {
+		case <-pollStarted:
+			pollBeganEarly = true
+		default:
+		}
+		assert.False(t, pollBeganEarly, "initial poll started before startup attempt repair completed")
+
+		close(releaseRepair)
 		<-pollStarted
 		attempt, err := h.DB.GetReviewAttempt("acme/api", 9, "sha9")
 		require.NoError(t, err)
@@ -221,5 +281,21 @@ func TestCIPollerStartDoesNotBlockOnStartupAttemptRepair(t *testing.T) {
 
 		close(releasePoll)
 		synctest.Wait()
+	})
+}
+
+func TestRunStartupMaintenanceRetriesTransientError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+		var attempts atomic.Int32
+		server.startupMaintenanceFn = func(context.Context) error {
+			if attempts.Add(1) < 3 {
+				return errors.New("database is locked")
+			}
+			return nil
+		}
+
+		server.runStartupMaintenance(t.Context())
+		assert.Equal(t, int32(3), attempts.Load())
 	})
 }

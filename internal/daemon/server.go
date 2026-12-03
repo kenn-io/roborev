@@ -103,6 +103,7 @@ type Server struct {
 	startupBgCancel         context.CancelFunc
 	startupBgWG             sync.WaitGroup
 	startupBgStopped        bool
+	startupMaintenanceFn    func(context.Context) error
 	setupFinishedWake       chan struct{}
 	setupFinishedClaimed    atomic.Bool
 	setupWorkerMu           sync.Mutex
@@ -235,29 +236,30 @@ func newServerWithLogs(
 	}
 
 	s := &Server{
-		authKey:            cfg.AuthKey,
-		syncEnabledAtStart: cfg.Sync.Enabled,
-		goalGate:           newGoalGate(),
-		hookBinary:         daemonHookBinary,
-		agentHealth:        newAgentHealthCache(),
-		daemonTLS:          cfg.DaemonTLS,
-		db:                 db,
-		appOpened:          telemetry.AppOpenedLimiter{Database: db},
-		configWatcher:      configWatcher,
-		broadcaster:        broadcaster,
-		workerPool:         NewWorkerPool(db, configWatcher, cfg.MaxWorkers, broadcaster, errorLog, activityLog),
-		hookRunner:         hookRunner,
-		errorLog:           errorLog,
-		activityLog:        activityLog,
-		releaseNotesClient: releaseNotesClient,
-		releaseNotesNow:    time.Now,
-		searchNow:          time.Now,
-		telemetryStop:      make(chan struct{}),
-		setupFinishedWake:  make(chan struct{}, 1),
-		agentActivityGate:  make(chan struct{}, 1),
-		startTime:          time.Now(),
-		shutdownCh:         make(chan struct{}),
-		readyCh:            make(chan struct{}),
+		authKey:              cfg.AuthKey,
+		syncEnabledAtStart:   cfg.Sync.Enabled,
+		goalGate:             newGoalGate(),
+		hookBinary:           daemonHookBinary,
+		agentHealth:          newAgentHealthCache(),
+		daemonTLS:            cfg.DaemonTLS,
+		db:                   db,
+		appOpened:            telemetry.AppOpenedLimiter{Database: db},
+		configWatcher:        configWatcher,
+		broadcaster:          broadcaster,
+		workerPool:           NewWorkerPool(db, configWatcher, cfg.MaxWorkers, broadcaster, errorLog, activityLog),
+		hookRunner:           hookRunner,
+		errorLog:             errorLog,
+		activityLog:          activityLog,
+		releaseNotesClient:   releaseNotesClient,
+		releaseNotesNow:      time.Now,
+		searchNow:            time.Now,
+		telemetryStop:        make(chan struct{}),
+		startupMaintenanceFn: db.RunStartupMaintenance,
+		setupFinishedWake:    make(chan struct{}, 1),
+		agentActivityGate:    make(chan struct{}, 1),
+		startTime:            time.Now(),
+		shutdownCh:           make(chan struct{}),
+		readyCh:              make(chan struct{}),
 	}
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
@@ -593,13 +595,14 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.configWatcher.Stop()
-		s.stopBackgroundStartupTasks()
+		s.cancelBackgroundStartupTasks()
 		s.stopAnalysisScheduler()
 		s.stopGoalWatcher()
 		s.postCommitScheduler.stop()
 		s.workerPool.BeginStop()
 		s.stopPanelSweep()
 		s.workerPool.Stop()
+		s.waitBackgroundStartupTasks()
 		s.stopSearch()
 		return err
 	}
@@ -615,9 +618,7 @@ func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Co
 	bgCtx, cancel := context.WithCancel(ctx)
 	s.startupBgCancel = cancel
 	s.startupBgWG.Go(func() {
-		if err := s.db.RunStartupMaintenance(bgCtx); err != nil && bgCtx.Err() == nil {
-			log.Printf("Warning: failed to run startup database maintenance: %v", err)
-		}
+		s.runStartupMaintenance(bgCtx)
 	})
 	if len(staleCIWorktrees) > 0 {
 		s.startupBgWG.Go(func() {
@@ -642,7 +643,23 @@ func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Co
 	s.startupBgMu.Unlock()
 }
 
-func (s *Server) stopBackgroundStartupTasks() {
+func (s *Server) runStartupMaintenance(ctx context.Context) {
+	fn := s.startupMaintenanceFn
+	if fn == nil {
+		return
+	}
+	policy := backoff.NewExponentialBackOff()
+	policy.InitialInterval = time.Second
+	policy.MaxInterval = 5 * time.Minute
+	_, _ = backoff.Retry(ctx, func() (struct{}, error) {
+		return struct{}{}, fn(ctx)
+	}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
+		backoff.WithNotify(func(err error, delay time.Duration) {
+			log.Printf("Warning: startup database maintenance failed (retrying in %v): %v", delay, err)
+		}))
+}
+
+func (s *Server) cancelBackgroundStartupTasks() {
 	s.startupBgMu.Lock()
 	s.startupBgStopped = true
 	cancel := s.startupBgCancel
@@ -651,7 +668,11 @@ func (s *Server) stopBackgroundStartupTasks() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (s *Server) waitBackgroundStartupTasks() {
 	s.startupBgWG.Wait()
+	s.telemetryWG.Wait()
 }
 
 func (s *Server) startPanelSweep(ctx context.Context) {
@@ -845,10 +866,11 @@ func (s *Server) stopOnce0() error {
 			map[string]string{"uptime": formatDuration(uptime)},
 		)
 	}
-	// Stop telemetry loop and background startup maintenance before draining.
+	// Cancel telemetry loop and background startup maintenance early; join them
+	// after workers and CI polling stop so cleanup parked on git metadata locks
+	// never delays signaling active workers to shut down.
 	close(s.telemetryStop)
-	s.stopBackgroundStartupTasks()
-	s.telemetryWG.Wait()
+	s.cancelBackgroundStartupTasks()
 	s.agentHealth.stop()
 	s.setupWorkerMu.Lock()
 	if s.setupWorkerCancel != nil {
@@ -894,6 +916,10 @@ func (s *Server) stopOnce0() error {
 
 	// Stop worker pool
 	s.workerPool.Stop()
+
+	// Join background startup tasks now that workers and CI polling have stopped
+	// acquiring git metadata locks and before closing SQLite or removing runtime.
+	s.waitBackgroundStartupTasks()
 
 	// Stop search reconciliation after workers can no longer emit review events.
 	s.stopSearch()

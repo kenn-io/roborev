@@ -381,6 +381,10 @@ curl --get http://127.0.0.1:7373/api/search \
   --data-urlencode 'limit=20'
 ```
 
+After daemon startup, `GET /api/search` returns `503 Service Unavailable` until
+the background search sidecar finishes opening, or if sidecar initialization
+fails.
+
 Query parameters are `q`, `mode`, `repo`, `branch`, `since`, `verdict`, `state`,
 and `limit`. The response includes query and mode state, coverage, and grouped
 hits with canonical job and review IDs, repository/ref metadata, score, matching

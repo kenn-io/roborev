@@ -89,7 +89,7 @@ func TestReconcilerResumesFillAfterPreviousTurn(t *testing.T) {
 	}
 	r.ShareVectors(shared)
 	for {
-		more, err := r.refreshMirror(t.Context())
+		more, err := r.refreshMirror(t.Context(), index)
 		require.NoError(t, err)
 		if !more {
 			break
@@ -142,7 +142,7 @@ func TestReconcilerSharedCursorYieldsAfterMixedPage(t *testing.T) {
 	}
 	r.ShareVectors(shared)
 	for {
-		more, err := r.refreshMirror(t.Context())
+		more, err := r.refreshMirror(t.Context(), index)
 		require.NoError(t, err)
 		if !more {
 			break

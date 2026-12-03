@@ -59,10 +59,10 @@ func (db *DB) ensureLegacyReviewsTable(ctx context.Context) error {
 // converted in place. The original row is retained even when conversion is
 // exact.
 func (db *DB) migrateLegacyReviews() error {
-	return db.migrateLegacyReviewsContext(context.Background())
+	return db.migrateLegacyReviewsContext(context.Background(), false)
 }
 
-func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
+func (db *DB) migrateLegacyReviewsContext(ctx context.Context, wrapUnstructured bool) error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return err
@@ -76,7 +76,7 @@ func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		next, scanned, err := db.migrateLegacyReviewsBatch(ctx, after, machineID)
+		next, scanned, err := db.migrateLegacyReviewsBatch(ctx, after, machineID, wrapUnstructured)
 		if err != nil {
 			return fmt.Errorf("archive legacy reviews after review %d: %w", after, err)
 		}
@@ -89,7 +89,7 @@ func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
 	}
 }
 
-func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID) (int64, int, error) {
+func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID, wrapUnstructured bool) (int64, int, error) {
 	scanned := 0
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -105,10 +105,11 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 		return after, scanned, err
 	}
 	type pending struct {
-		id      int64
-		raw     jsontext.Value
-		verdict any
-		reason  string
+		id          int64
+		raw         jsontext.Value
+		previousRaw string
+		verdict     any
+		reason      string
 		// markdown is set when the row has no usable JSON. Conversion waits
 		// until the row cursor is closed because it may query panel members.
 		markdown *legacyMarkdown
@@ -137,7 +138,7 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 		if decodeErr == nil && output == "" {
 			continue
 		}
-		item := pending{id: id, raw: candidate}
+		item := pending{id: id, raw: candidate, previousRaw: raw.String}
 		if decodeErr != nil {
 			item.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
 			item.jobID = jobID
@@ -172,7 +173,15 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 			}
 			item.markdown.SourceLabels = legacySourceLabels(sources)
 		}
-		raw, refusal := convertLegacyMarkdown(*item.markdown)
+		var (
+			raw     jsontext.Value
+			refusal *legacyRefusal
+		)
+		if wrapUnstructured {
+			raw, refusal = convertLegacyRecord(*item.markdown, item.previousRaw)
+		} else {
+			raw, refusal = convertLegacyMarkdown(*item.markdown)
+		}
 		if refusal != nil {
 			item.reason += "; automatic conversion refused (" + refusal.Reason + "): " + refusal.Detail
 			continue
@@ -190,8 +199,32 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 			return after, scanned, err
 		}
 		if item.reason != "" {
-			if _, err := tx.Exec(`DELETE FROM reviews WHERE id = ?`, item.id); err != nil {
-				return after, scanned, err
+			if wrapUnstructured {
+				// Wrap unconvertible historical reviews in place so live API
+				// reads never observe a transient deletion/409 window while
+				// background startup maintenance is running.
+				markdown := item.markdown.Markdown
+				if markdown == "" {
+					markdown = item.previousRaw
+				}
+				wrapped, err := json.Marshal(structuredreview.Document{
+					SchemaVersion: structuredreview.LegacySchemaVersion,
+					Legacy: &structuredreview.LegacyDocument{
+						Markdown:        markdown,
+						RecordedVerdict: item.markdown.StoredVerdict,
+					},
+				})
+				if err != nil {
+					return after, scanned, err
+				}
+				if _, err := tx.Exec(`UPDATE reviews SET output = '', structured_output = ?, synced_at = NULL,
+    updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(wrapped), machineID, item.id); err != nil {
+					return after, scanned, err
+				}
+			} else {
+				if _, err := tx.Exec(`DELETE FROM reviews WHERE id = ?`, item.id); err != nil {
+					return after, scanned, err
+				}
 			}
 		} else {
 			if _, err := tx.Exec(`UPDATE reviews SET output = '', structured_output = ?, verdict_bool = ?, synced_at = NULL,

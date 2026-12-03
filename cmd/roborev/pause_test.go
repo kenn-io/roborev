@@ -19,8 +19,8 @@ func TestDaemonRunAppliesInitialPauseBeforeWorkers(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			original := runDaemonServer
 			stop := errors.New("stop before starting workers")
-			runDaemonServer = func(_ context.Context, _ daemonLifecycle, search searchCloser) error {
-				return errors.Join(stop, search.Close())
+			runDaemonServer = func(_ context.Context, server daemonLifecycle, search searchCloser) error {
+				return errors.Join(stop, server.Stop(), search.Close())
 			}
 			t.Cleanup(func() { runDaemonServer = original })
 			cmd := daemonRunCmd()

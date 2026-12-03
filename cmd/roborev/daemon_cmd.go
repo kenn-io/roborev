@@ -52,7 +52,7 @@ func newDaemonTelemetry(owner *daemonDatabaseOwner, opts telemetry.Options) *tel
 }
 
 func newDaemonSearch(
-	_ context.Context, db *storage.DB, dbPath string, cfg *config.Config,
+	db *storage.DB, dbPath string, cfg *config.Config,
 ) (*daemonSearch, error) {
 	path := searchindex.PathFor(dbPath)
 	if err := cfg.Validate(); err != nil {
@@ -409,7 +409,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			log.Printf("Database: %s", dbPath)
 
-			search, err := newDaemonSearch(cmd.Context(), db, dbPath, cfg)
+			search, err := newDaemonSearch(db, dbPath, cfg)
 			if err != nil {
 				return err
 			}
@@ -478,7 +478,14 @@ func daemonRunCmd() *cobra.Command {
 			sigCh, stopSignals := setupSignalHandler()
 			defer stopSignals()
 
+			sigDone := make(chan struct{})
+			defer func() {
+				cancel()
+				<-sigDone
+			}()
+
 			go func() {
+				defer close(sigDone)
 				select {
 				case sig := <-sigCh:
 					log.Printf("Received signal %v, shutting down...", sig)
@@ -489,6 +496,8 @@ func daemonRunCmd() *cobra.Command {
 					log.Printf("Shutdown requested via API, shutting down...")
 				case <-cmd.Context().Done():
 					log.Printf("Context cancelled, shutting down...")
+				case <-ctx.Done():
+					return
 				}
 
 				cancel() // Cancel context to stop config watcher

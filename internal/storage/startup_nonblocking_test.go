@@ -3,7 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
+	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -194,4 +197,187 @@ func TestIsWideAutoDesignDedupRefIndexDef(t *testing.T) {
 	assert.False(isWideAutoDesignDedupRefIndexDef(narrow))
 	assert.False(isWideAutoDesignDedupRefIndexDef(nonUnique))
 	assert.False(isWideAutoDesignDedupRefIndexDef(""))
+}
+
+func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := Open(path)
+	require.NoError(t, err)
+
+	repo := createRepo(t, db, t.TempDir())
+	_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+
+	// Seed more than one batch (100 rows) of unconvertible prose reviews so
+	// migration spans multiple transactions.
+	const totalLegacy = legacyReviewBatchSize + 25
+	seededJobIDs := make([]int64, 0, totalLegacy)
+	for i := range totalLegacy {
+		fixture := seedLegacyMarkdownReview(
+			t, db, repo.ID, fmt.Sprintf("legacy-%03d", i),
+			fmt.Sprintf("Unstructured finding %d without severity or fix.", i),
+			nil, false,
+		)
+		seededJobIDs = append(seededJobIDs, fixture.jobID)
+	}
+	require.NoError(t, db.Close())
+
+	deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+	// Run one batch directly to simulate in-progress deferred maintenance.
+	machineID, err := deferred.GetMachineID()
+	require.NoError(t, err)
+	require.NoError(t, deferred.ensureLegacyReviewsTable(ctx))
+	_, scanned, err := deferred.migrateLegacyReviewsBatch(ctx, 0, machineID, true)
+	require.NoError(t, err)
+	assert.Equal(legacyReviewBatchSize, scanned)
+
+	// Reviews archived in batch 1 must remain readable via GetReviewByJobID
+	// (no transient 409 ErrLegacyReviewMigration window) while still recorded as
+	// unresolved in legacy_reviews.
+	firstReview, err := deferred.GetReviewByJobID(seededJobIDs[0])
+	require.NoError(t, err)
+	assert.Contains(firstReview.Output, "Unstructured finding 0")
+	unresolved, err := deferred.UnresolvedLegacyReviews()
+	require.NoError(t, err)
+	assert.Len(unresolved, legacyReviewBatchSize)
+
+	// Live structured review writes must continue working while maintenance is incomplete.
+	liveJob, err := deferred.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "live-head", Agent: "test"})
+	require.NoError(t, err)
+	claimed, err := deferred.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, liveJob.ID, claimed.ID)
+	require.NoError(t, deferred.CompleteJobResult(liveJob.ID, "test", ReviewCompletion{
+		StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Live structured review.","verdict":"pass","findings":[]}`),
+	}))
+	liveReview, err := deferred.GetReviewByJobID(liveJob.ID)
+	require.NoError(t, err)
+	assert.Contains(liveReview.Output, "Live structured review.")
+
+	// Canceling RunStartupMaintenance before completion must not record "done".
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, deferred.RunStartupMaintenance(canceledCtx), context.Canceled)
+	state, err := deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	assert.Empty(state)
+
+	// Resuming RunStartupMaintenance finishes the remaining reviews and sets "done".
+	require.NoError(t, deferred.RunStartupMaintenance(ctx))
+	state, err = deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	assert.Equal("done", state)
+
+	unresolved, err = deferred.UnresolvedLegacyReviews()
+	require.NoError(t, err)
+	assert.Len(unresolved, totalLegacy)
+
+	lastReview, err := deferred.GetReviewByJobID(seededJobIDs[totalLegacy-1])
+	require.NoError(t, err)
+	assert.Contains(lastReview.Output, fmt.Sprintf("Unstructured finding %d", totalLegacy-1))
+}
+
+//nolint:paralleltest // Mutates package-level repoIdentityGitTimeout and getRemoteURLContextFn hooks.
+func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.T) {
+	assert := assert.New(t)
+	h := newSyncTestHelper(t)
+
+	job := h.createPendingJob("retry-backfill")
+	h.clearSourceMachineID(job.ID)
+	h.clearRepoIdentity(job.RepoID)
+
+	origTimeout := repoIdentityGitTimeout
+	origRemote := getRemoteURLContextFn
+	t.Cleanup(func() {
+		repoIdentityGitTimeout = origTimeout
+		getRemoteURLContextFn = origRemote
+	})
+
+	cfg := config.SyncConfig{
+		Enabled:        true,
+		Interval:       "1h",
+		ConnectTimeout: "1s",
+	}
+	worker := NewSyncWorker(h.db, cfg)
+
+	// Part 1: a timed-out remote leaves repoIdentitiesBackfilled false so a
+	// subsequent pass retries and persists the real identity.
+	synctest.Test(t, func(t *testing.T) {
+		repoIdentityGitTimeout = time.Second
+		var attempts atomic.Int32
+		getRemoteURLContextFn = func(ctx context.Context, _, _ string) string {
+			if attempts.Add(1) == 1 {
+				<-ctx.Done()
+				return ""
+			}
+			return "https://example.com/team/retried-repo.git"
+		}
+
+		worker.ensureStartupBackfills(t.Context())
+		assert.False(worker.repoIdentitiesBackfilled.Load(), "timed-out repo must keep backfill eligible for retry")
+		assert.True(worker.sourceMachineIDBackfilled.Load())
+
+		worker.ensureStartupBackfills(t.Context())
+		assert.True(worker.repoIdentitiesBackfilled.Load(), "clean retry pass must mark repo identity backfill complete")
+	})
+
+	var identity string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT identity FROM repos WHERE id = ?`, job.RepoID).Scan(&identity))
+	assert.Equal("https://example.com/team/retried-repo.git", identity)
+
+	// Part 2: when a background repo backfill is blocked on a hung remote,
+	// tryRepoIdentitiesBackfill returns immediately without stalling SyncNow.
+	h.clearRepoIdentity(job.RepoID)
+	worker.repoIdentitiesBackfilled.Store(false)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	getRemoteURLContextFn = func(ctx context.Context, _, _ string) string {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		select {
+		case <-release:
+			return "https://example.com/team/unblocked-repo.git"
+		case <-ctx.Done():
+			return ""
+		}
+	}
+
+	bgDone := make(chan struct{})
+	go func() {
+		defer close(bgDone)
+		worker.ensureStartupBackfills(t.Context())
+	}()
+
+	enteredBlocked := false
+	select {
+	case <-entered:
+		enteredBlocked = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, enteredBlocked, "background backfill did not enter remote lookup")
+
+	// Clear source_machine_id now that the background goroutine is blocked in git.
+	h.clearSourceMachineID(job.ID)
+	worker.sourceMachineIDBackfilled.Store(false)
+
+	// Non-blocking try must return while the background lookup holds backfillSem.
+	worker.tryRepoIdentitiesBackfill(t.Context())
+	// Source machine ID backfill remains independent and succeeds immediately.
+	worker.ensureSourceMachineIDBackfill(t.Context())
+	assert.True(worker.sourceMachineIDBackfilled.Load())
+
+	close(release)
+	<-bgDone
+	assert.True(worker.repoIdentitiesBackfilled.Load())
 }

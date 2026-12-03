@@ -120,6 +120,7 @@ type CIPoller struct {
 
 	// Test seams for mocking side effects (gh/git/LLM) in unit tests.
 	// Nil means use the real implementation.
+	startupRepairFn     func(context.Context)
 	listOpenPRsFn       func(context.Context, string) ([]ghPR, error)
 	listTrustedActorsFn func(context.Context, string) (map[string]struct{}, error)
 	listPRDiscussionFn  func(context.Context, string, int) ([]ghpkg.PRDiscussionComment, error)
@@ -476,19 +477,7 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 	if ctx.Err() != nil {
 		return
 	}
-	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
-		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
-	} else if rearmed > 0 {
-		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
-		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
-	} else if woke > 0 {
-		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
-	}
+	p.runStartupAttemptRepair(ctx)
 	if ctx.Err() != nil {
 		return
 	}
@@ -510,6 +499,30 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 		case <-ticker.C:
 			p.poll(ctx)
 		}
+	}
+}
+
+func (p *CIPoller) runStartupAttemptRepair(ctx context.Context) {
+	if p.startupRepairFn != nil {
+		p.startupRepairFn(ctx)
+		return
+	}
+	p.rearmAndWakeStartupAttempts(ctx)
+}
+
+func (p *CIPoller) rearmAndWakeStartupAttempts(ctx context.Context) {
+	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
+		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
+	} else if rearmed > 0 {
+		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
+		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
+	} else if woke > 0 {
+		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
 	}
 }
 

@@ -34,14 +34,20 @@ type fakeTelemetryClient struct {
 	events     []string
 	properties []map[string]any
 	captureErr error
+	onCapture  func(event string)
 }
 
 func (f *fakeTelemetryClient) Capture(event string, properties map[string]any) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.events = append(f.events, event)
 	f.properties = append(f.properties, properties)
-	return f.captureErr
+	err := f.captureErr
+	cb := f.onCapture
+	f.mu.Unlock()
+	if cb != nil {
+		cb(event)
+	}
+	return err
 }
 
 func (f *fakeTelemetryClient) recordedEvents() []string {
@@ -144,6 +150,49 @@ func TestStartDailyTelemetryLoopCapturesImmediately(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	require.Len(client.recordedProperties(), 1)
 	assert.Equal("daemon_active", client.recordedEvents()[0])
+}
+
+func TestStartStartupTelemetryCapturesStartedSetupAndActiveOnce(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	server, db, tmpDir := newTestServer(t)
+	client := &fakeTelemetryClient{enabled: true}
+	server.SetTelemetry(client)
+
+	repo, err := db.GetOrCreateRepo(tmpDir)
+	require.NoError(err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  repo.ID,
+		GitRef:  "abc123",
+		Agent:   "test",
+		JobType: storage.JobTypeReview,
+	})
+	require.NoError(err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(err)
+	require.NoError(testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "No issues found."))
+
+	cfg := config.DefaultConfig()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	server.startStartupTelemetry(ctx, cfg)
+	server.startStartupTelemetry(ctx, cfg)
+	waitSetupFinished(t, client)
+
+	events := client.recordedEvents()
+	assert.Contains(events, telemetry.EventDaemonStarted)
+	assert.Contains(events, telemetry.EventSetupFinished)
+	activeCount := 0
+	for _, ev := range events {
+		if ev == telemetry.EventDaemonActive {
+			activeCount++
+		}
+	}
+	assert.Equal(1, activeCount, "startStartupTelemetry must start daily active telemetry once")
+
+	require.NoError(server.Close())
 }
 
 func TestCaptureDaemonStartedTelemetryDisabledNoops(t *testing.T) {

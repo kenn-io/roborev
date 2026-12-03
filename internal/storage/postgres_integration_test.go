@@ -2282,3 +2282,49 @@ func TestIntegration_AfterPullNotifiesAfterFreshBulkPull(t *testing.T) { //nolin
 	require.NoError(t, target.doSync())
 	assert.Equal(t, 2, pulls, "background sync also notifies after releasing syncMu")
 }
+
+func TestIntegration_EnsureSchemaSkipsWideningAutoDesignIndexWhenWide(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	assert := assert.New(t)
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+
+	queryIndexOID := func() (uint32, uint32) {
+		t.Helper()
+		var oid, relfilenode uint32
+		err := env.Pool.pool.QueryRow(ctx, `
+			SELECT c.oid, c.relfilenode
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'roborev'
+			  AND c.relname = 'idx_review_jobs_auto_design_dedup_ref'
+		`).Scan(&oid, &relfilenode)
+		require.NoError(t, err)
+		return oid, relfilenode
+	}
+
+	oidBefore, relBefore := queryIndexOID()
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	oidAfter, relAfter := queryIndexOID()
+	assert.Equal(oidBefore, oidAfter, "EnsureSchema must skip dropping an already-wide auto_design dedup index")
+	assert.Equal(relBefore, relAfter, "EnsureSchema must not recreate an already-wide auto_design dedup index")
+
+	// Narrow the index to the legacy predicate and verify EnsureSchema widens it back.
+	_, err := env.Pool.pool.Exec(ctx, `
+		DROP INDEX roborev.idx_review_jobs_auto_design_dedup_ref;
+		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
+			ON roborev.review_jobs (repo_id, git_ref, review_type)
+			WHERE source = 'auto_design' AND commit_id IS NULL;
+	`)
+	require.NoError(t, err)
+
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	var indexDef string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `
+		SELECT indexdef
+		FROM pg_indexes
+		WHERE schemaname = 'roborev'
+		  AND tablename = 'review_jobs'
+		  AND indexname = 'idx_review_jobs_auto_design_dedup_ref'
+	`).Scan(&indexDef))
+	assert.True(isWideAutoDesignDedupRefIndexDef(indexDef), "EnsureSchema must widen a narrow auto_design dedup index")
+}

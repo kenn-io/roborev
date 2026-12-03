@@ -1,12 +1,16 @@
 package searchindex
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +18,23 @@ import (
 
 	"go.kenn.io/roborev/internal/storage"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestReconcilerLazyOpenServes503UntilOpenCompletes(t *testing.T) {
 	assert := assert.New(t)
@@ -171,4 +192,65 @@ func TestReconcilerLazyOpenRetriesAfterFailure(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 	require.NoError(t, reconciler.CloseIndex(nil))
+}
+
+func TestReconcilerLazyOpenLogsErrorsAndStopsOnCapabilityError(t *testing.T) {
+	assert := assert.New(t)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	var logBuf lockedBuffer
+	prevWriter := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevWriter) })
+
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		reconciler := NewReconciler(db, nil, nil, ReconcilerConfig{
+			OpenIndex: func(context.Context) (*Index, error) {
+				if attempts.Add(1) == 1 {
+					return nil, errors.New("transient sidecar open failure")
+				}
+				return nil, &CapabilityError{Module: "fts5", Err: errors.New("no such module: fts5")}
+			},
+			MinBackoff:    time.Second,
+			MaxBackoff:    time.Second,
+			SweepInterval: time.Hour,
+		})
+		service := NewService(db, nil, nil, reconciler)
+
+		runCtx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(runCtx) }()
+
+		synctest.Wait()
+		assert.Equal(int32(1), attempts.Load())
+		assert.Contains(logBuf.String(), "transient sidecar open failure")
+		assert.Equal("mirror", reconciler.Health().LastError)
+
+		// Advance virtual time past backoff to trigger the permanent capability error.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(int32(2), attempts.Load())
+		assert.Equal("capability", reconciler.Health().LastError)
+		assert.Contains(logBuf.String(), "fts5")
+
+		// Capability errors must stop retrying instead of looping forever.
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		assert.Equal(int32(2), attempts.Load())
+
+		_, err := service.Search(runCtx, SearchParams{Query: "needle", Mode: ModeLexical})
+		var modeErr *ModeError
+		require.ErrorAs(t, err, &modeErr)
+		assert.Equal(http.StatusServiceUnavailable, modeErr.Status)
+		assert.Equal(ReasonIndexUnavailable, modeErr.Reason)
+
+		cancel()
+		synctest.Wait()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }

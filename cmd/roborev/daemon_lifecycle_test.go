@@ -365,7 +365,7 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, config.DefaultConfig())
+	search, err := newDaemonSearch(db, dbPath, config.DefaultConfig())
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), "reviews.search.db"), search.path)
 	assert.NoFileExists(t, search.path, "construction must not synchronously open the search sidecar")
@@ -444,7 +444,7 @@ func TestDaemonSearchDoesNotOpenSidecarOnConstructionFailures(t *testing.T) {
 
 			cfg := config.DefaultConfig()
 			tc.configure(cfg)
-			_, err = newDaemonSearch(t.Context(), db, dbPath, cfg)
+			_, err = newDaemonSearch(db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
 			assert.Zero(t, openCalls)
@@ -532,7 +532,7 @@ func TestDaemonSearchMissingCredentialStartsLexical(t *testing.T) {
 	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: []byte(`{"schema_version":1,"summary":"needle review","findings":[]}`), Verdict: storage.VerdictPass}))
 	cfg := config.DefaultConfig()
 	cfg.Search.Embeddings = &embedconfig.Embedder{BaseURL: provider.URL, Model: "test", Dims: 2, APIKey: secretref.Ref{Env: "ROBOREV_TEST_EMBEDDING_KEY"}, TrustPrivateNetwork: true}
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	search, err := newDaemonSearch(db, dbPath, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, search.Close()) })
 	ctx, cancel := context.WithCancel(t.Context())
@@ -596,7 +596,7 @@ func TestDaemonSearchCredentialFiles(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			cfg := config.DefaultConfig()
 			cfg.Search.Embeddings = &embedconfig.Embedder{BaseURL: "https://api.example.test/v1", Model: "test", Dims: 2, APIKey: secretref.Ref{File: path}}
-			search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+			search, err := newDaemonSearch(db, dbPath, cfg)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, search.Close()) })
 			health := search.reconciler.Health()
@@ -826,7 +826,7 @@ trust_private_network = true
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	search, err := newDaemonSearch(db, dbPath, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, search.Close()) })
 
@@ -862,7 +862,7 @@ trust_private_network = true
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	search, err := newDaemonSearch(db, dbPath, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, search.Close()) })
 
