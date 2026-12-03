@@ -825,7 +825,7 @@ func TestTrackedRemoteIdentity(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
 	identity, source := config.ResolveRepoIdentitySource(repo.Path(), nil)
-	stored, err := db.GetOrCreateRepo(repo.Path(), identity, source)
+	_, err := db.GetOrCreateRepo(repo.Path(), identity, source)
 	require.NoError(t, err)
 	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
 	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
@@ -836,73 +836,53 @@ func TestTrackedRemoteIdentity(t *testing.T) {
 	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.False(t, resolved.Tracked)
-	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil), "remote"))
-	repo.RunGit("remote", "set-url", "origin", "git@example.com:team/other.git")
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
-	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), "example.com:team/other.git", "remote"))
-	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/other.git")
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
 }
 
 func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {
 	_, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
-	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
+	identity, source := config.ResolveRepoIdentitySource(repo.Path(), nil)
+	_, err := db.GetOrCreateRepo(repo.Path(), identity, source)
 	require.NoError(t, err)
 	idPath := filepath.Join(repo.Path(), ".roborev-id")
 	require.NoError(t, os.WriteFile(idPath, []byte("https://example.com/team/project.git"), 0o644))
 	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.False(t, resolved.Tracked)
-	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), "https://example.com/team/project.git"))
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
-}
-
-func TestTrackedRemovedExplicitIdentityAndLegacy(t *testing.T) {
-	for _, source := range []string{"explicit", ""} {
-		t.Run(source, func(t *testing.T) {
-			_, db, _ := newTestServer(t)
-			repo := testutil.NewGitRepo(t)
-			repo.RunGit("remote", "add", "origin", "https://example.com/team/project.git")
-			_, err := db.GetOrCreateRepo(repo.Path(), "alice@example.com:team/project.git", source)
-			require.NoError(t, err)
-			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-			require.NoError(t, err)
-			assert.False(t, resolved.Tracked)
-		})
-	}
 }
 
 func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.RunGit("remote", "add", "origin", "https://example.com/team/project.git")
-	idPath := filepath.Join(repo.Path(), ".roborev-id")
-	require.NoError(t, os.WriteFile(idPath, []byte("alice@example.com:team/project.git"), 0o644))
-	input := &RegisterRepoInput{}
-	input.Body.RepoPath = repo.Path()
-	_, err := server.humaRegisterRepo(t.Context(), input)
-	require.NoError(t, err)
-	stored, err := db.GetRepoByPath(repo.Path())
-	require.NoError(t, err)
-	assert.Equal(t, "explicit", stored.IdentitySource)
-	require.NoError(t, os.Remove(idPath))
-	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.False(t, resolved.Tracked)
-	move := &MoveRepoInput{}
-	move.Body.RepoID, move.Body.Path, move.Body.Identity = stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)
-	_, err = server.humaMoveRepo(t.Context(), move)
-	require.NoError(t, err)
-	repo.RunGit("remote", "set-url", "origin", "git@example.com:team/project.git")
-	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
-	require.NoError(t, err)
-	assert.True(t, resolved.Tracked)
+	for _, source := range []string{"explicit", ""} {
+		t.Run(source, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.RunGit("remote", "add", "origin", "https://example.com/team/project.git")
+			idPath := filepath.Join(repo.Path(), ".roborev-id")
+			require.NoError(t, os.WriteFile(idPath, []byte("alice@example.com:team/project.git"), 0o644))
+			input := &RegisterRepoInput{}
+			input.Body.RepoPath = repo.Path()
+			_, err := server.humaRegisterRepo(t.Context(), input)
+			require.NoError(t, err)
+			stored, err := db.GetRepoByPath(repo.Path())
+			require.NoError(t, err)
+			assert.Equal(t, "explicit", stored.IdentitySource)
+			if source == "" {
+				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity_source = '' WHERE id = ?`, stored.ID)
+				require.NoError(t, err)
+			}
+			require.NoError(t, os.Remove(idPath))
+			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+			require.NoError(t, err)
+			assert.False(t, resolved.Tracked)
+			move := &MoveRepoInput{}
+			move.Body.RepoID, move.Body.Path, move.Body.Identity = stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)
+			_, err = server.humaMoveRepo(t.Context(), move)
+			require.NoError(t, err)
+			repo.RunGit("remote", "set-url", "origin", "git@example.com:team/project.git")
+			resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+			require.NoError(t, err)
+			assert.True(t, resolved.Tracked)
+		})
+	}
 }

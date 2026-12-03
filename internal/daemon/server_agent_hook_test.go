@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agenthook"
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -103,9 +102,8 @@ func TestAgentHookEventUsesDatabaseReviewState(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(agenthook.StatePath()), 0o700))
 	require.NoError(t, os.WriteFile(agenthook.StatePath(), body, 0o600))
-	repo.RunGit("remote", "add", "origin", "git@example.com:team/project.git")
 	server, db, _ := newTestServer(t)
-	storedRepo, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
+	storedRepo, err := db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(storedRepo.ID, repo.HeadSHA(), "Test Author", "session", time.Now())
 	require.NoError(t, err)
@@ -113,7 +111,6 @@ func TestAgentHookEventUsesDatabaseReviewState(t *testing.T) {
 	require.NoError(t, err)
 	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "review", "- High — unsafe query construction"))
-	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
 	request := agenthook.Request{
 		Event:     agenthook.Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"},
 		Threshold: 100, FailedReviewThreshold: 1, Instruction: "Resolve failed reviews.",

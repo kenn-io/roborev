@@ -376,6 +376,7 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 }
 
 func TestRepoIdentitySourceMigration(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)

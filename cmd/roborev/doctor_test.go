@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -17,7 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,7 +96,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
-	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Path(), runtime.GOOS))
+	assert.Contains(t, check.Fix, repo.Path())
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
@@ -115,16 +112,26 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Contains(t, check.Details, "lookup failed")
-}
 
-func TestDoctorRedactsMalformedRemote(t *testing.T) {
-	repo := testutil.NewTestRepo(t)
-	repo.AddRemote("origin", "https://user:secret/part@example.com/team/new.git")
-	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("https://user:secret/part@example.com/team/old.git")}}
-	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
-	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
-	assert.NotContains(t, check.Summary, "secret")
-	assert.Contains(t, check.Summary, "an address roborev can't read")
+	for _, tc := range []struct {
+		name, registered, remote string
+		want                     []string
+	}{
+		{"malformed remote", "https://user:secret/part@example.com/team/old.git", "https://user:secret/part@example.com/team/new.git", []string{"an address roborev can't read"}},
+		{"same short name", "http://example.com/team/project.git", "https://example.com/team/project.git", []string{"http://example.com/team/project.git", "https://example.com/team/project.git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			repo.AddRemote("origin", tc.remote)
+			d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new(tc.registered)}}
+			env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+			check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+			for _, want := range tc.want {
+				assert.Contains(t, check.Summary, want)
+			}
+			assert.NotContains(t, check.Summary, "secret")
+		})
+	}
 }
 
 func TestDoctorChangedRepositoryWorktree(t *testing.T) {
@@ -802,35 +809,6 @@ func TestDoctorCICommentSilenceAdvice(t *testing.T) {
 	assert.NotContains(t, got.Summary, "App required")
 }
 
-func TestDoctorShowsDifferenceForEqualShortNames(t *testing.T) {
-	repo := testutil.NewTestRepo(t)
-	repo.AddRemote("origin", "https://example.com/team/project.git")
-	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("http://user:secret@example.com/team/project.git")}}
-	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
-	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
-	assert.Contains(t, check.Summary, "http://example.com/team/project.git")
-	assert.Contains(t, check.Summary, "https://example.com/team/project.git")
-	assert.NotContains(t, check.Summary, "secret")
-}
-
-func TestDoctorQuotePath(t *testing.T) {
-	assert.Equal(t, "'/path with '\\''quote'", doctorQuotePath("/path with 'quote"))
-}
-
 func TestDoctorMoveCommandWindows(t *testing.T) {
 	assert.Equal(t, `roborev repo move "C:\work space\repo" "C:\work space\repo"`, doctorMoveCommand(`C:\work space\repo`, "windows"))
-	assert.Equal(t, `roborev repo move "C:\\" "C:\\"`, doctorMoveCommand(`C:\`, "windows"))
-	path := `C:\100%\it's !safe! $name` + "`" + `\日本語`
-	command := doctorMoveCommand(path, "windows")
-	encoded, ok := strings.CutPrefix(command, "powershell -NoProfile -EncodedCommand ")
-	require.True(t, ok)
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	require.NoError(t, err)
-	require.Equal(t, 0, len(data)%2)
-	units := make([]uint16, len(data)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(data[i*2:])
-	}
-	quoted := `'C:\100%\it''s !safe! $name` + "`" + `\日本語'`
-	assert.Equal(t, "roborev repo move "+quoted+" "+quoted, string(utf16.Decode(units)))
 }

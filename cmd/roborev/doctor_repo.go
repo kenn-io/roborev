@@ -1,12 +1,9 @@
 package main
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"runtime"
 	"strings"
-	"unicode/utf16"
 
 	gitrepo "go.kenn.io/kit/git/repo"
 
@@ -99,14 +96,13 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	if repo.Identity != nil {
 		registered = *repo.Identity
 	}
-	current := config.ResolveRepoIdentity(path, nil)
+	current, source := config.ResolveRepoIdentitySource(path, nil)
 	registeredName, currentName := doctorIdentity(registered), doctorIdentity(current)
 	if registeredName == currentName && registered != current {
 		registeredName, currentName = doctorFullIdentity(registered), doctorFullIdentity(current)
 	}
 	label := "origin"
-	id, _ := config.ReadRoborevID(path)
-	if id != "" || git.GetRemoteURL(path, "origin") == "" {
+	if source != "remote" || git.GetRemoteURL(path, "origin") == "" {
 		label = "its identity"
 	}
 	return doctorCheck{
@@ -118,29 +114,12 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 }
 
 func doctorMoveCommand(path, goos string) string {
-	if goos != "windows" {
-		quoted := doctorQuotePath(path)
-		return "roborev repo move " + quoted + " " + quoted
+	quoted := daemon.ShellEscape(path)
+	if goos == "windows" {
+		// Double quotes work in both cmd.exe and PowerShell.
+		quoted = `"` + path + `"`
 	}
-	if !strings.ContainsAny(path, "%!$`") {
-		base := strings.TrimRight(path, `\`)
-		quoted := `"` + base + strings.Repeat(`\`, 2*(len(path)-len(base))) + `"`
-		return "roborev repo move " + quoted + " " + quoted
-	}
-	// Shells expand these characters inside double quotes. Encode a PowerShell
-	// command to pass the path literally in both cmd.exe and PowerShell.
-	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
-	script := "roborev repo move " + quoted + " " + quoted
-	units := utf16.Encode([]rune(script))
-	data := make([]byte, len(units)*2)
-	for i, unit := range units {
-		binary.LittleEndian.PutUint16(data[i*2:], unit)
-	}
-	return "powershell -NoProfile -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
-}
-
-func doctorQuotePath(path string) string {
-	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+	return "roborev repo move " + quoted + " " + quoted
 }
 
 func doctorFullIdentity(identity string) string {

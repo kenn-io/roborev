@@ -5,55 +5,52 @@ import (
 	"strings"
 )
 
-// TrackedIdentityMatches compares a recorded identity with the current identity.
+// TrackedIdentityMatches reports whether two remote identities name the same
+// repository after a switch between HTTPS and SSH.
 func TrackedIdentityMatches(stored, current string) bool {
-	if stored == current {
-		return true
-	}
-	https := func(s string) bool { return strings.HasPrefix(s, "https://") }
-	ssh := func(s string) bool {
-		if strings.HasPrefix(s, "ssh://") {
-			return true
-		}
-		rest := s
-		if user, after, ok := strings.Cut(s, "@"); ok {
-			if user == "" || strings.ContainsAny(user, `:/\`) {
-				return false
-			}
-			rest = after
-		}
-		host, path, ok := strings.Cut(rest, ":")
-		return ok && host != "" && !strings.ContainsAny(host, "@/\\") && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`)
-	}
-	if (!https(stored) || !ssh(current)) && (!ssh(stored) || !https(current)) {
+	if (!isHTTPSRemote(stored) || !isSSHRemote(current)) && (!isSSHRemote(stored) || !isHTTPSRemote(current)) {
 		return false
 	}
-	identity := func(remote string) string {
-		if strings.HasPrefix(remote, "ssh://") {
-			// Port 22 is the SSH default and does not change the remote host.
-			if parsed, err := url.Parse(remote); err == nil && parsed.Port() == "22" {
-				parsed.Host = strings.TrimSuffix(parsed.Host, ":22")
-				remote = parsed.String()
-			}
-		}
-		return projectRemoteIdentity(remote)
-	}
-	storedIdentity := identity(stored)
-	return storedIdentity != "" && storedIdentity == identity(current)
+	identity := RemoteIdentity(stored)
+	return identity != "" && identity == RemoteIdentity(current)
 }
 
 // RemoteIdentity returns a network remote's host and repository path.
 func RemoteIdentity(remote string) string {
-	if strings.HasPrefix(remote, "https://") || strings.HasPrefix(remote, "http://") || strings.HasPrefix(remote, "ssh://") {
-		return projectRemoteIdentity(remote)
+	if strings.Contains(remote, "://") {
+		if !isHTTPSRemote(remote) && !strings.HasPrefix(remote, "http://") && !strings.HasPrefix(remote, "ssh://") {
+			return ""
+		}
+		// Port 22 is the SSH default and does not change the remote host.
+		if parsed, err := url.Parse(remote); err == nil && parsed.Scheme == "ssh" && parsed.Port() == "22" {
+			parsed.Host = strings.TrimSuffix(parsed.Host, ":22")
+			remote = parsed.String()
+		}
+	} else if _, ok := scpPath(remote); !ok {
+		return ""
 	}
-	user, _, ok := strings.Cut(remote, "@")
-	if ok && user != "" && !strings.ContainsAny(user, `/\`) {
-		return projectRemoteIdentity(remote)
+	return projectRemoteIdentity(remote)
+}
+
+func isHTTPSRemote(remote string) bool {
+	return strings.HasPrefix(remote, "https://")
+}
+
+// isSSHRemote accepts ssh:// and SCP-style remotes whose path is relative to
+// the SSH user's home.
+func isSSHRemote(remote string) bool {
+	path, ok := scpPath(remote)
+	return strings.HasPrefix(remote, "ssh://") || (ok && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`))
+}
+
+// scpPath returns the path of an SCP-style remote, [user@]host:path.
+func scpPath(remote string) (string, bool) {
+	if user, after, found := strings.Cut(remote, "@"); found {
+		if user == "" || strings.ContainsAny(user, `:/\`) {
+			return "", false
+		}
+		remote = after
 	}
 	host, path, ok := strings.Cut(remote, ":")
-	if ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`) {
-		return projectRemoteIdentity(remote)
-	}
-	return ""
+	return path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != ""
 }

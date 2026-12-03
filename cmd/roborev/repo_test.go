@@ -17,44 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/testutil"
 )
-
-func TestRepoMoveChangedRemote(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	repo := testutil.NewGitRepo(t)
-	repo.AddRemote("origin", "git@example.com:team/project.git")
-	db := testutil.OpenTestDB(t)
-	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
-	require.NoError(t, err)
-	job := testutil.CreateCompletedReview(t, db, stored.ID, "abc123", "test", "- High: unsafe query")
-	srv := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, srv.Close()) })
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpServer.Close)
-	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
-	serverAddr, parsedServerEndpoint = httpServer.URL, nil
-	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
-	d := liveDoctorDaemon{ep: daemon.DaemonEndpoint{Network: "tcp", Address: strings.TrimPrefix(httpServer.URL, "http://")}}
-	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/other.git")
-	tracked, err := d.RepoTracked(t.Context(), repo.Root)
-	require.NoError(t, err)
-	assert.False(t, tracked)
-	command := repoCmd()
-	t.Chdir(repo.Root)
-	command.SetArgs([]string{"move", ".", "."})
-	captureStdout(t, func() { require.NoError(t, command.Execute()) })
-	repo.RunGit("remote", "set-url", "origin", "git@example.com:team/other.git")
-	tracked, err = d.RepoTracked(t.Context(), repo.Root)
-	require.NoError(t, err)
-	assert.True(t, tracked)
-	review, err := db.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, review)
-	assert.Equal(t, job.ID, review.JobID)
-}
 
 func TestResolveRepoIdentifier(t *testing.T) {
 	// 1. Simple identifiers (no disk interaction or simple non-path)

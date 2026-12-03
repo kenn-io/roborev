@@ -60,10 +60,8 @@ func resolveTrackedRepo(
 		return agenthook.TrackedRepoResolution{}, fmt.Errorf("lookup repo: %w", err)
 	}
 	current, source := config.ResolveRepoIdentitySource(lookupPath, nil)
-	matches := repo.Identity == current
-	if repo.IdentitySource == "remote" && source == "remote" {
-		matches = config.TrackedIdentityMatches(repo.Identity, current)
-	}
+	matches := repo.Identity == current || (repo.IdentitySource == "remote" && source == "remote" &&
+		config.TrackedIdentityMatches(repo.Identity, current))
 	if repo.Identity != "" && !matches {
 		return agenthook.TrackedRepoResolution{}, nil
 	}
