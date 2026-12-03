@@ -143,18 +143,19 @@ func TestOpenWithDeferMaintenanceDefersPostSchemaBackfills(t *testing.T) {
 	require.NoError(t, err)
 
 	repo := createRepo(t, db, t.TempDir())
-	commit := createCommit(t, db, repo.ID, "beef")
-	// Reset historical migration marker and narrow the auto-design dedup index.
+	// Reset historical migration marker and seed a legacy prose review plus a
+	// structured review missing verdict_bool.
 	_, err = db.ExecContext(t.Context(), `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	fixture := seedLegacyMarkdownReview(t, db, repo.ID, "deferred", legacyNoIssuesMarkdown, nil, false)
-	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref`)
+	verdictJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "deferred-verdict", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, verdictJob.ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
-		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
-		ON review_jobs(repo_id, git_ref, review_type)
-		WHERE source = 'auto_design' AND commit_id IS NULL
-	`)
+		INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+		VALUES (?, 'test', '', '{"schema_version":4,"summary":"Clean.","verdict":"pass","findings":[]}', NULL, ?)
+	`, verdictJob.ID, testUUID("deferred-verdict-review"))
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
@@ -162,35 +163,26 @@ func TestOpenWithDeferMaintenanceDefersPostSchemaBackfills(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
 
-	// Post-schema backfills and index widening must not have run during Open.
+	// Post-schema backfills must not have run during Open.
 	state, err := deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	assert.Empty(state)
 	assert.Empty(readStoredReview(t, deferred, fixture.jobID).document)
+	var verdictBefore sql.NullInt64
+	require.NoError(t, deferred.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, verdictJob.ID).Scan(&verdictBefore))
+	assert.False(verdictBefore.Valid)
 
-	var indexSQL string
-	require.NoError(t, deferred.QueryRowContext(t.Context(),
-		`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_review_jobs_auto_design_dedup_ref'`).Scan(&indexSQL))
-	assert.Contains(indexSQL, "commit_id IS NULL")
-
-	// Running startup maintenance completes both the historical review migration
-	// and auto-design index widening.
+	// Running startup maintenance completes historical review conversion and
+	// verdict backfills.
 	require.NoError(t, deferred.RunStartupMaintenance(t.Context()))
 	state, err = deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	assert.Equal("done", state)
 	assert.NotEmpty(readStoredReview(t, deferred, fixture.jobID).document)
-
-	_, err = deferred.ExecContext(t.Context(), `
-		INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source)
-		VALUES (?, NULL, 'beef', 'queued', 'design', 'auto_design')
-	`, repo.ID)
-	require.NoError(t, err)
-	_, err = deferred.ExecContext(t.Context(), `
-		INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source)
-		VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')
-	`, repo.ID, commit.ID)
-	require.Error(t, err, "widened unique index must reject duplicate auto_design git_ref")
+	var verdictAfter sql.NullInt64
+	require.NoError(t, deferred.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, verdictJob.ID).Scan(&verdictAfter))
+	require.True(t, verdictAfter.Valid)
+	assert.Equal(int64(1), verdictAfter.Int64)
 }
 
 func TestIsWideAutoDesignDedupRefIndexDef(t *testing.T) {
