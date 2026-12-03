@@ -981,6 +981,7 @@ type pgCommitKey struct {
 type pushCursor struct {
 	job, reviewJob, comment int64
 	unsentJobs              map[int64]JobSyncMark
+	unsentReviews           map[int64]string
 	unsentComments          map[int64]struct{}
 	repoIDs                 map[string]int64 // 0 marks a repository PostgreSQL rejected
 	commitIDs               map[pgCommitKey]int64
@@ -1024,6 +1025,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	if cur.unsentJobs == nil {
 		cur.unsentJobs = make(map[int64]JobSyncMark)
+		cur.unsentReviews = make(map[int64]string)
 		cur.unsentComments = make(map[int64]struct{})
 	}
 	for _, job := range jobs {
@@ -1090,6 +1092,9 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	cur.advanceReviews(reviews, throughJobID)
+	for _, review := range reviews {
+		cur.unsentReviews[review.ID] = review.UpdatedAtRaw
+	}
 	if len(reviews) > 0 {
 		success, err := pool.BatchUpsertReviews(ctx, reviews)
 		if err != nil {
@@ -1101,6 +1106,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
+				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
 				stats.Reviews++
@@ -1184,12 +1190,14 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 			return true, nil
 		}
 	}
-	reviews, err := w.db.reviewsToSync(machineID, 0, math.MaxInt64, 1)
+	reviews, err := w.db.reviewsToSync(machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
 	if err != nil {
 		return false, err
 	}
-	if len(reviews) > 0 {
-		return true, nil
+	for _, review := range reviews {
+		if previous, found := cur.unsentReviews[review.ID]; !found || previous != review.UpdatedAtRaw {
+			return true, nil
+		}
 	}
 	comments, err := w.db.commentsToSync(machineID, 0, len(cur.unsentComments)+1)
 	if err != nil {

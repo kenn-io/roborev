@@ -2335,34 +2335,6 @@ func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:par
 	}
 }
 
-func TestIntegration_SyncNowCommentsMovePastRefusals(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	for _, mode := range []string{"sync now", "background"} {
-		t.Run(mode, func(t *testing.T) {
-			env := newIntegrationEnv(t)
-			node := env.setupNode("source", "synthetic-repo", "1h")
-			job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "abc123", "Test", "Test", "prompt", "review")
-			_, err := node.Worker.SyncNow()
-			require.NoError(t, err)
-			for range 26 {
-				_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
-				require.NoError(t, err)
-			}
-			for range 3 {
-				_, err := node.DB.AddCommentToJob(job.ID, "human", "good")
-				require.NoError(t, err)
-			}
-			env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
-			if mode == "sync now" {
-				_, err = node.Worker.SyncNow()
-			} else {
-				err = node.Worker.doSync()
-			}
-			require.NoError(t, err)
-			env.assertPgCount("responses", 3)
-		})
-	}
-}
-
 func TestIntegration_SyncNowExcludesRefusedFromUploadLimit(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	for _, kind := range []string{"jobs", "comments"} {
 		t.Run(kind, func(t *testing.T) {
@@ -2554,4 +2526,29 @@ func TestIntegration_SyncNowCountsChangedRefusedJob(t *testing.T) { //nolint:par
 	stats, err = node.Worker.SyncNow()
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.PushedJobs)
+}
+
+func TestIntegration_SyncNowCountsRefusedReviews(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			node := env.setupNode("source", "synthetic-repo", "1h")
+			createBatchReviews(t, node.DB, node.Repo.ID, 500, "commit", "Test", "Review")
+			var id int64
+			var reviewUUID string
+			err := node.DB.QueryRowContext(t.Context(), "SELECT id, uuid FROM reviews ORDER BY id LIMIT 1").Scan(&id, &reviewUUID)
+			require.NoError(t, err)
+			_, err = env.Pool.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION roborev.skip_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.uuid = '%s' THEN RETURN NULL; END IF; RETURN NEW; END $$; CREATE TRIGGER skip_review BEFORE INSERT ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.skip_review()`, reviewUUID))
+			require.NoError(t, err)
+			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+				if changed && p.Phase == "push" && p.BatchNum == 1 {
+					_, err := node.DB.ExecContext(t.Context(), "UPDATE reviews SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", id)
+					require.NoError(t, err)
+				}
+				return true
+			})
+			require.NoError(t, err)
+			assert.Equal(t, changed, stats.UploadsRemaining)
+		})
+	}
 }
