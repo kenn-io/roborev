@@ -56,6 +56,7 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "local Kata publication", migrateKataPublication},
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which
@@ -108,6 +109,15 @@ func migrateSessionCLI(ctx context.Context, db *DB) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN session_cli TEXT`)
+	return err
+}
+
+func migrateKataPublication(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "reviews", "kata_publication")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN kata_publication TEXT`)
 	return err
 }
 
