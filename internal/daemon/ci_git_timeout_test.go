@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"net"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -66,44 +67,16 @@ func TestCIGitFetchStopsCredentialHelper(t *testing.T) {
 	}, 3*time.Second, 50*time.Millisecond)
 }
 
-func TestCIPollStalledFetchRunsOnce(t *testing.T) {
-	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = time.Second
-	t.Cleanup(func() { ciGitFetchTimeout = previous })
-	var connections atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateNew {
-			connections.Add(1)
-		}
-	}
-	server.Start()
-	t.Cleanup(server.Close)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.stubProcessPRGit()
-	repo := testutil.InitTestGitRepo(t, h.RepoPath)
-	repo.RunGit("remote", "add", "origin", server.URL)
-	h.Poller.gitFetchFn = gitFetchCtx
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
-		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}, {Number: 2, HeadRefOid: "2222222222222222222222222222222222222222", BaseRefName: "main"}, {Number: 3, HeadRefOid: "3333333333333333333333333333333333333333", BaseRefName: "main"}}, nil
-	}
-	require.Error(t, h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg))
-	assert.Equal(t, int32(1), connections.Load())
-}
-
 func TestCIGitFetchStalledSkipsMetadataLock(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
-	unlock := lockGitMetadata(repo.Root)
-	timer := time.AfterFunc(500*time.Millisecond, unlock)
-	defer timer.Stop()
-	stalled := error(context.DeadlineExceeded)
-	ctx := context.WithValue(t.Context(), ciFetchStalledKey{}, &stalled)
-	err := gitFetchCtx(ctx, repo.Root, nil)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.True(t, timer.Stop())
-	unlock()
+	synctest.Test(t, func(t *testing.T) {
+		unlock := lockGitMetadata(repo.Root)
+		defer unlock()
+		stalled := fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		ctx := context.WithValue(t.Context(), ciFetchStalledKey{}, &stalled)
+		err := gitFetchCtx(ctx, repo.Root, nil)
+		require.ErrorIs(t, err, stalled)
+	})
 }
 
 func TestCIGitFetchTimeoutIncludesMetadataLock(t *testing.T) {
@@ -137,7 +110,7 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	h.Poller.gitFetchFn = gitFetchCtx
 	h.Cfg.CI.ReviewDefaultBranch = true
 	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
-		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}}, nil
+		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}, {Number: 2, HeadRefOid: "2222222222222222222222222222222222222222", BaseRefName: "main"}, {Number: 3, HeadRefOid: "3333333333333333333333333333333333333333", BaseRefName: "main"}}, nil
 	}
 	require.Error(t, h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg))
 	assert.Equal(t, int32(1), requests.Load())
