@@ -160,6 +160,7 @@ func postCommitCmd() *cobra.Command {
 				hookLog(root, "skip", "batch flush disabled")
 				return nil
 			}
+			upgradeDeferred := false
 			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
 				hookLog(root, "skip", fmt.Sprintf(
 					"batch pending branch=%s commits=%d threshold=%d",
@@ -171,9 +172,12 @@ func postCommitCmd() *cobra.Command {
 				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
 					return nil
 				} else {
+					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
 					// If the timer cannot be registered, enqueue the accumulated range
 					// now. The checkpoint still advances only after a successful enqueue.
-					hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					if !upgradeDeferred {
+						hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					}
 				}
 			}
 
@@ -242,9 +246,11 @@ func postCommitCmd() *cobra.Command {
 				return nil
 			}
 
-			if err := ensureDaemon(); err != nil {
-				reason := fmt.Sprintf("daemon unavailable: %v", err)
-				return failed(reason, reason, !batch.Enabled)
+			if !upgradeDeferred {
+				if err := ensureDaemonForHook(); err != nil {
+					reason := fmt.Sprintf("daemon unavailable: %v", err)
+					return failed(reason, reason, !batch.Enabled)
+				}
 			}
 
 			gitRef := "HEAD"
@@ -509,7 +515,7 @@ func truncateBytes(b []byte, max int) string {
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {
-	if err := ensureDaemon(); err != nil {
+	if err := ensureDaemonWith(true); err != nil {
 		return err
 	}
 	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})

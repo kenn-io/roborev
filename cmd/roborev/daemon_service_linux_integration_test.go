@@ -64,10 +64,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 			// Hold the active review until released so the single worker
 			// cannot claim the queued review while the scenario runs.
 			if pausing || scenario == "socket vanished pause" {
-				body, err := os.ReadFile(script)
-				require.NoError(t, err)
-				body = []byte(strings.Replace(string(body), "sleep 2", "while [ ! -f "+strconv.Quote(releaseReview)+" ]; do sleep 0.05; done", 1))
-				require.NoError(t, os.WriteFile(script, body, 0o700))
+				holdUpdateAgent(t, script, releaseReview)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("server_addr = \"127.0.0.1:0\"\nmax_workers = 1\ncodex_cmd = "+strconv.Quote(script)+"\n"), 0o600))
 			name := fmt.Sprintf("roborev-test-%d-%d", os.Getpid(), time.Now().UnixNano())
