@@ -378,31 +378,33 @@ func startQuietTokenCostReconciler(t *testing.T, pool *WorkerPool) {
 	pool.Start()
 }
 
-func TestTokenCostReconcilerStopsAskingAboutSessionWithoutUsage(t *testing.T) {
+func TestTokenCostReconcilerPricesUsageAfterTwentyMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
-		job := seedTokenCostCandidate(t, tc, "empty-session", `{}`)
-		var lookups atomic.Int32
+		job := seedTokenCostCandidate(t, tc, "late-session", `{}`)
+		var indexed atomic.Bool
 		tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
-			lookups.Add(1)
-			return nil, tokens.ErrSessionWithoutUsage
+			if !indexed.Load() {
+				return nil, tokens.ErrSessionWithoutUsage
+			}
+			return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
 		}
 		startQuietTokenCostReconciler(t, tc.Pool)
 		t.Cleanup(tc.Pool.Stop)
-
-		// Lookups run at minutes 0, 1, 3, 7, and 15. The answer at minute 15
-		// repeats the one before it and comes 15 minutes after the job
-		// finished, so it is final.
+		time.Sleep(20 * time.Minute)
+		synctest.Wait()
+		indexed.Store(true)
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		assert.Equal(t, int32(5), lookups.Load())
-
-		time.Sleep(6 * 24 * time.Hour)
-		synctest.Wait()
-		assert.Equal(t, int32(5), lookups.Load())
 		updated, err := tc.DB.GetJobByID(job.ID)
 		require.NoError(t, err)
-		assert.Nil(t, tokens.ParseJSON(updated.TokenUsage))
+		usage := tokens.ParseJSON(updated.TokenUsage)
+		require.NotNil(t, usage)
+		assert.True(t, usage.HasCost)
+		assert.InDelta(t, 0.08, usage.CostUSD, 1e-9)
+		aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 1, aggregate.JobsWithCost)
 	})
 }
 
@@ -627,7 +629,9 @@ func TestTokenCostPageBatchesPartialCandidate(t *testing.T) {
 		individualCalls = append(individualCalls, id)
 		return nil, nil
 	}
-	assert.Zero(t, worker.Pool.reconcileTokenCostPage(t.Context(), 0))
+	cursor, more := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
+	assert.Zero(t, cursor)
+	assert.False(t, more)
 	assert.Equal(t, [][]string{{"implementation-session"}}, calls)
 	assert.Empty(t, individualCalls)
 	updated, err := worker.DB.GetJobByID(job.ID)
@@ -717,7 +721,9 @@ func TestTokenCostPageHandlesBatchFailures(t *testing.T) {
 				return &tokens.Usage{HasCost: true, CostUSD: 0.37}, nil
 			}
 
-			assert.Zero(t, worker.Pool.reconcileTokenCostPage(ctx, 0))
+			cursor, more := worker.Pool.reconcileTokenCostPage(ctx, 0)
+			assert.Zero(t, cursor)
+			assert.False(t, more)
 			if !tc.cancelBatch {
 				for id, job := range map[string]*storage.ReviewJob{"slow": slow, "healthy": healthy} {
 					updated, err := worker.DB.GetJobByID(job.ID)
@@ -777,9 +783,12 @@ printf ']}'
 	for _, id := range ids {
 		jobs = append(jobs, seedTokenCostCandidate(t, worker, id, `{"total_output_tokens":40}`))
 	}
-	cursor := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
+	cursor, more := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
 	require.Equal(t, jobs[19].ID, cursor)
-	require.Zero(t, worker.Pool.reconcileTokenCostPage(t.Context(), cursor))
+	require.True(t, more)
+	cursor, more = worker.Pool.reconcileTokenCostPage(t.Context(), cursor)
+	require.Zero(t, cursor)
+	require.False(t, more)
 	data, err := os.ReadFile(calls)
 	require.NoError(t, err)
 	assert.Equal(t, "session usage-batch "+strings.Join(ids[:20], " ")+" --format json --no-sync\nsession usage-batch "+ids[20]+" --format json --no-sync\n", string(data))
@@ -792,4 +801,149 @@ printf ']}'
 		assert.True(t, usage.HasCost)
 		assert.InDelta(t, 0.25, usage.CostUSD, 1e-9)
 	}
+}
+
+func TestTokenCostReconcilerRecoversAfterThreeDayOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := seedTokenCostCandidate(t, tc, "outage-session", `{}`)
+		var recovered atomic.Bool
+		tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
+			if !recovered.Load() {
+				return nil, fmt.Errorf("provider failed")
+			}
+			return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
+		}
+		startQuietTokenCostReconciler(t, tc.Pool)
+		t.Cleanup(tc.Pool.Stop)
+		time.Sleep(72 * time.Hour)
+		synctest.Wait()
+		recovered.Store(true)
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+		updated, err := tc.DB.GetJobByID(job.ID)
+		require.NoError(t, err)
+		usage := tokens.ParseJSON(updated.TokenUsage)
+		require.NotNil(t, usage)
+		assert.InDelta(t, 0.17, usage.CostUSD, 1e-9)
+		aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 1, aggregate.JobsWithCost)
+	})
+}
+
+func TestTokenCostMissDelayAgeCaps(t *testing.T) {
+	wp := &WorkerPool{tokenCostScanInterval: time.Minute}
+	assert.Equal(t, 30*time.Minute, wp.tokenCostMissDelay(100, 23*time.Hour))
+	assert.Equal(t, 12*time.Hour, wp.tokenCostMissDelay(100, 24*time.Hour))
+}
+
+func TestTokenCostReconcilerBacklog(t *testing.T) {
+	for _, batch := range []bool{true, false} {
+		t.Run(fmt.Sprintf("batch-%t", batch), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc := newWorkerTestContext(t, 1)
+				first := seedTokenCostCandidate(t, tc, "backlog-0", `{}`)
+				_, err := tc.DB.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 4999)
+INSERT INTO review_jobs (repo_id, git_ref, agent, status, started_at, finished_at, session_id, agent_invoked, source_machine_id, uuid)
+SELECT j.repo_id, j.git_ref, j.agent, 'done', j.started_at, j.finished_at, printf('backlog-%d', n.i), 1, j.source_machine_id, printf('00000000-0000-4000-8000-%012x', n.i)
+FROM review_jobs j, n WHERE j.id = ?`, first.ID)
+				require.NoError(t, err)
+				last := seedTokenCostCandidate(t, tc, "late", `{}`)
+				var indexed atomic.Bool
+				tc.Pool.tokenUsageBatchFetcher = func(ctx context.Context, ids []string) (map[string]tokens.SessionUsageResult, error) {
+					if !batch {
+						return nil, tokens.ErrBatchUnsupported
+					}
+					time.Sleep(700 * time.Millisecond)
+					results := make(map[string]tokens.SessionUsageResult, len(ids))
+					for _, id := range ids {
+						results[id] = tokens.SessionUsageResult{Err: tokens.ErrSessionWithoutUsage}
+						if id == "late" && indexed.Load() {
+							results[id] = tokens.SessionUsageResult{Usage: &tokens.Usage{HasCost: true, CostUSD: 0.08}}
+						}
+					}
+					return results, nil
+				}
+				tc.Pool.tokenUsageFetcher = func(ctx context.Context, id string) (*tokens.Usage, error) {
+					time.Sleep(150 * time.Millisecond)
+					if id == "late" && indexed.Load() {
+						return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
+					}
+					return nil, tokens.ErrSessionWithoutUsage
+				}
+				startQuietTokenCostReconciler(t, tc.Pool)
+				t.Cleanup(tc.Pool.Stop)
+				time.Sleep(20 * time.Minute)
+				synctest.Wait()
+				indexed.Store(true)
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				updated, err := tc.DB.GetJobByID(last.ID)
+				require.NoError(t, err)
+				usage := tokens.ParseJSON(updated.TokenUsage)
+				require.NotNil(t, usage)
+				assert.InDelta(t, 0.08, usage.CostUSD, 1e-9)
+			})
+		})
+	}
+}
+
+func TestTokenCostReconcilerServesRetryAndStopsDuringPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		tc.Pool.tokenCostPageSize = 1
+		first := seedTokenCostCandidate(t, tc, "first", `{}`)
+		seedTokenCostCandidate(t, tc, "second", `{}`)
+		seedTokenCostCandidate(t, tc, "third", `{}`)
+		seedTokenCostCandidate(t, tc, "fourth", `{}`)
+		seedTokenCostCandidate(t, tc, "fifth", `{}`)
+		var batches, retries atomic.Int32
+		tc.Pool.tokenUsageBatchFetcher = func(ctx context.Context, ids []string) (map[string]tokens.SessionUsageResult, error) {
+			batches.Add(1)
+			time.Sleep(20 * time.Second)
+			return map[string]tokens.SessionUsageResult{ids[0]: {Err: tokens.ErrSessionWithoutUsage}}, nil
+		}
+		tc.Pool.tokenUsageFetcher = func(ctx context.Context, id string) (*tokens.Usage, error) {
+			retries.Add(1)
+			return &tokens.Usage{HasCost: true, CostUSD: 0.1}, nil
+		}
+		tc.Pool.numWorkers = 0
+		tc.Pool.tokenCostRetryInterval = 15 * time.Second
+		tc.Pool.tokenUsageLogScanInterval = 24 * time.Hour
+		tc.Pool.Start()
+		tc.Pool.queueTokenCostRetry(first.ID)
+		time.Sleep(45 * time.Second)
+		synctest.Wait()
+		assert.GreaterOrEqual(t, retries.Load(), int32(1))
+		assert.Less(t, batches.Load(), int32(5))
+		tc.Pool.Stop()
+		count := batches.Load()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Equal(t, count, batches.Load())
+	})
+}
+
+func TestTokenCostReconcilerUnavailableWaitsForInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		tc.Pool.tokenCostPageSize = 1
+		seedTokenCostCandidate(t, tc, "unavailable", `{}`)
+		var calls atomic.Int32
+		tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
+			calls.Add(1)
+			return nil, tokens.ErrUsageProviderUnavailable
+		}
+		startQuietTokenCostReconciler(t, tc.Pool)
+		t.Cleanup(tc.Pool.Stop)
+		synctest.Wait()
+		assert.Equal(t, int32(1), calls.Load())
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(1), calls.Load())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(2), calls.Load())
+	})
 }

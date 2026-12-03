@@ -2350,18 +2350,11 @@ and periodically revisits terminal jobs from the past week that still lack a
 recorded price. With AgentsView v0.47.0 or later, a successful periodic page
 uses one `session usage-batch` process. A failed batch falls back to individual
 lookups. Fresh retries, older CLIs, and configured HTTP endpoints also use
-individual lookups. A job that stays unpriced is rechecked with backoff: the
-wait starts at one minute and doubles after each miss. The daemon stores the
-backoff in SQLite, so it continues after a restart.
-
-The daemon stops looking up a job when the provider reports the same session
-with no token or cost data on two lookups in a row, and the later lookup comes
-at least 15 minutes after the job finished. A job with several phase sessions,
-such as a planner and an implementation session, keeps its lookups when the
-empty report moves from one session to another. That report is an HTTP `200`
-with `has_token_data` and `has_cost` false (or no nonzero counts), or exit code
-`3` from the `agentsview` CLI. A session the provider has not indexed (`404` or
-exit code `2`) keeps the backoff and is never treated as final. Rerunning a job
+individual lookups. The daemon processes full pages back to back. It retries
+unpriced jobs with a wait that starts at one minute and doubles after each
+miss, up to 30 minutes during the first day after the job started and 12 hours
+afterward. The daemon stores the schedule in SQLite across restarts. It keeps
+retrying when a session has no usage or has not yet been indexed. Rerunning a job
 starts its lookups over. For rows without a stored session ID, the daemon
 recovers the ID and token counts from the per-job JSONL log before retrying the
 provider. Provider failures do not change the completed job result. Deleted
