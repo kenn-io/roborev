@@ -852,8 +852,9 @@ func TestTokenCostReconcilerBacklog(t *testing.T) {
 		t.Run(fmt.Sprintf("batch-%t", batch), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tc := newWorkerTestContext(t, 1)
+				tc.Pool.tokenCostPageSize = 1
 				first := seedTokenCostCandidate(t, tc, "backlog-0", `{}`)
-				_, err := tc.DB.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 4999)
+				_, err := tc.DB.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 89)
 INSERT INTO review_jobs (repo_id, git_ref, agent, status, started_at, finished_at, session_id, agent_invoked, source_machine_id, uuid)
 SELECT j.repo_id, j.git_ref, j.agent, 'done', j.started_at, j.finished_at, printf('backlog-%d', n.i), 1, j.source_machine_id, printf('00000000-0000-4000-8000-%012x', n.i)
 FROM review_jobs j, n WHERE j.id = ?`, first.ID)
@@ -864,7 +865,8 @@ FROM review_jobs j, n WHERE j.id = ?`, first.ID)
 					if !batch {
 						return nil, tokens.ErrBatchUnsupported
 					}
-					time.Sleep(700 * time.Millisecond)
+					// Model the lookup time of a 5,000-candidate backlog.
+					time.Sleep(2 * time.Second)
 					results := make(map[string]tokens.SessionUsageResult, len(ids))
 					for _, id := range ids {
 						results[id] = tokens.SessionUsageResult{Err: tokens.ErrSessionWithoutUsage}
@@ -875,7 +877,7 @@ FROM review_jobs j, n WHERE j.id = ?`, first.ID)
 					return results, nil
 				}
 				tc.Pool.tokenUsageFetcher = func(ctx context.Context, id string) (*tokens.Usage, error) {
-					time.Sleep(150 * time.Millisecond)
+					time.Sleep(8334 * time.Millisecond)
 					if id == "late" && indexed.Load() {
 						return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
 					}
@@ -997,10 +999,9 @@ func TestTokenCostReconcilerServesRetryDuringPass(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
 		tc.Pool.tokenCostPageSize = 1
 		first := seedTokenCostCandidate(t, tc, "first", `{}`)
-		seedTokenCostCandidate(t, tc, "second", `{}`)
-		seedTokenCostCandidate(t, tc, "third", `{}`)
-		seedTokenCostCandidate(t, tc, "fourth", `{}`)
-		seedTokenCostCandidate(t, tc, "fifth", `{}`)
+		for i := 0; i < 20; i++ {
+			seedTokenCostCandidate(t, tc, fmt.Sprintf("other-%d", i), `{}`)
+		}
 		var retries atomic.Int32
 		tc.Pool.tokenUsageBatchFetcher = func(ctx context.Context, ids []string) (map[string]tokens.SessionUsageResult, error) {
 			time.Sleep(20 * time.Second)
@@ -1015,7 +1016,8 @@ func TestTokenCostReconcilerServesRetryDuringPass(t *testing.T) {
 		tc.Pool.tokenUsageLogScanInterval = 24 * time.Hour
 		tc.Pool.Start()
 		tc.Pool.queueTokenCostRetry(first.ID)
-		time.Sleep(45 * time.Second)
+		synctest.Wait()
+		time.Sleep(5 * time.Minute)
 		synctest.Wait()
 		assert.GreaterOrEqual(t, retries.Load(), int32(1))
 		tc.Pool.Stop()
