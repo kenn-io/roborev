@@ -79,12 +79,26 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	previous := ciGitFetchTimeout
 	ciGitFetchTimeout = 2 * time.Second
 	t.Cleanup(func() { ciGitFetchTimeout = previous })
-	var requests atomic.Int32
+	var firstRequests, secondRequests atomic.Int32
+	firstCanceled := make(chan struct{}, 1)
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		first := strings.HasPrefix(r.URL.Path, "/first/")
+		if first {
+			firstRequests.Add(1)
+		} else if strings.HasPrefix(r.URL.Path, "/second/") {
+			secondRequests.Add(1)
+		}
 		select {
 		case <-r.Context().Done():
-		case <-time.After(4 * time.Second):
+			if first {
+				select {
+				case firstCanceled <- struct{}{}:
+				default:
+				}
+			}
+		case <-release:
+		case <-time.After(30 * time.Second):
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -92,10 +106,10 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	h.stubProcessPRGit()
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
-	repo.RunGit("remote", "add", "origin", server.URL)
+	repo.RunGit("remote", "add", "origin", server.URL+"/first")
 	otherPath := t.TempDir()
 	other := testutil.InitTestGitRepo(t, otherPath)
-	other.RunGit("remote", "add", "origin", server.URL)
+	other.RunGit("remote", "add", "origin", server.URL+"/second")
 	_, err := h.DB.GetOrCreateRepo(otherPath, "https://github.com/acme/web.git")
 	require.NoError(t, err)
 	h.Poller.gitFetchFn = gitFetchCtx
@@ -103,6 +117,32 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}}, nil
 	}
-	h.Poller.poll(t.Context())
-	assert.Equal(t, int32(2), requests.Load())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Poller.poll(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		close(release)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("poll did not stop during cleanup")
+		}
+	})
+	// Git and the HTTP server are external to synctest's virtual clock.
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("poll did not finish after the stalled fetches")
+	}
+	select {
+	case <-firstCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first remote did not observe cancellation")
+	}
+	assert.Equal(t, int32(1), firstRequests.Load())
+	assert.Equal(t, int32(1), secondRequests.Load())
 }
