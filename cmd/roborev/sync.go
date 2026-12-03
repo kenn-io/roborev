@@ -123,6 +123,7 @@ func syncNowCmd() *cobra.Command {
 			// Read streaming progress
 			scanner := bufio.NewScanner(resp.Body)
 			completed := false
+			var completionMessage string
 			progressLineOpen := false
 			var finalPushed, finalPulled struct {
 				Jobs      int `json:"jobs"`
@@ -180,6 +181,7 @@ func syncNowCmd() *cobra.Command {
 					return fmt.Errorf("sync failed: %s", getString(msg, "error"))
 				case "complete":
 					completed = true
+					completionMessage = getString(msg, "message")
 					if progressLineOpen {
 						fmt.Println()
 					}
@@ -210,7 +212,7 @@ func syncNowCmd() *cobra.Command {
 				return fmt.Errorf("error reading sync progress: %w", err)
 			}
 
-			fmt.Println("Sync completed")
+			fmt.Println(completionMessage)
 			fmt.Printf("Pushed: %d jobs, %d reviews, %d comments\n",
 				finalPushed.Jobs, finalPushed.Reviews, finalPushed.Responses)
 			fmt.Printf("Pulled: %d jobs, %d reviews, %d comments\n",

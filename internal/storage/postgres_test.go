@@ -1049,7 +1049,6 @@ func TestIntegration_BatchUpsertReviews(t *testing.T) { //nolint:paralleltest //
 		assert.Len(t, success, 2)
 		assert.False(t, success[0], "the later failure rolls back the valid row too")
 		assert.False(t, success[1], "Expected success[1]=false (invalid FK)")
-
 		var count int
 		err = pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE uuid = $1`, validReviewUUID).Scan(&count)
 		require.NoError(t, err, "Failed to query review: %v")
@@ -1157,6 +1156,21 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 				assert.Equal(t, 1, count)
 			}
 		}
+	})
+
+	t.Run("invalid first row", func(t *testing.T) {
+		rows := []SyncableResponse{responses[0], responses[1], responses[2]}
+		for i := range rows {
+			rows[i].UUID = uuid.New()
+		}
+		rows[0].JobUUID = uuid.Nil()
+		success, err := pool.BatchInsertResponses(ctx, rows)
+		require.Error(t, err)
+		assert.Equal(t, []bool{false, true, true}, success)
+		var count int
+		err = pool.pool.QueryRow(ctx, "SELECT count(*) FROM roborev.responses WHERE uuid IN ($1, $2)", rows[1].UUID, rows[2].UUID).Scan(&count)
+		require.NoError(t, err)
+		assert.Equal(t, 2, count)
 	})
 }
 
