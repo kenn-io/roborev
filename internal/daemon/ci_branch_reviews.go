@@ -446,6 +446,9 @@ func (p *CIPoller) callSetBranchStatus(ctx context.Context, ghRepo, sha, state, 
 // GitHub would never be followed. Pull request reviews read their repository
 // configuration through origin/HEAD too, so they follow the change as well.
 func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath string) (string, error) {
+	if err := ciFetchStalled(ctx); err != nil {
+		return "", err
+	}
 	env := p.gitEnvForRepo(ghRepo)
 	out, err := runGitEnv(ctx, repoPath, env, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
@@ -455,18 +458,22 @@ func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath str
 	if !ok {
 		return "", errors.New("the remote does not report a default branch")
 	}
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	// A checkout that fetches only some branches has no current copy of a
-	// branch that became the default after it was cloned.
-	tracking := "refs/remotes/origin/" + branch
-	if local, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", tracking+"^{commit}"); err != nil || local != head {
-		if _, err := runGitEnv(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
-			return "", fmt.Errorf("fetch origin/%s: %w", branch, err)
+	err = ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		// A checkout that fetches only some branches has no current copy of a
+		// branch that became the default after it was cloned.
+		tracking := "refs/remotes/origin/" + branch
+		if local, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", tracking+"^{commit}"); err != nil || local != head {
+			if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking).CombinedOutput(); err != nil {
+				return fmt.Errorf("fetch origin/%s: %w: %s", branch, err, strings.TrimSpace(string(out)))
+			}
 		}
-	}
-	if _, err := runGitEnv(ctx, repoPath, env, "remote", "set-head", "origin", branch); err != nil {
-		return "", fmt.Errorf("update origin/HEAD: %w", err)
+		if _, err := runGitEnv(ctx, repoPath, env, "remote", "set-head", "origin", branch); err != nil {
+			return fmt.Errorf("update origin/HEAD: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return branch, nil
 }
