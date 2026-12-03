@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -1477,12 +1478,17 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 	if err := s.begin(ctx, true); err != nil {
 		return err
 	}
-	// Get or create repo by identity
-	repoID, repoChanged, err := s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity)
+	// Existing jobs keep their repository when checkout matches change.
+	var repoID int64
+	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&repoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		var repoChanged bool
+		repoID, repoChanged, err = s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity)
+		s.changed = s.changed || repoChanged
+	}
 	if err != nil {
 		return s.finishRow(ctx, false, fmt.Errorf("get or create repo: %w", err))
 	}
-	s.changed = s.changed || repoChanged
 
 	// Get or create commit if we have one
 	var commitID *int64

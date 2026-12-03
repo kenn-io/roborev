@@ -172,12 +172,11 @@ You can have multiple local clones of the same remote repository (e.g.,
 `~/project-main` and `~/project-feature`). Each clone is tracked separately in
 roborev while sharing the same repository identity for sync purposes.
 
-When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), reviews from
-teammates are intelligently matched:
-
-- If you have exactly one local clone with that identity, synced reviews appear
-    there
-- If you have multiple clones, a placeholder repo is created to avoid ambiguity
+When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
+checkout with the same remote, including SSH and HTTPS addresses for the same
+host and path. An exact identity match takes priority. If multiple checkouts
+match equally, sync uses a placeholder repository. Jobs already pulled stay in
+their existing repository, along with their commits and later reviews.
 
 ## How Repositories Are Tracked
 

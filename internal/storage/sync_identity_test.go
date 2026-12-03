@@ -385,3 +385,49 @@ func TestUniqueIndexMigration(t *testing.T) {
 
 	db.Close()
 }
+
+func TestSyncRemoteIdentityMatching(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+	const incoming = "https://example.com/team/project.git"
+	for _, tc := range []struct {
+		name        string
+		identities  []string
+		placeholder bool
+		wantIndex   int
+	}{
+		{"ssh checkout", []string{"git@example.com:team/project.git"}, false, 0},
+		{"different host", []string{"git@other.example:team/project.git"}, true, 0},
+		{"different path", []string{"git@example.com:team/other.git"}, true, 0},
+		{"different path case", []string{"git@example.com:team/Project.git"}, true, 0},
+		{"exact wins", []string{"git@example.com:team/project.git", incoming}, false, 1},
+		{"ambiguous equivalent", []string{"git@example.com:team/project.git", "ssh://git@example.com/team/project.git"}, true, 0},
+		{"ambiguous exact", []string{incoming, incoming}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := db.ExecContext(t.Context(), `DELETE FROM repos`)
+			require.NoError(t, err)
+			ids := make([]int64, 0, len(tc.identities))
+			for i, identity := range tc.identities {
+				result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES (?, 'repo', ?)`, filepath.Join(t.TempDir(), string(rune('a'+i))), identity)
+				require.NoError(t, err)
+				id, err := result.LastInsertId()
+				require.NoError(t, err)
+				ids = append(ids, id)
+			}
+			id, err := db.GetOrCreateRepoByIdentity(incoming)
+			require.NoError(t, err)
+			if tc.placeholder {
+				var root string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT root_path FROM repos WHERE id = ?`, id).Scan(&root))
+				assert.Equal(t, incoming, root)
+			} else {
+				assert.Equal(t, ids[tc.wantIndex], id)
+				var count int
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE root_path = ?`, incoming).Scan(&count))
+				assert.Zero(t, count)
+			}
+		})
+	}
+}

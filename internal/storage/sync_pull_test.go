@@ -235,3 +235,44 @@ func TestPullSessionKeepsCommitEffectsAfterCancellation(t *testing.T) {
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.NoError(t, commitErr)
 }
+
+func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	worker := NewSyncWorker(h.db, testSyncConfig())
+	s := newNotifyingPullSession(t, worker)
+	now := time.Now().UTC().Truncate(time.Second)
+	job := PulledJob{
+		UUID: testUUID("remote-identity-old-job"), RepoIdentity: "https://example.com/team/project.git",
+		CommitSHA: "abc123", CommitTimestamp: now, GitRef: "main", Agent: "test",
+		JobType: JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
+		SourceMachineID: testUUID("remote-identity-peer"),
+	}
+	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	var oldID, oldRepo, oldCommit int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id, repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&oldID, &oldRepo, &oldCommit))
+	checkout, err := h.db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project.git")
+	require.NoError(t, err)
+	job.UpdatedAt = now.Add(time.Minute)
+	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	var repoID, commitID int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
+	assert.Equal(t, oldRepo, repoID)
+	assert.Equal(t, oldCommit, commitID)
+	review := PulledReview{
+		JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID,
+		UUID: testUUID("remote-identity-review"), JobUUID: job.UUID, Agent: "test",
+		StructuredOutput: reviewFixtureJSON("finding"), CreatedAt: now, UpdatedAt: now,
+		UpdatedByMachineID: testUUID("remote-identity-peer"),
+	}
+	require.NoError(t, worker.pullReview(t.Context(), s, review))
+	gotReview, err := h.db.GetReviewByJobID(oldID)
+	require.NoError(t, err)
+	require.NotNil(t, gotReview)
+	assert.Equal(t, oldID, gotReview.JobID)
+	job.UUID = testUUID("remote-identity-new-job")
+	require.NoError(t, worker.pullJob(t.Context(), s, job))
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
+	assert.Equal(t, checkout.ID, repoID)
+	assert.NotEqual(t, oldCommit, commitID)
+}
