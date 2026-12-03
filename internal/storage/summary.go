@@ -636,14 +636,14 @@ func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int
 		return after, scanned, 0, nil
 	}
 
-	stmt, err := tx.PrepareContext(ctx, `UPDATE reviews SET verdict_bool = ? WHERE id = ? AND structured_output = ?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE reviews SET verdict_bool = ?, synced_at = NULL WHERE id = ? AND structured_output = ? AND verdict_bool IS NOT ?`)
 	if err != nil {
 		return after, scanned, 0, err
 	}
 	defer stmt.Close()
 
 	for _, u := range updates {
-		if _, err := stmt.ExecContext(ctx, u.verdict, u.id, u.output); err != nil {
+		if _, err := stmt.ExecContext(ctx, u.verdict, u.id, u.output, u.verdict); err != nil {
 			return after, scanned, 0, err
 		}
 	}

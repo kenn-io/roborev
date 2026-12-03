@@ -68,6 +68,8 @@ type SyncWorker struct {
 	backfillCancels           map[uint64]context.CancelFunc // protected by mu; cancels in-flight startup backfills on shutdown drain
 	backfillSeq               uint64                        // protected by mu; unique key for backfillCancels
 	backfillCanceled          bool                          // protected by mu; prevents starting new startup backfills once shutdown drain starts
+	workerCtx                 context.Context               //nolint:containedctx // SyncWorker run lifetime; protected by mu and canceled on Stop
+	backfillResumeWG          sync.WaitGroup                // tracks resumed startup backfills; joined in run() before closing doneCh
 	sourceMachineIDBackfilled atomic.Bool
 	repoIdentitiesBackfilled  atomic.Bool
 	running                   bool
@@ -112,6 +114,21 @@ func (w *SyncWorker) CancelStartupBackfills() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// ResumeStartupBackfills re-enables unfinished startup backfills when shutdown
+// preparation fails and the daemon continues serving.
+func (w *SyncWorker) ResumeStartupBackfills() {
+	w.mu.Lock()
+	w.backfillCanceled = false
+	running := w.running
+	ctx := w.workerCtx
+	if running && ctx != nil && (!w.sourceMachineIDBackfilled.Load() || !w.repoIdentitiesBackfilled.Load()) {
+		w.backfillResumeWG.Go(func() {
+			w.ensureStartupBackfills(ctx)
+		})
+	}
+	w.mu.Unlock()
 }
 
 func (w *SyncWorker) withBackfillCancel(ctx context.Context) (context.Context, func()) {
@@ -631,6 +648,9 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 	defer close(doneCh)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	w.mu.Lock()
+	w.workerCtx = ctx
+	w.mu.Unlock()
 	cancelDone := make(chan struct{})
 	go func() {
 		defer close(cancelDone)
@@ -643,6 +663,12 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 	defer func() {
 		cancel()
 		<-cancelDone
+		w.mu.Lock()
+		if w.workerCtx == ctx {
+			w.workerCtx = nil
+		}
+		w.mu.Unlock()
+		w.backfillResumeWG.Wait()
 	}()
 
 	w.mu.Lock()

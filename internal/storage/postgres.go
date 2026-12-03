@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // PostgreSQL schema version - increment when schema changes
@@ -1119,6 +1121,11 @@ const pgUpsertReviewSQL = `
 func syncedReviewVerdict(r SyncableReview) (*bool, bool) {
 	if len(r.StructuredOutput) == 0 && ClassifyOutput(r.Output) != OutputReviewed {
 		return nil, true
+	}
+	if r.VerdictBool == nil && len(r.StructuredOutput) > 0 {
+		if doc, err := structuredreview.Decode(r.StructuredOutput); err == nil && doc.Legacy == nil && doc.UnableToReview() {
+			return nil, true
+		}
 	}
 	return r.VerdictBool, false
 }

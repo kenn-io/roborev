@@ -641,8 +641,11 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 
 	// Hold the SQLite write gate inside CI poller startup repair until ctx is canceled.
 	repairHoldingWrite := make(chan struct{})
+	repairExited := make(chan struct{})
+	var pollCalled atomic.Bool
 	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
 	ciPoller.startupRepairFn = func(ctx context.Context) {
+		defer close(repairExited)
 		tx, txErr := db.BeginTx(ctx, nil)
 		if txErr != nil {
 			return
@@ -650,6 +653,11 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 		defer func() { _ = tx.Rollback() }()
 		close(repairHoldingWrite)
 		<-ctx.Done()
+	}
+	ciPoller.listOpenPRsFn = func(ctx context.Context, _ string) ([]ghPR, error) {
+		pollCalled.Store(true)
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	server.SetCIPoller(ciPoller)
 	ciPoller.SetReadySignal(server.Ready())
@@ -683,15 +691,16 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "shutting down", out.Body.Status)
 
-	// Confirm the polling/repair loop exited while the completion listener stays
-	// alive for draining workers until Stop runs.
-	pollExited := false
+	// Confirm startup repair exited without starting polling while the
+	// completion listener stays alive for draining workers until Stop runs.
+	repaired := false
 	select {
-	case <-server.ciPoller.doneCh:
-		pollExited = true
+	case <-repairExited:
+		repaired = true
 	case <-time.After(5 * time.Second):
 	}
-	assert.True(t, pollExited, "CI poller loop must exit promptly when startup repair is canceled")
+	assert.True(t, repaired, "CI startup repair must exit promptly when canceled for shutdown")
+	assert.False(t, pollCalled.Load(), "CI poller must not begin polling after startup repair is canceled for shutdown")
 	eventListenerStopped := false
 	select {
 	case <-server.ciPoller.eventDoneCh:
@@ -699,6 +708,117 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 	default:
 	}
 	assert.False(t, eventListenerStopped, "CI completion listener must remain active during shutdown drain")
+
+	stopTestServer(t, server, errCh)
+}
+
+func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
+	testenv.SetDataDir(t)
+	ctx := t.Context()
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.OpenWithOptions(dbPath, storage.OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	repo, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/resume-startup.git")
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "resume-head", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.Web.Enabled = false
+	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+	cfg.CI.Enabled = true
+	cfg.CI.Repos = []string{"org/repo"}
+	server := NewServer(db, cfg, "")
+
+	var maintAttempts atomic.Int32
+	maintFirstEntered := make(chan struct{})
+	maintResumedCompleted := make(chan struct{})
+	server.startupMaintenanceFn = func(mctx context.Context) error {
+		if maintAttempts.Add(1) == 1 {
+			close(maintFirstEntered)
+			<-mctx.Done()
+			return mctx.Err()
+		}
+		close(maintResumedCompleted)
+		return nil
+	}
+
+	var repairAttempts atomic.Int32
+	repairFirstEntered := make(chan struct{})
+	pollEntered := make(chan struct{})
+	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+	ciPoller.startupRepairFn = func(rctx context.Context) {
+		if repairAttempts.Add(1) == 1 {
+			tx, txErr := db.BeginTx(rctx, nil)
+			if txErr != nil {
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			close(repairFirstEntered)
+			<-rctx.Done()
+			return
+		}
+	}
+	var pollOnce atomic.Bool
+	ciPoller.listOpenPRsFn = func(pctx context.Context, _ string) ([]ghPR, error) {
+		if pollOnce.CompareAndSwap(false, true) {
+			close(pollEntered)
+		}
+		<-pctx.Done()
+		return nil, pctx.Err()
+	}
+	server.SetCIPoller(ciPoller)
+	ciPoller.SetReadySignal(server.Ready())
+	require.NoError(t, ciPoller.Start())
+
+	syncWorker := storage.NewSyncWorker(db, config.SyncConfig{
+		Enabled:        true,
+		Interval:       "1h",
+		ConnectTimeout: "1s",
+	})
+	server.SetSyncWorker(syncWorker)
+	syncWorker.SetReadySignal(server.Ready())
+	require.NoError(t, syncWorker.Start())
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(ctx) }()
+
+	waitChan := func(ch <-chan struct{}, label string) {
+		t.Helper()
+		ok := false
+		select {
+		case <-ch:
+			ok = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, ok, "%s did not happen", label)
+	}
+	waitChan(server.Ready(), "server readiness")
+	waitChan(maintFirstEntered, "initial startup maintenance")
+	waitChan(repairFirstEntered, "initial CI startup repair")
+
+	// Clear source_machine_id before InterruptShutdown fails so we verify
+	// ResumeStartupBackfills re-runs sync startup backfills too.
+	canceledCtx, cancelReq := context.WithCancel(ctx)
+	cancelReq()
+	err = server.InterruptShutdown(canceledCtx)
+	require.ErrorIs(t, err, context.Canceled)
+
+	waitChan(maintResumedCompleted, "resumed startup maintenance")
+	waitChan(pollEntered, "resumed CI polling after repair")
+
+	// Wall-clock wait: resumed sync worker backfills source_machine_id in background.
+	require.Eventually(t, func() bool {
+		var machineID any
+		qErr := db.QueryRowContext(ctx, `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&machineID)
+		return qErr == nil && machineID != nil
+	}, 5*time.Second, time.Millisecond)
 
 	stopTestServer(t, server, errCh)
 }
@@ -731,7 +851,8 @@ func TestHumaExportReviewsReturns503WhileArchivedRestorationPending(t *testing.T
 
 	cfg := config.DefaultConfig()
 	cfg.Web.Enabled = false
-	server := NewServer(deferred, cfg, "")
+	server := newServerWithLogs(deferred, cfg, "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
 
 	_, err = server.humaExportReviews(ctx, &ExportReviewsInput{})
 	require.Error(t, err)

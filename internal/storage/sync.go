@@ -863,7 +863,8 @@ const reviewsToSyncQuery = `
 			r.agent, r.output, r.closed,
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
+			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL),
+			COALESCE(j.job_type, ''), COALESCE(j.min_severity, '')
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
@@ -903,12 +904,14 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 		var verdictBool sql.NullBool
 		var structuredOutput sql.NullString
 		var reviewedFileCount, excludedFileCount sql.NullInt64
+		var jobType, minSeverity string
 
 		err := rows.Scan(
 			&r.ID, &r.UUID, &r.JobID, &r.JobUUID, &enqueuedAt, &r.JobSourceMachineID,
 			&r.Agent, &r.Output, &r.Closed,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
 			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
+			&jobType, &minSeverity,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan review: %w", err)
@@ -924,6 +927,21 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 		}
 		if structuredOutput.Valid {
 			r.StructuredOutput = jsontext.Value(structuredOutput.String)
+		}
+		// Correct historical verdicts before upload so unsynced reviews uploaded
+		// before background BackfillVerdictBoolContext finishes never persist
+		// obsolete unable_to_review failures or missing verdicts remotely.
+		if len(r.StructuredOutput) > 0 {
+			if doc, decodeErr := structuredreview.Decode(r.StructuredOutput); decodeErr == nil && doc.Legacy == nil {
+				if doc.UnableToReview() {
+					if jobType != JobTypeSynthesis {
+						r.VerdictBool = nil
+					}
+				} else if r.VerdictBool == nil && jobType != JobTypeTask && jobType != JobTypeInsights {
+					passed := doc.Passed(minSeverity)
+					r.VerdictBool = &passed
+				}
+			}
 		}
 		if reviewedFileCount.Valid {
 			r.ReviewedFileCount = new(int)

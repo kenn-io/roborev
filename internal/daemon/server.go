@@ -56,95 +56,102 @@ type Server struct {
 	testBeforePostCommitCheck func()
 	testBeforeWebRepoStateSet func()
 
-	authKey                 string                 // Immutable startup credential.
-	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
-	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
-	db                      *storage.DB
-	configWatcher           *ConfigWatcher
-	broadcaster             Broadcaster
-	workerPool              *WorkerPool
-	search                  reviewSearcher
-	searchReconciler        searchReconciler
-	searchNow               func() time.Time
-	autoDesignScanMu        sync.Mutex
-	autoDesignScanAt        time.Time
-	autoDesignScanEnabled   bool
-	autoDesignScanRunning   bool
-	autoDesignScanStopped   bool
-	autoDesignScanDBWG      sync.WaitGroup
-	searchMu                sync.Mutex
-	searchCancel            context.CancelFunc
-	searchSubscriberID      int
-	searchWG                sync.WaitGroup
-	agentHealth             *agentHealthCache
-	searchStopped           bool
-	httpServer              *http.Server
-	remoteServer            *http.Server
-	remoteCancel            context.CancelFunc
-	browserMu               sync.Mutex
-	browserServer           *http.Server
-	browserListener         net.Listener
-	browserRuntime          *BrowserRuntimeInfo
-	browserStopping         bool
-	allowWebCompilationStub bool
-	webDevOrigin            string
-	syncWorker              *storage.SyncWorker
-	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
-	ciPoller                *CIPoller
-	hookRunner              *HookRunner
-	errorLog                *ErrorLog
-	activityLog             *ActivityLog
-	releaseNotesClient      *github.Client
-	releaseNotesNow         func() time.Time
-	telemetry               telemetry.Client
-	telemetryOnce           sync.Once
-	telemetryStop           chan struct{}
-	telemetryWG             sync.WaitGroup
-	startupBgMu             sync.Mutex
-	startupBgCancel         context.CancelFunc
-	startupBgWG             sync.WaitGroup
-	startupBgStopped        bool
-	startupMaintenanceFn    func(context.Context) error
-	setupFinishedWake       chan struct{}
-	setupFinishedClaimed    atomic.Bool
-	setupWorkerMu           sync.Mutex
-	setupWorkerCancel       context.CancelFunc
-	setupWorkerDone         chan struct{}
-	appOpened               telemetry.AppOpenedLimiter // daily product-event limits; outlives each capture handler
-	agentActivityGate       chan struct{}
-	agentActivityNow        func() time.Time
-	startTime               time.Time
-	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
-	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
-	endpoint                DaemonEndpoint
-	alternateEndpoint       *DaemonEndpoint
-	socketActivated         bool // true if started via systemd socket activation
-	stopOnce                sync.Once
-	stopErr                 error
-	sweepMu                 sync.Mutex         // protects sweepCancel and sweepDone
-	sweepCancel             context.CancelFunc // cancels the panel sweep goroutine on Stop
-	sweepDone               chan struct{}
-	shutdownCh              chan struct{} // closed when /api/shutdown is requested
-	shutdownOnce            sync.Once
-	readyCh                 chan struct{} // closed after Start publishes runtime metadata and finishes startup
-	readyOnce               sync.Once
-	shutdownDrainMu         sync.Mutex
-	shutdownDraining        bool
-	updateDrain             *updateDrainLease
-	updateCoordinator       *updateDrainCoordinator
-	agentHookState          *agenthook.StateStore
-	agentHookStateErr       error
-	scheduleMu              sync.Mutex
-	scheduleRetryMu         sync.Mutex
-	scheduledRepoMu         sync.Mutex
-	scheduleCancel          context.CancelFunc
-	scheduleDone            chan struct{}
-	goalWatchMu             sync.Mutex
-	goalWatchCancel         context.CancelFunc
-	goalWatchDone           chan struct{}
-	postCommitScheduler     *postCommitScheduler
-	goalGate                *goalGate
-	hookBinary              func() (string, error) // roborev path baked into hooks; tests replace it
+	authKey                   string                 // Immutable startup credential.
+	daemonTLS                 config.DaemonTLSConfig // Immutable startup TLS settings.
+	tcpTLS                    bool                   // The TCP API listener requires mutual TLS.
+	db                        *storage.DB
+	configWatcher             *ConfigWatcher
+	broadcaster               Broadcaster
+	workerPool                *WorkerPool
+	search                    reviewSearcher
+	searchReconciler          searchReconciler
+	searchNow                 func() time.Time
+	autoDesignScanMu          sync.Mutex
+	autoDesignScanAt          time.Time
+	autoDesignScanEnabled     bool
+	autoDesignScanRunning     bool
+	autoDesignScanStopped     bool
+	autoDesignScanDBWG        sync.WaitGroup
+	searchMu                  sync.Mutex
+	searchCancel              context.CancelFunc
+	searchSubscriberID        int
+	searchWG                  sync.WaitGroup
+	agentHealth               *agentHealthCache
+	searchStopped             bool
+	httpServer                *http.Server
+	remoteServer              *http.Server
+	remoteCancel              context.CancelFunc
+	browserMu                 sync.Mutex
+	browserServer             *http.Server
+	browserListener           net.Listener
+	browserRuntime            *BrowserRuntimeInfo
+	browserStopping           bool
+	allowWebCompilationStub   bool
+	webDevOrigin              string
+	syncWorker                *storage.SyncWorker
+	syncEnabledAtStart        bool // [sync] needs a restart; reloads leave the worker as started
+	ciPoller                  *CIPoller
+	hookRunner                *HookRunner
+	errorLog                  *ErrorLog
+	activityLog               *ActivityLog
+	releaseNotesClient        *github.Client
+	releaseNotesNow           func() time.Time
+	telemetry                 telemetry.Client
+	telemetryOnce             sync.Once
+	telemetryStop             chan struct{}
+	telemetryWG               sync.WaitGroup
+	startupBgMu               sync.Mutex
+	startupBgParentCtx        context.Context //nolint:containedctx // Server.Start lifetime; used to resume unfinished startup tasks if shutdown preparation fails
+	startupBgCfg              *config.Config
+	startupBgStaleCIWorktrees []staleCIWorktreeCandidate
+	startupBgCancel           context.CancelFunc
+	startupBgWG               sync.WaitGroup
+	startupBgStopped          bool
+	startupMaintDone          atomic.Bool
+	startupCleanupDone        atomic.Bool
+	startupTelemetryDone      atomic.Bool
+	startupHookRepairDone     atomic.Bool
+	startupMaintenanceFn      func(context.Context) error
+	setupFinishedWake         chan struct{}
+	setupFinishedClaimed      atomic.Bool
+	setupWorkerMu             sync.Mutex
+	setupWorkerCancel         context.CancelFunc
+	setupWorkerDone           chan struct{}
+	appOpened                 telemetry.AppOpenedLimiter // daily product-event limits; outlives each capture handler
+	agentActivityGate         chan struct{}
+	agentActivityNow          func() time.Time
+	startTime                 time.Time
+	endpointMu                sync.Mutex // protects endpoint (written by Start, read by Stop)
+	mcpEnabled                bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
+	endpoint                  DaemonEndpoint
+	alternateEndpoint         *DaemonEndpoint
+	socketActivated           bool // true if started via systemd socket activation
+	stopOnce                  sync.Once
+	stopErr                   error
+	sweepMu                   sync.Mutex         // protects sweepCancel and sweepDone
+	sweepCancel               context.CancelFunc // cancels the panel sweep goroutine on Stop
+	sweepDone                 chan struct{}
+	shutdownCh                chan struct{} // closed when /api/shutdown is requested
+	shutdownOnce              sync.Once
+	readyCh                   chan struct{} // closed after Start publishes runtime metadata and finishes startup
+	readyOnce                 sync.Once
+	shutdownDrainMu           sync.Mutex
+	shutdownDraining          bool
+	updateDrain               *updateDrainLease
+	updateCoordinator         *updateDrainCoordinator
+	agentHookState            *agenthook.StateStore
+	agentHookStateErr         error
+	scheduleMu                sync.Mutex
+	scheduleRetryMu           sync.Mutex
+	scheduledRepoMu           sync.Mutex
+	scheduleCancel            context.CancelFunc
+	scheduleDone              chan struct{}
+	goalWatchMu               sync.Mutex
+	goalWatchCancel           context.CancelFunc
+	goalWatchDone             chan struct{}
+	postCommitScheduler       *postCommitScheduler
+	goalGate                  *goalGate
+	hookBinary                func() (string, error) // roborev path baked into hooks; tests replace it
 }
 
 const dailyTelemetryInterval = 24 * time.Hour
@@ -632,22 +639,51 @@ func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Co
 		s.startupBgMu.Unlock()
 		return
 	}
-	bgCtx, cancel := context.WithCancel(ctx)
+	s.startupBgParentCtx = ctx
+	s.startupBgCfg = cfg
+	s.startupBgStaleCIWorktrees = staleCIWorktrees
+	s.launchUnfinishedStartupTasksLocked()
+	s.startupBgMu.Unlock()
+}
+
+func (s *Server) launchUnfinishedStartupTasksLocked() {
+	if s.startupBgStopped || s.startupBgCancel != nil || s.startupBgParentCtx == nil || s.startupBgParentCtx.Err() != nil {
+		return
+	}
+	bgCtx, cancel := context.WithCancel(s.startupBgParentCtx)
 	s.startupBgCancel = cancel
-	s.startupBgWG.Go(func() {
-		s.runStartupMaintenance(bgCtx)
-	})
-	if len(staleCIWorktrees) > 0 {
+	cfg := s.startupBgCfg
+	staleCIWorktrees := s.startupBgStaleCIWorktrees
+	if !s.startupMaintDone.Load() {
 		s.startupBgWG.Go(func() {
-			if err := cleanupStaleCIWorktreeCandidates(bgCtx, staleCIWorktrees); err != nil && bgCtx.Err() == nil {
-				log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
+			if s.runStartupMaintenance(bgCtx) {
+				s.startupMaintDone.Store(true)
 			}
 		})
 	}
-	s.startupBgWG.Go(func() {
-		s.startStartupTelemetry(bgCtx, cfg)
-	})
-	if s.ciPoller == nil {
+	if len(staleCIWorktrees) > 0 && !s.startupCleanupDone.Load() {
+		s.startupBgWG.Go(func() {
+			if err := cleanupStaleCIWorktreeCandidates(bgCtx, staleCIWorktrees); err != nil {
+				if bgCtx.Err() == nil {
+					log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
+					s.startupCleanupDone.Store(true)
+				}
+				return
+			}
+			if bgCtx.Err() == nil {
+				s.startupCleanupDone.Store(true)
+			}
+		})
+	}
+	if !s.startupTelemetryDone.Load() {
+		s.startupBgWG.Go(func() {
+			s.startStartupTelemetry(bgCtx, cfg)
+			if bgCtx.Err() == nil {
+				s.startupTelemetryDone.Store(true)
+			}
+		})
+	}
+	if s.ciPoller == nil && !s.startupHookRepairDone.Load() {
 		s.startupBgWG.Go(func() {
 			if bgCtx.Err() != nil {
 				return
@@ -655,25 +691,44 @@ func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Co
 			if repos, err := s.db.ListRepos(); err == nil {
 				repairRegisteredHooks(bgCtx, repos)
 			}
+			if bgCtx.Err() == nil {
+				s.startupHookRepairDone.Store(true)
+			}
 		})
 	}
-	s.startupBgMu.Unlock()
 }
 
-func (s *Server) runStartupMaintenance(ctx context.Context) {
+func (s *Server) runStartupMaintenance(ctx context.Context) bool {
 	fn := s.startupMaintenanceFn
 	if fn == nil {
-		return
+		return true
 	}
 	policy := backoff.NewExponentialBackOff()
 	policy.InitialInterval = time.Second
 	policy.MaxInterval = 5 * time.Minute
-	_, _ = backoff.Retry(ctx, func() (struct{}, error) {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		return struct{}{}, fn(ctx)
 	}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, delay time.Duration) {
 			log.Printf("Warning: startup database maintenance failed (retrying in %v): %v", delay, err)
 		}))
+	return err == nil
+}
+
+func (s *Server) pauseBackgroundStartupTasksForShutdown() {
+	s.startupBgMu.Lock()
+	cancel := s.startupBgCancel
+	s.startupBgCancel = nil
+	s.startupBgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) resumeBackgroundStartupTasks() {
+	s.startupBgMu.Lock()
+	s.launchUnfinishedStartupTasksLocked()
+	s.startupBgMu.Unlock()
 }
 
 func (s *Server) cancelBackgroundStartupTasks() {
@@ -4650,6 +4705,26 @@ func (s *Server) humaInterruptShutdown(
 	return resp, nil
 }
 
+func (s *Server) pauseStartupWorkForShutdown() {
+	s.pauseBackgroundStartupTasksForShutdown()
+	if s.syncWorker != nil {
+		s.syncWorker.CancelStartupBackfills()
+	}
+	if s.ciPoller != nil {
+		s.ciPoller.CancelStartupRepair()
+	}
+}
+
+func (s *Server) resumeStartupWorkAfterFailedShutdown() {
+	s.resumeBackgroundStartupTasks()
+	if s.syncWorker != nil {
+		s.syncWorker.ResumeStartupBackfills()
+	}
+	if s.ciPoller != nil {
+		s.ciPoller.ResumeStartupRepair()
+	}
+}
+
 // InterruptShutdown shuts down without waiting for running jobs. Running
 // attempts return to the queue without consuming a retry, through the same
 // worker path that an interrupting update uses.
@@ -4659,15 +4734,16 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	if s.updateDrain != nil {
 		return ErrUpdateDrainActive
 	}
-	// Cancel deferred startup maintenance before writing shutdown state so a
+	// Pause deferred startup maintenance before writing shutdown state so a
 	// long-running SQLite maintenance pass releases the write gate promptly.
-	s.cancelBackgroundStartupTasks()
-	if s.syncWorker != nil {
-		s.syncWorker.CancelStartupBackfills()
-	}
-	if s.ciPoller != nil {
-		s.ciPoller.CancelStartupRepair()
-	}
+	// If shutdown preparation fails, resume any unfinished startup work.
+	s.pauseStartupWorkForShutdown()
+	committed := false
+	defer func() {
+		if !committed {
+			s.resumeStartupWorkAfterFailedShutdown()
+		}
+	}()
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
 	s.workerPool.attemptTransitionsMu.Lock()
@@ -4683,6 +4759,8 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 		}
 		return fmt.Errorf("list running jobs: %w", err)
 	}
+	s.cancelBackgroundStartupTasks()
+	committed = true
 	s.workerPool.interruptJobsForUpdateLocked(ids)
 	s.shutdownDraining = true
 	s.workerPool.BeginStop()
@@ -4696,20 +4774,23 @@ func (s *Server) beginShutdownDrain() error {
 	if s.shutdownDraining {
 		return nil
 	}
-	// Cancel deferred startup maintenance before writing shutdown state so
+	// Pause deferred startup maintenance before writing shutdown state so
 	// /api/shutdown and Stop do not time out behind SQLite maintenance.
-	s.cancelBackgroundStartupTasks()
-	if s.syncWorker != nil {
-		s.syncWorker.CancelStartupBackfills()
-	}
-	if s.ciPoller != nil {
-		s.ciPoller.CancelStartupRepair()
-	}
+	// If writing shutdown state fails, resume any unfinished startup work.
+	s.pauseStartupWorkForShutdown()
+	committed := false
+	defer func() {
+		if !committed {
+			s.resumeStartupWorkAfterFailedShutdown()
+		}
+	}()
 	if s.updateDrain == nil {
 		if err := s.db.SetShutdownDraining(true); err != nil {
 			return fmt.Errorf("block job claims for shutdown: %w", err)
 		}
 	}
+	s.cancelBackgroundStartupTasks()
+	committed = true
 	s.shutdownDraining = true
 	if s.updateDrain != nil {
 		if s.updateDrain.timer != nil {

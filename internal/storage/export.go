@@ -348,11 +348,11 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 	}
 
 	if db.allowPendingLegacyReviews {
-		pendingArchives, err := db.hasPendingArchivedLegacyReviews()
+		pendingMaintenance, err := db.hasPendingHistoricalExportMaintenance()
 		if err != nil {
 			return ExportReviewsPage{}, err
 		}
-		if pendingArchives {
+		if pendingMaintenance {
 			return ExportReviewsPage{}, ErrHistoricalReviewRestorationPending
 		}
 	}
@@ -413,7 +413,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 	return page, nil
 }
 
-func (db *DB) hasPendingArchivedLegacyReviews() (bool, error) {
+func (db *DB) hasPendingHistoricalExportMaintenance() (bool, error) {
 	var pending bool
 	err := db.QueryRow(`
 		SELECT EXISTS(
@@ -425,10 +425,23 @@ func (db *DB) hasPendingArchivedLegacyReviews() (bool, error) {
 			      SELECT 1 FROM reviews active
 			      WHERE active.job_id = l.job_id OR active.uuid = l.uuid
 			  )
+		) OR EXISTS(
+			SELECT 1
+			FROM reviews rv
+			JOIN review_jobs j ON j.id = rv.job_id
+			WHERE j.status = 'done'
+			  AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
+			  AND rv.structured_output IS NOT NULL
+			  AND TRIM(rv.structured_output) != ''
+			  AND COALESCE(json_extract(rv.structured_output, '$.schema_version'), -1) != 0
+			  AND (
+			      (rv.verdict_bool IS NULL AND COALESCE(json_extract(rv.structured_output, '$.verdict'), '') != 'unable_to_review')
+			      OR (rv.verdict_bool IS NOT NULL AND COALESCE(j.job_type, 'review') != 'synthesis' AND json_extract(rv.structured_output, '$.verdict') = 'unable_to_review')
+			  )
 		)
 	`).Scan(&pending)
 	if err != nil {
-		return false, fmt.Errorf("check pending archived legacy reviews: %w", err)
+		return false, fmt.Errorf("check pending historical export maintenance: %w", err)
 	}
 	return pending, nil
 }
