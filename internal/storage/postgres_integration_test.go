@@ -2363,11 +2363,7 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 		{"comments at limit", "comments", limit, false, false, false, false},
 		{"comments over limit", "comments", limit + 1, false, false, false, true},
 		{"refused job", "jobs", limit, true, false, false, false},
-		{"edited refused job", "jobs", limit, true, true, false, true},
 		{"refused comment", "comments", limit, true, false, false, false},
-		{"edited uploaded job", "reviews", limit, false, false, true, true},
-		{"refused review", "reviews", limit, true, false, false, false},
-		{"edited refused review", "reviews", limit, true, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newIntegrationEnv(t)
@@ -2488,7 +2484,7 @@ func TestIntegration_SyncNowRevisitsCommentsAfterParentUploads(t *testing.T) { /
 }
 
 func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	for _, mode := range []string{"sync now", "background"} {
+	for _, mode := range []string{"sync now", "background", "final push"} {
 		t.Run(mode, func(t *testing.T) {
 			env := newIntegrationEnv(t)
 			node := env.setupNode("source", "synthetic-repo", "1h")
@@ -2513,8 +2509,10 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 			var err error
 			if mode == "sync now" {
 				_, err = node.Worker.SyncNow()
-			} else {
+			} else if mode == "background" {
 				err = node.Worker.doSync()
+			} else {
+				err = node.Worker.FinalPush()
 			}
 			require.NoError(t, err)
 			env.assertPgCount("responses", syncBatchSize+1)
@@ -2526,7 +2524,7 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 	}
 }
 
-func TestIntegration_SyncNowResumesAfterRefusedComments(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
 	node := env.setupNode("source", "synthetic-repo", "1h")
 	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -2543,10 +2541,17 @@ func TestIntegration_SyncNowResumesAfterRefusedComments(t *testing.T) { //nolint
 	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
 	first, err := node.Worker.SyncNow()
 	require.NoError(t, err)
-	assert.True(t, first.UploadsRemaining)
+	assert.Equal(t, 10, first.PushedResponses)
+	assert.False(t, first.UploadsRemaining)
+	_, err = env.Pool.pool.Exec(t.Context(), "DROP TRIGGER reject_job_write ON roborev.responses")
+	require.NoError(t, err)
 	second, err := node.Worker.SyncNow()
 	require.NoError(t, err)
-	assert.Equal(t, 10, second.PushedResponses)
-	assert.False(t, second.UploadsRemaining)
-	env.assertPgCount("responses", 10)
+	assert.Equal(t, syncBatchSize*maxPushBatches, second.PushedResponses)
+	assert.True(t, second.UploadsRemaining)
+	third, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 10, third.PushedResponses)
+	assert.False(t, third.UploadsRemaining)
+	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
 }

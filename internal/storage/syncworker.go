@@ -60,11 +60,9 @@ type SyncWorker struct {
 	syncMu          *semaphore.Weighted // queues sync operations in arrival order
 	connectMu       sync.Mutex          // serializes connect operations
 	running         bool
-	skipInitialSync bool               // when true, skip the immediate doSync on connect
-	working         bool               // protected by syncMu; requires a completed push and pull
-	passError       error              // protected by syncMu; remote errors swallowed during push
-	resumeComments  int64              // protected by syncMu; resume after a capped manual push
-	refusedComments map[int64]struct{} // protected by syncMu; skipped until the resumed push finishes
+	skipInitialSync bool  // when true, skip the immediate doSync on connect
+	working         bool  // protected by syncMu; requires a completed push and pull
+	passError       error // protected by syncMu; remote errors swallowed during push
 	onSyncFailed    func(string)
 	afterPullWrite  func()
 	afterPull       func()
@@ -378,10 +376,13 @@ func (w *SyncWorker) FinalPush() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	w.passError = nil
+
 	// Loop until all pending items are pushed
 	var totalJobs, totalReviews, totalResponses int
 	cur := pushCursor{}
 	for {
+		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
@@ -392,7 +393,7 @@ func (w *SyncWorker) FinalPush() error {
 		totalResponses += stats.Responses
 
 		// If no items were pushed this round, we're done
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) || reportableSyncError(w.passError)) {
 			break
 		}
 	}
@@ -478,26 +479,24 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{comment: w.resumeComments, unsentComments: w.refusedComments}
-	w.resumeComments = 0
-	w.refusedComments = nil
+	cur := pushCursor{}
 	for batchNum < maxPushBatches {
-		prevJob, prevComment := cur.job, cur.comment
+		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
-			if !reportableSyncError(w.passError) {
-				w.observeFailure(err)
-				return nil, fmt.Errorf("push: %w", err)
-			}
-			log.Printf("Sync: push stopped after upload failure: %v", err)
+			w.observeFailure(err)
+			return nil, fmt.Errorf("push: %w", err)
 		}
 		stats.PushedJobs += pushed.Jobs
 		stats.PushedReviews += pushed.Reviews
 		stats.PushedResponses += pushed.Responses
 
 		// If nothing was pushed, we're done with push phase
-		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 && cur.job == prevJob && cur.comment == prevComment {
-			break
+		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {
+			if reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) {
+				break
+			}
+			continue
 		}
 
 		batchNum++
@@ -534,10 +533,6 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
-		}
-		if stats.UploadsRemaining {
-			w.resumeComments = cur.comment
-			w.refusedComments = cur.unsentComments
 		}
 	}
 	if batchNum == maxPushBatches {
@@ -870,7 +865,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		prevJob, prevReview, prevComment := cur.job, cur.reviewJob, cur.comment
+		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		err := syncPass()
 		if err == nil {
 			return true, nil
@@ -882,7 +877,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil || probe() != nil {
 			return false, nil
 		}
-		if cur.job != prevJob || cur.reviewJob != prevReview || cur.comment != prevComment {
+		if cur.job != prevJob || cur.reviewJob != prevReview || len(cur.refusedComments) != prevRefused {
 			stalled = 0
 		} else {
 			stalled++
@@ -919,7 +914,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	failed := false
 	for {
 		w.passError = nil
-		prevJob, prevReview, prevComment := cur.job, cur.reviewJob, cur.comment
+		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, cur)
 		if err == nil {
 			err = ctx.Err()
@@ -929,14 +924,10 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
-			cur.job, cur.reviewJob, cur.comment = prevJob, prevReview, prevComment // replay the interrupted batch
-			if stats.Jobs > 0 {
-				// Those jobs stay marked synced, so retry must revisit their comments.
-				cur.comment = 0
-			}
+			cur.job, cur.reviewJob = prevJob, prevReview // replay the interrupted batch
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.comment == prevComment) || batchFailed) {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) || batchFailed) {
 			break
 		}
 		totalJobs += stats.Jobs
@@ -992,12 +983,10 @@ type pgCommitKey struct {
 // pushCursor lasts one push pass, or the initial passes that resume one another.
 // Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
-	job, reviewJob, comment int64
-	unsentJobs              map[int64]JobSyncMark
-	unsentReviews           map[int64]string
-	unsentComments          map[int64]struct{}
-	repoIDs                 map[string]int64 // 0 marks a repository PostgreSQL rejected
-	commitIDs               map[pgCommitKey]int64
+	job, reviewJob  int64
+	refusedComments map[int64]struct{}
+	repoIDs         map[string]int64 // 0 marks a repository PostgreSQL rejected
+	commitIDs       map[pgCommitKey]int64
 }
 
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
@@ -1036,15 +1025,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		return stats, fmt.Errorf("get jobs to sync: %w", err)
 	}
 
-	if cur.unsentJobs == nil {
-		cur.unsentJobs = make(map[int64]JobSyncMark)
-		cur.unsentReviews = make(map[int64]string)
-	}
-	if cur.unsentComments == nil {
-		cur.unsentComments = make(map[int64]struct{})
-	}
-	for _, job := range jobs {
-		cur.unsentJobs[job.ID] = NewJobSyncMark(job)
+	if cur.refusedComments == nil {
+		cur.refusedComments = make(map[int64]struct{})
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
@@ -1067,7 +1049,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			var syncedMarks []JobSyncMark
 			for i, ok := range success {
 				if ok {
-					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
 					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
 					stats.Jobs++
 				}
@@ -1107,9 +1088,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	cur.advanceReviews(reviews, throughJobID)
-	for _, review := range reviews {
-		cur.unsentReviews[review.ID] = review.UpdatedAtRaw
-	}
 	if len(reviews) > 0 {
 		success, err := pool.BatchUpsertReviews(ctx, reviews)
 		if err != nil {
@@ -1121,7 +1099,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
-				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
 				stats.Reviews++
@@ -1135,25 +1112,19 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
 	}
 
-	// Push comments - batch operation
-	if stats.Jobs > 0 {
-		cur.comment = 0
+	// Skip data refusals for this pass while leaving them pending for the next.
+	rows, err := w.db.GetCommentsToSync(machineID, syncBatchSize+len(cur.refusedComments))
+	if err != nil {
+		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
 	var responses []SyncableResponse
-	for len(responses) < syncBatchSize {
-		rows, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize-len(responses))
-		if err != nil {
-			return stats, fmt.Errorf("get comments to sync: %w", err)
+	for _, response := range rows {
+		if _, refused := cur.refusedComments[response.ID]; refused {
+			continue
 		}
-		if len(rows) == 0 {
+		responses = append(responses, response)
+		if len(responses) == syncBatchSize {
 			break
-		}
-		for _, response := range rows {
-			cur.comment = response.ID
-			if _, refused := cur.unsentComments[response.ID]; refused {
-				continue
-			}
-			responses = append(responses, response)
 		}
 	}
 
@@ -1170,11 +1141,10 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		var syncedResponseIDs []int64
 		for i, ok := range success {
 			if ok {
-				delete(cur.unsentComments, responses[i].ID)
 				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
 				stats.Responses++
 			} else if syncDataError(err) {
-				cur.unsentComments[responses[i].ID] = struct{}{}
+				cur.refusedComments[responses[i].ID] = struct{}{}
 			}
 		}
 		if len(syncedResponseIDs) > 0 {
@@ -1195,30 +1165,20 @@ func uploadFailureMessage(err error) string {
 }
 
 func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (bool, error) {
-	jobs, err := w.db.jobsToSync(machineID, 0, len(cur.unsentJobs)+1)
-	if err != nil {
-		return false, err
+	jobs, err := w.db.jobsToSync(machineID, cur.job, 1)
+	if err != nil || len(jobs) > 0 {
+		return len(jobs) > 0, err
 	}
-	for _, job := range jobs {
-		if previous, found := cur.unsentJobs[job.ID]; !found || previous != NewJobSyncMark(job) {
-			return true, nil
-		}
+	reviews, err := w.db.reviewsToSync(machineID, cur.reviewJob, math.MaxInt64, 1)
+	if err != nil || len(reviews) > 0 {
+		return len(reviews) > 0, err
 	}
-	reviews, err := w.db.reviewsToSync(machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
-	if err != nil {
-		return false, err
-	}
-	for _, review := range reviews {
-		if previous, found := cur.unsentReviews[review.ID]; !found || previous != review.UpdatedAtRaw {
-			return true, nil
-		}
-	}
-	comments, err := w.db.commentsToSync(machineID, 0, len(cur.unsentComments)+1)
+	comments, err := w.db.GetCommentsToSync(machineID, len(cur.refusedComments)+1)
 	if err != nil {
 		return false, err
 	}
 	for _, comment := range comments {
-		if _, found := cur.unsentComments[comment.ID]; !found {
+		if _, found := cur.refusedComments[comment.ID]; !found {
 			return true, nil
 		}
 	}

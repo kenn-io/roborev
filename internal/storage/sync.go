@@ -931,10 +931,6 @@ type SyncableResponse struct {
 // GetCommentsToSync returns comments created locally that need to be pushed.
 // Only returns comments whose parent job has already been synced.
 func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
-	return db.commentsToSync(machineID, 0, limit)
-}
-
-func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
 	rows, err := db.Query(`
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
@@ -945,11 +941,10 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 		AND r.uuid IS NOT NULL
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
-		AND r.id > ?
 		AND j.synced_at IS NOT NULL
 		ORDER BY r.id
 		LIMIT ?
-	`, machineID, afterID, limit)
+	`, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
