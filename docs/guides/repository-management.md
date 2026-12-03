@@ -141,6 +141,8 @@ holds a different repository.
 
 A valid `.roborev-id` file sets the identity instead of `origin`. Reminders
 continue only while it matches the registered identity exactly.
+After removing it, reminders continue across a supported SSH/HTTPS switch when
+the former ID and remote name the same repository.
 
 ### Consolidate Duplicates
 

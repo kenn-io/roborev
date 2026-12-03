@@ -872,7 +872,7 @@ func TestTrackedLegacyRemoteIdentity(t *testing.T) {
 	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
 	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
-	assert.False(t, resolved.Tracked)
+	assert.True(t, resolved.Tracked)
 }
 
 func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {
@@ -887,6 +887,24 @@ func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {
 	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.False(t, resolved.Tracked)
+}
+
+func TestTrackedIdentityAfterExplicitIDRemoval(t *testing.T) {
+	_, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	ssh := "git@example.com:team/project.git"
+	repo.RunGit("remote", "add", "origin", ssh)
+	idPath := filepath.Join(repo.Path(), ".roborev-id")
+	require.NoError(t, os.WriteFile(idPath, []byte(ssh), 0o644))
+	identity, source := config.ResolveRepoIdentitySource(repo.Path(), nil)
+	_, err := db.GetOrCreateRepo(repo.Path(), identity, source)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(idPath))
+	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
+	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+	require.NoError(t, err)
+	assert.True(t, resolved.Tracked)
+	assert.Equal(t, identity, resolved.Identity)
 }
 
 func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
@@ -911,10 +929,10 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 			require.NoError(t, os.Remove(idPath))
 			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 			require.NoError(t, err)
-			assert.False(t, resolved.Tracked)
+			assert.True(t, resolved.Tracked)
 			doctor, err := server.humaResolveRepo(t.Context(), &ResolveRepoInput{Path: repo.Path()})
 			require.NoError(t, err)
-			assert.False(t, doctor.Body.Tracked)
+			assert.True(t, doctor.Body.Tracked)
 			move := &MoveRepoInput{}
 			move.Body.RepoID, move.Body.Path, move.Body.Identity = stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)
 			_, err = server.humaMoveRepo(t.Context(), move)
