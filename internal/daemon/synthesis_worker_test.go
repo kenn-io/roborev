@@ -1691,6 +1691,33 @@ func TestSynthesisTimeoutFailsOver(t *testing.T) {
 	}
 }
 
+func TestSynthesisTimeoutOnResolvedBackupFails(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	tc.Pool.cfgGetter.Config().JobTimeoutMinutes = 1
+	const primary = "synthesis-timeout-unavailable"
+	const backup = "synthesis-timeout-resolved-backup"
+	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{name: primary, command: "roborev-test-missing-timeout-primary"})
+	calls := 0
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup, ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+		calls++
+		<-ctx.Done()
+		return "", ctx.Err()
+	}})
+	runUUID, members, synth := enqueuePanelRun(t, tc, "timeout-resolved-backup", []memberSpec{{name: "m0", agent: "test"}, {name: "m1", agent: "test"}})
+	setSynthesisAgent(t, tc, runUUID, primary)
+	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, synth.ID)
+	require.NoError(t, err)
+	for _, member := range members {
+		completeMember(t, tc, member.ID, "test", "## Review Findings\n\n- Severity: Medium\n- Location: a.go:1\n- Problem: A\n- Fix: Fix A")
+	}
+	job := releaseAndClaimSynthesis(t, tc, runUUID)
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
+	assert.Equal(t, 1, calls)
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Equal(t, "agent timeout after 1m0s", failed.Error)
+	assert.Zero(t, failed.RetryCount)
+}
+
 // assertTimeoutFailsOver runs a claimed job whose agents all block until a
 // two-minute job timeout, and checks each agent runs once before it fails.
 func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.ReviewJob, backup string, calls *int) {

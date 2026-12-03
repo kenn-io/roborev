@@ -2431,7 +2431,7 @@ func (wp *WorkerPool) failoverOrFailNonRetryableAgentLocked(
 	workerID string, job *storage.ReviewJob, agentName, errorMsg string,
 ) {
 	backupAgent := wp.resolveBackupAgent(job)
-	if backupAgent != "" && !wp.isAgentCoolingDown(backupAgent) {
+	if backupAgent != "" && agent.CanonicalName(backupAgent) != agent.CanonicalName(agentName) && !wp.isAgentCoolingDown(backupAgent) {
 		backupModel := wp.resolveBackupModel(job)
 		failedOver, err := wp.db.FailoverJob(job.ID, workerID, backupAgent, backupModel)
 		if err != nil {
