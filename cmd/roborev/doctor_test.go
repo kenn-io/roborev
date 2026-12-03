@@ -96,7 +96,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
-	assert.Contains(t, check.Fix, "roborev repo move . . from the main checkout")
+	assert.Contains(t, check.Fix, "roborev repo move "+doctorQuotePath(repo.Root)+" "+doctorQuotePath(repo.Root))
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
@@ -133,7 +133,7 @@ func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, repo.Root, lookupPath)
-	assert.Contains(t, check.Fix, "roborev repo move . . from the main checkout")
+	assert.Contains(t, check.Fix, "roborev repo move "+doctorQuotePath(repo.Root)+" "+doctorQuotePath(repo.Root))
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
@@ -797,4 +797,19 @@ func TestDoctorCICommentSilenceAdvice(t *testing.T) {
 	assert.Equal(t, doctorInfo, got.Status)
 	assert.Equal(t, []string{"Requires commit status-write permission for your GitHub App or personal token."}, got.Details)
 	assert.NotContains(t, got.Summary, "App required")
+}
+
+func TestDoctorShowsDifferenceForEqualShortNames(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.AddRemote("origin", "https://example.com/team/project.git")
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("http://user:secret@example.com/team/project.git")}}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Contains(t, check.Summary, "http://example.com/team/project.git")
+	assert.Contains(t, check.Summary, "https://example.com/team/project.git")
+	assert.NotContains(t, check.Summary, "secret")
+}
+
+func TestDoctorQuotePath(t *testing.T) {
+	assert.Equal(t, "'/path with '\\''quote'", doctorQuotePath("/path with 'quote"))
 }

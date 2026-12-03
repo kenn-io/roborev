@@ -385,7 +385,7 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 
 // SetRepoIdentity sets the identity for a repo.
 func (db *DB) SetRepoIdentity(repoID int64, identity string) error {
-	_, err := db.Exec(`UPDATE repos SET identity = ? WHERE id = ?`, identity, repoID)
+	_, err := db.Exec(`UPDATE repos SET identity = ?, identity_source = '' WHERE id = ?`, identity, repoID)
 	if err != nil {
 		return fmt.Errorf("set repo identity: %w", err)
 	}

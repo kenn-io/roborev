@@ -3300,8 +3300,8 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
-	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
+	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError(
@@ -3863,7 +3863,8 @@ func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storag
 	}
 	var repo *storage.Repo
 	if err == nil {
-		repo, err = s.db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+		identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+		repo, err = s.db.GetOrCreateRepo(repoRoot, identity, source)
 		if err != nil && state != "" {
 			err = errors.Join(err, s.db.SetRepoReviewState(context.WithoutCancel(ctx), repoRoot, state))
 		}

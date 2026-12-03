@@ -2079,9 +2079,9 @@ func (p *CIPoller) ensureClone(
 	}
 
 	// Resolve identity from the cloned repo's remote.
-	identity := config.ResolveRepoIdentity(clonePath, nil)
+	identity, source := config.ResolveRepoIdentitySource(clonePath, nil)
 
-	repo, err := p.db.GetOrCreateRepo(clonePath, identity)
+	repo, err := p.db.GetOrCreateRepo(clonePath, identity, source)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"register cloned repo %s: %w", ghRepo, err,

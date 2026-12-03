@@ -96,6 +96,10 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 		registered = *repo.Identity
 	}
 	current := config.ResolveRepoIdentity(path, nil)
+	registeredName, currentName := doctorIdentity(registered), doctorIdentity(current)
+	if registeredName == currentName && registered != current {
+		registeredName, currentName = doctorFullIdentity(registered), doctorFullIdentity(current)
+	}
 	label := "origin"
 	id, _ := config.ReadRoborevID(path)
 	if id != "" || git.GetRemoteURL(path, "origin") == "" {
@@ -103,10 +107,21 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	}
 	return doctorCheck{
 		ID: "repo.registered", Category: "repo", Status: doctorWarn,
-		Summary: fmt.Sprintf("registered as %s, but %s is now %s", doctorIdentity(registered), label, doctorIdentity(current)),
+		Summary: fmt.Sprintf("registered as %s, but %s is now %s", registeredName, label, currentName),
 		Details: []string{"Agent reminders are off for this checkout."},
-		Fix:     "If this is the same repository under a new name, host, or address, run roborev repo move . . from the main checkout. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.",
+		Fix:     fmt.Sprintf("If this is the same repository, run roborev repo move %s %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", doctorQuotePath(path), doctorQuotePath(path)),
 	}
+}
+
+func doctorQuotePath(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func doctorFullIdentity(identity string) string {
+	if config.RemoteIdentity(identity) == "" {
+		return doctorIdentity(identity)
+	}
+	return config.RedactRemoteCredentials(identity)
 }
 
 func doctorIdentity(identity string) string {

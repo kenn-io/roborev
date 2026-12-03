@@ -93,7 +93,8 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	if err != nil {
 		return bad(err)
 	}
-	repo, err := s.db.GetOrCreateRepo(mainRoot, config.ResolveRepoIdentity(mainRoot, nil))
+	identity, source := config.ResolveRepoIdentitySource(mainRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(mainRoot, identity, source)
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}

@@ -66,9 +66,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	}
 
 	// Extract optional identity
-	var repoIdentity string
+	var repoIdentity, identitySource string
 	if len(identity) > 0 {
 		repoIdentity = identity[0]
+	}
+	if len(identity) > 1 {
+		identitySource = identity[1]
 	}
 
 	basename := filepath.Base(absPath)
@@ -81,20 +84,21 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err == nil {
 		repo.Identity = identityNullable.String
 		repo.CreatedAt = parseSQLiteTime(createdAt)
 
 		// Update identity if provided and not already set
 		if repoIdentity != "" && repo.Identity == "" {
-			_, err = db.Exec(`UPDATE repos SET identity = ?,
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, repo.ID)
+			_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, identitySource, basename, name, repo.ID)
 			if err != nil {
 				return nil, fmt.Errorf("update identity: %w", err)
 			}
 			repo.Identity = repoIdentity
+			repo.IdentitySource = identitySource
 			if repo.Name == basename {
 				repo.Name = name
 			}
@@ -108,7 +112,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// Create new — use INSERT OR IGNORE to handle concurrent inserts on the
 	// same root_path (UNIQUE constraint). If the row already exists, re-read it.
 	if repoIdentity != "" {
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity) VALUES (?, ?, ?)`, absPath, name, repoIdentity)
+		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, ?)`, absPath, name, repoIdentity, identitySource)
 	} else {
 		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
 	}
@@ -121,8 +125,8 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var created Repo
 	var createdAtStr string
 	var idNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr, &created.IdentitySource)
 	if err != nil {
 		return nil, fmt.Errorf("re-read repo after insert: %w", err)
 	}
@@ -131,12 +135,13 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 	// Update identity if provided and not already set
 	if repoIdentity != "" && created.Identity == "" {
-		_, err = db.Exec(`UPDATE repos SET identity = ?,
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, created.ID)
+		_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, identitySource, basename, name, created.ID)
 		if err != nil {
 			return nil, fmt.Errorf("update identity: %w", err)
 		}
 		created.Identity = repoIdentity
+		created.IdentitySource = identitySource
 		if created.Name == basename {
 			created.Name = name
 		}
@@ -155,8 +160,8 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +433,11 @@ var ErrRepoPathConflict = errors.New("a different repository already has the tar
 //
 // Returns ErrRepoPathConflict if another repo (different ID) already has the
 // target path - users should `repo merge` in that case.
-func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
+func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...string) error {
+	identitySource := ""
+	if len(source) > 0 {
+		identitySource = source[0]
+	}
 	absPath, err := normalizeRepoPath(newPath)
 	if err != nil {
 		return fmt.Errorf("resolve new path: %w", err)
@@ -454,7 +463,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("move repo review state: %w", err)
 	}
 	if newIdentity != "" {
-		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ?, identity_source = ? WHERE id = ?`, absPath, newIdentity, identitySource, repoID)
 	} else {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}
