@@ -24,10 +24,10 @@ import (
 
 func TestRepoMoveChangedRemote(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	repo := testutil.NewTestRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.AddRemote("origin", "git@example.com:team/project.git")
 	db := testutil.OpenTestDB(t)
-	stored, err := db.GetOrCreateRepo(repo.Root, config.ResolveRepoIdentity(repo.Root, nil))
+	stored, err := db.GetOrCreateRepo(repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil))
 	require.NoError(t, err)
 	job := testutil.CreateCompletedReview(t, db, stored.ID, "abc123", "test", "- High: unsafe query")
 	srv := daemon.NewServer(db, config.DefaultConfig(), "")

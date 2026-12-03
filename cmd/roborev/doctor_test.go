@@ -91,7 +91,7 @@ func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
-	repo := testutil.NewTestRepo(t)
+	repo := testutil.NewGitRepo(t)
 	repo.AddRemote("origin", "https://user:secret@localhost/team/new.git")
 	registered := &generated.Repo{RootPath: repo.Root, Identity: new("git@localhost:team/old.git")}
 	d := fakeDoctorDaemon{untracked: true, registered: registered}
@@ -99,7 +99,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
-	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Root, runtime.GOOS))
+	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Path(), runtime.GOOS))
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
@@ -128,15 +128,15 @@ func TestDoctorRedactsMalformedRemote(t *testing.T) {
 }
 
 func TestDoctorChangedRepositoryWorktree(t *testing.T) {
-	repo := testutil.NewTestRepo(t)
+	repo := testutil.NewGitRepo(t)
 	worktree := filepath.Join(t.TempDir(), "worktree")
 	repo.RunGit("worktree", "add", "-b", "other", worktree)
 	var lookupPath string
 	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("old")}, registeredPath: &lookupPath}
 	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
-	assert.Equal(t, repo.Root, lookupPath)
-	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Root, runtime.GOOS))
+	assert.Equal(t, repo.Path(), lookupPath)
+	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Path(), runtime.GOOS))
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
