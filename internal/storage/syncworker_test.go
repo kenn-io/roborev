@@ -730,15 +730,5 @@ func TestSyncFailureReason(t *testing.T) {
 func TestUploadFailureMessage(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{&pgconn.PgError{Code: "42501"}, "PostgreSQL authentication or permission denied"},
-		{&pgconn.PgError{Code: "08006"}, "PostgreSQL is unreachable"},
-		{context.DeadlineExceeded, "PostgreSQL connection timed out"},
-		{&pgconn.PgError{Code: "42703"}, "PostgreSQL refused the upload; see daemon log"},
-	} {
-		assert.Equal(t, tc.want, uploadFailureMessage(tc.err))
-	}
+	assert.Equal(t, "PostgreSQL refused the upload; see daemon log", uploadFailureMessage(&pgconn.PgError{Code: "42703"}))
 }

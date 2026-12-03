@@ -477,7 +477,6 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// Push local changes (limited batches to ensure pull still runs)
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
-	const maxPushBatches = 20
 	batchNum := 0
 	cur := pushCursor{comment: w.resumeComments, unsentComments: w.refusedComments}
 	w.resumeComments = 0
@@ -974,6 +973,8 @@ func classifySyncDeadline(ctx context.Context, err error) error {
 // syncBatchSize controls how many items are pushed per batch.
 // Smaller batches mean more frequent commits and better progress visibility.
 const syncBatchSize = 25
+
+const maxPushBatches = 20
 
 // defaultSyncCursorLookback re-reads a timestamp overlap to avoid missing rows
 // whose transaction becomes visible after a newer timestamp has advanced the
