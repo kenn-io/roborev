@@ -1443,9 +1443,20 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 	return uuids, rows.Err()
 }
 
-// GetOrCreateRepoByIdentity prefers a single exact checkout, then a single
-// checkout with an equivalent remote. Ambiguous or missing matches use a
-// placeholder. Existing placeholders yield to a single checkout.
+// GetOrCreateRepoByIdentity finds or creates a repo for syncing by identity.
+// The logic is:
+//  1. If exactly one local repo has this identity, or else exactly one has an
+//     equivalent SSH or HTTPS remote, use it (always preferred)
+//  2. If a placeholder repo exists (root_path == identity), use it
+//  3. If 0 or 2+ local repos have this identity, create a placeholder
+//
+// This ensures synced jobs attach to the right repo:
+//   - Single clone: jobs attach directly to the local repo
+//   - Multiple clones: jobs attach to a neutral placeholder
+//   - No local clone: placeholder serves as a sync-only repo
+//
+// Note: Single local repos are always preferred, even if a placeholder exists
+// from a previous sync (e.g., when there were 0 or 2+ clones before).
 func (db *DB) GetOrCreateRepoByIdentity(identity string) (int64, error) {
 	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
 		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity)
@@ -1474,12 +1485,6 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		return 0, false, fmt.Errorf("iterate repos: %w", err)
 	}
 
-	// If exactly one local repo exists, always use it (even if placeholder exists)
-	if len(repoIDs) == 1 {
-		return repoIDs[0], false, nil
-	}
-
-	// Only consider equivalent remotes when no checkout matches exactly.
 	if remote := config.RemoteIdentity(identity); len(repoIDs) == 0 && remote != "" {
 		matches, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity IS NOT NULL AND root_path != identity`)
 		if err != nil {
@@ -1499,9 +1504,10 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		if err := matches.Err(); err != nil {
 			return 0, false, fmt.Errorf("iterate repo remotes: %w", err)
 		}
-		if len(repoIDs) == 1 {
-			return repoIDs[0], false, nil
-		}
+	}
+	// If exactly one local repo exists, always use it (even if placeholder exists)
+	if len(repoIDs) == 1 {
+		return repoIDs[0], false, nil
 	}
 
 	// 0 or 2+ local repos - look for existing placeholder

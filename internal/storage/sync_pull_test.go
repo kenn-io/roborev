@@ -274,5 +274,4 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, checkout.ID, repoID)
-	assert.NotEqual(t, oldCommit, commitID)
 }

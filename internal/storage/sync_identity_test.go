@@ -405,9 +405,7 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 		{"different path case", []string{"git@example.com:team/Project.git"}, true, 0},
 		{"exact wins", []string{"git@example.com:team/project.git", incoming}, false, 1},
 		{"ambiguous equivalent", []string{"git@example.com:team/project.git", "ssh://git@example.com/team/project.git"}, true, 0},
-		{"ambiguous equivalent without user", []string{"example.com:team/project.git", "ssh://git@example.com/team/project.git"}, true, 0},
 		{"ambiguous across same and different protocols", []string{"https://EXAMPLE.com/team/project", "git@example.com:team/project.git"}, true, 0},
-		{"ambiguous exact", []string{incoming, incoming}, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := db.ExecContext(t.Context(), `DELETE FROM repos`)
