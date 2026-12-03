@@ -1158,7 +1158,6 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 			}
 		}
 	})
-
 }
 
 func TestIntegration_EnsureSchema_MigratesV1ToV2(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
