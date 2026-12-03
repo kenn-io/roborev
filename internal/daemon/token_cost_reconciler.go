@@ -270,10 +270,11 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	fetch := wp.fetchTokenUsage
 	if len(ids) > 0 {
 		results, batchErr := wp.fetchTokenUsageBatch(ctx, ids)
-		if cfg := wp.cfgGetter.Config(); errors.Is(batchErr, tokens.ErrBatchUnsupported) && (cfg.Cost.Endpoint != "" || cfg.AgentsView.URL != "") {
-			if _, err := tokens.FetchConfigFromConfig(cfg); err == nil {
-				results, batchErr = wp.fetchTokenUsageHTTPPage(ctx, ids), nil
+		if batchErr != nil && ctx.Err() == nil {
+			if !errors.Is(batchErr, tokens.ErrBatchUnsupported) {
+				log.Printf("token cost reconciliation: batch usage lookup: %v", batchErr)
 			}
+			results, batchErr = wp.fetchTokenUsagePage(ctx, ids), nil
 		}
 		if ctx.Err() != nil {
 			return afterJobID, false
@@ -286,8 +287,6 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 				result := results[id]
 				return result.Usage, result.Err
 			}
-		} else if !errors.Is(batchErr, tokens.ErrBatchUnsupported) {
-			log.Printf("token cost reconciliation: batch usage lookup: %v", batchErr)
 		}
 	}
 
@@ -315,8 +314,8 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	return cursor, true
 }
 
-// fetchTokenUsageHTTPPage runs up to one page of HTTP lookups at once.
-func (wp *WorkerPool) fetchTokenUsageHTTPPage(ctx context.Context, ids []string) map[string]tokens.SessionUsageResult {
+// fetchTokenUsagePage runs up to one page of lookups at once.
+func (wp *WorkerPool) fetchTokenUsagePage(ctx context.Context, ids []string) map[string]tokens.SessionUsageResult {
 	results := make(map[string]tokens.SessionUsageResult, len(ids))
 	var mu sync.Mutex
 	var lookups sync.WaitGroup
