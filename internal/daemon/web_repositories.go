@@ -150,7 +150,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		case errors.Is(err, githook.ErrHooksOutsideGit):
 			return huma.Error409Conflict(outsideMessage)
 		case errors.Is(err, githook.ErrHookNotExecutable):
-			return huma.Error409Conflict(fmt.Sprintf("%s. Run chmod +x on this hook or remove it, then %s.", err, retry))
+			return huma.Error409Conflict(fmt.Sprintf("%s. Repair this hook, then %s.", err, retry))
 		case errors.Is(err, githook.ErrNonShellHook):
 			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
 		}
@@ -206,21 +206,6 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	if state == "" && current == storage.RepoReviewsPaused {
 		if err := s.installWebRepositoryHooks(ctx, repo.RootPath, repo.RootPath, true); err != nil {
 			return nil, err
-		}
-	}
-	if state == storage.RepoReviewsRemoved {
-		if _, err := os.Stat(repo.RootPath); err == nil {
-			hooks, err := gitrepo.HooksPath(ctx, repo.RootPath)
-			if err != nil {
-				return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
-			}
-			for _, name := range []string{"post-commit", "pre-push"} {
-				if err := githook.Uninstall(filepath.Join(hooks, name)); err != nil {
-					return nil, huma.Error500InternalServerError(fmt.Sprintf("remove %s hook: %v", name, err))
-				}
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, huma.Error500InternalServerError(fmt.Sprintf("check repository: %v", err))
 		}
 	}
 	if s.testBeforeWebRepoStateSet != nil {
