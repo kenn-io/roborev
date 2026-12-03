@@ -764,6 +764,9 @@ func (c *Config) Validate() (err error) {
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := c.Budget.Validate(); err != nil {
 		return err
 	}
