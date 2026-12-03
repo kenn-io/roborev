@@ -26,8 +26,12 @@ func RemoteIdentity(remote string) string {
 			parsed.Host = strings.TrimSuffix(parsed.Host, ":"+parsed.Port())
 			remote = parsed.String()
 		}
-	} else if _, ok := scpPath(remote); !ok {
-		return ""
+	} else {
+		host, path, ok := scpHostPath(remote)
+		if !ok {
+			return ""
+		}
+		remote = (&url.URL{Scheme: "ssh", Host: host, Path: "/" + path}).String()
 	}
 	return projectRemoteIdentity(remote)
 }
@@ -39,18 +43,25 @@ func isHTTPSRemote(remote string) bool {
 // isSSHRemote accepts ssh:// and SCP-style remotes whose path is relative to
 // the SSH user's home.
 func isSSHRemote(remote string) bool {
-	path, ok := scpPath(remote)
+	_, path, ok := scpHostPath(remote)
 	return strings.HasPrefix(remote, "ssh://") || (ok && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`))
 }
 
-// scpPath returns the path of an SCP-style remote, [user@]host:path.
-func scpPath(remote string) (string, bool) {
+// scpHostPath returns the host and path of an SCP-style remote, [user@]host:path.
+func scpHostPath(remote string) (string, string, bool) {
 	if user, after, found := strings.Cut(remote, "@"); found {
 		if user == "" || strings.ContainsAny(user, `:/\`) {
-			return "", false
+			return "", "", false
 		}
 		remote = after
 	}
-	host, path, ok := strings.Cut(remote, ":")
-	return path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != ""
+	var host, path string
+	var ok bool
+	if strings.HasPrefix(remote, "[") {
+		host, path, ok = strings.Cut(remote, "]:")
+		host += "]"
+	} else {
+		host, path, ok = strings.Cut(remote, ":")
+	}
+	return host, path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != ""
 }

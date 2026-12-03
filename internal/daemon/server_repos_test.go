@@ -838,6 +838,27 @@ func TestTrackedRemoteIdentity(t *testing.T) {
 	assert.False(t, resolved.Tracked)
 }
 
+func TestTrackedIPv6RemoteIdentity(t *testing.T) {
+	for _, tc := range []struct{ old, current string }{
+		{"git@[2001:db8::1]:team/project.git", "https://[2001:db8::1]/team/project.git"},
+		{"https://[2001:db8::1]/team/project.git", "git@[2001:db8::1]:team/project.git"},
+	} {
+		t.Run(tc.old, func(t *testing.T) {
+			_, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.RunGit("remote", "add", "origin", tc.old)
+			identity, source := config.ResolveRepoIdentitySource(repo.Path(), nil)
+			_, err := db.GetOrCreateRepo(repo.Path(), identity, source)
+			require.NoError(t, err)
+			repo.RunGit("remote", "set-url", "origin", tc.current)
+			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+			require.NoError(t, err)
+			assert.True(t, resolved.Tracked)
+			assert.Equal(t, identity, resolved.Identity)
+		})
+	}
+}
+
 func TestTrackedLegacyRemoteIdentity(t *testing.T) {
 	_, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)

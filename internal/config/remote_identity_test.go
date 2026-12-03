@@ -12,6 +12,10 @@ func TestTrackedIdentityMatches(t *testing.T) {
 		want         bool
 	}{
 		{"git@example.com:team/project.git", "https://example.com/team/project.git", true},
+		{"git@[2001:db8::1]:team/project.git", "https://[2001:db8::1]/team/project.git", true},
+		{"https://[2001:db8::1]/team/project.git", "git@[2001:db8::1]:team/project.git", true},
+		{"git@[2001:db8::1]:/team/project.git", "https://[2001:db8::1]/team/project.git", false},
+		{"git@[2001:db8::1]:team/other.git", "https://[2001:db8::1]/team/project.git", false},
 		{"https://example.com/team/project.git", "ssh://git@example.com/team/project.git", true},
 		{"ssh://git@example.com:22/team/project.git", "https://example.com/team/project.git", true},
 		{"https://example.com:443/team/project.git", "git@example.com:team/project.git", true},
