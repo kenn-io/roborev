@@ -363,7 +363,7 @@ func openLegacyContentDB(t *testing.T) (string, *DB) {
 func TestMigrateJobContentMovesLegacyPayloads(t *testing.T) {
 	t.Parallel()
 	path, db := openLegacyContentDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	repo := createLegacyRepo(t, db, t.TempDir())
 	tx := beginSeedTx(t, db)
 	insertJob := func(gitRef, jobType, prompt string, diff, patch any) int64 {
 		result, err := tx.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type, prompt, diff_content, patch)
@@ -449,7 +449,7 @@ func TestMigrateJobContentMovesLegacyPayloads(t *testing.T) {
 func TestMigrateJobContentRestoresPanelMemberInstructions(t *testing.T) {
 	t.Parallel()
 	path, db := openLegacyContentDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	repo := createLegacyRepo(t, db, t.TempDir())
 	tx := beginSeedTx(t, db)
 	insertMember := func(prebuilt bool, config string) int64 {
 		result, err := tx.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, agent, status, job_type, prompt,
@@ -491,7 +491,7 @@ func TestMigrateJobContentRestoresPanelMemberInstructions(t *testing.T) {
 func TestMigrateJobContentTakesPulledJobPromptFromLatestReview(t *testing.T) {
 	t.Parallel()
 	path, db := openLegacyContentDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	repo := createLegacyRepo(t, db, t.TempDir())
 	tx := beginSeedTx(t, db)
 	local, remote := testUUID("local-machine"), testUUID("remote-machine")
 	_, err := tx.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES ('machine_id', ?)`, local)
@@ -562,7 +562,7 @@ func TestMigrateJobContentMarksLocalPromptsForSync(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	path, db := openLegacyContentDB(t)
-	repo := createRepo(t, db, t.TempDir())
+	repo := createLegacyRepo(t, db, t.TempDir())
 	tx := beginSeedTx(t, db)
 	machine := testUUID("local-machine")
 	_, err := tx.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES ('machine_id', ?)`, machine)

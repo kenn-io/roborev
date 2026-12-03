@@ -73,6 +73,19 @@ func createRepo(t *testing.T, db *DB, path string) *Repo {
 	return repo
 }
 
+// createLegacyRepo seeds a repo without relying on the current schema.
+func createLegacyRepo(t *testing.T, db *DB, path string) *Repo {
+	t.Helper()
+	root, err := normalizeRepoPath(path)
+	require.NoError(t, err)
+	name := filepath.Base(root)
+	result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name) VALUES (?, ?)`, root, name)
+	require.NoError(t, err)
+	id, err := result.LastInsertId()
+	require.NoError(t, err)
+	return &Repo{ID: id, RootPath: root, Name: name}
+}
+
 func createCommit(t *testing.T, db *DB, repoID int64, sha string) *Commit {
 	t.Helper()
 	commit, err := db.GetOrCreateCommit(repoID, sha, "Author", "Subject", time.Now())
@@ -217,7 +230,7 @@ func seedJobs(t *testing.T, db *DB, repoPath string, n int) (*Repo, []*ReviewJob
 
 func seedJobsBeforeSessionCLIMigration(t *testing.T, db *DB, repoPath string, n int) (*Repo, []*ReviewJob) {
 	t.Helper()
-	repo := createRepo(t, db, repoPath)
+	repo := createLegacyRepo(t, db, repoPath)
 	jobs := make([]*ReviewJob, n)
 	for i := range n {
 		sha := fmt.Sprintf("%s-sha%d", filepath.Base(repoPath), i)
