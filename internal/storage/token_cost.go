@@ -78,7 +78,7 @@ type TokenCostLookup struct {
 	StartedAt string
 	SessionID string
 	Misses    int
-	// NextCheckAt is when the next lookup is due. Zero stops periodic lookups.
+	// NextCheckAt is when the next lookup is due.
 	NextCheckAt time.Time
 }
 
@@ -184,8 +184,7 @@ func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, 
 }
 
 // ListDueTokenCostCandidates is ListTokenCostCandidates for the daemon's
-// periodic reconciler. It leaves out attempts whose next lookup comes after
-// now, and attempts whose lookups have stopped.
+// periodic reconciler. It leaves out attempts whose next lookup comes after now.
 func (db *DB) ListDueTokenCostCandidates(
 	ctx context.Context, afterJobID int64, limit int, startedAfter, now time.Time,
 ) ([]DueTokenCostCandidate, error) {

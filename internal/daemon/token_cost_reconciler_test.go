@@ -354,7 +354,7 @@ func TestTokenCostReconcilerBacksOffRepeatedMisses(t *testing.T) {
 		synctest.Wait()
 		assert.Equal(t, int32(6), lookups.Load())
 
-		// The next lookup is due at minute 63 and still prices the job.
+		// The next lookup is due at minute 61 and still prices the job.
 		indexed.Store(true)
 		time.Sleep(4 * time.Minute)
 		synctest.Wait()
@@ -522,11 +522,18 @@ func TestTokenCostReconcilerBackoffSurvivesRestart(t *testing.T) {
 func TestTokenCostReconcilerShutdownCancelsProviderLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
-		seedTokenCostCandidate(t, tc, "blocking-session", `{}`)
+		seedTokenCostCandidate(t, tc, "blocking-session", `{"provider_session_ids":["session-1","session-2","blocking-session"],"expected_provider_sessions":3}`)
+		cfg := config.DefaultConfig()
+		cfg.Cost.Endpoint = "https://example.com/{session_id}"
+		tc.reconfigurePool(cfg)
+		tc.Pool.tokenCostPageSize = 1
 
 		started := make(chan struct{})
+		var calls atomic.Int32
 		tc.Pool.tokenUsageFetcher = func(ctx context.Context, _ string) (*tokens.Usage, error) {
-			close(started)
+			if calls.Add(1) == 1 {
+				close(started)
+			}
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
@@ -541,6 +548,7 @@ func TestTokenCostReconcilerShutdownCancelsProviderLookup(t *testing.T) {
 		}()
 		synctest.Wait()
 		<-stopped
+		assert.Equal(t, int32(1), calls.Load())
 	})
 }
 
@@ -985,7 +993,7 @@ func TestTokenCostPageUsesSerialCLI(t *testing.T) {
 	})
 }
 
-func TestTokenCostReconcilerServesRetryAndStopsDuringPass(t *testing.T) {
+func TestTokenCostReconcilerServesRetryDuringPass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
 		tc.Pool.tokenCostPageSize = 1
@@ -994,9 +1002,8 @@ func TestTokenCostReconcilerServesRetryAndStopsDuringPass(t *testing.T) {
 		seedTokenCostCandidate(t, tc, "third", `{}`)
 		seedTokenCostCandidate(t, tc, "fourth", `{}`)
 		seedTokenCostCandidate(t, tc, "fifth", `{}`)
-		var batches, retries atomic.Int32
+		var retries atomic.Int32
 		tc.Pool.tokenUsageBatchFetcher = func(ctx context.Context, ids []string) (map[string]tokens.SessionUsageResult, error) {
-			batches.Add(1)
 			time.Sleep(20 * time.Second)
 			return map[string]tokens.SessionUsageResult{ids[0]: {Err: tokens.ErrSessionWithoutUsage}}, nil
 		}
@@ -1008,16 +1015,11 @@ func TestTokenCostReconcilerServesRetryAndStopsDuringPass(t *testing.T) {
 		tc.Pool.tokenCostRetryInterval = 15 * time.Second
 		tc.Pool.tokenUsageLogScanInterval = 24 * time.Hour
 		tc.Pool.Start()
+		t.Cleanup(tc.Pool.Stop)
 		tc.Pool.queueTokenCostRetry(first.ID)
 		time.Sleep(45 * time.Second)
 		synctest.Wait()
 		assert.GreaterOrEqual(t, retries.Load(), int32(1))
-		assert.Less(t, batches.Load(), int32(5))
-		tc.Pool.Stop()
-		count := batches.Load()
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		assert.Equal(t, count, batches.Load())
 	})
 }
 
