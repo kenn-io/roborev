@@ -97,9 +97,6 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	}
 	current, source := config.ResolveRepoIdentitySource(path, nil)
 	registeredName, currentName := doctorIdentity(registered), doctorIdentity(current)
-	if registeredName == currentName && registered != current {
-		registeredName, currentName = doctorFullIdentity(registered), doctorFullIdentity(current)
-	}
 	label := "origin"
 	if source != "remote" || git.GetRemoteURL(path, "origin") == "" {
 		label = "its identity"
@@ -110,13 +107,6 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 		Details: []string{"Agent reminders are off for this checkout."},
 		Fix:     fmt.Sprintf("If this is the same repository, run roborev repo move . . from the main checkout at %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", path),
 	}
-}
-
-func doctorFullIdentity(identity string) string {
-	if config.RemoteIdentity(identity) == "" {
-		return doctorIdentity(identity)
-	}
-	return config.RedactRemoteCredentials(identity)
 }
 
 func doctorIdentity(identity string) string {

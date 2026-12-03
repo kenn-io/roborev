@@ -21,7 +21,8 @@ import (
 //     batches or to run VACUUM, which SQLite does not allow in a transaction.
 //
 // The steps Open runs after the migrations are not numbered:
-// the data steps. Job and repository ID preservation run on every
+// the auto-design dedup index widening, which waits until duplicate rows are
+// gone, and the data steps. Job and repository ID preservation run on every
 // start. Historical review conversion, restoration, and verdict backfill run
 // on each start until they complete once.
 
@@ -55,8 +56,7 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
-	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
-	{23, "repository identity source", migrateRepoIdentitySource},
+	{22, "repository identity source", migrateRepoIdentitySource},
 }
 
 func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
@@ -66,22 +66,6 @@ func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
 	}
 	_, err = db.ExecContext(ctx, `ALTER TABLE repos ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`)
 	return err
-}
-
-func migrateAutoDesignLookupIndexes(ctx context.Context, db *DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup;
-		DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref;
-		CREATE INDEX idx_review_jobs_auto_design_dedup ON review_jobs(repo_id, commit_id, review_type) WHERE source = 'auto_design';
-		CREATE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id, git_ref, review_type) WHERE source = 'auto_design'`)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which

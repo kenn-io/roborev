@@ -103,6 +103,9 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 				repo.Name = name
 			}
 		}
+		if err := db.updateRepoIdentitySource(&repo, repoIdentity, identitySource); err != nil {
+			return nil, err
+		}
 		return &repo, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -147,7 +150,23 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		}
 	}
 
+	if err := db.updateRepoIdentitySource(&created, repoIdentity, identitySource); err != nil {
+		return nil, err
+	}
 	return &created, nil
+}
+
+func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) error {
+	if identity == "" || (source != "explicit" && source != "remote") {
+		return nil
+	}
+	err := db.QueryRow(`UPDATE repos SET identity_source = ?
+		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit')
+		RETURNING identity_source`, source, repo.ID, identity, source).Scan(&repo.IdentitySource)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // GetRepoByPath returns a repo by its path
@@ -463,7 +482,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 		return fmt.Errorf("move repo review state: %w", err)
 	}
 	if newIdentity != "" {
-		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ?, identity_source = ? WHERE id = ?`, absPath, newIdentity, identitySource, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity_source = CASE WHEN identity = ? AND identity_source = 'explicit' AND ? != 'explicit' THEN identity_source ELSE ? END, identity = ? WHERE id = ?`, absPath, newIdentity, identitySource, identitySource, newIdentity, repoID)
 	} else {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}

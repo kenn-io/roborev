@@ -3008,16 +3008,11 @@ func truncateSkipReasonRunes(s string, n int) string {
 	return s
 }
 
-// autoDesignSlotAvailable keeps local producers from creating duplicate jobs.
-const autoDesignSlotAvailable = `NOT EXISTS (
-	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND commit_id = ?
-) AND NOT EXISTS (
-	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
-	AND git_ref = ?
-)`
-
-// InsertSkippedDesignJob records a skipped automatic design review if its slot is free.
+// InsertSkippedDesignJob inserts a review_job row with status=skipped,
+// review_type='design', and source='auto_design'. The auto_design source
+// means it participates in the partial unique dedup index; ON CONFLICT
+// DO NOTHING makes this a no-op when another auto-design producer already
+// recorded the outcome.
 func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
@@ -3029,11 +3024,12 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
 		   skip_reason, job_type, source, uuid, source_machine_id,
 		   enqueued_at, finished_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
+		VALUES (?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
+		        ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
+		uuid.New(), machineID, now, now, now)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
 	}
@@ -3064,12 +3060,12 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
 		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?
-		WHERE `+autoDesignSlotAvailable+`
+		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING
 		RETURNING id
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		uuid.New(), machineID, now, now).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -3077,7 +3073,8 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 }
 
 // PromoteClassifyToDesignReview converts a classify row into a queued
-// design review via UPDATE (not INSERT), retaining the classify row's slot.
+// design review via UPDATE (not INSERT), so the follow-up does not collide
+// with the partial unique index that already covers the classify row's slot.
 //
 // agent and model must resolve to a real registered agent at the moment
 // of promotion: the row was inserted with the AutoDesignAgentSentinel,
@@ -3490,8 +3487,16 @@ func (db *DB) GetPanelSummaries(runUUIDs []uuid.UUID) (map[uuid.UUID]PanelSummar
 // queued classify jobs, queued/running/done design reviews, and skipped
 // design rows.
 //
-// Commitless rows also occupy the slot when their git_ref matches the SHA.
-// The insert statements check the slot again when creating a job.
+// Commitless auto-design rows (commit_id IS NULL, inserted when commit
+// metadata lookup failed at dispatch time) also count as occupying the
+// slot when their git_ref matches the SHA. Otherwise a later dispatch
+// that successfully resolves the commit would create a duplicate row
+// for the same change — the partial unique index on (repo_id, commit_id,
+// review_type) only catches duplicates where commit_id matches, and
+// SQL's NULL != NULL semantics let (NULL, ...) coexist with (123, ...).
+//
+// This is a performance shortcut; the partial unique index enforces
+// correctness for commit-backed inserts.
 func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error) {
 	var n int
 	err := db.QueryRow(`
