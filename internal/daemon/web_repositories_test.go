@@ -161,11 +161,63 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	assert.False(row.Paused)
 }
 
+func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test hook uses a shell script")
+	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	first := repo.CommitFile("a.txt", "first\n", "first")
+	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: first})
+
+	marker := filepath.Join(t.TempDir(), "hook-calls")
+	binary := filepath.Join(t.TempDir(), "roborev")
+	require.NoError(t, os.WriteFile(binary, []byte(fmt.Sprintf("#!/bin/sh\necho roborev >> %q\n", marker)), 0o755))
+	server.hookBinary = func() (string, error) { return binary, nil }
+	repo.WriteNamedHook("post-commit", fmt.Sprintf("#!/bin/sh\necho existing >> %q\n", marker))
+	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
+	setWebRepositoryPaused(t, ctx, server, repo.Path(), false)
+	repo.WriteFile("a.txt", "second\n")
+	repo.Run("add", "a.txt")
+	repo.Run("commit", "-m", "second")
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "roborev\nexisting\n", string(data))
+
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
+	require.NoError(t, err)
+	repo.WriteFile("a.txt", "third\n")
+	repo.Run("add", "a.txt")
+	repo.Run("commit", "-m", "third")
+	data, err = os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "roborev\nexisting\nexisting\n", string(data))
+}
+
+func TestWebRepositoryResumeFailureKeepsPaused(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
+	repo.Run("config", "core.hooksPath", t.TempDir())
+	input := &WebRepositoryPausedInput{}
+	input.Body.RootPath = repo.Path()
+	_, err = server.humaSetWebRepositoryPaused(ctx, input)
+	assert.Equal(t, http.StatusConflict, errorStatus(err))
+	state, err := server.db.RepoReviewState(ctx, repo.Path())
+	require.NoError(t, err)
+	assert.Equal(t, storage.RepoReviewsPaused, state)
+}
+
 func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 	for _, state := range []string{storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
 		t.Run(state, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
-			repo, err := server.db.GetOrCreateRepo(t.TempDir())
+			checkout := testutil.NewGitRepo(t)
+			repo, err := server.db.GetOrCreateRepo(checkout.Path())
 			require.NoError(t, err)
 			movedPath := filepath.Join(t.TempDir(), "moved")
 			ready, release := make(chan struct{}), make(chan struct{})
@@ -310,9 +362,9 @@ func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 
 func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 	cases := []struct {
-		name       string
-		suggestCLI bool
-		setup      func(t *testing.T, repo *testutil.TestRepo)
+		name    string
+		outside bool
+		setup   func(t *testing.T, repo *testutil.TestRepo)
 	}{
 		{"shared hooks folder", true, func(t *testing.T, repo *testutil.TestRepo) {
 			repo.Run("config", "core.hooksPath", t.TempDir())
@@ -329,11 +381,10 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 			before := checkoutFiles(t, repo.Path())
 			_, err := addWebRepository(ctx, server, repo.Path())
 			assert.Equal(t, http.StatusConflict, errorStatus(err))
-			if tc.suggestCLI {
-				assert.Contains(t, err.Error(), "run roborev init in a terminal")
-			} else {
-				assert.NotContains(t, err.Error(), "roborev init")
+			if tc.outside {
+				assert.Contains(t, err.Error(), "outside .git")
 			}
+			assert.NotContains(t, err.Error(), "roborev init")
 			assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 			repos, err := server.db.ListRepos()
 			require.NoError(t, err)

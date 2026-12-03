@@ -115,47 +115,54 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
-	}
-	mainHooks, err := gitrepo.HooksPath(ctx, mainRoot)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
-	}
-	outsideMessage := "This checkout uses a custom Git hooks folder. To set up automatic reviews, run roborev init in a terminal in this checkout."
-	checkoutHooksPath := strings.TrimSpace(string(checkoutHooks))
-	if !filepath.IsAbs(checkoutHooksPath) {
-		checkoutHooksPath = filepath.Join(checkoutRoot, checkoutHooksPath)
-	}
-	if filepath.Clean(checkoutHooksPath) != filepath.Clean(mainHooks) {
-		return nil, huma.Error409Conflict(outsideMessage)
-	}
-	if err := githook.PrepareRepoInstall(ctx, mainRoot); err != nil {
-		switch {
-		case errors.Is(err, githook.ErrHooksOutsideGit):
-			return nil, huma.Error409Conflict(outsideMessage)
-		case errors.Is(err, githook.ErrHookNotExecutable):
-			return nil, huma.Error409Conflict(fmt.Sprintf("%s. Run chmod +x on this hook or remove it before adding the checkout.", err))
-		case errors.Is(err, githook.ErrNonShellHook):
-			return nil, huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
-		}
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
-	}
-	binary, err := s.hookBinary()
-	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
-	}
-	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and press Add repository again.", err))
-	}
-	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and press Add repository again.", err))
+	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot); err != nil {
+		return nil, err
 	}
 	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press Add repository again to finish setup.", err))
 	}
 	return s.webRepositories(ctx)
+}
+
+func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot string) error {
+	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+	}
+	mainHooks, err := gitrepo.HooksPath(ctx, mainRoot)
+	if err != nil {
+		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+	}
+	outsideMessage := "Settings can't add this checkout because its Git hooks folder is outside .git or differs from the main checkout's hooks folder."
+	checkoutHooksPath := strings.TrimSpace(string(checkoutHooks))
+	if !filepath.IsAbs(checkoutHooksPath) {
+		checkoutHooksPath = filepath.Join(checkoutRoot, checkoutHooksPath)
+	}
+	if filepath.Clean(checkoutHooksPath) != filepath.Clean(mainHooks) {
+		return huma.Error409Conflict(outsideMessage)
+	}
+	if err := githook.PrepareRepoInstall(ctx, mainRoot); err != nil {
+		switch {
+		case errors.Is(err, githook.ErrHooksOutsideGit):
+			return huma.Error409Conflict(outsideMessage)
+		case errors.Is(err, githook.ErrHookNotExecutable):
+			return huma.Error409Conflict(fmt.Sprintf("%s. Run chmod +x on this hook or remove it before adding the checkout.", err))
+		case errors.Is(err, githook.ErrNonShellHook):
+			return huma.Error409Conflict("This checkout has a post-commit, post-rewrite or pre-push hook that isn't a shell script, so roborev can't add itself to it.")
+		}
+		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+	}
+	binary, err := s.hookBinary()
+	if err != nil {
+		return huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
+	}
+	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
+		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v.", err))
+	}
+	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
+		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v.", err))
+	}
+	return nil
 }
 
 func (s *Server) humaSetWebRepositoryPaused(ctx context.Context, input *WebRepositoryPausedInput) (*WebRepositoriesOutput, error) {
@@ -191,6 +198,24 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	}
 	if current == storage.RepoReviewsRemoved {
 		return nil, huma.Error404NotFound("repository not found")
+	}
+	if state == "" && current == storage.RepoReviewsPaused {
+		if err := s.installWebRepositoryHooks(ctx, repo.RootPath, repo.RootPath); err != nil {
+			return nil, err
+		}
+	}
+	if state == storage.RepoReviewsRemoved {
+		if _, err := os.Stat(repo.RootPath); err == nil {
+			hooks, err := gitrepo.HooksPath(ctx, repo.RootPath)
+			if err != nil {
+				return nil, huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
+			}
+			if err := githook.Uninstall(filepath.Join(hooks, "post-commit")); err != nil {
+				return nil, huma.Error500InternalServerError(fmt.Sprintf("remove post-commit hook: %v", err))
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, huma.Error500InternalServerError(fmt.Sprintf("check repository: %v", err))
+		}
 	}
 	if s.testBeforeWebRepoStateSet != nil {
 		s.testBeforeWebRepoStateSet()

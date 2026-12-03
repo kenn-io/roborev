@@ -72,4 +72,27 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 		t.Fatalf("jobs: %+v (error: %v); runtime list error: %v; hook log: %s (error: %v); daemon log: %s (error: %v)", jobsSeen, listErr, runtimeErr, data, err, daemonLog, daemonLogErr)
 	}
 	assert.Equal(t, storage.JobSourcePostCommit, job.Source)
+
+	manual := testutil.NewGitRepo(t)
+	first := manual.CommitFile("file.txt", "first\n", "first")
+	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: manual.Path(), GitRef: first})
+	setWebRepositoryPaused(t, ctx, server, manual.Path(), true)
+	setWebRepositoryPaused(t, ctx, server, manual.Path(), false)
+	manual.WriteFile("file.txt", "second\n")
+	manual.Run("add", "file.txt")
+	manual.Run("commit", "-m", "second")
+	second := manual.Run("rev-parse", "HEAD")
+	// The hook sends the review from a subprocess.
+	assert.Eventually(t, func() bool {
+		jobs, err := server.db.ListJobs("", filepath.ToSlash(manual.Path()), 0, 0)
+		if err != nil {
+			return false
+		}
+		for _, job := range jobs {
+			if job.GitRef == second && job.Source == storage.JobSourcePostCommit {
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 50*time.Millisecond)
 }

@@ -59,15 +59,7 @@ func setupTestEnvironment(
 ) (*TestGitRepo, *http.ServeMux) {
 	t.Helper()
 	mux := http.NewServeMux()
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, pattern := mux.Handler(r)
-		if r.URL.Path == "/api/post-commit/paused" && pattern == "" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"paused":false}`))
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
+	daemonFromHandler(t, mux)
 	return newTestGitRepo(t), mux
 }
 
