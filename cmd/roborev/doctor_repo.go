@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"runtime"
 	"strings"
+	"unicode/utf16"
 
 	gitrepo "go.kenn.io/kit/git/repo"
 
@@ -109,8 +113,30 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 		ID: "repo.registered", Category: "repo", Status: doctorWarn,
 		Summary: fmt.Sprintf("registered as %s, but %s is now %s", registeredName, label, currentName),
 		Details: []string{"Agent reminders are off for this checkout."},
-		Fix:     fmt.Sprintf("If this is the same repository, run roborev repo move %s %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", doctorQuotePath(path), doctorQuotePath(path)),
+		Fix:     fmt.Sprintf("If this is the same repository at %s, run %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", path, doctorMoveCommand(path, runtime.GOOS)),
 	}
+}
+
+func doctorMoveCommand(path, goos string) string {
+	if goos != "windows" {
+		quoted := doctorQuotePath(path)
+		return "roborev repo move " + quoted + " " + quoted
+	}
+	if !strings.ContainsAny(path, "%!$`") {
+		base := strings.TrimRight(path, `\`)
+		quoted := `"` + base + strings.Repeat(`\`, 2*(len(path)-len(base))) + `"`
+		return "roborev repo move " + quoted + " " + quoted
+	}
+	// Shells expand these characters inside double quotes. Encode a PowerShell
+	// command to pass the path literally in both cmd.exe and PowerShell.
+	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
+	script := "roborev repo move " + quoted + " " + quoted
+	units := utf16.Encode([]rune(script))
+	data := make([]byte, len(units)*2)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(data[i*2:], unit)
+	}
+	return "powershell -NoProfile -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
 }
 
 func doctorQuotePath(path string) string {

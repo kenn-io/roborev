@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,7 +99,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
-	assert.Contains(t, check.Fix, "roborev repo move "+doctorQuotePath(repo.Root)+" "+doctorQuotePath(repo.Root))
+	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Root, runtime.GOOS))
 	assert.Contains(t, check.Fix, "on this machine")
 	assert.Contains(t, check.Fix, "different repository")
 	assert.NotContains(t, check.Summary, "secret")
@@ -133,7 +136,7 @@ func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
 	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
 	assert.Equal(t, repo.Root, lookupPath)
-	assert.Contains(t, check.Fix, "roborev repo move "+doctorQuotePath(repo.Root)+" "+doctorQuotePath(repo.Root))
+	assert.Contains(t, check.Fix, doctorMoveCommand(repo.Root, runtime.GOOS))
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
@@ -812,4 +815,22 @@ func TestDoctorShowsDifferenceForEqualShortNames(t *testing.T) {
 
 func TestDoctorQuotePath(t *testing.T) {
 	assert.Equal(t, "'/path with '\\''quote'", doctorQuotePath("/path with 'quote"))
+}
+
+func TestDoctorMoveCommandWindows(t *testing.T) {
+	assert.Equal(t, `roborev repo move "C:\work space\repo" "C:\work space\repo"`, doctorMoveCommand(`C:\work space\repo`, "windows"))
+	assert.Equal(t, `roborev repo move "C:\\" "C:\\"`, doctorMoveCommand(`C:\`, "windows"))
+	path := `C:\100%\it's !safe! $name` + "`" + `\日本語`
+	command := doctorMoveCommand(path, "windows")
+	encoded, ok := strings.CutPrefix(command, "powershell -NoProfile -EncodedCommand ")
+	require.True(t, ok)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	require.Equal(t, 0, len(data)%2)
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(data[i*2:])
+	}
+	quoted := `'C:\100%\it''s !safe! $name` + "`" + `\日本語'`
+	assert.Equal(t, "roborev repo move "+quoted+" "+quoted, string(utf16.Decode(units)))
 }
