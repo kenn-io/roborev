@@ -431,6 +431,7 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 }
 
 func TestSyncRemoteIdentitySources(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, checkout, incoming, checkoutSource, incomingSource string
 		match                                                    bool
@@ -465,6 +466,7 @@ func TestSyncRemoteIdentitySources(t *testing.T) {
 }
 
 func TestSyncRemoteIdentityPrefersCheckoutToPlaceholder(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
 	const identity = "https://example.com/team/project.git"
