@@ -784,7 +784,6 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 	})
 	server.SetSyncWorker(syncWorker)
 	syncWorker.SetReadySignal(server.Ready())
-	require.NoError(t, syncWorker.Start())
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(ctx) }()
@@ -803,8 +802,16 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 	waitChan(maintFirstEntered, "initial startup maintenance")
 	waitChan(repairFirstEntered, "initial CI startup repair")
 
-	// Clear source_machine_id before InterruptShutdown fails so we verify
-	// ResumeStartupBackfills re-runs sync startup backfills too.
+	// Start syncWorker only after ciPoller holds the SQLite write gate so the
+	// first sync backfill parks on the write gate, gets canceled while
+	// source_machine_id is still NULL, and must be recovered by ResumeStartupBackfills.
+	require.NoError(t, syncWorker.Start())
+	// Wall-clock wait: sync worker enters ensureStartupBackfills and parks behind ciPoller's SQLite tx.
+	require.Eventually(t, syncWorker.HasActiveStartupBackfills, 5*time.Second, time.Millisecond)
+	var beforeMachineID any
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&beforeMachineID))
+	require.Nil(t, beforeMachineID, "source_machine_id must still be NULL before failed shutdown cancels sync backfill")
+
 	canceledCtx, cancelReq := context.WithCancel(ctx)
 	cancelReq()
 	err = server.InterruptShutdown(canceledCtx)

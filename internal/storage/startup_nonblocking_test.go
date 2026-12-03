@@ -1263,86 +1263,144 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 		assert.Contains(*page.Reviews[0].Content, "Archived legacy review prose.")
 	})
 
-	t.Run("structured reviews awaiting verdict backfill return retryable error until repaired", func(t *testing.T) {
+	t.Run("each pending verdict condition independently blocks both export profiles", func(t *testing.T) {
 		t.Parallel()
-		assert := assert.New(t)
-		path := filepath.Join(t.TempDir(), "reviews.db")
-		db, err := Open(path)
-		require.NoError(t, err)
 
-		repo := createRepo(t, db, t.TempDir())
-		standaloneJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "verdict-pending-standalone", Agent: "test"})
-		require.NoError(t, err)
-		unableJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "verdict-stale-unable", Agent: "test"})
-		require.NoError(t, err)
-		runID := testUUID("export-verdict-pending-panel")
-		memberJob, err := db.EnqueueJob(EnqueueOpts{
-			RepoID:           repo.ID,
-			GitRef:           "panel-head",
-			Agent:            "test",
-			ReviewType:       "security",
-			PanelRunUUID:     &runID,
-			PanelRole:        PanelRoleMember,
-			PanelMemberName:  "sec",
-			PanelMemberIndex: 0,
-		})
-		require.NoError(t, err)
-		synthJob, err := db.EnqueueJob(EnqueueOpts{
-			RepoID:       repo.ID,
-			GitRef:       "panel-head",
-			Agent:        "test",
-			JobType:      JobTypeSynthesis,
-			PanelRunUUID: &runID,
-			PanelRole:    PanelRoleSynthesis,
-		})
-		require.NoError(t, err)
-		_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id IN (?, ?, ?, ?)`, standaloneJob.ID, unableJob.ID, memberJob.ID, synthJob.ID)
-		require.NoError(t, err)
-		standaloneUUID := testUUID("export-verdict-pending-rev")
-		synthUUID := testUUID("export-verdict-synth-rev")
-		_, err = db.ExecContext(ctx, `
-			INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, created_at, uuid)
-			VALUES (?, 'test', '', '{"schema_version":4,"summary":"Found bug.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Bug.","fix":"Fix.","file":null,"start_line":null,"end_line":null}]}', NULL, '2026-06-02 00:00:00', ?),
-			       (?, 'test', '', '{"schema_version":4,"summary":"Cannot review.","verdict":"unable_to_review","findings":[]}', 0, '2026-06-02 00:00:01', ?),
-			       (?, 'test', '', '{"schema_version":4,"summary":"Clean member.","verdict":"pass","findings":[]}', NULL, '2026-06-02 00:00:02', ?),
-			       (?, 'test', '', '{"schema_version":4,"summary":"Clean panel.","verdict":"pass","findings":[]}', 1, '2026-06-02 00:00:03', ?)
-		`,
-			standaloneJob.ID, standaloneUUID,
-			unableJob.ID, testUUID("export-verdict-unable-rev"),
-			memberJob.ID, testUUID("export-verdict-member-rev"),
-			synthJob.ID, synthUUID,
-		)
-		require.NoError(t, err)
-		_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
-		require.NoError(t, err)
-		require.NoError(t, db.Close())
-
-		deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, deferred.Close()) })
-
-		for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
-			_, err = deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
-			require.ErrorIs(t, err, ErrHistoricalReviewRestorationPending)
+		type verdictCase struct {
+			name string
+			seed func(t *testing.T, db *DB, repoID int64) (expectStandalone, expectSynth uuid.UUID, expectMember bool)
+		}
+		cases := []verdictCase{
+			{
+				name: "missing standalone structured verdict",
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-missing-standalone", Agent: "test"})
+					require.NoError(t, err)
+					_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
+					require.NoError(t, err)
+					revUUID := testUUID("export-missing-standalone-rev")
+					_, err = db.ExecContext(ctx, `
+						INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, created_at, uuid)
+						VALUES (?, 'test', '', '{"schema_version":4,"summary":"Found bug.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Bug.","fix":"Fix.","file":null,"start_line":null,"end_line":null}]}', NULL, '2026-06-02 00:00:00', ?)
+					`, job.ID, revUUID)
+					require.NoError(t, err)
+					return revUUID, uuid.Nil(), false
+				},
+			},
+			{
+				name: "stale standalone unable_to_review verdict",
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+					cleanJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-clean-standalone", Agent: "test"})
+					require.NoError(t, err)
+					unableJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-stale-unable", Agent: "test"})
+					require.NoError(t, err)
+					_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id IN (?, ?)`, cleanJob.ID, unableJob.ID)
+					require.NoError(t, err)
+					cleanUUID := testUUID("export-clean-standalone-rev")
+					_, err = db.ExecContext(ctx, `
+						INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, created_at, uuid)
+						VALUES (?, 'test', '', '{"schema_version":4,"summary":"Clean.","verdict":"pass","findings":[]}', 1, '2026-06-02 00:00:00', ?),
+						       (?, 'test', '', '{"schema_version":4,"summary":"Cannot review.","verdict":"unable_to_review","findings":[]}', 0, '2026-06-02 00:00:01', ?)
+					`, cleanJob.ID, cleanUUID, unableJob.ID, testUUID("export-stale-unable-rev"))
+					require.NoError(t, err)
+					return cleanUUID, uuid.Nil(), false
+				},
+			},
+			{
+				name: "missing panel member verdict with standalone already repaired",
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+					standaloneJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-repaired-standalone", Agent: "test"})
+					require.NoError(t, err)
+					runID := testUUID("export-member-only-pending-panel")
+					memberJob, err := db.EnqueueJob(EnqueueOpts{
+						RepoID:           repoID,
+						GitRef:           "panel-head",
+						Agent:            "test",
+						ReviewType:       "security",
+						PanelRunUUID:     &runID,
+						PanelRole:        PanelRoleMember,
+						PanelMemberName:  "sec",
+						PanelMemberIndex: 0,
+					})
+					require.NoError(t, err)
+					synthJob, err := db.EnqueueJob(EnqueueOpts{
+						RepoID:       repoID,
+						GitRef:       "panel-head",
+						Agent:        "test",
+						JobType:      JobTypeSynthesis,
+						PanelRunUUID: &runID,
+						PanelRole:    PanelRoleSynthesis,
+					})
+					require.NoError(t, err)
+					_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id IN (?, ?, ?)`, standaloneJob.ID, memberJob.ID, synthJob.ID)
+					require.NoError(t, err)
+					standaloneUUID := testUUID("export-repaired-standalone-rev")
+					synthUUID := testUUID("export-repaired-synth-rev")
+					// Both standalone and synthesis already have verdict_bool set;
+					// only the panel member awaits verdict backfill.
+					_, err = db.ExecContext(ctx, `
+						INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, created_at, uuid)
+						VALUES (?, 'test', '', '{"schema_version":4,"summary":"Clean.","verdict":"pass","findings":[]}', 1, '2026-06-02 00:00:00', ?),
+						       (?, 'test', '', '{"schema_version":4,"summary":"Clean member.","verdict":"pass","findings":[]}', NULL, '2026-06-02 00:00:01', ?),
+						       (?, 'test', '', '{"schema_version":4,"summary":"Clean panel.","verdict":"pass","findings":[]}', 1, '2026-06-02 00:00:02', ?)
+					`,
+						standaloneJob.ID, standaloneUUID,
+						memberJob.ID, testUUID("export-pending-member-only-rev"),
+						synthJob.ID, synthUUID,
+					)
+					require.NoError(t, err)
+					return standaloneUUID, synthUUID, true
+				},
+			},
 		}
 
-		require.NoError(t, deferred.RunStartupMaintenance(ctx))
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert := assert.New(t)
+				path := filepath.Join(t.TempDir(), "reviews.db")
+				db, err := Open(path)
+				require.NoError(t, err)
+				repo := createRepo(t, db, t.TempDir())
+				standaloneUUID, synthUUID, expectMember := tc.seed(t, db, repo.ID)
+				_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+				require.NoError(t, err)
+				require.NoError(t, db.Close())
 
-		for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
-			page1, err := deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 1})
-			require.NoError(t, err)
-			require.Len(t, page1.Reviews, 1)
-			assert.Equal(standaloneUUID, page1.Reviews[0].ReviewID)
-			assert.Equal(exportReviewVerdictFail, page1.Reviews[0].Verdict)
-			require.NotNil(t, page1.NextCursor)
+				deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+				assert.False(deferred.historicalMaintenanceComplete.Load())
 
-			page2, err := deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10, Cursor: *page1.NextCursor})
-			require.NoError(t, err)
-			require.Len(t, page2.Reviews, 1)
-			assert.Equal(synthUUID, page2.Reviews[0].ReviewID)
-			assert.Equal(exportReviewVerdictPass, page2.Reviews[0].Verdict)
-			require.Len(t, page2.Reviews[0].Subagents, 1)
-			assert.Equal(exportReviewVerdictPass, page2.Reviews[0].Subagents[0].Verdict)
+				for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
+					_, err = deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
+					require.ErrorIs(t, err, ErrHistoricalReviewRestorationPending)
+				}
+
+				require.NoError(t, deferred.RunStartupMaintenance(ctx))
+				assert.True(deferred.historicalMaintenanceComplete.Load(), "completion marker skips per-page pending-work scans after maintenance finishes")
+				assert.True(deferred.allowPendingLegacyReviews, "handle retains legacy snapshot reads after maintenance completes")
+
+				for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
+					page1, err := deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 1})
+					require.NoError(t, err)
+					require.Len(t, page1.Reviews, 1)
+					assert.Equal(standaloneUUID, page1.Reviews[0].ReviewID)
+					if synthUUID == uuid.Nil() {
+						assert.False(page1.Truncated)
+						continue
+					}
+					require.NotNil(t, page1.NextCursor)
+					page2, err := deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10, Cursor: *page1.NextCursor})
+					require.NoError(t, err)
+					require.Len(t, page2.Reviews, 1)
+					assert.Equal(synthUUID, page2.Reviews[0].ReviewID)
+					if expectMember {
+						require.Len(t, page2.Reviews[0].Subagents, 1)
+						assert.Equal(exportReviewVerdictPass, page2.Reviews[0].Subagents[0].Verdict)
+					}
+				}
+			})
 		}
 	})
 }
@@ -1416,18 +1474,18 @@ func TestGetReviewsToSyncCorrectsHistoricalVerdictsBeforeUpload(t *testing.T) {
 	require.NotNil(t, missingSync.VerdictBool)
 	assert.True(*missingSync.VerdictBool, "missing historical verdict must be derived before upload")
 
-	// If an obsolete non-synthesis unable_to_review failure was already marked
-	// synced earlier, BackfillVerdictBoolContext must clear synced_at so sync
-	// re-uploads the cleared verdict.
-	_, err = db.ExecContext(ctx, `UPDATE reviews SET synced_at = datetime('now') WHERE uuid = ?`, unableUUID)
+	// BackfillVerdictBoolContext must not clear synced_at on already-synced
+	// reviews, preserving MetadataOnly protection against overwriting peer edits.
+	_, err = db.ExecContext(ctx, `UPDATE reviews SET synced_at = '2026-09-01T12:00:00Z' WHERE uuid = ?`, missingUUID)
 	require.NoError(t, err)
 	_, err = db.BackfillVerdictBoolContext(ctx)
 	require.NoError(t, err)
 	var syncedAt sql.NullString
 	var repairedVerdict sql.NullInt64
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool, synced_at FROM reviews WHERE uuid = ?`, unableUUID).Scan(&repairedVerdict, &syncedAt))
-	assert.False(repairedVerdict.Valid)
-	assert.False(syncedAt.Valid, "verdict repair must clear synced_at so repaired verdicts re-upload")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool, synced_at FROM reviews WHERE uuid = ?`, missingUUID).Scan(&repairedVerdict, &syncedAt))
+	require.True(t, repairedVerdict.Valid)
+	assert.Equal(int64(1), repairedVerdict.Int64)
+	assert.Equal("2026-09-01T12:00:00Z", syncedAt.String, "verdict backfill must preserve synced_at on already-synced rows")
 }
 
 //nolint:paralleltest // Mutates package-level getRemoteURLContextFn hook.

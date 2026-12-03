@@ -347,7 +347,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 		opts.Limit = exportMaxPageLimit
 	}
 
-	if db.allowPendingLegacyReviews {
+	if db.allowPendingLegacyReviews && !db.historicalMaintenanceComplete.Load() {
 		pendingMaintenance, err := db.hasPendingHistoricalExportMaintenance()
 		if err != nil {
 			return ExportReviewsPage{}, err

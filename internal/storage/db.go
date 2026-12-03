@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -247,6 +248,10 @@ type DB struct {
 	// with DeferMaintenance while historical review conversion is still pending,
 	// so multi-row snapshots started before completion never fail mid-iteration.
 	allowPendingLegacyReviews bool
+	// historicalMaintenanceComplete flips to true once RunStartupMaintenance
+	// records SyncStateHistoricalReviewsMigrated = "done", allowing ExportReviews
+	// to skip per-page pending-work scans without disabling legacy snapshot reads.
+	historicalMaintenanceComplete atomic.Bool
 }
 
 func (db *DB) writeGateWaiters() int32 {
@@ -332,6 +337,7 @@ func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 			return nil, fmt.Errorf("read historical review migration state: %w", err)
 		}
 		wrapped.allowPendingLegacyReviews = done != "done"
+		wrapped.historicalMaintenanceComplete.Store(done == "done")
 	} else {
 		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
@@ -354,6 +360,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 		return fmt.Errorf("read historical review migration state: %w", err)
 	}
 	if done == "done" {
+		db.historicalMaintenanceComplete.Store(true)
 		return nil
 	}
 
@@ -377,6 +384,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 	if err := db.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
 		return fmt.Errorf("record historical review migration completion: %w", err)
 	}
+	db.historicalMaintenanceComplete.Store(true)
 	return nil
 }
 

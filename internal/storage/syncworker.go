@@ -116,6 +116,15 @@ func (w *SyncWorker) CancelStartupBackfills() {
 	}
 }
 
+// HasActiveStartupBackfills reports whether a background startup backfill is
+// currently in flight.
+func (w *SyncWorker) HasActiveStartupBackfills() bool {
+	w.mu.Lock()
+	active := len(w.backfillCancels) > 0
+	w.mu.Unlock()
+	return active
+}
+
 // ResumeStartupBackfills re-enables unfinished startup backfills when shutdown
 // preparation fails and the daemon continues serving.
 func (w *SyncWorker) ResumeStartupBackfills() {
