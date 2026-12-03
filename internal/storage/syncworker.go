@@ -484,6 +484,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
+			if reportableSyncError(w.passError) && reportableSyncError(err) {
+				break
+			}
 			w.observeFailure(err)
 			return nil, fmt.Errorf("push: %w", err)
 		}
@@ -525,7 +528,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			return stats, nil
 		}
 	}
-	if batchNum == maxPushBatches && !reportableSyncError(w.passError) {
+	if !reportableSyncError(w.passError) {
 		machineID, err := w.db.GetMachineID()
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
@@ -865,7 +868,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
+		prevJob, prevReview, prevRefused, prevAcknowledged := cur.job, cur.reviewJob, len(cur.refusedComments), cur.acknowledged
 		err := syncPass()
 		if err == nil {
 			return true, nil
@@ -877,7 +880,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil || probe() != nil {
 			return false, nil
 		}
-		if cur.job != prevJob || cur.reviewJob != prevReview || len(cur.refusedComments) != prevRefused {
+		if cur.job != prevJob || cur.reviewJob != prevReview || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged {
 			stalled = 0
 		} else {
 			stalled++
@@ -916,6 +919,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		w.passError = nil
 		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, cur)
+		cur.acknowledged += stats.Jobs + stats.Reviews + stats.Responses
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -984,6 +988,7 @@ type pgCommitKey struct {
 // Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
 	job, reviewJob  int64
+	acknowledged    int
 	refusedComments map[int64]struct{}
 	unsentJobs      map[int64]JobSyncMark // populated for manual syncs
 	unsentReviews   map[int64]string      // populated for manual syncs
