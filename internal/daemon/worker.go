@@ -1894,7 +1894,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				jobTimeoutDuration.Round(time.Second),
 			)
 			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
-			wp.failOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			if planningPrompt != "" && !implementationInvoked {
+				wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			} else {
+				wp.failOrRetryAgentContext(ctx, workerID, job, agentName, timeoutErr)
+			}
 			return
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
@@ -2194,8 +2198,12 @@ func (wp *WorkerPool) failOrRetryAgent(workerID string, job *storage.ReviewJob, 
 }
 
 func (wp *WorkerPool) failOrRetryAgentContext(
-	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
+	ctx context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
+	if ctx.Err() == context.DeadlineExceeded {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, errorMsg)
+		return
+	}
 	wp.runAttemptTransition(workerID, job, func() {
 		wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, true, nil)
 	})
@@ -2213,6 +2221,10 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	agentName string,
 	executionErr error,
 ) {
+	if ctx.Err() == context.DeadlineExceeded {
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, fmt.Sprintf("agent: %v", executionErr))
+		return
+	}
 	// A review that ran but produced no verdict (typically an unreadable
 	// diff) is deterministic for that agent: retrying it wastes runs. Fail
 	// over to the backup agent at once, or fail with the agent output kept

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -398,4 +399,44 @@ func TestGoalWorkerFailsWithoutRerunWhenResultCannotBeStored(t *testing.T) {
 	assert.Zero(t, stored.RetryCount)
 	assert.Contains(t, stored.Error, "store goal review: ")
 	assert.Contains(t, stored.Error, "database or disk is full")
+}
+
+func TestGoalReviewTimeoutFailsOver(t *testing.T) {
+	const backup = "claude-code"
+	c := newWorkerTestContext(t, 1)
+	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
+	original, err := agent.Get("claude-code")
+	require.NoError(t, err)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	agent.Register(agent.NewClaudeAgent(executable))
+	t.Cleanup(func() { agent.Register(original) })
+	c.Pool.cfgGetter.Config().JobTimeoutMinutes = 1
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen\n"}}}
+	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	_, err = c.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
+	require.NoError(t, err)
+	c.Pool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+		<-ctx.Done()
+		return nil, &goalreview.ExecutionError{Err: ctx.Err()}
+	})
+	claimed, err := c.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	synctest.Test(t, func(t *testing.T) { c.Pool.processJob(testWorkerID, claimed) })
+	updated, err := c.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, updated.Status)
+	assert.Equal(t, backup, updated.Agent)
+	assert.Zero(t, updated.RetryCount)
+	claimed, err = c.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	synctest.Test(t, func(t *testing.T) { c.Pool.processJob(testWorkerID, claimed) })
+	updated, err = c.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusFailed, updated.Status)
+	assert.Equal(t, "agent: context deadline exceeded", updated.Error)
+	assert.Zero(t, updated.RetryCount)
 }

@@ -4676,3 +4676,58 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Equal(t, 1, retried.RetryCount)
 }
+
+func TestReviewTimeoutFailsOverOnce(t *testing.T) {
+	for _, outcome := range []string{"timeout", "success", "no-backup"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			cfg := tc.Pool.cfgGetter.Config()
+			cfg.JobTimeoutMinutes = 1
+			tc.reconfigurePool(cfg)
+			calls := map[string]int{}
+			for _, name := range []string{"timeout-primary", "timeout-backup"} {
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _ string, _ string, _ string, _ io.Writer) (string, error) {
+					calls[name]++
+					if name == "timeout-backup" && outcome == "success" {
+						return string(testutil.ReviewFixtureJSON("No issues found.")), nil
+					}
+					<-ctx.Done()
+					return "", errors.New("signal: killed")
+				}})
+			}
+			job := tc.createJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), "timeout-primary")
+			if outcome != "no-backup" {
+				_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, "timeout-backup", job.ID)
+				require.NoError(t, err)
+			}
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+			updated, err := tc.DB.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Zero(t, updated.RetryCount)
+			assert.Equal(t, 1, calls["timeout-primary"])
+			if outcome != "no-backup" {
+				require.Equal(t, storage.JobStatusQueued, updated.Status)
+				assert.Equal(t, "timeout-backup", updated.Agent)
+				claimed, err = tc.DB.ClaimJob(testWorkerID)
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+				updated, err = tc.DB.GetJobByID(job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, 1, calls["timeout-backup"])
+			}
+			if outcome == "success" {
+				assert.Equal(t, storage.JobStatusDone, updated.Status)
+			} else {
+				assert.Equal(t, storage.JobStatusFailed, updated.Status)
+				assert.Equal(t, "agent timeout after 1m0s", updated.Error)
+			}
+			claimed, err = tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			assert.Nil(t, claimed)
+		})
+	}
+}
