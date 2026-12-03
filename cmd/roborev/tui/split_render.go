@@ -233,7 +233,7 @@ func (m model) startSplitDrag(x int, g splitlayout.Geom) model {
 	m.splitDragStartX = x
 	m.splitDragStartWidth = g.ListOuterW
 	m.splitDragPrevWidth = m.splitListWidth
-	m.splitDragMoved = false
+	m.splitDragTouched = false
 	return m
 }
 
@@ -242,30 +242,36 @@ func (m model) resizeSplitTo(x int) model {
 	width = clampSplitListWidth(width, m.width)
 	if width == m.splitDragStartWidth {
 		// Returning to the starting divider position restores the previous
-		// override (possibly automatic) and makes the release a no-op.
+		// override (possibly automatic) and saves nothing on release.
 		m.splitListWidth = m.splitDragPrevWidth
-		m.splitDragMoved = false
 		return m
 	}
 	m.splitListWidth = width
-	m.splitDragMoved = true
+	m.splitDragTouched = true
 	return m
 }
 
 func (m model) finishSplitDrag() (tea.Model, tea.Cmd) {
 	m.splitDragging = false
-	if !m.splitDragMoved {
+	touched := m.splitDragTouched
+	m.splitDragTouched = false
+	if !touched {
 		return m, nil
 	}
-	m.splitDragMoved = false
-	// Reuse the resize path so a live pane log restarts at the new width
-	// and the list refills if the drag revealed more rows.
+	saveWidth := m.splitListWidth != m.splitDragPrevWidth
+	// Reuse the resize path even when the drag ends back at its starting
+	// position: a job that started mid-drag may have built its live log
+	// formatter from the temporary width, and the list may need a refill.
 	res, resizeCmd := m.handleWindowSizeMsg(tea.WindowSizeMsg{
 		Width:  m.width,
 		Height: m.height,
 	})
 	m = res.(model)
-	return m, tea.Batch(resizeCmd, m.saveSplitListWidth())
+	var saveCmd tea.Cmd
+	if saveWidth {
+		saveCmd = m.saveSplitListWidth()
+	}
+	return m, tea.Batch(resizeCmd, saveCmd)
 }
 
 func (m model) saveSplitListWidth() tea.Cmd {
@@ -281,13 +287,6 @@ func (m model) saveSplitListWidth() tea.Cmd {
 		}
 		return nil
 	}
-}
-
-func (m model) cancelSplitDrag() (tea.Model, tea.Cmd) {
-	m.splitListWidth = m.splitDragPrevWidth
-	m.splitDragging = false
-	m.splitDragMoved = false
-	return m, nil
 }
 
 // queuePaneRowCapacity returns the number of queue data rows the split list

@@ -407,7 +407,7 @@ type model struct {
 	splitDragStartX     int
 	splitDragStartWidth int
 	splitDragPrevWidth  int
-	splitDragMoved      bool
+	splitDragTouched    bool
 
 	// detailFollowGen is a generation guard for in-flight review fetches:
 	// responses are stamped at dispatch, and the response handlers

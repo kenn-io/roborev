@@ -304,8 +304,16 @@ func TestSplitDragBackToStartKeepsAutomaticWidth(t *testing.T) { //nolint:parall
 
 	res, cmd := m.Update(mouseLeftReleaseAt(startX, 5))
 	m = res.(model)
-	assert.Nil(t, cmd, "a drag that ends where it started must not write config")
+	for _, msg := range collectMsgs(cmd) {
+		if errMsg, ok := msg.(configSaveErrMsg); ok {
+			require.NoError(t, errMsg.err)
+		}
+	}
 	assert.Zero(t, m.splitListWidth)
+	cfg, err := config.LoadGlobal()
+	require.NoError(t, err)
+	assert.Zero(t, cfg.TUI.SplitListWidth,
+		"a drag that ends where it started must not write config")
 }
 
 func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
@@ -326,29 +334,64 @@ func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:p
 	assert.Equal(t, 0, cfg.TUI.SplitListWidth)
 }
 
-func TestSplitDragCancelRestoresWidth(t *testing.T) {
-	t.Parallel()
-	m := splitModel(withDimensions(150, 40))
-	m.splitListWidth = 60
+func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	setupTuiTestEnv(t)
+	_, m := mockServerModel(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Job-Status", "running")
+		w.Header().Set("X-Log-Offset", "0")
+	})
+	m.currentView = viewQueue
+	m.layout = splitlayout.Split
+	m.preferredLayout = splitlayout.Split
+	m.width, m.height = 150, 40
+	job := storage.ReviewJob{ID: 42, Status: storage.JobStatusRunning, Agent: "test"}
+	m.jobs = []storage.ReviewJob{job}
+	m.selectedIdx, m.selectedJobID = 0, job.ID
+
 	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
 	g := m.splitGeometry(m.width, m.height, footerLines)
-	require.Equal(t, 60, g.ListOuterW)
-
 	startX := g.ListOuterW - 1
+
 	res, _ := m.Update(mouseLeftClick(startX, 5))
 	m = res.(model)
-	require.True(t, m.splitDragging)
-
-	res, _ = m.Update(mouseMotionAt(startX+10, 5))
+	res, _ = m.Update(mouseMotionAt(startX-10, 5))
 	m = res.(model)
-	require.Equal(t, 70, m.splitListWidth)
+	require.Equal(t, splitListMinWidth, m.splitListWidth)
 
-	res, _ = m.Update(keySpecialMsg(tea.KeyEsc))
+	// The selected job starts running while the drag is active, so
+	// splitReconcileDetail starts the live tail at the temporary width.
+	started, _ := m.startPaneLog(job)
+	m = started.(model)
+	m.paneLogLines = []logLine{{text: "temporary-width line"}}
+	m.paneLogOffset = 12
+	seq := m.paneLogSeq
+
+	res, _ = m.Update(mouseMotionAt(startX, 5))
 	m = res.(model)
-	assert.False(t, m.splitDragging)
-	assert.Equal(t, 60, m.splitListWidth,
-		"Esc should restore the width from before the drag")
-	assert.Equal(t, 60, m.splitGeometry(m.width, m.height, footerLines).ListOuterW)
+	require.Zero(t, m.splitListWidth,
+		"returning to the starting divider restores the automatic width")
+
+	res, cmd := m.Update(mouseLeftReleaseAt(startX, 5))
+	m = res.(model)
+	require.NotNil(t, cmd,
+		"releasing back at the starting position must still reconcile the pane log")
+	for _, msg := range collectMsgs(cmd) {
+		if errMsg, ok := msg.(configSaveErrMsg); ok {
+			require.NoError(t, errMsg.err)
+		}
+	}
+
+	assert.Greater(t, m.paneLogSeq, seq)
+	assert.Zero(t, m.paneLogOffset)
+	assert.Empty(t, m.paneLogLines)
+	require.NotNil(t, m.paneLogFmtr)
+	assert.Equal(t, m.paneLogWidth(), m.paneLogFmtr.Width(),
+		"the live log must be re-wrapped at the restored pane width")
+
+	cfg, err := config.LoadGlobal()
+	require.NoError(t, err)
+	assert.Zero(t, cfg.TUI.SplitListWidth,
+		"returning to the starting position must not persist a width")
 }
 
 // splitFirstDataRowY renders the split screen and locates the on-screen row
