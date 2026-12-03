@@ -841,6 +841,11 @@ func TestTrackedRemoteIdentity(t *testing.T) {
 	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.True(t, resolved.Tracked)
+	require.NoError(t, db.MoveRepo(stored.ID, repo.Path(), "example.com:team/other.git"))
+	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/other.git")
+	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+	require.NoError(t, err)
+	assert.True(t, resolved.Tracked)
 }
 
 func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {

@@ -12,12 +12,9 @@ func TrackedIdentityMatches(stored, current string) bool {
 		if strings.HasPrefix(s, "ssh://") {
 			return true
 		}
-		rest, ok := strings.CutPrefix(s, "git@")
-		if !ok {
-			return false
-		}
-		_, path, ok := strings.Cut(rest, ":")
-		return ok && path != "" && !strings.HasPrefix(path, "/")
+		rest := strings.TrimPrefix(s, "git@")
+		host, path, ok := strings.Cut(rest, ":")
+		return ok && host != "" && !strings.ContainsAny(host, "@/\\") && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`)
 	}
 	if (!https(stored) || !ssh(current)) && (!ssh(stored) || !https(current)) {
 		return false
@@ -33,6 +30,10 @@ func RemoteIdentity(remote string) string {
 	}
 	user, _, ok := strings.Cut(remote, "@")
 	if ok && user != "" && !strings.ContainsAny(user, `/\`) {
+		return projectRemoteIdentity(remote)
+	}
+	host, path, ok := strings.Cut(remote, ":")
+	if ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`) {
 		return projectRemoteIdentity(remote)
 	}
 	return ""
