@@ -1481,28 +1481,26 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 
 	// Only consider equivalent remotes when no checkout matches exactly.
 	if len(repoIDs) == 0 {
-		if remote := config.RemoteIdentity(identity); remote != "" {
-			matches, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity IS NOT NULL AND root_path != identity`)
-			if err != nil {
-				return 0, false, fmt.Errorf("find repos by remote: %w", err)
+		matches, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity IS NOT NULL AND root_path != identity`)
+		if err != nil {
+			return 0, false, fmt.Errorf("find repos by remote: %w", err)
+		}
+		defer matches.Close()
+		for matches.Next() {
+			var id int64
+			var candidate string
+			if err := matches.Scan(&id, &candidate); err != nil {
+				return 0, false, fmt.Errorf("scan repo remote: %w", err)
 			}
-			defer matches.Close()
-			for matches.Next() {
-				var id int64
-				var candidate string
-				if err := matches.Scan(&id, &candidate); err != nil {
-					return 0, false, fmt.Errorf("scan repo remote: %w", err)
-				}
-				if config.RemoteIdentity(candidate) == remote {
-					repoIDs = append(repoIDs, id)
-				}
+			if config.TrackedIdentityMatches(candidate, identity) {
+				repoIDs = append(repoIDs, id)
 			}
-			if err := matches.Err(); err != nil {
-				return 0, false, fmt.Errorf("iterate repo remotes: %w", err)
-			}
-			if len(repoIDs) == 1 {
-				return repoIDs[0], false, nil
-			}
+		}
+		if err := matches.Err(); err != nil {
+			return 0, false, fmt.Errorf("iterate repo remotes: %w", err)
+		}
+		if len(repoIDs) == 1 {
+			return repoIDs[0], false, nil
 		}
 	}
 
