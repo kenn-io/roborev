@@ -16,8 +16,6 @@ import (
 )
 
 type EnqueueRequest struct {
-	PostCommitExclusions *PostCommitExclusions `json:"post_commit_exclusions,omitzero"`
-
 	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"` // Authoritative policy for review_prompt; ignores repository configuration
 	SpecFile          *string                 `json:"spec_file,omitempty"`
 	PlanFile          *string                 `json:"plan_file,omitempty"`
@@ -45,11 +43,6 @@ type EnqueueRequest struct {
 	Panel             string                  `json:"panel,omitempty"`               // Panel name; "none" forces single-agent
 	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
 	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
-}
-
-type PostCommitExclusions struct {
-	Branches []string `json:"branches,omitempty"`
-	Patterns []string `json:"patterns,omitempty"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.

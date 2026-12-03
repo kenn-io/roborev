@@ -1551,11 +1551,6 @@ components:
           type: string
         plan_file:
           type: string
-        post_commit_exclusions:
-          allOf:
-            - $ref: "#/components/schemas/PostCommitExclusions"
-          x-oapi-codegen-extra-tags:
-            json: post_commit_exclusions,omitzero
         provider:
           type: string
         reasoning:
@@ -3256,18 +3251,6 @@ components:
         - ok
         - service
         - version
-      type: object
-    PostCommitExclusions:
-      additionalProperties: false
-      properties:
-        branches:
-          items:
-            type: string
-          type: array
-        patterns:
-          items:
-            type: string
-          type: array
       type: object
     PostCommitScheduleRequest:
       additionalProperties: false

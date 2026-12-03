@@ -692,12 +692,7 @@ func tryBranchReviewForRef(
 	ctx context.Context,
 	root, baseBranchOverride, headRef, branchName string,
 ) (string, bool) {
-	return tryBranchReviewForMode(ctx, root, baseBranchOverride, headRef, branchName, config.ResolvePostCommitReview(root))
-}
-
-func tryBranchReviewForMode(
-	ctx context.Context, root, baseBranchOverride, headRef, branchName, mode string,
-) (string, bool) {
+	mode := config.ResolvePostCommitReview(root)
 	if mode != "branch" {
 		return "", false
 	}

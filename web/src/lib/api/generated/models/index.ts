@@ -152,7 +152,6 @@ export * from "./panelEnqueueResponse";
 export * from "./panelSummary";
 export * from "./pendingReminder";
 export * from "./pingInfo";
-export * from "./postCommitExclusions";
 export * from "./postCommitScheduleRequest";
 export * from "./postgresLegacyReview";
 export * from "./queuePauseOutputBody";

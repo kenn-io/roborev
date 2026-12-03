@@ -141,33 +141,27 @@ func TestPostCommitBatchUsesDetachedCheckoutAfterCapture(t *testing.T) {
 	assert.Empty(t, (<-requests).Branch)
 }
 
-func TestPostCommitKeepsCapturedSettings(t *testing.T) {
-	for _, changed := range []string{`post_commit_batch_size = 5`, `post_commit_quiet_period = "5m"`} {
-		t.Run(changed, func(t *testing.T) {
-			repo, mux := setupTestEnvironment(t)
-			requests := mockEnqueueCapture(t, mux)
-			repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-			base := repo.CommitFile("base.txt", "base", "base")
-			repo.CheckoutNewBranch("feature")
-			head := repo.CommitFile("feature.txt", "feature", "feature")
-			writeRoborevConfig(t, repo, "post_commit_review = \"branch\"\nexcluded_branches = [\"other\"]")
-			oldHook := testHookBeforeBatchLock
-			t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-			testHookBeforeBatchLock = func() {
-				repo.CheckoutNewBranch("other")
-				repo.CommitFile("other.txt", "other", "other")
-				writeRoborevConfig(t, repo, changed)
-			}
-			_, _, err := executePostCommitCmd("--repo", repo.Dir)
-			require.NoError(t, err)
-			require.Len(t, requests, 1)
-			req := <-requests
-			assert.Equal(t, base+".."+head, req.GitRef)
-			assert.Equal(t, "feature", req.Branch)
-			require.NotNil(t, req.PostCommitExclusions)
-			assert.Equal(t, []string{"other"}, req.PostCommitExclusions.Branches)
-		})
+func TestPostCommitBranchReviewKeepsCapturedCommit(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	requests := mockEnqueueCapture(t, mux)
+	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
+	base := repo.CommitFile("base.txt", "base", "base")
+	repo.CheckoutNewBranch("first")
+	first := repo.CommitFile("first.txt", "first", "first")
+	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+	oldHook := testHookBeforeBatchLock
+	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
+	testHookBeforeBatchLock = func() {
+		testHookBeforeBatchLock = oldHook
+		repo.CheckoutNewBranch("other")
+		repo.CommitFile("other.txt", "other", "other")
 	}
+
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	req := <-requests
+	assert.Equal(t, base+".."+first, req.GitRef)
+	assert.Equal(t, "first", req.Branch)
 }
 
 func TestPostCommitDetachedFailureDoesNotPromiseRetry(t *testing.T) {
@@ -1396,7 +1390,7 @@ func TestPostCommitBatchFlushPushMigratesConsecutiveRenames(t *testing.T) {
 
 func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
+	reqCh := mockEnqueue(t, mux)
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
@@ -1404,20 +1398,12 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	require.NoError(t, err)
 	head := repo.CommitFile("two.txt", "two", "two")
 
-	writeRoborevConfig(t, repo, "post_commit_batch_size = 1\nexcluded_branches = [\"other\"]")
-	oldHook := testHookBeforeBatchLock
-	t.Cleanup(func() { testHookBeforeBatchLock = oldHook })
-	testHookBeforeBatchLock = func() {
-		testHookBeforeBatchLock = oldHook
-		writeRoborevConfig(t, repo, `excluded_branches = ["main"]`)
-	}
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef)
-	require.NotNil(t, req.PostCommitExclusions)
-	assert.Equal(t, []string{"other"}, req.PostCommitExclusions.Branches)
 
 	repo.CommitFile("three.txt", "three", "three")
 	_, _, err = executePostCommitCmd("--repo", repo.Dir)
