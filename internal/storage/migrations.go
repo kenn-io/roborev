@@ -56,6 +56,16 @@ var schemaMigrations = []schemaMigration{
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
 	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
+	{23, "repository identity source", migrateRepoIdentitySource},
+}
+
+func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "repos", "identity_source")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE repos ADD COLUMN identity_source TEXT`)
+	return err
 }
 
 func migrateAutoDesignLookupIndexes(ctx context.Context, db *DB) error {

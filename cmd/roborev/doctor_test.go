@@ -30,13 +30,17 @@ import (
 // fakeDoctorDaemon serves canned daemon responses. A nil ping means the
 // daemon is down.
 type fakeDoctorDaemon struct {
-	ping         *daemon.PingInfo
-	agents       *doctorDaemonAgents
-	jobs         []generated.ReviewJob
-	summary      *generated.Summary
-	summaryErr   error
-	summaryCalls *int
-	pingFn       func() (*daemon.PingInfo, error)
+	ping           *daemon.PingInfo
+	agents         *doctorDaemonAgents
+	jobs           []generated.ReviewJob
+	summary        *generated.Summary
+	summaryErr     error
+	summaryCalls   *int
+	pingFn         func() (*daemon.PingInfo, error)
+	untracked      bool
+	registered     *generated.Repo
+	registeredErr  error
+	registeredPath *string
 }
 
 func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
@@ -72,8 +76,55 @@ func (f fakeDoctorDaemon) Summary(context.Context) (*generated.Summary, error) {
 	return f.summary, f.summaryErr
 }
 
+func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*generated.Repo, error) {
+	if f.registeredPath != nil {
+		*f.registeredPath = path
+	}
+	return f.registered, f.registeredErr
+}
+
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
-	return true, nil
+	return !f.untracked, nil
+}
+
+func TestDoctorChangedRepository(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.AddRemote("origin", "https://user:secret@localhost/team/new.git")
+	registered := &generated.Repo{RootPath: repo.Root, Identity: new("git@localhost:team/old.git")}
+	d := fakeDoctorDaemon{untracked: true, registered: registered}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
+	assert.Contains(t, check.Fix, "roborev repo move "+daemon.ShellEscape(repo.Root)+" "+daemon.ShellEscape(repo.Root))
+	assert.Contains(t, check.Fix, "on this machine")
+	assert.Contains(t, check.Fix, "different repository")
+	assert.NotContains(t, check.Summary, "secret")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev-id"), []byte("new-id"), 0o644))
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Contains(t, check.Summary, "its identity is now new-id")
+	assert.NotContains(t, config.DisplayRemote("https://user:secret@bad%zz"), "secret")
+	d.registered = nil
+	env.daemon = d
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorInfo, check.Status)
+	d.registeredErr = errors.New("lookup failed")
+	env.daemon = d
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Details, "lookup failed")
+}
+
+func TestDoctorChangedRepositoryWorktree(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	repo.RunGit("worktree", "add", "-b", "other", worktree)
+	var lookupPath string
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("old")}, registeredPath: &lookupPath}
+	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, repo.Root, lookupPath)
+	assert.Contains(t, check.Fix, daemon.ShellEscape(repo.Root))
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
