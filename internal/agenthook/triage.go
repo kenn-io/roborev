@@ -45,6 +45,7 @@ digraph roborev_triage {
 // the current workflow, just like an unset instruction.
 var legacyDefaultInstructions = []string{
 	"Invoke the $roborev-fix skill now.",
+	"Invoke the /roborev-fix skill now.",
 	"Run the roborev-fix skill to address the unresolved roborev findings, then continue.",
 	"Resolve open roborev findings now. Use the roborev-fix skill if available; " +
 		"otherwise run `roborev fix --open --list`, inspect each job with " +
