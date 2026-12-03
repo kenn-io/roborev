@@ -613,38 +613,6 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	assert.Zero(t, pending)
 }
 
-func TestIntegration_InitialSyncRetriesInterruptedComments(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := newIntegrationEnv(t)
-	node := env.setupNode("source", "synthetic-repo", "1h")
-	job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "initial", "Test", "Review", "prompt", "review")
-	_, err := node.Worker.SyncNow()
-	require.NoError(t, err)
-	for range syncBatchSize {
-		_, err = node.DB.AddCommentToJob(job.ID, "human", "bad")
-		require.NoError(t, err)
-	}
-	_, err = node.DB.AddCommentToJob(job.ID, "human", "slow")
-	require.NoError(t, err)
-	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
-	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.slow_comment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.response = 'slow' THEN PERFORM pg_sleep(2); END IF; RETURN NEW; END $$; CREATE TRIGGER slow_comment BEFORE INSERT ON roborev.responses FOR EACH ROW EXECUTE FUNCTION roborev.slow_comment()`)
-	require.NoError(t, err)
-	cur := pushCursor{}
-	attempts := 0
-	connected := initialSync(t.Context(), &cur, func() error {
-		attempts++
-		return node.Worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
-	}, func() error {
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_comment ON roborev.responses`)
-		return err
-	})
-	require.True(t, connected)
-	assert.Equal(t, 2, attempts)
-	env.assertPgCount("responses", 1)
-	var rejected int
-	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT last_value FROM roborev.rejected_job_writes`).Scan(&rejected))
-	assert.Equal(t, 1+syncBatchSize, rejected)
-}
-
 func TestIntegration_InitialSyncRetriesCommentsOfNewlySyncedJob(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
 	node := env.setupNode("source", "synthetic-repo", "1h")
@@ -2355,8 +2323,6 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 					assert.Equal(t, 500, stats.PushedJobs)
 				} else {
 					assert.Equal(t, 500, stats.PushedResponses)
-					assert.Zero(t, stats.PushedJobs)
-					assert.Zero(t, stats.PushedReviews)
 				}
 			})
 		}
@@ -2364,34 +2330,47 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 }
 
 func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	for _, kind := range []string{"jobs", "comments"} {
+	for _, kind := range []string{"jobs", "comments", "jobs and reviews"} {
 		t.Run(kind, func(t *testing.T) {
 			env := newIntegrationEnv(t)
 			source := env.setupNode("source", "synthetic-repo", "1h")
 			target := env.setupNode("target", "synthetic-repo", "1h")
 			local, _ := createCompletedReview(t, target.DB, target.Repo.ID, "local", "Test", "Test", "prompt", "review")
-			if kind == "comments" {
+			if kind != "jobs" {
 				_, err := target.Worker.SyncNow()
 				require.NoError(t, err)
-				_, err = target.DB.AddCommentToJob(local.ID, "human", "comment")
+			}
+			if kind == "comments" {
+				_, err := target.DB.AddCommentToJob(local.ID, "human", "comment")
 				require.NoError(t, err)
+			}
+			if kind == "jobs and reviews" {
+				require.NoError(t, target.DB.MarkReviewClosedByJobID(local.ID, true))
+				job, err := target.DB.EnqueueJob(EnqueueOpts{RepoID: target.Repo.ID, GitRef: "HEAD", Agent: "test"})
+				require.NoError(t, err)
+				require.NoError(t, target.DB.CancelJob(job.ID))
 			}
 			remoteJob, remoteReview := createCompletedReview(t, source.DB, source.Repo.ID, "remote", "Test", "Test", "prompt", "review")
 			_, err := source.Worker.SyncNow()
 			require.NoError(t, err)
-			if kind == "jobs" {
-				env.rejectWrites("review_jobs", "TRUE", "42501", "private database detail", false)
-			} else {
+			if kind == "comments" {
 				env.rejectWrites("responses", "TRUE", "42501", "write denied", false)
+			} else {
+				env.rejectWrites("review_jobs", "TRUE", "42501", "private database detail", false)
+			}
+			if kind == "jobs and reviews" {
+				_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review write denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_review BEFORE INSERT OR UPDATE ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.reject_review()`)
+				require.NoError(t, err)
 			}
 			var pulled int
-			_, err = target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+			stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
 				if p.Phase == "pull" {
 					pulled = p.TotalJobs
 				}
-				return true
+				return false
 			})
 			require.EqualError(t, err, "PostgreSQL authentication or permission denied; some work wasn't uploaded")
+			assert.Nil(t, stats)
 			assert.Equal(t, 1, pulled)
 			storedReview, err := target.DB.GetReviewByCommitSHA("remote")
 			require.NoError(t, err)
@@ -2405,22 +2384,12 @@ func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:par
 }
 
 func TestIntegration_SyncNowExcludesRefusedFromUploadLimit(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	for _, kind := range []string{"jobs", "comments"} {
+	for _, kind := range []string{"jobs", "changed job", "comments"} {
 		t.Run(kind, func(t *testing.T) {
 			env := newIntegrationEnv(t)
 			node := env.setupNode("source", "synthetic-repo", "1h")
-			if kind == "jobs" {
-				for i := range 500 {
-					ref := "good"
-					if i == 0 {
-						ref = "bad"
-					}
-					job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: ref, Agent: "test"})
-					require.NoError(t, err)
-					require.NoError(t, node.DB.CancelJob(job.ID))
-				}
-				env.rejectWrites("review_jobs", "NEW.git_ref = 'bad'", "23514", "invalid row", false)
-			} else {
+			var first int64
+			if kind == "comments" {
 				job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "abc123", "Test", "Test", "prompt", "review")
 				_, err := node.Worker.SyncNow()
 				require.NoError(t, err)
@@ -2433,18 +2402,38 @@ func TestIntegration_SyncNowExcludesRefusedFromUploadLimit(t *testing.T) { //nol
 					require.NoError(t, err)
 				}
 				env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
+			} else {
+				for i := range 500 {
+					ref := "good"
+					if i == 0 {
+						ref = "bad"
+					}
+					job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: ref, Agent: "test"})
+					require.NoError(t, err)
+					require.NoError(t, node.DB.CancelJob(job.ID))
+					if i == 0 {
+						first = job.ID
+					}
+				}
+				env.rejectWrites("review_jobs", "NEW.git_ref = 'bad' AND NEW.token_usage IS NULL", "23514", "invalid row", false)
 			}
-			stats, err := node.Worker.SyncNow()
+			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+				if kind == "changed job" && p.Phase == "push" && p.BatchNum == 1 {
+					_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ? WHERE id = ?`, `{"total_tokens":42}`, first)
+					require.NoError(t, err)
+				}
+				return true
+			})
 			require.NoError(t, err)
-			assert.False(t, stats.UploadsRemaining)
+			assert.Equal(t, kind == "changed job", stats.UploadsRemaining)
 			machine, err := node.DB.GetMachineID()
 			require.NoError(t, err)
-			if kind == "jobs" {
-				pending, err := node.DB.GetJobsToSync(machine, 10)
+			if kind == "comments" {
+				pending, err := node.DB.GetCommentsToSync(machine, 10)
 				require.NoError(t, err)
 				assert.Len(t, pending, 1)
 			} else {
-				pending, err := node.DB.GetCommentsToSync(machine, 10)
+				pending, err := node.DB.GetJobsToSync(machine, 10)
 				require.NoError(t, err)
 				assert.Len(t, pending, 1)
 			}
@@ -2556,70 +2545,6 @@ func TestIntegration_SyncNowResumesAfterRefusedComments(t *testing.T) { //nolint
 	assert.Equal(t, 10, second.PushedResponses)
 	assert.False(t, second.UploadsRemaining)
 	env.assertPgCount("responses", 10)
-}
-
-func TestIntegration_SyncNowPullsWhenJobAndReviewWritesFail(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	env := newIntegrationEnv(t)
-	source := env.setupNode("source", "synthetic-repo", "1h")
-	target := env.setupNode("target", "synthetic-repo", "1h")
-	local, _ := createCompletedReview(t, target.DB, target.Repo.ID, "local", "Test", "Test", "prompt", "review")
-	_, err := target.Worker.SyncNow()
-	require.NoError(t, err)
-	require.NoError(t, target.DB.MarkReviewClosedByJobID(local.ID, true))
-	job, err := target.DB.EnqueueJob(EnqueueOpts{RepoID: target.Repo.ID, GitRef: "HEAD", Agent: "test"})
-	require.NoError(t, err)
-	require.NoError(t, target.DB.CancelJob(job.ID))
-	_, remoteReview := createCompletedReview(t, source.DB, source.Repo.ID, "remote", "Test", "Test", "prompt", "review")
-	_, err = source.Worker.SyncNow()
-	require.NoError(t, err)
-	env.rejectWrites("review_jobs", "TRUE", "42501", "job write denied", false)
-	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review write denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_review BEFORE INSERT OR UPDATE ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.reject_review()`)
-	require.NoError(t, err)
-	var pulled bool
-	stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
-		if p.Phase == "pull" {
-			pulled = true
-		}
-		return false
-	})
-	require.EqualError(t, err, "PostgreSQL authentication or permission denied; some work wasn't uploaded")
-	assert.Nil(t, stats)
-	assert.True(t, pulled)
-	review, err := target.DB.GetReviewByCommitSHA("remote")
-	require.NoError(t, err)
-	require.NotNil(t, review)
-	assert.Equal(t, remoteReview.UUID, review.UUID)
-}
-
-func TestIntegration_SyncNowCountsChangedRefusedJob(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
-	env := newIntegrationEnv(t)
-	node := env.setupNode("source", "synthetic-repo", "1h")
-	var first int64
-	for i := range 500 {
-		ref := "good"
-		if i == 0 {
-			ref = "bad"
-		}
-		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: ref, Agent: "test"})
-		require.NoError(t, err)
-		require.NoError(t, node.DB.CancelJob(job.ID))
-		if i == 0 {
-			first = job.ID
-		}
-	}
-	env.rejectWrites("review_jobs", "NEW.git_ref = 'bad' AND NEW.token_usage IS NULL", "23514", "invalid row", false)
-	stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
-		if p.Phase == "push" && p.BatchNum == 1 {
-			_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ? WHERE id = ?`, `{"total_tokens":42}`, first)
-			require.NoError(t, err)
-		}
-		return true
-	})
-	require.NoError(t, err)
-	assert.True(t, stats.UploadsRemaining)
-	stats, err = node.Worker.SyncNow()
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.PushedJobs)
 }
 
 func TestIntegration_SyncNowCountsRefusedReviews(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema

@@ -480,7 +480,6 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	const maxPushBatches = 20
 	batchNum := 0
 	cur := pushCursor{comment: w.resumeComments, unsentComments: w.refusedComments}
-	resuming := w.resumeComments != 0
 	w.resumeComments = 0
 	w.refusedComments = nil
 	for batchNum < maxPushBatches {
@@ -498,7 +497,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		stats.PushedResponses += pushed.Responses
 
 		// If nothing was pushed, we're done with push phase
-		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 && cur.job == prevJob && cur.comment == prevComment && !reportableSyncError(w.passError) {
+		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 && cur.job == prevJob && cur.comment == prevComment {
 			break
 		}
 
@@ -528,7 +527,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			return stats, nil
 		}
 	}
-	if (batchNum == maxPushBatches || resuming) && !reportableSyncError(w.passError) {
+	if batchNum == maxPushBatches && !reportableSyncError(w.passError) {
 		machineID, err := w.db.GetMachineID()
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
@@ -537,7 +536,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		if batchNum == maxPushBatches && stats.UploadsRemaining {
+		if stats.UploadsRemaining {
 			w.resumeComments = cur.comment
 			w.refusedComments = cur.unsentComments
 		}

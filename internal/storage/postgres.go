@@ -1776,25 +1776,16 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
 
-	br := p.pool.SendBatch(ctx, batch)
-	var firstErr error
-	for range responses {
-		if _, err := br.Exec(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if err := br.Close(); err != nil && firstErr == nil {
-		firstErr = err
-	}
 	success := make([]bool, len(responses))
-	if firstErr == nil {
+	err := p.pool.SendBatch(ctx, batch).Close()
+	if err == nil {
 		for i := range success {
 			success[i] = true
 		}
 		return success, nil
 	}
 	if len(responses) == 1 {
-		return success, firstErr
+		return success, err
 	}
 	return p.insertResponsesIndividually(ctx, responses)
 }
