@@ -71,20 +71,26 @@ func postCommitEnqueue(t *testing.T, server *Server, repo *testutil.TestRepo, sh
 
 // checkoutFiles records hook files and modes before an attempted change.
 func checkoutFiles(t *testing.T, root string) map[string]string {
+	return hookFiles(t, filepath.Join(root, ".git", "hooks"))
+}
+
+func hookFiles(t *testing.T, hooks string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	hooks := filepath.Join(root, ".git", "hooks")
 	entries, err := os.ReadDir(hooks)
 	if errors.Is(err, os.ErrNotExist) {
 		return files
 	}
 	require.NoError(t, err)
-	files[hooks] = "dir"
+	info, err := os.Stat(hooks)
+	require.NoError(t, err)
+	files[hooks] = info.Mode().String()
 	for _, entry := range entries {
 		path := filepath.Join(hooks, entry.Name())
 		info, err := os.Lstat(path)
 		require.NoError(t, err)
-		data, _ := os.ReadFile(path)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
 		files[path] = info.Mode().String() + "\n" + string(data)
 	}
 	return files
@@ -387,21 +393,26 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 	cases := []struct {
 		name    string
 		outside bool
-		setup   func(t *testing.T, repo *testutil.TestRepo)
+		setup   func(t *testing.T, repo *testutil.TestRepo) string
 	}{
-		{"shared hooks folder", true, func(t *testing.T, repo *testutil.TestRepo) {
-			repo.Run("config", "core.hooksPath", t.TempDir())
+		{"shared hooks folder", true, func(t *testing.T, repo *testutil.TestRepo) string {
+			hooks := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-commit"), []byte("existing hook\n"), 0o750))
+			repo.Run("config", "core.hooksPath", hooks)
+			return hooks
 		}},
-		{"non-shell pre-push", false, func(t *testing.T, repo *testutil.TestRepo) {
+		{"non-shell pre-push", false, func(t *testing.T, repo *testutil.TestRepo) string {
 			repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\nprint('hi')\n")
+			return filepath.Join(repo.Path(), ".git", "hooks")
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
-			tc.setup(t, repo)
+			configuredHooks := tc.setup(t, repo)
 			before := checkoutFiles(t, repo.Path())
+			configuredBefore := hookFiles(t, configuredHooks)
 			_, err := addWebRepository(ctx, server, repo.Path())
 			assert.Equal(t, http.StatusConflict, errorStatus(err))
 			if tc.outside {
@@ -409,6 +420,7 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 			}
 			assert.NotContains(t, err.Error(), "roborev init")
 			assert.Equal(t, before, checkoutFiles(t, repo.Path()))
+			assert.Equal(t, configuredBefore, hookFiles(t, configuredHooks))
 			repos, err := server.db.ListRepos()
 			require.NoError(t, err)
 			assert.Empty(t, repos)

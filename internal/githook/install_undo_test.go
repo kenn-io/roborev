@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -29,27 +30,50 @@ func TestPrepareRepoInstall(t *testing.T) {
 		}, ErrNonShellHook},
 		{"hooks folder in working tree", func(t *testing.T, repo *testutil.TestRepo) {
 			require.NoError(t, os.Mkdir(filepath.Join(repo.Root, ".githooks"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".githooks", "post-commit"), []byte("existing hook\n"), 0o750))
 			repo.Run("config", "core.hooksPath", ".githooks")
 		}, ErrHooksOutsideGit},
 		{"shared hooks folder", func(t *testing.T, repo *testutil.TestRepo) {
-			repo.Run("config", "core.hooksPath", t.TempDir())
+			hooks := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-commit"), []byte("existing hook\n"), 0o750))
+			repo.Run("config", "core.hooksPath", hooks)
 		}, ErrHooksOutsideGit},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testutil.NewTestRepo(t)
 			tc.setup(t, repo)
-			before, err := os.ReadDir(repo.HooksDir)
+			configuredHooks, err := gitrepo.HooksPath(t.Context(), repo.Root)
 			require.NoError(t, err)
+			before := installHookFiles(t, repo.HooksDir)
+			configuredBefore := installHookFiles(t, configuredHooks)
 			err = PrepareRepoInstall(t.Context(), repo.Root)
 			if tc.want == nil {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, tc.want)
 			}
-			after, err := os.ReadDir(repo.HooksDir)
-			require.NoError(t, err)
-			assert.Len(t, after, len(before))
+			assert.Equal(t, before, installHookFiles(t, repo.HooksDir))
+			assert.Equal(t, configuredBefore, installHookFiles(t, configuredHooks))
 		})
 	}
+}
+
+func installHookFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := make(map[string]string)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	files[dir] = info.Mode().String()
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		files[path] = info.Mode().String() + "\n" + string(data)
+	}
+	return files
 }
