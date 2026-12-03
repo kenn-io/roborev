@@ -7,6 +7,8 @@ import (
 	"log"
 	"time"
 	"uuid"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 // SQLite schema changes are numbered migrations recorded in
@@ -61,11 +63,43 @@ var schemaMigrations = []schemaMigration{
 
 func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
 	exists, err := hasColumn(ctx, db, "repos", "identity_source")
-	if err != nil || exists {
+	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `ALTER TABLE repos ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`)
-	return err
+	if !exists {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE repos ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT root_path, identity FROM repos WHERE identity_source = '' AND identity != ''`)
+	if err != nil {
+		return err
+	}
+	var repos []struct{ path, identity string }
+	for rows.Next() {
+		var repo struct{ path, identity string }
+		if err := rows.Scan(&repo.path, &repo.identity); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		repos = append(repos, repo)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, repo := range repos {
+		identity, source := config.ResolveRepoIdentitySource(repo.path, nil)
+		if identity == repo.identity && source != "" {
+			if _, err := db.ExecContext(ctx, `UPDATE repos SET identity_source = ? WHERE root_path = ? AND identity = ? AND identity_source = ''`, source, repo.path, identity); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func migrateAutoDesignLookupIndexes(ctx context.Context, db *DB) error {
