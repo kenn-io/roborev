@@ -202,6 +202,27 @@ func TestHandleListRepos(t *testing.T) {
 			}, "Expected total_count 5, got %d", response.TotalCount)
 		}
 
+		for _, tc := range []struct {
+			path string
+			want *int
+		}{
+			{"/api/repos", nil},
+			{"/api/repos?review_counts=true", new(0)},
+		} {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			w := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			var response struct {
+				Repos []struct {
+					ReviewCount *int `json:"review_count"`
+				} `json:"repos"`
+			}
+			testutil.DecodeJSON(t, w, &response)
+			require.Len(t, response.Repos, 2)
+			assert.Equal(t, tc.want, response.Repos[0].ReviewCount)
+		}
+
 		repoMap := make(map[string]int)
 		for _, r := range response.Repos {
 			repoMap[r.Name] = r.Count

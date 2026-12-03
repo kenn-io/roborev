@@ -3208,8 +3208,9 @@ func (c *Client) ListRepos(ctx context.Context, options *ListReposRequestOptions
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"branch": {Style: "form", Explode: &[]bool{false}[0]},
-		"prefix": {Style: "form", Explode: &[]bool{false}[0]},
+		"branch":        {Style: "form", Explode: &[]bool{false}[0]},
+		"prefix":        {Style: "form", Explode: &[]bool{false}[0]},
+		"review_counts": {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/repos",
