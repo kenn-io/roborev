@@ -999,7 +999,7 @@ func TestTokenCostReconcilerServesRetryDuringPass(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
 		tc.Pool.tokenCostPageSize = 1
 		first := seedTokenCostCandidate(t, tc, "first", `{}`)
-		for i := 0; i < 20; i++ {
+		for i := range 20 {
 			seedTokenCostCandidate(t, tc, fmt.Sprintf("other-%d", i), `{}`)
 		}
 		var retries atomic.Int32
