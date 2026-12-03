@@ -2489,15 +2489,20 @@ func TestIntegration_SyncNowCapsReviewsDuringCommentScan(t *testing.T) { //nolin
 	require.NoError(t, err)
 	_, err = node.DB.ExecContext(t.Context(), "UPDATE reviews SET output = 'edited', updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now'), synced_at = NULL")
 	require.NoError(t, err)
-	for range limit {
+	for i := range limit {
 		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "pending", Agent: "test"})
 		require.NoError(t, err)
 		require.NoError(t, node.DB.CancelJob(job.ID))
+		if i == 0 {
+			_, err := node.DB.AddCommentToJob(job.ID, "human", "comment")
+			require.NoError(t, err)
+		}
 	}
 
 	stats, err := node.Worker.SyncNow()
 	require.NoError(t, err)
 	assert.Equal(t, limit, stats.PushedReviews)
+	assert.Equal(t, 1, stats.PushedResponses)
 	assert.True(t, stats.UploadsRemaining)
 	stats, err = node.Worker.SyncNow()
 	require.NoError(t, err)
