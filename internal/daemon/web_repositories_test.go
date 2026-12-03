@@ -205,7 +205,9 @@ func TestWebRepositoryResumeExternalHooks(t *testing.T) {
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
 	hooks := t.TempDir()
 	repo.Run("config", "core.hooksPath", hooks)
-	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: "roborev"}))
+	binary, err := server.hookBinary()
+	require.NoError(t, err)
+	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: binary}))
 	before, err := os.ReadFile(filepath.Join(hooks, "post-commit"))
 	require.NoError(t, err)
 	input := &WebRepositoryPausedInput{}
