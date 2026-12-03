@@ -110,6 +110,9 @@ func doctorIdentity(identity string) string {
 	if remote := config.RemoteIdentity(identity); remote != "" {
 		return remote
 	}
+	if !strings.ContainsAny(identity, ":@") && config.ValidateRoborevID(identity) == "" {
+		return identity
+	}
 	return "an address roborev can't read"
 }
 

@@ -102,7 +102,7 @@ func TestDoctorChangedRepository(t *testing.T) {
 	assert.NotContains(t, check.Summary, "secret")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev-id"), []byte("new-id"), 0o644))
 	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
-	assert.Contains(t, check.Summary, "its identity is now an address roborev can't read")
+	assert.Contains(t, check.Summary, "its identity is now new-id")
 	d.registered = nil
 	env.daemon = d
 	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
