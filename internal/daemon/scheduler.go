@@ -269,16 +269,8 @@ func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo,
 			if len(typeCandidates) == len(candidates) {
 				typeCandidates = maps.Clone(typeCandidates)
 			}
-			var deferred []string
 			for name := range blocked[typ] {
-				if _, ok := typeCandidates[name]; ok {
-					delete(typeCandidates, name)
-					deferred = append(deferred, name)
-				}
-			}
-			if len(deferred) > 0 {
-				sort.Strings(deferred)
-				entries = append(entries, storage.AnalysisScheduleEntry{Type: typ, Files: deferred})
+				delete(typeCandidates, name)
 			}
 		}
 		if pending, err := w.markDue(ctx, repo, head, typ, typeCandidates); err != nil {
