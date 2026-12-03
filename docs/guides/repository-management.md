@@ -111,6 +111,10 @@ git remote set-url origin https://github.com/acme/app.git
 # was git@github.com:acme/app.git; reminders continue
 ```
 
+The SSH address can use `ssh://` or SCP syntax, such as
+`git@github.com:acme/app.git` or `github.com:acme/app.git`. An SCP-style path
+must be relative: `git@github.com:/acme/app.git` does not match HTTPS.
+
 On that switch, roborev compares the host and path of the two addresses. It
 ignores host case, a trailing `.git`, a username, and the default port (22 for
 SSH, 443 for HTTPS). An `http://` address doesn't count as HTTPS.
