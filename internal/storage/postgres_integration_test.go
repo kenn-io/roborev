@@ -2547,7 +2547,7 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
 	require.NoError(t, err)
 	require.NoError(t, node.DB.CancelJob(job.ID))
-	for range syncBatchSize + 10 {
+	for range syncBatchSize*maxPushBatches + 10 {
 		_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
 		require.NoError(t, err)
 	}
@@ -2558,13 +2558,18 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
 	first, err := node.Worker.SyncNow()
 	require.NoError(t, err)
-	assert.Equal(t, 10, first.PushedResponses)
-	assert.False(t, first.UploadsRemaining)
+	assert.Equal(t, 0, first.PushedResponses)
+	assert.True(t, first.UploadsRemaining)
 	_, err = env.Pool.pool.Exec(t.Context(), "DROP TRIGGER reject_job_write ON roborev.responses")
 	require.NoError(t, err)
 	second, err := node.Worker.SyncNow()
 	require.NoError(t, err)
-	assert.Equal(t, syncBatchSize+10, second.PushedResponses)
-	assert.False(t, second.UploadsRemaining)
-	env.assertPgCount("responses", syncBatchSize+20)
+	assert.LessOrEqual(t, second.PushedResponses, syncBatchSize*maxPushBatches)
+	assert.True(t, second.UploadsRemaining)
+	third, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, third.PushedResponses, syncBatchSize*maxPushBatches)
+	assert.False(t, third.UploadsRemaining)
+	assert.Equal(t, syncBatchSize*maxPushBatches+20, second.PushedResponses+third.PushedResponses)
+	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
 }
