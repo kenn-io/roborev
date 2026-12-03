@@ -333,6 +333,11 @@ unlikely findings by default. Use `--all` to show every finding. Multiple jobs
 report status only. For interactive workflows, use `roborev tui` to browse
 completed reviews.
 
+`job wait`, `review --wait`, and `review --type goal --wait` keep waiting when a
+status check temporarily fails or the daemon restarts on the same address. If
+the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
+job may still be running.
+
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
 ## Viewing Reviews
@@ -950,6 +955,10 @@ original branch is restored. The flag has no effect with `--list` or
 `--plan-only`. See
 [Repeated finding files](/docs/guides/auto-fixing/#repeated-finding-files) for
 location matching and independent streak resets.
+
+Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
+If the daemon stays unreachable for 10 minutes, refine stops, including with
+`--all-branches`, and restores the original branch.
 
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
