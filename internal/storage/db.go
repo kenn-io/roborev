@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -240,8 +241,9 @@ type DB struct {
 	analytics statementCache
 	attempts  jobAttempts
 
-	machineIDMu sync.Mutex
-	machineID   uuid.UUID
+	machineIDMu              sync.Mutex
+	machineID                uuid.UUID
+	historicalReviewsPending atomic.Bool
 }
 
 // Close closes the cached prepared statements and then the database.
@@ -312,7 +314,14 @@ func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 		return nil, fmt.Errorf("preserve repository IDs: %w", err)
 	}
 
-	if !opts.DeferMaintenance {
+	if opts.DeferMaintenance {
+		done, err := getSyncState(context.Background(), wrapped, SyncStateHistoricalReviewsMigrated)
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("read historical review migration state: %w", err)
+		}
+		wrapped.historicalReviewsPending.Store(done != "done")
+	} else {
 		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
 			return nil, err
@@ -334,6 +343,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 		return fmt.Errorf("read historical review migration state: %w", err)
 	}
 	if done == "done" {
+		db.historicalReviewsPending.Store(false)
 		return nil
 	}
 
@@ -357,6 +367,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 	if err := db.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
 		return fmt.Errorf("record historical review migration completion: %w", err)
 	}
+	db.historicalReviewsPending.Store(false)
 	return nil
 }
 

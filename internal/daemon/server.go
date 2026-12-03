@@ -594,19 +594,35 @@ func (s *Server) Start(ctx context.Context) error {
 	s.readyOnce.Do(func() { close(s.readyCh) })
 
 	if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		s.configWatcher.Stop()
-		s.cancelBackgroundStartupTasks()
-		s.stopAnalysisScheduler()
-		s.stopGoalWatcher()
-		s.postCommitScheduler.stop()
-		s.workerPool.BeginStop()
-		s.stopPanelSweep()
-		s.workerPool.Stop()
-		s.waitBackgroundStartupTasks()
-		s.stopSearch()
+		s.stopOnServeError()
 		return err
 	}
 	return nil
+}
+
+func (s *Server) stopOnServeError() {
+	s.configWatcher.Stop()
+	s.cancelBackgroundStartupTasks()
+	if s.ciPoller != nil {
+		s.ciPoller.BeginStop()
+	}
+	s.stopAnalysisScheduler()
+	s.stopGoalWatcher()
+	s.postCommitScheduler.stop()
+	s.workerPool.BeginStop()
+	s.stopPanelSweep()
+	s.workerPool.Stop()
+	s.waitBackgroundStartupTasks()
+	s.stopSearch()
+	if s.ciPoller != nil {
+		s.ciPoller.Stop()
+	}
+}
+
+// Ready returns a channel that closes once synchronous startup writes, HTTP
+// bind, runtime publication, and readiness signaling have finished.
+func (s *Server) Ready() <-chan struct{} {
+	return s.readyCh
 }
 
 func (s *Server) startBackgroundStartupTasks(ctx context.Context, cfg *config.Config, staleCIWorktrees []string) {

@@ -60,6 +60,7 @@ type SyncWorker struct {
 	healthCancel              context.CancelFunc
 	stopCh                    chan struct{}
 	doneCh                    chan struct{}
+	readyCh                   <-chan struct{}
 	mu                        sync.Mutex          // protects running, pgPool, health state, and callbacks
 	syncMu                    *semaphore.Weighted // queues sync operations in arrival order
 	connectMu                 sync.Mutex          // serializes connect operations
@@ -81,6 +82,15 @@ type SyncWorker struct {
 func (w *SyncWorker) SetOnSyncFailed(fn func(string)) {
 	w.mu.Lock()
 	w.onSyncFailed = fn
+	w.mu.Unlock()
+}
+
+// SetReadySignal delays background startup backfills and connections until ch
+// closes, preventing background SQLite writes from contending with synchronous
+// daemon startup writes before readiness.
+func (w *SyncWorker) SetReadySignal(ch <-chan struct{}) {
+	w.mu.Lock()
+	w.readyCh = ch
 	w.mu.Unlock()
 }
 
@@ -590,6 +600,17 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 		cancel()
 		<-cancelDone
 	}()
+
+	w.mu.Lock()
+	readyCh := w.readyCh
+	w.mu.Unlock()
+	if readyCh != nil {
+		select {
+		case <-readyCh:
+		case <-ctx.Done():
+			return
+		}
+	}
 
 	w.ensureStartupBackfills(ctx)
 	if ctx.Err() != nil {

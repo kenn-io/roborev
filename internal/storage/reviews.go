@@ -55,7 +55,7 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	if err != nil {
 		return nil, err
 	}
-	if err := applyReviewScan(&r, reviewFields); err != nil {
+	if err := db.applyReviewScan(&r, reviewFields); err != nil {
 		return nil, err
 	}
 	applyReviewJobScan(&job, jobFields)
@@ -118,7 +118,7 @@ func (db *DB) GetAllReviewsForGitRef(gitRef string) ([]Review, error) {
 
 	var reviews []Review
 	for rows.Next() {
-		r, err := scanReview(rows)
+		r, err := db.scanReview(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +185,7 @@ func (db *DB) GetRecentReviewsForRepo(repoID int64, limit int) ([]Review, error)
 
 	var reviews []Review
 	for rows.Next() {
-		r, err := scanReview(rows)
+		r, err := db.scanReview(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -586,7 +586,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	defer reviewRows.Close()
 
 	for reviewRows.Next() {
-		r, fields, err := scanReviewFields(reviewRows)
+		r, fields, err := db.scanReviewFields(reviewRows)
 		if err != nil {
 			return nil, fmt.Errorf("scan review: %w", err)
 		}
@@ -606,7 +606,7 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 
 // GetReviewByID finds a review by its ID
 func (db *DB) GetReviewByID(reviewID int64) (*Review, error) {
-	r, err := scanReview(db.QueryRow(`
+	r, err := db.scanReview(db.QueryRow(`
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv WHERE rv.id = ?
 	`, reviewID))

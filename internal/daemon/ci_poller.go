@@ -159,6 +159,7 @@ type CIPoller struct {
 	stopCh             chan struct{}
 	doneCh             chan struct{}
 	eventDoneCh        chan struct{}
+	readyCh            <-chan struct{}
 	cancelFunc         context.CancelFunc // cancels the context for external commands
 	mu                 sync.Mutex
 	running            bool
@@ -471,8 +472,28 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 	}
 }
 
+// SetReadySignal delays background startup attempt repair and initial polling
+// until ch closes so background SQLite writes do not contend with synchronous
+// daemon startup writes before readiness.
+func (p *CIPoller) SetReadySignal(ch <-chan struct{}) {
+	p.mu.Lock()
+	p.readyCh = ch
+	p.mu.Unlock()
+}
+
 func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interval time.Duration) {
 	defer close(doneCh)
+
+	p.mu.Lock()
+	readyCh := p.readyCh
+	p.mu.Unlock()
+	if readyCh != nil {
+		select {
+		case <-readyCh:
+		case <-ctx.Done():
+			return
+		}
+	}
 
 	if ctx.Err() != nil {
 		return

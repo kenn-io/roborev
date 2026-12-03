@@ -5,13 +5,17 @@ import (
 	"database/sql"
 	"encoding/json/jsontext"
 	"fmt"
+	"net"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -216,11 +220,16 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	// migration spans multiple transactions.
 	const totalLegacy = legacyReviewBatchSize + 25
 	seededJobIDs := make([]int64, 0, totalLegacy)
+	failVerdict := 0
 	for i := range totalLegacy {
+		var verdict *int
+		if i == 0 {
+			verdict = &failVerdict
+		}
 		fixture := seedLegacyMarkdownReview(
 			t, db, repo.ID, fmt.Sprintf("legacy-%03d", i),
 			fmt.Sprintf("Unstructured finding %d without severity or fix.", i),
-			nil, false,
+			verdict, false,
 		)
 		seededJobIDs = append(seededJobIDs, fixture.jobID)
 	}
@@ -230,6 +239,14 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
 
+	// Before the first conversion batch runs, readers must load prose-only
+	// historical reviews while preserving original text and recorded verdict.
+	beforeFirstBatch, err := deferred.GetReviewByJobID(seededJobIDs[0])
+	require.NoError(t, err)
+	assert.Contains(beforeFirstBatch.Output, "Unstructured finding 0")
+	assert.Equal(VerdictFail, beforeFirstBatch.Verdict())
+	assert.NotNil(beforeFirstBatch.StructuredOutput)
+
 	// Run one batch directly to simulate in-progress deferred maintenance.
 	machineID, err := deferred.GetMachineID()
 	require.NoError(t, err)
@@ -238,12 +255,16 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(legacyReviewBatchSize, scanned)
 
-	// Reviews archived in batch 1 must remain readable via GetReviewByJobID
-	// (no transient 409 ErrLegacyReviewMigration window) while still recorded as
+	// Reviews archived in batch 1 and unconverted reviews awaiting batch 2 must
+	// both remain readable via GetReviewByJobID while batch 1 is recorded as
 	// unresolved in legacy_reviews.
 	firstReview, err := deferred.GetReviewByJobID(seededJobIDs[0])
 	require.NoError(t, err)
 	assert.Contains(firstReview.Output, "Unstructured finding 0")
+	assert.Equal(VerdictFail, firstReview.Verdict())
+	pendingBatch2Review, err := deferred.GetReviewByJobID(seededJobIDs[totalLegacy-1])
+	require.NoError(t, err)
+	assert.Contains(pendingBatch2Review.Output, fmt.Sprintf("Unstructured finding %d", totalLegacy-1))
 	unresolved, err := deferred.UnresolvedLegacyReviews()
 	require.NoError(t, err)
 	assert.Len(unresolved, legacyReviewBatchSize)
@@ -333,9 +354,22 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	assert.Equal("https://example.com/team/retried-repo.git", identity)
 
 	// Part 2: when a background repo backfill is blocked on a hung remote,
-	// tryRepoIdentitiesBackfill returns immediately without stalling SyncNow.
+	// SyncNowWithProgress on a connected worker still backfills source_machine_id
+	// and reaches pushChangesWithStats before the blocked lookup is released.
 	h.clearRepoIdentity(job.RepoID)
 	worker.repoIdentitiesBackfilled.Store(false)
+
+	pgPool := openStubSyncPgPool(t, "sync push reached")
+	worker.mu.Lock()
+	worker.running = true
+	worker.pgPool = pgPool
+	worker.mu.Unlock()
+	t.Cleanup(func() {
+		worker.mu.Lock()
+		worker.running = false
+		worker.pgPool = nil
+		worker.mu.Unlock()
+	})
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -371,13 +405,170 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	h.clearSourceMachineID(job.ID)
 	worker.sourceMachineIDBackfilled.Store(false)
 
-	// Non-blocking try must return while the background lookup holds backfillSem.
-	worker.tryRepoIdentitiesBackfill(t.Context())
-	// Source machine ID backfill remains independent and succeeds immediately.
-	worker.ensureSourceMachineIDBackfill(t.Context())
+	// SyncNowWithProgress must proceed past backfills into push while the
+	// background repo lookup still holds backfillSem.
+	_, syncErr := worker.SyncNowWithProgress(nil)
+	require.ErrorContains(t, syncErr, "sync push reached")
 	assert.True(worker.sourceMachineIDBackfilled.Load())
+
+	machineID, err := h.db.GetMachineID()
+	require.NoError(t, err)
+	var sourceMachineID uuid.UUID
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&sourceMachineID))
+	assert.Equal(machineID, sourceMachineID, "SyncNowWithProgress must record originating machine before push")
 
 	close(release)
 	<-bgDone
 	assert.True(worker.repoIdentitiesBackfilled.Load())
+}
+
+func openStubSyncPgPool(t *testing.T, queryErrMsg string) *PgPool {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			wg.Go(func() {
+				defer conn.Close()
+				backend := pgproto3.NewBackend(conn, conn)
+				if _, err := backend.ReceiveStartupMessage(); err != nil {
+					return
+				}
+				backend.Send(&pgproto3.AuthenticationOk{})
+				backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+				if backend.Flush() != nil {
+					return
+				}
+				for {
+					msg, err := backend.Receive()
+					if err != nil {
+						return
+					}
+					switch msg.(type) {
+					case *pgproto3.Query, *pgproto3.Sync:
+						backend.Send(&pgproto3.ErrorResponse{
+							Severity: "ERROR",
+							Code:     "08006",
+							Message:  queryErrMsg,
+						})
+						backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+						if backend.Flush() != nil {
+							return
+						}
+					case *pgproto3.Terminate:
+						return
+					}
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		wg.Wait()
+	})
+
+	pool, err := pgxpool.New(t.Context(), "postgres://test:test@"+listener.Addr().String()+"/test?sslmode=disable")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return &PgPool{pool: pool}
+}
+
+func TestBackfillVerdictBatchAtomicWithReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	repo := createRepo(t, db, t.TempDir())
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "atomic-verdict", Agent: "test"})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	// Seed a passing review with verdict_bool NULL as if awaiting backfill.
+	res, err := db.ExecContext(ctx, `
+		INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+		VALUES (?, 'test', '', ?, NULL, ?)
+	`, job.ID, `{"schema_version":2,"summary":"Passing.","verdict":"pass","findings":[]}`, testUUID("pass-review"))
+	require.NoError(t, err)
+	revID, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	// Hold the SQLite write gate while replacing that review ID with a failing review.
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `DELETE FROM reviews WHERE id = ?`, revID)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO reviews (id, job_id, agent, output, structured_output, verdict_bool, uuid)
+		VALUES (?, ?, 'test', '', ?, 0, ?)
+	`, revID, job.ID, `{"schema_version":2,"summary":"Failing.","verdict":"fail","findings":[{"severity":"high","problem":"Broken.","fix":"Fix it.","location":null}]}`, testUUID("fail-review"))
+	require.NoError(t, err)
+
+	// Start verdict backfill concurrently; it must wait on the write gate and
+	// observe only the committed failing replacement.
+	backfillDone := make(chan error, 1)
+	go func() {
+		_, err := db.BackfillVerdictBoolContext(ctx)
+		backfillDone <- err
+	}()
+
+	require.NoError(t, tx.Commit())
+	require.NoError(t, <-backfillDone)
+
+	var gotVerdict int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool FROM reviews WHERE id = ?`, revID).Scan(&gotVerdict))
+	assert.Equal(t, 0, gotVerdict, "backfill must preserve the replacement review's failing verdict")
+}
+
+func TestRestoreLegacyPageSkipsArchiveRetiredByRerun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	env := setupJobEnv(t, t.TempDir(), "restore-rerun")
+	claimJob(t, env.db, "worker")
+	_, err := env.db.ExecContext(ctx, `
+		INSERT INTO reviews (job_id, agent, output, uuid)
+		VALUES (?, 'test', 'A finding without a severity or fix.', ?)
+	`, env.job.ID, testUUID("restore-rerun-legacy"))
+	require.NoError(t, err)
+	_, err = env.db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, env.job.ID)
+	require.NoError(t, err)
+	require.NoError(t, env.db.migrateLegacyReviews())
+
+	// Fetch candidate archives before a concurrent rerun retires the archive.
+	candidates, err := env.db.unresolvedLegacyReviews(0, legacyReviewBatchSize, true)
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+
+	require.NoError(t, env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}))
+
+	machineID, err := env.db.GetMachineID()
+	require.NoError(t, err)
+	tx, err := env.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	restored, unstructured, err := restoreLegacyPage(tx, candidates, machineID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	assert.Zero(t, restored, "retired archive must not be restored over an active rerun")
+	assert.Zero(t, unstructured)
+
+	// Completing the rerun must succeed without colliding on reviews(job_id).
+	claimed, err := env.db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, env.job.ID, claimed.ID)
+	require.NoError(t, env.db.CompleteJobResult(env.job.ID, "test", ReviewCompletion{
+		StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Rerun passed.","verdict":"pass","findings":[]}`),
+	}))
+	got, err := env.db.GetReviewByJobID(env.job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, got.Output, "Rerun passed.")
 }

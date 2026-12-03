@@ -574,7 +574,13 @@ func (db *DB) BackfillVerdictBoolContext(ctx context.Context) (int, error) {
 
 func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int, int, error) {
 	scanned := 0
-	rows, err := db.QueryContext(ctx, `
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return after, scanned, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
 		SELECT rv.id, rv.structured_output, COALESCE(j.min_severity, '')
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
@@ -589,6 +595,7 @@ func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int
 
 	type pending struct {
 		id      int64
+		output  string
 		verdict any
 	}
 	var updates []pending
@@ -608,12 +615,13 @@ func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int
 			continue
 		}
 		if doc.UnableToReview() {
-			updates = append(updates, pending{id: id})
+			updates = append(updates, pending{id: id, output: output})
 			continue
 		}
 		verdict := VerdictFromPassed(doc.Passed(threshold))
 		updates = append(updates, pending{
 			id:      id,
+			output:  output,
 			verdict: verdictToBool(verdict),
 		})
 	}
@@ -628,20 +636,14 @@ func (db *DB) backfillVerdictBatch(ctx context.Context, after int64) (int64, int
 		return after, scanned, 0, nil
 	}
 
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return after, scanned, 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	stmt, err := tx.PrepareContext(ctx, `UPDATE reviews SET verdict_bool = ? WHERE id = ?`)
+	stmt, err := tx.PrepareContext(ctx, `UPDATE reviews SET verdict_bool = ? WHERE id = ? AND structured_output = ?`)
 	if err != nil {
 		return after, scanned, 0, err
 	}
 	defer stmt.Close()
 
 	for _, u := range updates {
-		if _, err := stmt.ExecContext(ctx, u.verdict, u.id); err != nil {
+		if _, err := stmt.ExecContext(ctx, u.verdict, u.id, u.output); err != nil {
 			return after, scanned, 0, err
 		}
 	}

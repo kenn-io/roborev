@@ -72,6 +72,15 @@ func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) 
 		if record.JobType == "" {
 			continue
 		}
+		// Recheck archive eligibility inside the write transaction so archives
+		// retired by a concurrent rerun after the page query stay archived.
+		var unresolved bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM legacy_reviews WHERE archive_id = ? AND resolved_at IS NULL)`, record.ID).Scan(&unresolved); err != nil {
+			return restored, unstructured, err
+		}
+		if !unresolved {
+			continue
+		}
 		var active bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviews WHERE job_id = ? OR uuid = ?)`, record.JobID, record.uuid).Scan(&active); err != nil {
 			return restored, unstructured, err

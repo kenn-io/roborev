@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 	"uuid"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -246,7 +247,7 @@ func reviewScanDestinations(
 	}
 }
 
-func scanReviewFields(
+func (db *DB) scanReviewFields(
 	scanner sqlScanner,
 ) (Review, reviewScanFields, error) {
 	var review Review
@@ -254,22 +255,49 @@ func scanReviewFields(
 	if err := scanner.Scan(reviewScanDestinations(&review, &fields)...); err != nil {
 		return Review{}, reviewScanFields{}, err
 	}
-	err := applyReviewScan(&review, fields)
+	err := db.applyReviewScan(&review, fields)
 	return review, fields, err
 }
 
-func scanReview(scanner sqlScanner) (Review, error) {
-	review, _, err := scanReviewFields(scanner)
+func (db *DB) scanReview(scanner sqlScanner) (Review, error) {
+	review, _, err := db.scanReviewFields(scanner)
 	return review, err
 }
 
+func (db *DB) applyReviewScan(review *Review, fields reviewScanFields) error {
+	return applyReviewScanWithPending(review, fields, db.historicalReviewsPending.Load())
+}
+
 func applyReviewScan(review *Review, fields reviewScanFields) error {
+	return applyReviewScanWithPending(review, fields, false)
+}
+
+func applyReviewScanWithPending(review *Review, fields reviewScanFields, allowPendingLegacy bool) error {
+	var legacyDoc *structuredreview.Document
 	if requiresReviewDocument(fields.JobType) {
-		doc, err := structuredreview.Decode(jsontext.Value(fields.StructuredOutput.String))
-		if err != nil {
-			return fmt.Errorf("review requires JSON migration: %w", err)
+		if allowPendingLegacy && strings.TrimSpace(fields.StructuredOutput.String) == "" && review.Output != "" {
+			// Historical prose-only reviews can still exist briefly while
+			// deferred startup maintenance converts them in the background.
+			var recordedVerdict *bool
+			if fields.VerdictBool.Valid {
+				recordedVerdict = new(fields.VerdictBool.Int64 != 0)
+			}
+			doc := structuredreview.Document{
+				SchemaVersion: structuredreview.LegacySchemaVersion,
+				Legacy: &structuredreview.LegacyDocument{
+					Markdown:        review.Output,
+					RecordedVerdict: recordedVerdict,
+				},
+			}
+			legacyDoc = &doc
+			review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
+		} else {
+			doc, err := structuredreview.Decode(jsontext.Value(fields.StructuredOutput.String))
+			if err != nil {
+				return fmt.Errorf("review requires JSON migration: %w", err)
+			}
+			review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
 		}
-		review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
 	}
 	if fields.NonVoting != 0 {
 		review.Output = NonVotingBanner + review.Output
@@ -279,11 +307,15 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 	if fields.UUID.Valid {
 		review.UUID = &fields.UUID.V
 	}
-	if fields.StructuredOutput.Valid {
+	if fields.StructuredOutput.Valid && strings.TrimSpace(fields.StructuredOutput.String) != "" {
 		_ = json.Unmarshal(
 			[]byte(fields.StructuredOutput.String),
 			&review.StructuredOutput,
 		)
+	} else if legacyDoc != nil {
+		if raw, err := json.Marshal(legacyDoc); err == nil {
+			_ = json.Unmarshal(raw, &review.StructuredOutput)
+		}
 	}
 	var coverage ReviewFileCoverage
 	if fields.ReviewedFileCount.Valid {

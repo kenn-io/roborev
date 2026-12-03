@@ -299,3 +299,185 @@ func TestRunStartupMaintenanceRetriesTransientError(t *testing.T) {
 		assert.Equal(t, int32(3), attempts.Load())
 	})
 }
+
+func TestServerStartDelaysSyncAndCIWritesUntilReady(t *testing.T) {
+	assert := assert.New(t)
+	testenv.SetDataDir(t)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.OpenWithOptions(dbPath, storage.OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "ready-gate", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = NULL WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.Web.Enabled = false
+	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+	cfg.CI.Enabled = true
+	cfg.CI.Repos = []string{"acme/api"}
+
+	server := NewServer(db, cfg, "")
+
+	// Hold an exclusive SQLite write transaction inside startupMaintenanceFn to
+	// confirm synchronous startup writes and readiness complete before it runs.
+	maintHoldingWrite := make(chan struct{})
+	releaseMaintWrite := make(chan struct{})
+	server.startupMaintenanceFn = func(ctx context.Context) error {
+		tx, txErr := db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return txErr
+		}
+		defer func() { _ = tx.Rollback() }()
+		close(maintHoldingWrite)
+		select {
+		case <-releaseMaintWrite:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	syncWorker := storage.NewSyncWorker(db, config.SyncConfig{
+		Enabled:        true,
+		Interval:       "1h",
+		ConnectTimeout: "1s",
+	})
+	server.SetSyncWorker(syncWorker)
+	syncWorker.SetReadySignal(server.Ready())
+	require.NoError(t, syncWorker.Start())
+
+	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+	var repairObservedReady atomic.Bool
+	repairEntered := make(chan struct{})
+	ciPoller.startupRepairFn = func(context.Context) {
+		select {
+		case <-server.Ready():
+			repairObservedReady.Store(true)
+		default:
+		}
+		close(repairEntered)
+	}
+	ciPoller.listOpenPRsFn = func(ctx context.Context, _ string) ([]ghPR, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	server.SetCIPoller(ciPoller)
+	ciPoller.SetReadySignal(server.Ready())
+	require.NoError(t, ciPoller.Start())
+
+	// Neither CI startup repair nor sync backfill may run before Server.Start publishes readiness.
+	repairRanEarly := false
+	select {
+	case <-repairEntered:
+		repairRanEarly = true
+	default:
+	}
+	assert.False(repairRanEarly, "CI startup repair ran before server readiness")
+	var earlyMachineID any
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&earlyMachineID))
+	assert.Nil(earlyMachineID, "sync backfill ran before server readiness")
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(t.Context()) }()
+
+	ready := false
+	var startErr error
+	select {
+	case <-server.Ready():
+		ready = true
+	case startErr = <-errCh:
+	case <-time.After(5 * time.Second):
+	}
+	require.NoError(t, startErr)
+	require.True(t, ready, "server did not reach ready state")
+
+	waitChan := func(ch <-chan struct{}, label string) {
+		t.Helper()
+		ok := false
+		select {
+		case <-ch:
+			ok = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, ok, "%s did not happen after readiness", label)
+	}
+	waitChan(maintHoldingWrite, "deferred maintenance write tx")
+	waitChan(repairEntered, "CI startup repair")
+	assert.True(repairObservedReady.Load(), "CI startup repair must wait for Server.Ready()")
+
+	close(releaseMaintWrite)
+	// Wall-clock wait: sync worker backfills SQLite in a background goroutine after readiness.
+	require.Eventually(t, func() bool {
+		var backfilled any
+		err := db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&backfilled)
+		return err == nil && backfilled != nil
+	}, 5*time.Second, time.Millisecond)
+
+	stopTestServer(t, server, errCh)
+}
+
+func TestServerStopOnServeErrorCancelsCIPollerBeforeWaitingStartupTasks(t *testing.T) {
+	testenv.SetDataDir(t)
+
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Cfg.CI.Repos = []string{"acme/api"}
+	h.Poller.repoResolver.canonicalRepoFn = nil
+
+	// Simulate a stalled CI fetch holding a git metadata lock until its context
+	// is canceled, while stale worktree cleanup waits on that lock ignoring ctx.
+	lockHeld := make(chan struct{})
+	lockReleased := make(chan struct{})
+	h.Poller.startupRepairFn = func(context.Context) {}
+	h.Poller.listOpenPRsFn = func(ctx context.Context, _ string) ([]ghPR, error) {
+		close(lockHeld)
+		<-ctx.Done()
+		close(lockReleased)
+		return nil, ctx.Err()
+	}
+
+	cleanupWaiting := make(chan struct{})
+	origRemove := removeStaleCIWorktreeFn
+	removeStaleCIWorktreeFn = func(_ context.Context, _ string) error {
+		close(cleanupWaiting)
+		<-lockReleased
+		return nil
+	}
+	t.Cleanup(func() { removeStaleCIWorktreeFn = origRemove })
+
+	server := newServerWithLogs(h.DB, h.Cfg, "", newTestErrorLog(), newTestActivityLog())
+	server.startupMaintenanceFn = func(context.Context) error { return nil }
+	server.SetCIPoller(h.Poller)
+	require.NoError(t, h.Poller.Start())
+	server.workerPool.Start()
+	server.startBackgroundStartupTasks(t.Context(), h.Cfg, []string{"/tmp/stale-ci-worktree"})
+
+	waitChan := func(ch <-chan struct{}, label string) {
+		t.Helper()
+		ok := false
+		select {
+		case <-ch:
+			ok = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, ok, "%s did not start", label)
+	}
+	waitChan(lockHeld, "CI poll holding metadata lock")
+	waitChan(cleanupWaiting, "stale worktree cleanup waiting on metadata lock")
+
+	// stopOnServeError must cancel CI polling before waiting on background
+	// startup tasks, otherwise cleanupWaiting deadlocks forever on lockReleased.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.stopOnServeError()
+	}()
+	waitChan(done, "stopOnServeError completion")
+	require.NoError(t, server.Close())
+}

@@ -451,6 +451,7 @@ func daemonRunCmd() *cobra.Command {
 			server.SetTelemetry(telemetryReporter)
 			if syncWorker != nil {
 				server.SetSyncWorker(syncWorker)
+				syncWorker.SetReadySignal(server.Ready())
 				if err := syncWorker.Start(); err != nil {
 					log.Printf("Warning: failed to start sync worker: %v", err)
 				} else {
@@ -463,6 +464,7 @@ func daemonRunCmd() *cobra.Command {
 			if cfg.CI.Enabled {
 				ciPoller = daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
 				server.SetCIPoller(ciPoller) // wire callbacks before Start to avoid race
+				ciPoller.SetReadySignal(server.Ready())
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {
