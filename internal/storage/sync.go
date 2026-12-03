@@ -1529,28 +1529,6 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		// Keep it held without decoding the same unsupported document again.
 		return false, nil
 	}
-	decodeReviewDocument := func() (structuredreview.Document, error) {
-		doc, err := structuredreview.Decode(r.StructuredOutput)
-		if err == nil && jobType == JobTypeSynthesis {
-			err = doc.RequireSources(len(doc.SourceLabels))
-		}
-		return doc, err
-	}
-	recordUnreadableReview := func(decodeErr error) error {
-		if len(r.StructuredOutput) == 0 ||
-			(!errors.Is(decodeErr, structuredreview.ErrUnknownMember) &&
-				!errors.Is(decodeErr, structuredreview.ErrNewerSchemaVersion)) {
-			return nil
-		}
-		state := heldReviewState{ReviewUUID: r.UUID, Since: time.Now().UTC(), ReaderVersion: version.Version, Reason: decodeErr.Error()}
-		if heldThisReview {
-			state.Since = hold.Since
-		}
-		if err := s.holdUnreadableReview(ctx, r.JobUUID, state); err != nil {
-			return fmt.Errorf("hold unreadable review: %w", err)
-		}
-		return nil
-	}
 	if sameReview && pendingReview {
 		// A user can edit after the push phase or while parents are pulling.
 		// Keep that edit queued instead of replacing it with a server snapshot.
@@ -1571,7 +1549,10 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 
 	legacyDocument := false
 	if requiresReviewDocument(jobType) {
-		doc, err := decodeReviewDocument()
+		doc, err := structuredreview.Decode(r.StructuredOutput)
+		if err == nil && jobType == JobTypeSynthesis {
+			err = doc.RequireSources(len(doc.SourceLabels))
+		}
 		if err != nil {
 			// Older clients cannot write Markdown review records.
 			if len(r.StructuredOutput) == 0 {
@@ -1579,8 +1560,12 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			}
 			if errors.Is(err, structuredreview.ErrUnknownMember) ||
 				errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
-				if err := recordUnreadableReview(err); err != nil {
-					return false, err
+				state := heldReviewState{ReviewUUID: r.UUID, Since: time.Now().UTC(), ReaderVersion: version.Version, Reason: err.Error()}
+				if heldThisReview {
+					state.Since = hold.Since
+				}
+				if err := s.holdUnreadableReview(ctx, r.JobUUID, state); err != nil {
+					return false, fmt.Errorf("hold unreadable review: %w", err)
 				}
 				return false, nil
 			}

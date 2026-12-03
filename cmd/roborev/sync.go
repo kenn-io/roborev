@@ -90,18 +90,14 @@ func syncStatusCmd() *cobra.Command {
 						item.Label, item.Reason, item.Since.Local().Format("Jan 2 15:04"))
 					continue
 				}
-				if item.Kind == "review" {
-					detail := item.Reason
-					if item.Label != "" {
-						detail = item.Label + ": " + detail
-					}
-					cmd.Printf("Held back: review job %d (%s), since %s\n",
-						item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
-					continue
-				}
 				detail := item.Reason
 				if item.Label != "" {
 					detail = item.Label + ": " + detail
+				}
+				if item.Kind == "review" {
+					cmd.Printf("Held back: review job %d (%s), since %s\n",
+						item.ID, detail, item.Since.Local().Format("Jan 2 15:04"))
+					continue
 				}
 				state := "retry pending"
 				noun := "upload attempts"
