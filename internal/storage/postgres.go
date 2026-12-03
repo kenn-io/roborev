@@ -24,6 +24,12 @@ import (
 // PostgreSQL schema version - increment when schema changes
 const pgSchemaVersion = 25
 
+type pgSchemaTooNewError struct{ current int }
+
+func (e *pgSchemaTooNewError) Error() string {
+	return fmt.Sprintf("database schema version %d is newer than supported version %d; upgrade RoboRev", e.current, pgSchemaVersion)
+}
+
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
@@ -200,7 +206,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return fmt.Errorf("create panel index: %w", err)
 		}
 	} else if currentVersion > pgSchemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", currentVersion, pgSchemaVersion)
+		return &pgSchemaTooNewError{current: currentVersion}
 	} else if currentVersion < 23 {
 		// Run migrations
 		if currentVersion < 2 {

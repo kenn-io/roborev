@@ -2,6 +2,7 @@ package storage
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -256,6 +257,8 @@ func TestIntegration_EnsureSchema_RejectsNewerVersion(t *testing.T) { //nolint:p
 	// EnsureSchema should fail with clear error
 	err = pool.EnsureSchema(ctx)
 	require.Error(t, err)
+	_, ok := errors.AsType[*pgSchemaTooNewError](err)
+	require.True(t, ok)
 	assert.Contains(t, err.Error(), "newer than supported")
 }
 
