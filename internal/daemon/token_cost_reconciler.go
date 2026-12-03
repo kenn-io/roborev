@@ -270,18 +270,9 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	fetch := wp.fetchTokenUsage
 	if len(ids) > 0 {
 		results, batchErr := wp.fetchTokenUsageBatch(ctx, ids)
-		cfg := wp.cfgGetter.Config()
-		if errors.Is(batchErr, tokens.ErrBatchUnsupported) && (cfg.Cost.Endpoint != "" || cfg.AgentsView.URL != "") {
-			fetchConfig, configErr := tokens.FetchConfigFromConfig(cfg)
-			if configErr == nil {
-				fetchHTTP := wp.tokenUsageFetcher
-				if fetchHTTP == nil {
-					fetchHTTP = func(ctx context.Context, id string) (*tokens.Usage, error) {
-						return tokens.LookupSessionUsage(ctx, id, fetchConfig)
-					}
-				}
-				results = wp.fetchTokenUsageHTTPPage(ctx, ids, fetchHTTP)
-				batchErr = nil
+		if cfg := wp.cfgGetter.Config(); errors.Is(batchErr, tokens.ErrBatchUnsupported) && (cfg.Cost.Endpoint != "" || cfg.AgentsView.URL != "") {
+			if _, err := tokens.FetchConfigFromConfig(cfg); err == nil {
+				results, batchErr = wp.fetchTokenUsageHTTPPage(ctx, ids), nil
 			}
 		}
 		if ctx.Err() != nil {
@@ -324,38 +315,35 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	return cursor, true
 }
 
-// fetchTokenUsageHTTPPage bounds concurrent HTTP requests by the page size.
-func (wp *WorkerPool) fetchTokenUsageHTTPPage(ctx context.Context, ids []string, fetch func(context.Context, string) (*tokens.Usage, error)) map[string]tokens.SessionUsageResult {
-	results := make([]tokens.SessionUsageResult, len(ids))
-	indexes := make(chan int)
-	var workers sync.WaitGroup
-	for range min(wp.tokenCostPageSize, len(ids)) {
-		workers.Go(func() {
-			for i := range indexes {
-				usage, err := fetch(ctx, ids[i])
-				results[i] = tokens.SessionUsageResult{Usage: usage, Err: err}
-			}
-		})
-	}
-	for i := range ids {
+// fetchTokenUsageHTTPPage runs up to one page of HTTP lookups at once.
+func (wp *WorkerPool) fetchTokenUsageHTTPPage(ctx context.Context, ids []string) map[string]tokens.SessionUsageResult {
+	results := make(map[string]tokens.SessionUsageResult, len(ids))
+	var mu sync.Mutex
+	var lookups sync.WaitGroup
+	slots := make(chan struct{}, wp.tokenCostPageSize)
+	for _, id := range ids {
 		select {
-		case indexes <- i:
+		case slots <- struct{}{}:
 		case <-ctx.Done():
-			close(indexes)
-			workers.Wait()
+			lookups.Wait()
 			return nil
 		}
+		lookups.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
+			usage, err := wp.fetchTokenUsage(ctx, id)
+			mu.Lock()
+			results[id] = tokens.SessionUsageResult{Usage: usage, Err: err}
+			mu.Unlock()
+		})
 	}
-	close(indexes)
-	workers.Wait()
+	lookups.Wait()
 	if ctx.Err() != nil {
 		return nil
 	}
-	byID := make(map[string]tokens.SessionUsageResult, len(ids))
-	for i, id := range ids {
-		byID[id] = results[i]
-	}
-	return byID
+	return results
 }
 
 // recordTokenCostMiss schedules another lookup of an unpriced attempt.

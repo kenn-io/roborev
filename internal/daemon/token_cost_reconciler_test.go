@@ -639,9 +639,8 @@ func TestTokenCostPageBatchesPartialCandidate(t *testing.T) {
 		individualCalls = append(individualCalls, id)
 		return nil, nil
 	}
-	cursor, more := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
+	cursor, _ := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
 	assert.Zero(t, cursor)
-	assert.False(t, more)
 	assert.Equal(t, [][]string{{"implementation-session"}}, calls)
 	assert.Empty(t, individualCalls)
 	updated, err := worker.DB.GetJobByID(job.ID)

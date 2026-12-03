@@ -2352,16 +2352,15 @@ uses one `session usage-batch` process. A failed batch or an older CLI uses
 serial lookups. Configured HTTP endpoints and AgentsView URLs use up to one page
 (20) of concurrent lookups. Fresh retries stay serial. The daemon processes
 full pages back to back. It retries unpriced jobs with a wait that starts at
-one minute and doubles after each
-miss, up to 30 minutes during the first day after the job started and 12 hours
-afterward. The daemon stores the schedule in SQLite across restarts. It keeps
-retrying when a session has no usage or has not yet been indexed. Rerunning a job
-starts its lookups over. For rows without a stored session ID, the daemon
-recovers the ID and token counts from the per-job JSONL log before retrying the
-provider. Provider failures do not change the completed job result. Deleted
-sessions and sessions reused by multiple started jobs can remain unpriced; jobs
-older than the one-week scan window are reachable with
-`roborev storage backfill-tokens`.
+one minute and doubles after each miss, up to 30 minutes during the first day
+after the job started and 12 hours afterward. The daemon stores the schedule in
+SQLite across restarts. It keeps retrying when a session has no usage or has not
+yet been indexed. Rerunning a job starts its lookups over. For rows without a
+stored session ID, the daemon recovers the ID and token counts from the per-job
+JSONL log before retrying the provider. Provider failures do not change the
+completed job result. Deleted sessions and sessions reused by multiple started
+jobs can remain unpriced. Use `roborev storage backfill-tokens` for jobs older
+than the one-week scan window.
 
 The endpoint should return JSON compatible with
 `agentsview session usage --format json`:

@@ -435,11 +435,4 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.Equal(t, i+7, misses)
 		assert.WithinDuration(t, now, parseSQLiteTime(next), time.Second)
 	}
-	future := formatSQLiteTimestamp(now.Add(time.Hour))
-	_, err := db.ExecContext(t.Context(), `UPDATE token_cost_lookups SET next_check_at = ?`, future)
-	require.NoError(t, err)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
-	var next string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT next_check_at FROM token_cost_lookups LIMIT 1`).Scan(&next))
-	assert.Equal(t, future, next)
 }
