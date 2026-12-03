@@ -442,6 +442,9 @@ func TestSyncRemoteIdentitySources(t *testing.T) {
 		{"local job", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "local", false},
 		{"unknown job", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "", false},
 		{"exact unknown", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "", true},
+		{"exact remote", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "remote", true},
+		{"exact explicit", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "explicit", true},
+		{"exact local", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "local", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)

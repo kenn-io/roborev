@@ -259,6 +259,23 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, oldCommit, commitID)
 	assert.NotEqual(t, checkout.ID, repoID)
+	review := PulledReview{
+		UUID: testUUID("remote-identity-review"), JobUUID: job.UUID, Agent: "test",
+		JobEnqueuedAt: job.EnqueuedAt, JobSourceMachineID: job.SourceMachineID,
+		StructuredOutput:   reviewFixtureJSON("finding"),
+		UpdatedByMachineID: testUUID("remote-review-machine"), CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, worker.pullReview(t.Context(), s, review))
+	var reviewRepoID int64
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT j.repo_id FROM reviews r JOIN review_jobs j ON j.id = r.job_id WHERE r.uuid = ?`, review.UUID).Scan(&reviewRepoID))
+	assert.Equal(t, repoID, reviewRepoID)
+	other := job
+	other.UUID = testUUID("remote-identity-other-host")
+	other.RepoIdentity = "https://other.example.com/team/project.git"
+	require.NoError(t, worker.pullJob(t.Context(), s, other))
+	var root string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT r.root_path FROM review_jobs j JOIN repos r ON r.id = j.repo_id WHERE j.uuid = ?`, other.UUID).Scan(&root))
+	assert.Equal(t, other.RepoIdentity, root)
 	job.UUID = testUUID("remote-identity-new-job")
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))

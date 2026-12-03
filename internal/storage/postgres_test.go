@@ -1396,13 +1396,23 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, err)
 	jobs, _, err = pool.PullJobs(ctx, uuid.New(), "", 1000)
 	require.NoError(t, err)
+	found = nil
 	for i := range jobs {
 		if jobs[i].UUID == jobID {
 			found = &jobs[i]
 			break
 		}
 	}
+	require.NotNil(t, found)
 	assert.Empty(t, found.RepoIdentitySource)
+	job.RepoIdentitySource = "remote"
+	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
+	require.NoError(t, err)
+	job.RepoIdentitySource = ""
+	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	var source string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	assert.Equal(t, "remote", source)
 }
 
 func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paralleltest // replaces the PostgreSQL test schema
@@ -1413,6 +1423,10 @@ func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paral
 		env.Exec(stmt)
 	}
 	env.Exec(`INSERT INTO roborev.schema_version (version) VALUES (25)`)
+	var repoID int64
+	require.NoError(t, env.QueryRow(`INSERT INTO roborev.repos (identity) VALUES ('legacy-repo') RETURNING id`).Scan(&repoID))
+	jobID := uuid.New()
+	env.Exec(`INSERT INTO roborev.review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, enqueued_at) VALUES ($1, $2, 'HEAD', 'test', 'done', $3, NOW())`, jobID, repoID, uuid.New())
 	pool, err := NewPgPool(t.Context(), getTestPostgresURL(t), DefaultPgPoolConfig())
 	require.NoError(t, err)
 	defer pool.Close()
@@ -1423,4 +1437,9 @@ func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paral
 	var exists bool
 	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'repo_identity_source')`).Scan(&exists))
 	assert.True(t, exists)
+	jobs, _, err := pool.PullJobs(t.Context(), uuid.New(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, jobID, jobs[0].UUID)
+	assert.Empty(t, jobs[0].RepoIdentitySource)
 }

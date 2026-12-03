@@ -444,3 +444,19 @@ func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
 	assert.Nil(t, requestedModel)
 	assert.Nil(t, requestedProvider)
 }
+
+func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	repo, err := h.db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/project.git", "remote")
+	require.NoError(t, err)
+	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	_, err = h.db.ClaimJob("source-worker")
+	require.NoError(t, err)
+	require.NoError(t, completeReviewFixture(h.db, job.ID, "test", "prompt", "PASS"))
+	jobs, err := h.db.GetJobsToSync(h.machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, "remote", jobs[0].RepoIdentitySource)
+}
