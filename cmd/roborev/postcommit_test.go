@@ -47,20 +47,6 @@ func executeEnqueueAliasCmd(
 	return stdout.String(), stderr.String(), err
 }
 
-func TestPostCommitSubmitsCommit(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-
-	head := repo.CommitFile("file.txt", "content", "initial commit")
-
-	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	req := <-reqCh
-	assert.Equal(t, head, req.GitRef)
-	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
-}
-
 func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 	for _, format := range []struct{ name, option string }{
 		{"default", ""},
@@ -112,8 +98,9 @@ func TestPostCommitCapturesAlternateGitFormats(t *testing.T) {
 				require.NoError(t, err)
 				repo.Run("checkout", "other")
 			}
-			_, _, err = executePostCommitCmd("--repo", repo.Dir)
+			_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 			require.NoError(t, err)
+			assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
 			req := <-requests
 			assert.Equal(t, first, req.GitRef)
 			assert.Equal(t, "first", req.Branch)
