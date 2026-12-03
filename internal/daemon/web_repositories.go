@@ -86,9 +86,7 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	return out, nil
 }
 
-// humaAddWebRepository installs hooks in a checkout and registers it. Any
-// failure puts the hooks back as they were and registers
-// nothing.
+// humaAddWebRepository installs hooks in a checkout and registers it.
 func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryAddInput) (*WebRepositoriesOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
