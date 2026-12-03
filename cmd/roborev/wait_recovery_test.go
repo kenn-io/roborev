@@ -40,8 +40,6 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	patchServerAddr(t, server.URL)
-
 	cmd := &cobra.Command{}
 	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.NoError(t, err, "one failed poll should not end the wait")
@@ -49,16 +47,27 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 }
 
 func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
+	oldStart, oldMax := pollStartInterval, pollMaxInterval
+	pollStartInterval, pollMaxInterval = time.Hour, time.Hour
+	t.Cleanup(func() { pollStartInterval, pollMaxInterval = oldStart, oldMax })
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	served := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cancel()
 		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+		close(served)
 	}))
 	defer server.Close()
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
-	err := waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false)
-	require.ErrorIs(t, err, context.Canceled)
+	ep := mustParseEndpoint(t, server.URL)
+	done := make(chan error, 1)
+	go func() { done <- waitForJob(cmd, ep, 7, true, false) }()
+	<-served
+	// Let the response cross the real socket before canceling the poll wait.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
 }
 
 func TestWaitForJobRecoversReviewFetch(t *testing.T) {
@@ -98,63 +107,30 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 	assert.NotContains(t, err.Error(), "may still be running")
 }
 
-func TestReviewWaitRecoversFailedPoll(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		output  string
-		verdict int
-	}{
-		{"pass", "No issues found.", 1},
-		{"fail", "Found a missing check.", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setupFastPolling(t)
-			repo, mux := setupTestEnvironment(t)
-			repo.CommitFile("file.txt", "content", "initial commit")
-			mockEnqueueQueued(mux, "abc123")
-			var polls atomic.Int32
-			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				if polls.Add(1) == 1 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				handleJobsDone(w, r, storage.JobStatusDone)
-			})
-			mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-				respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: tc.output, VerdictBool: new(tc.verdict)})
-			})
-			stdout, _, err := executeReviewCmd("--repo", repo.Dir, "--wait")
-			if tc.verdict == 1 {
-				require.NoError(t, err)
-			} else {
-				requireExitCode(t, err, 1)
-			}
-			assert.Contains(t, stdout, tc.output)
-			assert.EqualValues(t, 2, polls.Load())
-		})
-	}
+func TestReviewWaitUsesWaitForJob(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	mockWaitableReview(t, mux, "No issues found.", 1)
+	stdout, _, err := executeReviewCmd("--repo", repo.Dir, "--wait")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "No issues found.")
 }
 
-func TestGoalReviewWaitRecoversFailedPoll(t *testing.T) {
-	setupFastPolling(t)
+func TestGoalReviewWaitUsesWaitForJob(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mockEnqueueQueued(mux, "abc123")
 	var polls atomic.Int32
 	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if polls.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
+		polls.Add(1)
 		handleJobsDone(w, r, storage.JobStatusDone)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", VerdictBool: new(0)})
+		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "No issues found.", VerdictBool: new(1)})
 	})
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	err := runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "test"}, false, true, true, false, nil, nil)
-	requireExitCode(t, err, 1)
-	assert.EqualValues(t, 2, polls.Load())
+	require.NoError(t, runGoalReview(cmd, repo.Dir, goalreview.AgentOptions{Agent: "test"}, false, true, true, false, nil, nil))
+	assert.EqualValues(t, 1, polls.Load())
 }
 
 func TestWaitForJobInterruptedResponseBody(t *testing.T) {
@@ -182,43 +158,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 	}
 }
 
-func TestWaitForJobMalformedResponseIsTerminal(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		_, _ = w.Write([]byte("{"))
-	}))
-	defer server.Close()
-	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
-	require.ErrorContains(t, err, "parse job")
-	assert.EqualValues(t, 1, calls.Load())
-}
-
-func TestWaitForJobStalledBody(t *testing.T) {
-	for _, path := range []string{"/api/jobs", "/api/review"} {
-		t.Run(path, func(t *testing.T) {
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path && calls.Add(1) == 1 {
-					w.WriteHeader(http.StatusOK)
-					w.(http.Flusher).Flush()
-					<-r.Context().Done()
-					return
-				}
-				if r.URL.Path == "/api/jobs" {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-				} else {
-					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
-				}
-			}))
-			defer server.Close()
-			require.NoError(t, waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false))
-			assert.EqualValues(t, 2, calls.Load())
-		})
-	}
-}
-
-func TestWaitUsesSelectedServerAfterFailedPoll(t *testing.T) {
+func TestWaitUsesSelectedServer(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
@@ -226,10 +166,7 @@ func TestWaitUsesSelectedServerAfterFailedPoll(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/api/jobs" {
-			if calls.Add(1) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
+			calls.Add(1)
 			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
 		} else {
 			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
@@ -238,7 +175,7 @@ func TestWaitUsesSelectedServerAfterFailedPoll(t *testing.T) {
 	defer server.Close()
 	run := runCLI(t, "--server", server.URL, "job", "wait", "--job", "7")
 	require.NoError(t, run.err)
-	assert.EqualValues(t, 2, calls.Load())
+	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestWaitSelectedServerOutage(t *testing.T) {

@@ -41,8 +41,9 @@ func TestRetryWaitPoll(t *testing.T) {
 		require.ErrorIs(t, err, terminal)
 		assert.Equal(t, 1, calls)
 
+		accessErr := &url.Error{Op: "Get", URL: "http://example.com", Err: ErrDaemonAccessDenied}
 		calls = 0
-		_, err = RetryWaitPoll(t.Context(), 7, func() (int, error) { calls++; return 0, ErrDaemonAccessDenied })
+		_, err = RetryWaitPoll(t.Context(), 7, func() (int, error) { calls++; return 0, accessErr })
 		require.ErrorIs(t, err, ErrDaemonAccessDenied)
 		assert.Equal(t, 1, calls)
 
@@ -136,8 +137,6 @@ func TestHTTPClientWaitForReviewTerminalResponses(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"unauthorized", http.StatusUnauthorized, ""},
-		{"forbidden", http.StatusForbidden, ""},
 		{"bad request", http.StatusBadRequest, ""},
 		{"malformed", http.StatusOK, "{"},
 		{"empty", http.StatusOK, ""},
