@@ -171,7 +171,7 @@ func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) erro
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var updated string
 	err = tx.QueryRow(`UPDATE repos SET identity_source = ?
 		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit') AND identity_source != ?
