@@ -989,6 +989,8 @@ type pgCommitKey struct {
 type pushCursor struct {
 	job, reviewJob  int64
 	acknowledged    int
+	comment         int64
+	commentsStarted bool
 	refusedComments map[int64]struct{}
 	unsentJobs      map[int64]JobSyncMark // populated for manual syncs
 	unsentReviews   map[int64]string      // populated for manual syncs
@@ -1027,9 +1029,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
-	jobs, err := w.db.jobsToSync(machineID, cur.job, syncBatchSize)
-	if err != nil {
-		return stats, fmt.Errorf("get jobs to sync: %w", err)
+	var jobs []SyncableJob
+	if cur.unsentJobs == nil || !cur.commentsStarted {
+		jobs, err = w.db.jobsToSync(machineID, cur.job, syncBatchSize)
+		if err != nil {
+			return stats, fmt.Errorf("get jobs to sync: %w", err)
+		}
 	}
 
 	if cur.refusedComments == nil {
@@ -1131,13 +1136,27 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		w.notifyAfterReviewPush(syncedReviewUUIDs)
 	}
 
-	// Skip data refusals for this pass while leaving them pending for the next.
-	rows, err := w.db.GetCommentsToSync(machineID, syncBatchSize+len(cur.refusedComments))
+	// Finish scanning jobs before comments so a newly synced parent cannot
+	// make an earlier comment eligible behind the manual sync's cursor.
+	if cur.unsentJobs != nil && len(jobs) > 0 {
+		return stats, nil
+	}
+	cur.commentsStarted = true
+
+	// Background passes retain their existing scan; manual sync visits each ID once.
+	afterID, limit := int64(0), syncBatchSize+len(cur.refusedComments)
+	if cur.unsentJobs != nil {
+		afterID, limit = cur.comment, syncBatchSize
+	}
+	rows, err := w.db.commentsToSync(machineID, afterID, limit)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
 	var responses []SyncableResponse
 	for _, response := range rows {
+		if cur.unsentJobs != nil {
+			cur.comment = response.ID
+		}
 		if _, refused := cur.refusedComments[response.ID]; refused {
 			continue
 		}
