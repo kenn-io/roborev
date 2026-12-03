@@ -4676,3 +4676,55 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Equal(t, 1, retried.RetryCount)
 }
+
+func TestReviewTimeoutFailsOverOnce(t *testing.T) {
+	for _, backup := range []string{"timeout-backup", ""} {
+		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			calls := 0
+			registerTimeoutAgents(t, &calls, "timeout-primary", "timeout-backup")
+			job := tc.createJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), "timeout-primary")
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			assertTimeoutFailsOver(t, tc, claimed, backup, &calls)
+		})
+	}
+}
+
+// registerTimeoutAgents registers agents that block until the job deadline
+// and then exit as a killed CLI does, counting their calls.
+func registerTimeoutAgents(t *testing.T, calls *int, names ...string) {
+	for _, name := range names {
+		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+			*calls++
+			<-ctx.Done()
+			return "", errors.New("signal: killed")
+		}})
+	}
+}
+
+// assertTimeoutFailsOver runs a claimed job whose agents all block until a
+// two-minute job timeout, and checks each agent runs once before it fails.
+func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.ReviewJob, backup string, calls *int) {
+	t.Helper()
+	require.NotNil(t, job)
+	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
+	assert.Equal(1, *calls)
+	if backup != "" {
+		queued := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(backup, queued.Agent)
+		assert.Zero(queued.RetryCount)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+		assert.Equal(2, *calls)
+	}
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Equal("agent timeout after 2m0s", failed.Error)
+	assert.Zero(failed.RetryCount)
+}
