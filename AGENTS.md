@@ -254,6 +254,29 @@ Test conventions:
   `containedctx`, `fatcontext` and govet's `lostcancel`. A stored context
   needs a `//nolint:containedctx` comment that names the lifetime it owns.
 
+## Daemon Startup And Readiness
+
+- Keep synchronous startup before readiness bounded. Only config validation,
+  database ownership locking, structural SQLite schema invariants required for
+  live queries (`schemaMigrations`, required tables such as `legacy_reviews`,
+  and `AUTOINCREMENT` job-ID invariants), pre-worker snapshots, HTTP bind,
+  `WriteRuntime`, and `SdNotifyReady` belong before readiness is published.
+- Place data backfills, non-structural index widening or rebuilds, search
+  sidecar opens and integrity checks, filesystem or git cleanup sweeps,
+  telemetry queries, and remote network calls in tracked, cancellable
+  background work started after readiness (`DB.RunStartupMaintenance`,
+  `Server.startBackgroundStartupTasks`, `searchindex.Reconciler.Run`,
+  `SyncWorker`, or `CIPoller.run`), and join them on shutdown.
+- Bound git and external subprocesses invoked during background startup or sync
+  with an explicit context timeout, and retry or skip cleanly on timeout so one
+  stalled repository never blocks other work or shutdown.
+- Keep `/api/health` `ready` scoped to whether the daemon can accept and run
+  work (database ping, workers, review agents, and active CI polling without
+  discovery or repository polling errors). Pending initial CI polls,
+  disconnected or migrating sync, initializing search sidecars, and missing
+  cost usage sources report through `healthy` and component status while
+  leaving `ready` true.
+
 ## Search Shortcuts
 
 - Commands: `rg '^func .*Cmd\(' cmd/roborev`

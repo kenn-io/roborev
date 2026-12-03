@@ -202,4 +202,17 @@ A new or tighter size, count, memory, or time limit needs cited evidence: an
 upstream source, a protocol requirement, or a measured failure. Do not
 recommend a limit without that evidence, and do not report memory use alone
 as a defect; preserving complete requested data is the default.
+
+## Daemon startup and readiness
+
+Daemon startup before HTTP bind, `WriteRuntime`, and `SdNotifyReady` stays
+bounded to config validation, database ownership locking, structural SQLite
+schema invariants required for live queries (`schemaMigrations`, required
+tables, `AUTOINCREMENT` job-ID invariants), and pre-worker snapshots. Flag new
+unbounded backfills, sidecar opens or integrity checks, filesystem or git
+sweeps, telemetry queries, or remote network calls added synchronously to
+`daemonRunCmd`, `storage.Open`, `Server.Start`, `SyncWorker.Start`,
+`CIPoller.Start`, or `/api/health` `ready`. Pending initial CI polls,
+disconnected sync, initializing search sidecars, and missing cost usage sources
+keep `ready` true and report through `healthy` and component status.
 """
