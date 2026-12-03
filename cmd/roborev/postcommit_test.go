@@ -1381,6 +1381,7 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 
 	repo.CommitFile("file.txt", "content", "initial commit")
 
+	hookLog(repo.Dir, "skip", "rebase in progress")
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 
@@ -1388,6 +1389,9 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"ok"`)
 	assert.Contains(t, string(data), `"repo"`)
+	env := &doctorEnv{now: time.Now(), repoPath: repo.Dir, postCommitLog: logFile}
+	after := findDoctorCheck(t, checkDoctorEnqueueFailures(env), "jobs.enqueue_failures")
+	assert.Equal(t, doctorOK, after.Status)
 }
 
 func TestPostCommitLogsSkipNotARepo(t *testing.T) {
