@@ -728,6 +728,8 @@ func TestSyncFailureReason(t *testing.T) {
 }
 
 func TestUploadFailureMessage(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		err  error
 		want string

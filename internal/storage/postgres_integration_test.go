@@ -2258,6 +2258,7 @@ func TestIntegration_AfterPullNotifiesAfterFreshBulkPull(t *testing.T) { //nolin
 	require.NoError(t, target.doSync())
 	assert.Equal(t, 2, pulls, "background sync also notifies after releasing syncMu")
 }
+
 func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	for _, kind := range []string{"jobs", "comments"} {
 		for _, count := range []int{500, 501} {
