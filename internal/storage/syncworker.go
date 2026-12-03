@@ -939,14 +939,23 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 
 // Backfill only metadata verified by the machine that created the job.
 func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPool) error {
-	const marker = "job_identity_sources_backfilled"
-	progress, err := w.db.GetSyncState(marker)
-	if err != nil || progress == "done" {
+	if _, err := w.db.ExecContext(ctx, `INSERT OR IGNORE INTO sync_state (key, value) VALUES (?, '0:')`, jobIdentitySourceBackfill); err != nil {
 		return err
 	}
+	progress, err := w.db.GetSyncState(jobIdentitySourceBackfill)
+	if err != nil {
+		return err
+	}
+	generation, cursor, ok := strings.Cut(progress, ":")
+	if !ok {
+		return fmt.Errorf("invalid job identity source backfill state")
+	}
+	if cursor == "done" {
+		return nil
+	}
 	var after int64
-	if progress != "" {
-		after, err = strconv.ParseInt(progress, 10, 64)
+	if cursor != "" {
+		after, err = strconv.ParseInt(cursor, 10, 64)
 		if err != nil {
 			return err
 		}
@@ -984,7 +993,8 @@ func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPoo
 			return err
 		}
 		if len(jobs) == 0 {
-			break
+			_, err := w.db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ? AND value = ?`, generation+":done", jobIdentitySourceBackfill, progress)
+			return err
 		}
 		batch := &pgx.Batch{}
 		for _, j := range jobs {
@@ -1004,11 +1014,17 @@ func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPoo
 		if err := results.Close(); err != nil {
 			return err
 		}
-		if err := w.db.SetSyncState(marker, strconv.FormatInt(after, 10)); err != nil {
+		next := generation + ":" + strconv.FormatInt(after, 10)
+		result, err := w.db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ? AND value = ?`, next, jobIdentitySourceBackfill, progress)
+		if err != nil {
 			return err
 		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed == 0 {
+			return err
+		}
+		progress = next
 	}
-	return w.db.SetSyncState(marker, "done")
 }
 
 func classifySyncDeadline(ctx context.Context, err error) error {

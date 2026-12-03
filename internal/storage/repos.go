@@ -8,7 +8,16 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"uuid"
 )
+
+const jobIdentitySourceBackfill = "job_identity_sources_backfilled"
+
+func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
+	_, err := tx.Exec(`INSERT INTO sync_state (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, jobIdentitySourceBackfill, uuid.New().String()+":")
+	return err
+}
 
 func normalizeRepoPath(rootPath string) (string, error) {
 	if isWindowsAbsPath(rootPath) {
@@ -155,16 +164,32 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 }
 
 func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) error {
-	if identity == "" || (source != "explicit" && source != "remote") {
+	if identity == "" || source == repo.IdentitySource || (source != "explicit" && source != "remote") {
 		return nil
 	}
-	err := db.QueryRow(`UPDATE repos SET identity_source = ?
-		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit')
-		RETURNING identity_source`, source, repo.ID, identity, source).Scan(&repo.IdentitySource)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var updated string
+	err = tx.QueryRow(`UPDATE repos SET identity_source = ?
+		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit') AND identity_source != ?
+		RETURNING identity_source`, source, repo.ID, identity, source, source).Scan(&updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if err := invalidateJobIdentitySourceBackfill(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	repo.IdentitySource = updated
+	return nil
 }
 
 // GetRepoByPath returns a repo by its path
@@ -481,6 +506,9 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 	}
 	if newIdentity != "" {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity_source = CASE WHEN identity = ? AND identity_source = 'explicit' AND ? != 'explicit' THEN identity_source ELSE ? END, identity = ? WHERE id = ?`, absPath, newIdentity, identitySource, identitySource, newIdentity, repoID)
+		if err == nil {
+			err = invalidateJobIdentitySourceBackfill(tx)
+		}
 	} else {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}
