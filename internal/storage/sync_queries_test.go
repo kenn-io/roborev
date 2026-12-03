@@ -856,7 +856,7 @@ func TestSyncQueriesSeekPastCursor(t *testing.T) {
 		args                              []any
 	}{
 		{"jobs", jobsToSyncQuery, "j", "idx_review_jobs_sync_pending", "id>?", []any{h.machineID, 25, 25}},
-		{"reviews", reviewsToSyncQuery, "r", "idx_reviews_sync_pending", "job_id>? AND job_id<?", []any{h.machineID, h.machineID, 25, 50, h.machineID, h.machineID, 25}},
+		{"reviews", reviewsToSyncQuery, "r", "idx_reviews_sync_pending", "job_id>? AND job_id<?", []any{h.machineID, 25, 50, h.machineID, h.machineID, 25}},
 		{"comments", uploadableCommentsQuery, "r", "idx_responses_sync", "rowid>?", []any{h.machineID, 25, maxJobSyncRefusals, 25}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

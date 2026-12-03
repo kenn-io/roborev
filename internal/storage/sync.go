@@ -1019,9 +1019,6 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 
 // SyncableReview contains review data needed for sync
 type SyncableReview struct {
-	// PreserveRemoteContent applies only the close state to the stored review.
-	PreserveRemoteContent bool
-
 	// MetadataOnly republishes an already-synced review after its parent upload.
 	// It repairs attempt identity without overwriting edits made by a peer.
 	MetadataOnly       bool
@@ -1051,11 +1048,7 @@ const reviewsToSyncQuery = `
 			r.agent, r.output, r.closed,
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL),
-			r.updated_by_machine_id = ? AND r.synced_at IS NULL AND EXISTS (
-				SELECT 1 FROM sync_state s WHERE s.key = 'held:review:' || j.uuid
-				AND json_extract(s.value, '$.review_uuid') = r.uuid
-			)
+			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
@@ -1082,7 +1075,7 @@ func (db *DB) GetReviewsToSync(machineID uuid.UUID, limit int) ([]SyncableReview
 }
 
 func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64, limit int) ([]SyncableReview, error) {
-	rows, err := db.Query(reviewsToSyncQuery, machineID, machineID, afterJobID, throughJobID, machineID, machineID, limit)
+	rows, err := db.Query(reviewsToSyncQuery, machineID, afterJobID, throughJobID, machineID, machineID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query reviews to sync: %w", err)
 	}
@@ -1101,7 +1094,6 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 			&r.Agent, &r.Output, &r.Closed,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
 			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
-			&r.PreserveRemoteContent,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan review: %w", err)
@@ -1559,23 +1551,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		}
 		return nil
 	}
-	recordUnreadableBeforeSkip := func() error {
-		if !requiresReviewDocument(jobType) || len(r.StructuredOutput) == 0 {
-			return nil
-		}
-		_, err := decodeReviewDocument()
-		if !errors.Is(err, structuredreview.ErrUnknownMember) &&
-			!errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
-			return nil
-		}
-		return recordUnreadableReview(err)
-	}
 	if sameReview && pendingReview {
 		// A user can edit after the push phase or while parents are pulling.
 		// Keep that edit queued instead of replacing it with a server snapshot.
-		if err := recordUnreadableBeforeSkip(); err != nil {
-			return false, err
-		}
 		return false, nil
 	}
 	// SQLite datetime() discards subsecond precision. Compare the stored
@@ -1583,9 +1561,6 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// A held review has no usable local copy of the peer's content, so import
 	// it even when the peer's clock is behind this machine's.
 	if sameReview && !heldThisReview && !parseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
-		if err := recordUnreadableBeforeSkip(); err != nil {
-			return false, err
-		}
 		return false, nil
 	}
 	if hasReview && !sameReview {

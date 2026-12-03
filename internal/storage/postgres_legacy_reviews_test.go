@@ -602,7 +602,7 @@ func TestIntegrationLegacyScanBeforeStructuredUpload(t *testing.T) { //nolint:pa
 			}()
 			waitCondition(t, 10*time.Second, "upload waiting for scan", func() (bool, error) {
 				var waiting bool
-				err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT uuid, output, structured_output FROM reviews%')`).Scan(&waiting)
+				err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%WITH locked_job AS MATERIALIZED%')`).Scan(&waiting)
 				return waiting, err
 			})
 			_, err = tx.Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
@@ -754,7 +754,7 @@ func TestIntegrationLegacyResolveConcurrentUpload(t *testing.T) { //nolint:paral
 	resolve := make(chan error, 1)
 	upload := make(chan error, 1)
 	go func() { resolve <- pool.ResolveLegacyReview(ctx, id, raw) }()
-	// Conversion waits for the review row lock held by this transaction.
+	// The prelock query must wait before conversion can lock the archive.
 	waitCondition(t, 10*time.Second, "conversion waiting for review", func() (bool, error) {
 		var waiting bool
 		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT 1 FROM reviews WHERE uuid%FOR UPDATE%')`).Scan(&waiting)
@@ -765,10 +765,9 @@ func TestIntegrationLegacyResolveConcurrentUpload(t *testing.T) { //nolint:paral
 	go func() {
 		upload <- pool.UpsertReview(ctx, SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: raw})
 	}()
-	// The upload's content-preservation check waits on the review row lock.
 	waitCondition(t, 10*time.Second, "upload waiting for review", func() (bool, error) {
 		var waiting bool
-		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT uuid, output, structured_output FROM reviews%')`).Scan(&waiting)
+		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%WITH locked_job AS MATERIALIZED%')`).Scan(&waiting)
 		return waiting, err
 	})
 	require.NoError(t, tx.Rollback(ctx))

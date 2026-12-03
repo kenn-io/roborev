@@ -19,8 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // PostgreSQL schema version - increment when schema changes
@@ -943,54 +941,27 @@ func (p *PgPool) UpsertJob(ctx context.Context, j SyncableJob, pgRepoID int64, p
 
 // UpsertReview inserts or updates a review in PostgreSQL
 func (p *PgPool) UpsertReview(ctx context.Context, r SyncableReview) error {
-	_, err := p.BatchUpsertReviews(ctx, []SyncableReview{r})
-	return err
-}
-
-// lockUnreadableRemoteReviewContent marks uploads that would replace a stored
-// document this reader cannot decode. Lock jobs first, as the upsert does.
-func lockUnreadableRemoteReviewContent(ctx context.Context, tx pgx.Tx, reviews []SyncableReview) error {
-	jobUUIDs := make([]uuid.UUID, 0, len(reviews))
-	reviewUUIDs := make([]uuid.UUID, 0, len(reviews))
-	for _, review := range reviews {
-		jobUUIDs = append(jobUUIDs, review.JobUUID)
-		reviewUUIDs = append(reviewUUIDs, review.UUID)
+	structuredOutput, err := sanitizePostgresStructuredOutput(r.StructuredOutput)
+	if err != nil {
+		return fmt.Errorf("sanitize structured review output for PostgreSQL: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT uuid FROM review_jobs
-		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR SHARE`, jobUUIDs); err != nil {
+	if err := validateStructuredOutputForWrite(structuredOutput); err != nil {
 		return err
 	}
-	reviewRows, err := tx.Query(ctx, `SELECT uuid, output, structured_output FROM reviews
-		WHERE uuid = ANY($1::uuid[]) ORDER BY uuid FOR UPDATE`, reviewUUIDs)
+	verdictBool, noReview := syncedReviewVerdict(r)
+	var persisted, awaitingAssociation bool
+	err = p.pool.QueryRow(ctx, pgUpsertReviewSQL,
+		r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
+		verdictBool, nullJSON(structuredOutput), r.ReviewedFileCount, r.ExcludedFileCount,
+		reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New()).Scan(&persisted, &awaitingAssociation)
+	if err == nil && awaitingAssociation {
+		return errReviewAttemptPending
+	}
 	if err != nil {
 		return err
 	}
-	defer reviewRows.Close()
-	for reviewRows.Next() {
-		var id uuid.UUID
-		var output string
-		var raw []byte
-		if err := reviewRows.Scan(&id, &output, &raw); err != nil {
-			return err
-		}
-		hasStructuredOutput := len(raw) > 0
-		if !hasStructuredOutput {
-			raw = []byte(output)
-		}
-		_, err := structuredreview.Decode(jsontext.Value(raw))
-		if !errors.Is(err, structuredreview.ErrUnknownMember) && !errors.Is(err, structuredreview.ErrNewerSchemaVersion) {
-			continue
-		}
-		if !hasStructuredOutput && !hasReviewSchemaVersion(jsontext.Value(raw)) {
-			continue
-		}
-		for i := range reviews {
-			if reviews[i].UUID == id {
-				reviews[i].PreserveRemoteContent = true
-			}
-		}
-	}
-	return reviewRows.Err()
+	_, err = p.pool.Exec(ctx, pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutput), r.MetadataOnly)
+	return err
 }
 
 const pgResolveSyncedLegacySQL = `UPDATE legacy_reviews SET resolved_at = COALESCE(resolved_at, clock_timestamp())
@@ -1008,7 +979,7 @@ var errReviewAttemptPending = errors.New("review attempt association is pending;
 // the previous editor. As with legacy conversion, a distinct writer prevents
 // the normal echo filter from hiding the repaired association and peer edits.
 func reviewSyncMachineID(r SyncableReview) uuid.UUID {
-	if r.MetadataOnly || r.PreserveRemoteContent {
+	if r.MetadataOnly {
 		return uuid.New()
 	}
 	return r.UpdatedByMachineID
@@ -1057,13 +1028,13 @@ const pgUpsertReviewSQL = `
  'updated_by_machine_id', $10::uuid, 'created_at', $11::timestamptz, 'job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id)),
  CASE WHEN $7::jsonb->'legacy' IS NOT NULL THEN 'Unstructured historical review' ELSE '' END,
  CASE WHEN $7::jsonb->'legacy' IS NULL THEN clock_timestamp() ELSE NULL END
- FROM current_attempt a WHERE NOT $17::boolean AND ($7::jsonb->'legacy' IS NOT NULL OR EXISTS (SELECT 1 FROM eligible_review))
+ FROM current_attempt a WHERE ($7::jsonb->'legacy' IS NOT NULL OR EXISTS (SELECT 1 FROM eligible_review))
  ON CONFLICT DO NOTHING RETURNING 1
  ), resolved AS (
  UPDATE legacy_reviews SET record = record || jsonb_build_object('job_enqueued_at', a.enqueued_at, 'job_source_machine_id', a.source_machine_id),
  resolved_at = CASE WHEN NOT $14::boolean AND $7::jsonb IS NOT NULL AND $7::jsonb->'legacy' IS NULL
  THEN COALESCE(resolved_at, clock_timestamp()) ELSE resolved_at END
- FROM current_attempt a WHERE uuid = $1 AND NOT $17::boolean AND (SELECT count(*) FROM locked_review) >= 0
+ FROM current_attempt a WHERE uuid = $1 AND (SELECT count(*) FROM locked_review) >= 0
  ), written AS (
  INSERT INTO reviews (
 			uuid, job_uuid, agent, prompt, output, closed,
@@ -1075,22 +1046,21 @@ const pgUpsertReviewSQL = `
 			$7, $8, $9, $10, $11, clock_timestamp(), a.enqueued_at, a.source_machine_id
  FROM current_attempt a WHERE ($7::jsonb IS NOT NULL OR NOT EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = $2
  AND j.job_type IN ('review','range','dirty','synthesis','compact','goal_review')))
- AND (NOT $17::boolean OR EXISTS (SELECT 1 FROM locked_review))
  AND (SELECT count(*) FROM archived) >= 0
  ON CONFLICT (uuid) DO UPDATE SET
 			job_enqueued_at = EXCLUDED.job_enqueued_at,
 			job_source_machine_id = EXCLUDED.job_source_machine_id,
 			closed = CASE WHEN $14::boolean THEN reviews.closed ELSE EXCLUDED.closed END,
- output = CASE WHEN $14::boolean OR $17::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.output ELSE EXCLUDED.output END,
+ output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.output ELSE EXCLUDED.output END,
 			verdict_bool = CASE
-				WHEN $14::boolean OR $17::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.verdict_bool
+				WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.verdict_bool
 				WHEN $12::boolean THEN NULL
  WHEN EXCLUDED.structured_output->'legacy' IS NOT NULL THEN EXCLUDED.verdict_bool
 				WHEN EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = EXCLUDED.job_uuid AND j.job_type IN ('task', 'insights')) THEN NULL
 				ELSE COALESCE(EXCLUDED.verdict_bool, reviews.verdict_bool) END,
-			structured_output = CASE WHEN $14::boolean OR $17::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
-			reviewed_file_count = CASE WHEN $14::boolean OR $17::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
-			excluded_file_count = CASE WHEN $14::boolean OR $17::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
+			structured_output = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.structured_output ELSE COALESCE(EXCLUDED.structured_output, reviews.structured_output) END,
+			reviewed_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.reviewed_file_count ELSE COALESCE(EXCLUDED.reviewed_file_count, reviews.reviewed_file_count) END,
+			excluded_file_count = CASE WHEN $14::boolean OR ` + pgKeepConvertedReview + ` THEN reviews.excluded_file_count ELSE COALESCE(EXCLUDED.excluded_file_count, reviews.excluded_file_count) END,
 			updated_by_machine_id = CASE WHEN ` + pgKeepConvertedReview + ` THEN $16::uuid ELSE EXCLUDED.updated_by_machine_id END,
 			updated_at = clock_timestamp()
  RETURNING 1
@@ -1791,25 +1761,18 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 		}
 		structuredOutputs[i] = structuredOutput
 	}
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockUnreadableRemoteReviewContent(ctx, tx, reviews); err != nil {
-		return nil, fmt.Errorf("check remote reviews before upload: %w", err)
-	}
 	batch := &pgx.Batch{}
 	for i, r := range reviews {
 		verdictBool, noReview := syncedReviewVerdict(r)
 		batch.Queue(pgUpsertReviewSQL,
 			r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
 			verdictBool, nullJSON(structuredOutputs[i]), r.ReviewedFileCount, r.ExcludedFileCount,
-			reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New(), r.PreserveRemoteContent)
+			reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New())
 		batch.Queue(pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutputs[i]), r.MetadataOnly)
 	}
 
-	br := tx.SendBatch(ctx, batch)
+	br := p.pool.SendBatch(ctx, batch)
+	defer br.Close()
 
 	success := make([]bool, len(reviews))
 	var firstErr error
@@ -1827,15 +1790,10 @@ func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableRevie
 		}
 	}
 
+	// SendBatch commits as a unit. A later failure rolls back earlier
+	// statements, so none of their snapshots may be acknowledged.
 	if err := br.Close(); err != nil && firstErr == nil {
 		firstErr = err
-	}
-	// A pending association is not a PostgreSQL failure, so the other rows
-	// still commit. Any error leaves every snapshot unacknowledged.
-	if firstErr == nil || errors.Is(firstErr, errReviewAttemptPending) {
-		if err := tx.Commit(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
 	}
 	if firstErr != nil {
 		clear(success)
