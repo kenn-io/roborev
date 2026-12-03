@@ -399,12 +399,14 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 	}{
 		{"ssh checkout", []string{"git@example.com:team/project.git"}, false, 0},
 		{"ssh checkout without user", []string{"example.com:team/project.git"}, false, 0},
+		{"https host case and suffix", []string{"https://EXAMPLE.com/team/project"}, false, 0},
 		{"different host", []string{"git@other.example:team/project.git"}, true, 0},
 		{"different path", []string{"git@example.com:team/other.git"}, true, 0},
 		{"different path case", []string{"git@example.com:team/Project.git"}, true, 0},
 		{"exact wins", []string{"git@example.com:team/project.git", incoming}, false, 1},
 		{"ambiguous equivalent", []string{"git@example.com:team/project.git", "ssh://git@example.com/team/project.git"}, true, 0},
 		{"ambiguous equivalent without user", []string{"example.com:team/project.git", "ssh://git@example.com/team/project.git"}, true, 0},
+		{"ambiguous across same and different protocols", []string{"https://EXAMPLE.com/team/project", "git@example.com:team/project.git"}, true, 0},
 		{"ambiguous exact", []string{incoming, incoming}, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

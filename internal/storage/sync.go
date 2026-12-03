@@ -1480,7 +1480,7 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 	}
 
 	// Only consider equivalent remotes when no checkout matches exactly.
-	if len(repoIDs) == 0 {
+	if remote := config.RemoteIdentity(identity); len(repoIDs) == 0 && remote != "" {
 		matches, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity IS NOT NULL AND root_path != identity`)
 		if err != nil {
 			return 0, false, fmt.Errorf("find repos by remote: %w", err)
@@ -1492,7 +1492,7 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 			if err := matches.Scan(&id, &candidate); err != nil {
 				return 0, false, fmt.Errorf("scan repo remote: %w", err)
 			}
-			if config.TrackedIdentityMatches(candidate, identity) {
+			if config.RemoteIdentity(candidate) == remote {
 				repoIDs = append(repoIDs, id)
 			}
 		}
