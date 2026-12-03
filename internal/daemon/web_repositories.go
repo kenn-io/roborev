@@ -74,7 +74,7 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
 	for _, repo := range repos {
 		state := states[repo.RootPath]
-		if state == storage.RepoReviewsRemoved {
+		if !filepath.IsAbs(repo.RootPath) || state == storage.RepoReviewsRemoved {
 			continue
 		}
 		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
@@ -113,7 +113,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot, false); err != nil {
+	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot); err != nil {
 		return nil, err
 	}
 	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
@@ -122,11 +122,8 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	return s.webRepositories(ctx)
 }
 
-func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot string, resume bool) error {
+func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot string) error {
 	action, retry := "add this checkout", "press Add repository again"
-	if resume {
-		action, retry = "resume reviews for this checkout", "turn off Pause reviews again"
-	}
 	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
@@ -200,11 +197,6 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	}
 	if current == storage.RepoReviewsRemoved {
 		return nil, huma.Error404NotFound("repository not found")
-	}
-	if state == "" && current == storage.RepoReviewsPaused {
-		if err := s.installWebRepositoryHooks(ctx, repo.RootPath, repo.RootPath, true); err != nil {
-			return nil, err
-		}
 	}
 	if s.testBeforeWebRepoStateSet != nil {
 		s.testBeforeWebRepoStateSet()

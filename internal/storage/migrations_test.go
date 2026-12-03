@@ -51,6 +51,29 @@ func TestSchemaMigrationVersionsAreContiguous(t *testing.T) {
 	}
 }
 
+func TestRepoReviewStateMigration(t *testing.T) {
+	db := openUnmigratedDB(t)
+	ctx := t.Context()
+	require.NoError(t, db.runSchemaMigrations(ctx, schemaMigrations[:21]))
+	paused := createRepo(t, db, filepath.Join(t.TempDir(), "paused"))
+	removed := createRepo(t, db, filepath.Join(t.TempDir(), "removed"))
+	for _, entry := range []struct{ path, state string }{{paused.RootPath, RepoReviewsPaused}, {removed.RootPath, RepoReviewsRemoved}} {
+		_, err := db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, repoReviewStatePrefix+entry.path, entry.state)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(ctx, schemaMigrations))
+	require.NoError(t, migrateRepoReviewState(ctx, db))
+	for _, entry := range []struct{ path, state string }{{paused.RootPath, RepoReviewsPaused}, {removed.RootPath, RepoReviewsRemoved}} {
+		state, err := db.RepoReviewState(ctx, entry.path)
+		require.NoError(t, err)
+		assert.Equal(t, entry.state, state)
+	}
+	var remaining int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM daemon_state WHERE substr(key, 1, ?) = ?`, len(repoReviewStatePrefix), repoReviewStatePrefix).Scan(&remaining))
+	assert.Zero(t, remaining)
+	require.ErrorIs(t, db.runSchemaMigrations(ctx, schemaMigrations[:21]), ErrSchemaTooNew)
+}
+
 func TestRunSchemaMigrationsAppliesEachVersionOnce(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)

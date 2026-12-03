@@ -56,6 +56,25 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "local repository review state", migrateRepoReviewState},
+}
+
+func migrateRepoReviewState(ctx context.Context, db *DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS repo_review_state (repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE, value TEXT NOT NULL)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO repo_review_state (repo_id, value) SELECT repos.id, daemon_state.value FROM repos JOIN daemon_state ON daemon_state.key = ? || repos.root_path`, repoReviewStatePrefix); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM daemon_state WHERE substr(key, 1, ?) = ?`, len(repoReviewStatePrefix), repoReviewStatePrefix); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which

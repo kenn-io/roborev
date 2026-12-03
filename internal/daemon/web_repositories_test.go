@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -177,6 +178,8 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	repo.WriteNamedHook("post-commit", fmt.Sprintf("#!/bin/sh\necho existing-commit >> %q\n", marker))
 	repo.WriteNamedHook("pre-push", fmt.Sprintf("#!/bin/sh\necho existing-push >> %q\n", marker))
 	repo.WriteNamedHook("post-rewrite", fmt.Sprintf("#!/bin/sh\necho existing-rewrite >> %q\n", marker))
+	_, err := addWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), false)
 	repo.WriteFile("a.txt", "second\n")
@@ -194,21 +197,40 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	assert.Equal(t, hooks, checkoutFiles(t, repo.Path()))
 }
 
-func TestWebRepositoryResumeFailureKeepsPaused(t *testing.T) {
+func TestWebRepositoryResumeExternalHooks(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	setWebRepositoryPaused(t, ctx, server, repo.Path(), true)
-	repo.Run("config", "core.hooksPath", t.TempDir())
+	hooks := t.TempDir()
+	repo.Run("config", "core.hooksPath", hooks)
+	require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{BinaryPath: "roborev"}))
+	before, err := os.ReadFile(filepath.Join(hooks, "post-commit"))
+	require.NoError(t, err)
 	input := &WebRepositoryPausedInput{}
 	input.Body.RootPath = repo.Path()
 	_, err = server.humaSetWebRepositoryPaused(ctx, input)
-	assert.Equal(t, http.StatusConflict, errorStatus(err))
-	assert.Contains(t, err.Error(), "resume reviews")
+	require.NoError(t, err)
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
-	assert.Equal(t, storage.RepoReviewsPaused, state)
+	assert.Empty(t, state)
+	after, err := os.ReadFile(filepath.Join(hooks, "post-commit"))
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestWebRepositoriesExcludeSyncedIdentity(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	_, err = server.db.ExecContext(ctx, `INSERT INTO repos (root_path, name) VALUES (?, ?)`, "example.com/example/repo", "synced")
+	require.NoError(t, err)
+	out, err := server.webRepositories(ctx)
+	require.NoError(t, err)
+	assert.Len(t, out.Body.Repositories, 1)
+	assert.Equal(t, filepath.ToSlash(repo.Path()), out.Body.Repositories[0].RootPath)
 }
 
 func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
@@ -291,9 +313,9 @@ func TestPostCommitStateChangeBeforeEnqueue(t *testing.T) {
 func TestWebRepositoriesUnknownReviewState(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	_, err := server.db.GetOrCreateRepo(repo.Path())
+	registered, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	_, err = server.db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, "repo_reviews:"+filepath.ToSlash(filepath.Clean(repo.Path())), "unknown")
+	_, err = server.db.ExecContext(ctx, `INSERT INTO repo_review_state (repo_id, value) VALUES (?, ?)`, registered.ID, "unknown")
 	require.NoError(t, err)
 	_, err = server.webRepositories(ctx)
 	assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
@@ -414,8 +436,7 @@ func TestWebRepositoriesRefuseNonExecutableHook(t *testing.T) {
 	input := &WebRepositoryPausedInput{}
 	input.Body.RootPath = repo.Path()
 	_, err = server.humaSetWebRepositoryPaused(ctx, input)
-	require.Equal(t, http.StatusConflict, errorStatus(err))
-	assert.Contains(t, err.Error(), "turn off Pause reviews again")
+	require.NoError(t, err)
 	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 }
 

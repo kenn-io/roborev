@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -197,7 +196,7 @@ const repoReviewStatePrefix = "repo_reviews:"
 // "" when automatic reviews are on.
 func (db *DB) RepoReviewState(ctx context.Context, rootPath string) (string, error) {
 	var value string
-	err := db.QueryRowContext(ctx, `SELECT value FROM daemon_state WHERE key = ?`, repoReviewStatePrefix+normalizeRepoPathBestEffort(rootPath)).Scan(&value)
+	err := db.QueryRowContext(ctx, `SELECT s.value FROM repo_review_state s JOIN repos r ON r.id = s.repo_id WHERE r.root_path = ?`, normalizeRepoPathBestEffort(rootPath)).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -216,13 +215,13 @@ func validateRepoReviewState(value string) (string, error) {
 
 // SetRepoReviewState stores a repository's review state; "" clears it.
 func (db *DB) SetRepoReviewState(ctx context.Context, rootPath, state string) error {
-	key := repoReviewStatePrefix + normalizeRepoPathBestEffort(rootPath)
+	path := normalizeRepoPathBestEffort(rootPath)
 	var err error
 	if state == "" {
-		_, err = db.ExecContext(ctx, `DELETE FROM daemon_state WHERE key = ?`, key)
+		_, err = db.ExecContext(ctx, `DELETE FROM repo_review_state WHERE repo_id = (SELECT id FROM repos WHERE root_path = ?)`, path)
 	} else {
-		_, err = db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, state)
+		_, err = db.ExecContext(ctx, `INSERT INTO repo_review_state (repo_id, value) SELECT id, ? FROM repos WHERE root_path = ?
+			ON CONFLICT(repo_id) DO UPDATE SET value = excluded.value`, state, path)
 	}
 	if err != nil {
 		return fmt.Errorf("set repo review state: %w", err)
@@ -233,7 +232,7 @@ func (db *DB) SetRepoReviewState(ctx context.Context, rootPath, state string) er
 // RepoReviewStates returns every stored repository review state keyed by
 // normalized repository path.
 func (db *DB) RepoReviewStates(ctx context.Context) (map[string]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT key, value FROM daemon_state WHERE substr(key, 1, ?) = ?`, len(repoReviewStatePrefix), repoReviewStatePrefix)
+	rows, err := db.QueryContext(ctx, `SELECT r.root_path, s.value FROM repo_review_state s JOIN repos r ON r.id = s.repo_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list repo review states: %w", err)
 	}
@@ -247,7 +246,7 @@ func (db *DB) RepoReviewStates(ctx context.Context) (map[string]string, error) {
 		if _, err := validateRepoReviewState(value); err != nil {
 			return nil, err
 		}
-		states[strings.TrimPrefix(key, repoReviewStatePrefix)] = value
+		states[key] = value
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list repo review states: %w", err)

@@ -92,8 +92,9 @@ func TestRepoReviewStateRejectsUnknown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
-	path := t.TempDir()
-	_, err := db.ExecContext(t.Context(), `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, repoReviewStatePrefix+normalizeRepoPathBestEffort(path), "unknown")
+	repo := createRepo(t, db, t.TempDir())
+	path := repo.RootPath
+	_, err := db.ExecContext(t.Context(), `INSERT INTO repo_review_state (repo_id, value) VALUES (?, ?)`, repo.ID, "unknown")
 	require.NoError(t, err)
 	_, err = db.RepoReviewState(t.Context(), path)
 	require.ErrorContains(t, err, "unknown repo review state")
