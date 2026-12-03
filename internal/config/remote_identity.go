@@ -12,7 +12,13 @@ func TrackedIdentityMatches(stored, current string) bool {
 		if strings.HasPrefix(s, "ssh://") {
 			return true
 		}
-		rest := strings.TrimPrefix(s, "git@")
+		rest := s
+		if user, after, ok := strings.Cut(s, "@"); ok {
+			if user == "" || strings.ContainsAny(user, `:/\`) {
+				return false
+			}
+			rest = after
+		}
 		host, path, ok := strings.Cut(rest, ":")
 		return ok && host != "" && !strings.ContainsAny(host, "@/\\") && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`)
 	}
