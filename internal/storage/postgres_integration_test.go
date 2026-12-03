@@ -2336,6 +2336,9 @@ func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:par
 			if kind == "jobs and reviews" {
 				_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review write denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_review BEFORE INSERT OR UPDATE ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.reject_review()`)
 				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, _ = env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS reject_review ON roborev.reviews; DROP FUNCTION IF EXISTS roborev.reject_review()`)
+				})
 			}
 			var pulled int
 			stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
