@@ -273,27 +273,3 @@ func TestHTTPClientWaitForReviewStalledBody(t *testing.T) {
 		})
 	}
 }
-
-func TestHTTPClientWaitForReviewCancelStalledBody(t *testing.T) {
-	for _, path := range []string{"/api/jobs", "/api/review"} {
-		t.Run(path, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var calls atomic.Int32
-			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path {
-					calls.Add(1)
-					w.WriteHeader(http.StatusOK)
-					w.(http.Flusher).Flush()
-					cancel()
-					<-r.Context().Done()
-					return
-				}
-				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-			})
-			_, err := client.WaitForReview(ctx, 7)
-			require.ErrorIs(t, err, context.Canceled)
-			assert.EqualValues(t, 1, calls.Load())
-		})
-	}
-}

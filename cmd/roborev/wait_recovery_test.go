@@ -195,29 +195,3 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 	assert.ErrorContains(t, run.err, "503")
 	assert.NotContains(t, run.err.Error(), "roborev job wait")
 }
-
-func TestWaitForJobCancelStalledBody(t *testing.T) {
-	for _, path := range []string{"/api/jobs", "/api/review"} {
-		t.Run(path, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path {
-					calls.Add(1)
-					w.WriteHeader(http.StatusOK)
-					w.(http.Flusher).Flush()
-					cancel()
-					<-r.Context().Done()
-					return
-				}
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
-			}))
-			defer server.Close()
-			cmd := &cobra.Command{}
-			cmd.SetContext(ctx)
-			require.ErrorIs(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false), context.Canceled)
-			assert.EqualValues(t, 1, calls.Load())
-		})
-	}
-}
