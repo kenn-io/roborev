@@ -41,6 +41,18 @@ func TestRetryWaitPoll(t *testing.T) {
 		require.ErrorIs(t, err, terminal)
 		assert.Equal(t, 1, calls)
 
+		calls = 0
+		_, err = RetryWaitPoll(t.Context(), 7, func() (int, error) { calls++; return 0, ErrDaemonAccessDenied })
+		require.ErrorIs(t, err, ErrDaemonAccessDenied)
+		assert.Equal(t, 1, calls)
+
+		expired, cancelExpired := context.WithDeadline(t.Context(), time.Now())
+		defer cancelExpired()
+		calls = 0
+		_, err = RetryWaitPoll(expired, 7, func() (int, error) { calls++; return 0, outage })
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Zero(t, calls)
+
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
@@ -59,6 +71,8 @@ func TestRetryWaitPoll(t *testing.T) {
 		require.ErrorAs(t, err, &unreachable)
 		assert.EqualValues(t, 7, unreachable.JobID)
 		require.ErrorIs(t, err, outage)
+		assert.ErrorContains(t, err, "job 7 may still be running")
+		assert.NotContains(t, err.Error(), "roborev job wait")
 
 		ctx, cancel = context.WithCancel(t.Context())
 		calls = 0
@@ -210,6 +224,56 @@ func TestHTTPClientWaitForReviewInterruptedResponseBody(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "Review complete", review.Output)
 			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
+}
+
+func TestHTTPClientWaitForReviewStalledBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			var calls atomic.Int32
+			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path && calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				}
+				if r.URL.Path == "/api/jobs" {
+					writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				} else {
+					writeTestJSON(t, w, storage.Review{JobID: 7, Output: "Review complete"})
+				}
+			})
+			client.httpClient.Timeout = 50 * time.Millisecond
+			review, err := client.WaitForReview(t.Context(), 7)
+			require.NoError(t, err)
+			assert.Equal(t, "Review complete", review.Output)
+			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
+}
+
+func TestHTTPClientWaitForReviewCancelStalledBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					calls.Add(1)
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					cancel()
+					<-r.Context().Done()
+					return
+				}
+				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			})
+			_, err := client.WaitForReview(ctx, 7)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.EqualValues(t, 1, calls.Load())
 		})
 	}
 }

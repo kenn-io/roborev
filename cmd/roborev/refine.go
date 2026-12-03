@@ -1468,14 +1468,9 @@ func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath
 	}
 
 	switch job.Status {
-	case storage.JobStatusQueued, storage.JobStatusRunning:
+	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
+		// The review may not be stored yet even when the job is done.
 		review, err = client.WaitForReview(ctx, job.ID)
-	case storage.JobStatusDone:
-		review, err = client.GetReviewByJobID(ctx, job.ID)
-		if err == nil && review == nil {
-			// The job can become visible before its decoded review is stored.
-			review, err = client.WaitForReview(ctx, job.ID)
-		}
 	default:
 		// Failed, canceled, skipped, and superseded jobs cannot produce a
 		// pending review result. Preserve a stored result if one exists.

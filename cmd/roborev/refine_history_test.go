@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,6 +49,7 @@ type refineHistoryDaemon struct {
 	enqueues                          int
 	failReview                        int64
 	unreachableReview                 bool
+	failPollOnce                      bool
 	allowBranchReview                 bool
 }
 
@@ -83,6 +85,11 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			if id > 0 {
+				if d.failPollOnce {
+					d.failPollOnce = false
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				if d.unreachableReview {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
@@ -439,6 +446,78 @@ func TestRefineHistoryDiscardsStaleReviewContext(t *testing.T) {
 			assert.NotContains(t, prompts[1], "Preserve cancellation invariants")
 			assert.NotContains(t, prompts[1], "First attempt must not accompany a stale review")
 			assert.Contains(t, prompts[1], "High: cancellation still races")
+		})
+	}
+}
+
+func TestResolvePendingDoneReviewRetries(t *testing.T) {
+	var reads int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, JobType: storage.JobTypeReview}}})
+		case "/api/review":
+			if r.URL.Query().Get("job_id") == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			reads++
+			if reads == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, storage.Review{JobID: 7, Output: "Review complete"})
+		}
+	}))
+	defer server.Close()
+	client := daemon.NewHTTPClient(mustParseEndpoint(t, server.URL))
+	review, job, err := resolvePendingReviewRef(t.Context(), client, t.TempDir(), "abc123")
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	require.NotNil(t, job)
+	assert.Equal(t, "Review complete", review.Output)
+	assert.EqualValues(t, 7, job.ID)
+	assert.Equal(t, 2, reads)
+}
+
+func TestRefineRetriesPollAndUsesVerdict(t *testing.T) {
+	for _, passing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pass=%t", passing), func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+			d := newRefineHistoryDaemon(t, initial)
+			d.allowBranchReview = passing
+			d.onReview = func(r *storage.Review) {
+				if r.JobID == 8 {
+					d.failPollOnce = true
+				}
+				if passing {
+					r.VerdictBool = new(1)
+				}
+			}
+			calls := 0
+			fake := &agent.FakeAgent{NameStr: "retry-verdict", ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+				calls++
+				require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), fmt.Appendf(nil, "package source\n// fix %d\n", calls), 0o600))
+				return "Fixed", nil
+			}}
+			agent.Register(&refineModeGuardAgent{t: t, Agent: fake})
+			t.Cleanup(func() { agent.Unregister(fake.Name()) })
+			var runErr error
+			output := captureOutput(t, func() error {
+				runErr = runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{since: base, agentName: "retry-verdict", maxIterations: 2, quiet: true, unsafeFlagChanged: true})
+				return nil
+			})
+			assert.NotContains(t, output, "Warning: review failed")
+			assert.False(t, d.failPollOnce)
+			if passing {
+				require.NoError(t, runErr)
+				assert.Equal(t, 1, calls)
+			} else {
+				require.ErrorContains(t, runErr, "max iterations")
+				assert.Equal(t, 2, calls)
+			}
 		})
 	}
 }

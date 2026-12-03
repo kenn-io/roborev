@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -82,7 +83,7 @@ type DaemonUnreachableError struct {
 }
 
 func (e *DaemonUnreachableError) Error() string {
-	return fmt.Sprintf("cannot reach the roborev daemon; job %d may still be running (check with: roborev job wait --job %d): %v", e.JobID, e.JobID, e.Err)
+	return fmt.Sprintf("cannot reach the roborev daemon; job %d may still be running: %v", e.JobID, e.Err)
 }
 
 func (e *DaemonUnreachableError) Unwrap() error { return e.Err }
@@ -105,10 +106,11 @@ func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, erro
 		}
 		status, isStatus := errors.AsType[*StatusError](err)
 		_, isURL := errors.AsType[*url.Error](err)
+		netErr, isNetErr := errors.AsType[net.Error](err)
 		// A complete but truncated JSON value and an empty body are malformed
 		// responses; the decoder reports both using EOF errors.
 		_, isSyntax := errors.AsType[*jsontext.SyntacticError](err)
-		if !IsDaemonAccessError(err) && ((isStatus && github.RetryableHTTPStatus(status.Code)) || isURL || (!isSyntax && !errors.Is(err, io.EOF) && github.IsConnectionInterruption(err))) {
+		if !IsDaemonAccessError(err) && ((isStatus && github.RetryableHTTPStatus(status.Code)) || isURL || (isNetErr && netErr.Timeout()) || (!isSyntax && !errors.Is(err, io.EOF) && github.IsConnectionInterruption(err))) {
 			return value, err
 		}
 		return value, backoff.Permanent(err)

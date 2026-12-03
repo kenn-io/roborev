@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -158,4 +160,95 @@ func TestWaitForJobMalformedResponseIsTerminal(t *testing.T) {
 	err := waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false)
 	require.ErrorContains(t, err, "parse job")
 	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestWaitForJobStalledBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path && calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				}
+				if r.URL.Path == "/api/jobs" {
+					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				} else {
+					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+				}
+			}))
+			defer server.Close()
+			require.NoError(t, waitForJob(&cobra.Command{}, mustParseEndpoint(t, server.URL), 7, true, false))
+			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
+}
+
+func TestWaitUsesSelectedServerAfterFailedPoll(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			writeJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
+			return
+		}
+		if r.URL.Path == "/api/jobs" {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+		} else {
+			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
+		}
+	}))
+	defer server.Close()
+	run := runCLI(t, "--server", server.URL, "job", "wait", "--job", "7")
+	require.NoError(t, run.err)
+	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestWaitSelectedServerOutage(t *testing.T) {
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			writeJSON(w, map[string]any{"ok": true, "service": "roborev", "version": "test"})
+			return
+		}
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	run := runCLI(t, "--server", server.URL, "job", "wait", "--job", "7")
+	require.ErrorContains(t, run.err, "job 7 may still be running")
+	assert.ErrorContains(t, run.err, "503")
+	assert.NotContains(t, run.err.Error(), "roborev job wait")
+}
+
+func TestWaitForJobCancelStalledBody(t *testing.T) {
+	for _, path := range []string{"/api/jobs", "/api/review"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					calls.Add(1)
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					cancel()
+					<-r.Context().Done()
+					return
+				}
+				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			}))
+			defer server.Close()
+			cmd := &cobra.Command{}
+			cmd.SetContext(ctx)
+			require.ErrorIs(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, true, false), context.Canceled)
+			assert.EqualValues(t, 1, calls.Load())
+		})
+	}
 }
