@@ -76,6 +76,8 @@ func TestWebRepositoryAddCommitQueuesReview(t *testing.T) {
 	manual := testutil.NewGitRepo(t)
 	first := manual.CommitFile("file.txt", "first\n", "first")
 	enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: manual.Path(), GitRef: first})
+	_, err = addWebRepository(ctx, server, manual.Path())
+	require.NoError(t, err)
 	setWebRepositoryPaused(t, ctx, server, manual.Path(), true)
 	setWebRepositoryPaused(t, ctx, server, manual.Path(), false)
 	manual.WriteFile("file.txt", "second\n")
