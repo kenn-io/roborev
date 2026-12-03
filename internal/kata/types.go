@@ -17,6 +17,8 @@ var (
 	ErrUnavailable = errors.New("kata: binary not found on PATH")
 	// ErrNoBinding means no .kata.toml binding was found for the workdir.
 	ErrNoBinding = errors.New("kata: no .kata.toml binding for workdir")
+	// ErrInvalidBinding means a workspace binding cannot select a project.
+	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
 
 // Issue is the subset of a kata issue roborev consumes. Field names match the
@@ -69,6 +71,16 @@ type CreateReq struct {
 type CreateResult struct {
 	ShortID string
 	Reused  bool
+	// Attribution is who Kata says wrote the issue. The kata CLI client leaves
+	// it empty; the API client records what the server returned.
+	Attribution Attribution
+}
+
+// Attribution is who Kata says wrote an issue. An authenticated credential can
+// override the actor a request names, so callers record this, never what they
+// asked for.
+type Attribution struct {
+	Author string
 }
 
 // Client is the kata interface roborev depends on.
