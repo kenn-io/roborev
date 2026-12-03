@@ -99,8 +99,8 @@ func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if identity == repo.identity && source != "" {
-			if _, err := db.ExecContext(ctx, `UPDATE repos SET identity_source = ? WHERE root_path = ? AND identity = ? AND identity_source = ''`, source, repo.path, identity); err != nil {
+		if source != "" && (identity == repo.identity || (source == "remote" && config.TrackedIdentityMatches(repo.identity, identity))) {
+			if _, err := db.ExecContext(ctx, `UPDATE repos SET identity_source = ? WHERE root_path = ? AND identity = ? AND identity_source = ''`, source, repo.path, repo.identity); err != nil {
 				return err
 			}
 		}

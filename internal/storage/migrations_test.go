@@ -381,16 +381,18 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 	require.NoError(t, err)
 	db := &DB{DB: raw}
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
-	remote, explicit, changed := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, path := range []string{remote, explicit, changed} {
+	remote, explicit, switched, changed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, path := range []string{remote, explicit, switched, changed} {
 		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", path).Run())
 	}
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", remote, "remote", "add", "origin", "git@example.com:team/project.git").Run())
 	require.NoError(t, os.WriteFile(filepath.Join(explicit, ".roborev-id"), []byte("git@example.com:team/explicit.git"), 0o644))
-	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", changed, "remote", "add", "origin", "https://example.com/team/project.git").Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", switched, "remote", "add", "origin", "https://example.com/team/project.git").Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", changed, "remote", "add", "origin", "https://example.com/team/other.git").Run())
 	for _, tc := range []struct{ path, identity string }{
 		{remote, "git@example.com:team/project.git"},
 		{explicit, "git@example.com:team/explicit.git"},
+		{switched, "git@example.com:team/project.git"},
 		{changed, "git@example.com:team/project.git"},
 	} {
 		path, err := normalizeRepoPath(tc.path)
@@ -400,7 +402,7 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 	}
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 	for _, tc := range []struct{ path, source string }{
-		{remote, "remote"}, {explicit, "explicit"}, {changed, ""},
+		{remote, "remote"}, {explicit, "explicit"}, {switched, "remote"}, {changed, ""},
 	} {
 		repo, err := db.GetRepoByPath(tc.path)
 		require.NoError(t, err)
