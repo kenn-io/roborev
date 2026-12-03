@@ -149,6 +149,15 @@ func (e *integrationEnv) setupNode(name, repoIdentity, syncInterval string) test
 	return testNode{DB: db, Repo: repo, Worker: worker}
 }
 
+func (e *integrationEnv) setupNodeNoSync(name, repoIdentity, syncInterval string) testNode {
+	e.T.Helper()
+	db := e.openDB(name + ".db")
+	repo, err := db.GetOrCreateRepo(filepath.Join(e.TmpDir, "repo_"+name), repoIdentity)
+	require.NoError(e.T, err)
+	worker := startSyncWorkerNoSync(e.T, db, e.pgURL, name, syncInterval)
+	return testNode{DB: db, Repo: repo, Worker: worker}
+}
+
 // validPgTables is the allowlist of tables that may be queried by test helpers.
 var validPgTables = map[string]bool{
 	"machines":    true,
@@ -2372,7 +2381,7 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newIntegrationEnv(t)
-			node := env.setupNode("source", "synthetic-repo", "1h")
+			node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
 			var first int64
 			switch tc.kind {
 			case "jobs":
@@ -2434,10 +2443,10 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
 				if tc.changed && p.Phase == "push" && p.BatchNum == 1 {
 					if tc.kind == "jobs" {
-						_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ? WHERE id = ?`, `{"total_tokens":42}`, first)
+						_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ?, synced_at = NULL WHERE id = ?`, `{"total_tokens":42}`, first)
 						require.NoError(t, err)
 					} else {
-						_, err := node.DB.ExecContext(t.Context(), "UPDATE reviews SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", first)
+						_, err := node.DB.ExecContext(t.Context(), "UPDATE reviews SET updated_at = '2099-01-01 00:00:00', synced_at = NULL WHERE id = ?", first)
 						require.NoError(t, err)
 					}
 				}
@@ -2533,7 +2542,7 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 
 func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
 	env := newIntegrationEnv(t)
-	node := env.setupNode("source", "synthetic-repo", "1h")
+	node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
 	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
 	require.NoError(t, err)
 	require.NoError(t, node.DB.CancelJob(job.ID))
