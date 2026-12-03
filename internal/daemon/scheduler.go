@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -119,8 +120,10 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 		}
 		w.lastRun[repo.ID] = last
 	}
+	rollover := last.IsZero() || now.Sub(last) >= schedule.Interval
 	var watched []storage.AnalysisScheduleEntry
 	only := map[string][]string{}
+	blocked := map[string]map[string]bool{}
 	for _, entry := range entries {
 		if entry.Job != 0 {
 			job, err := w.server.db.GetJobByIDContext(ctx, entry.Job)
@@ -135,6 +138,16 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 				watched = append(watched, entry)
 				continue
 			case storage.JobStatusFailed:
+				if !rollover {
+					watched = append(watched, entry)
+					if blocked[entry.Type] == nil {
+						blocked[entry.Type] = map[string]bool{}
+					}
+					for _, name := range entry.Files {
+						blocked[entry.Type][name] = true
+					}
+					continue
+				}
 			default:
 				continue
 			}
@@ -149,7 +162,7 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 		}
 	}
 	var errs []error
-	if len(only) > 0 {
+	if !rollover && len(only) > 0 {
 		retrySchedule := schedule
 		retrySchedule.Types = nil
 		for _, typ := range schedule.Types {
@@ -157,7 +170,7 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 				retrySchedule.Types = append(retrySchedule.Types, typ)
 			}
 		}
-		result, err := w.scheduleRepo(ctx, repo, repoCfg, global, retrySchedule, only)
+		result, err := w.scheduleRepo(ctx, repo, repoCfg, global, retrySchedule, only, nil, blocked)
 		if result == nil {
 			for _, typ := range retrySchedule.Types {
 				result = append(result, storage.AnalysisScheduleEntry{Type: typ, Files: only[typ]})
@@ -169,10 +182,10 @@ func (w *analysisScheduler) runRepo(ctx context.Context, repo storage.Repo, repo
 	if err := w.server.db.SetAnalysisScheduleRetry(ctx, repo.ID, watched); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if !last.IsZero() && now.Sub(last) < schedule.Interval {
+	if !rollover {
 		return errors.Join(errs...)
 	}
-	result, err := w.scheduleRepo(ctx, repo, repoCfg, global, schedule, nil)
+	result, err := w.scheduleRepo(ctx, repo, repoCfg, global, schedule, nil, only, nil)
 	if result == nil {
 		for _, typ := range schedule.Types {
 			result = append(result, storage.AnalysisScheduleEntry{Type: typ})
@@ -216,7 +229,7 @@ type analysisCandidate struct {
 }
 
 // scheduleRepo returns watched jobs and failed enqueues. A nil result means the pass failed before enqueueing.
-func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo, repoCfg *config.RepoConfig, global *config.Config, schedule config.Schedule, only map[string][]string) ([]storage.AnalysisScheduleEntry, error) {
+func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo, repoCfg *config.RepoConfig, global *config.Config, schedule config.Schedule, only, pendingRetry map[string][]string, blocked map[string]map[string]bool) ([]storage.AnalysisScheduleEntry, error) {
 	head, err := git.ResolveCommitCtx(ctx, repo.RootPath, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("scheduled repository unavailable: %w", err)
@@ -256,10 +269,28 @@ func (w *analysisScheduler) scheduleRepo(ctx context.Context, repo storage.Repo,
 				}
 			}
 		}
+		if len(blocked[typ]) > 0 {
+			if len(typeCandidates) == len(candidates) {
+				typeCandidates = maps.Clone(typeCandidates)
+			}
+			for name := range blocked[typ] {
+				delete(typeCandidates, name)
+			}
+		}
 		if pending, err := w.markDue(ctx, repo, head, typ, typeCandidates); err != nil {
 			return nil, err
-		} else if only != nil && len(pending) > 0 {
-			entries = append(entries, storage.AnalysisScheduleEntry{Type: typ, Files: pending})
+		} else {
+			if only == nil {
+				names, exists := pendingRetry[typ]
+				if !exists {
+					pending = nil
+				} else if names != nil {
+					pending = slices.DeleteFunc(pending, func(name string) bool { return !slices.Contains(names, name) })
+				}
+			}
+			if len(pending) > 0 {
+				entries = append(entries, storage.AnalysisScheduleEntry{Type: typ, Files: pending})
+			}
 		}
 	}
 	ordered := selectCandidates(candidates)
