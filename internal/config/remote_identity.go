@@ -19,7 +19,7 @@ func TrackedIdentityMatches(stored, current string) bool {
 		_, path, ok := strings.Cut(rest, ":")
 		return ok && path != "" && !strings.HasPrefix(path, "/")
 	}
-	if !(https(stored) && ssh(current) || ssh(stored) && https(current)) {
+	if (!https(stored) || !ssh(current)) && (!ssh(stored) || !https(current)) {
 		return false
 	}
 	identity := projectRemoteIdentity(stored)

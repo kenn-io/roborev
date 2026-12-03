@@ -80,12 +80,16 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	}
 	repo, err := env.daemon.RegisteredRepo(env.ctx, path)
 	if err != nil {
-		return doctorCheck{ID: "repo.registered", Category: "repo", Status: doctorWarn,
-			Summary: "could not check whether the daemon knows this repository", Details: []string{err.Error()}}
+		return doctorCheck{
+			ID: "repo.registered", Category: "repo", Status: doctorWarn,
+			Summary: "could not check whether the daemon knows this repository", Details: []string{err.Error()},
+		}
 	}
 	if repo == nil {
-		return doctorCheck{ID: "repo.registered", Category: "repo", Status: doctorInfo,
-			Summary: "repository is not registered yet; it registers on its first review", Fix: "roborev init"}
+		return doctorCheck{
+			ID: "repo.registered", Category: "repo", Status: doctorInfo,
+			Summary: "repository is not registered yet; it registers on its first review", Fix: "roborev init",
+		}
 	}
 	registered := ""
 	if repo.Identity != nil {
@@ -97,10 +101,12 @@ func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
 	if id != "" || git.GetRemoteURL(path, "origin") == "" {
 		label = "its identity"
 	}
-	return doctorCheck{ID: "repo.registered", Category: "repo", Status: doctorWarn,
+	return doctorCheck{
+		ID: "repo.registered", Category: "repo", Status: doctorWarn,
 		Summary: fmt.Sprintf("registered as %s, but %s is now %s", doctorIdentity(registered), label, doctorIdentity(current)),
 		Details: []string{"Agent reminders are off for this checkout."},
-		Fix:     "If this is the same repository under a new name, host, or address, run roborev repo move . . from the main checkout. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository."}
+		Fix:     "If this is the same repository under a new name, host, or address, run roborev repo move . . from the main checkout. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.",
+	}
 }
 
 func doctorIdentity(identity string) string {
