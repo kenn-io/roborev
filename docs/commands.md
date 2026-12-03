@@ -334,9 +334,9 @@ report status only. For interactive workflows, use `roborev tui` to browse
 completed reviews.
 
 `job wait`, `review --wait`, and `goal-review --wait` keep waiting when a status
-check temporarily fails or the daemon restarts on the same address. If the daemon stays
-unreachable for 10 minutes, they exit 1 with the job ID; the job may still be
-running.
+check temporarily fails or the daemon restarts on the same address. If the
+daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the job
+may still be running.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
