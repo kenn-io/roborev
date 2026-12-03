@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -763,38 +764,60 @@ func TestLocalAgentHookSurfacesDiagnosisOnStderr(t *testing.T) {
 	assert.Equal(t, "{}", stdout.String())
 }
 
-func TestZcodeUserPromptSubmitDropsDefaultInstruction(t *testing.T) {
-	var captured agenthook.Request
+func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
+	t.Setenv(roborevagent.HookSuppressEnv, "")
+	var captured *agenthook.Request
 	oldPost := postAgentHook
 	postAgentHook = func(_ context.Context, _ string, req agenthook.Request) (agenthook.Response, error) {
-		captured = req
+		captured = &req
 		return agenthook.Response{}, nil
 	}
 	t.Cleanup(func() { postAgentHook = oldPost })
 	opts := agenthook.DefaultOptions()
+	instructions := []struct {
+		name     string
+		value    string
+		injected string
+	}{
+		{name: "current built-in", value: agenthook.DefaultInstruction},
+		{name: "saved legacy", value: "Invoke the $roborev-fix skill now."},
+		{name: "custom", value: "Custom injected instruction.", injected: "Custom injected instruction."},
+	}
+	for _, event := range []string{"UserPromptSubmit", "SessionStart"} {
+		for _, tc := range instructions {
+			t.Run(event+"/"+tc.name, func(t *testing.T) {
+				captured = nil
+				opts.Instruction = tc.value
+				err := runLocalAgentHook(agenthook.AgentZcode, opts,
+					strings.NewReader(fmt.Sprintf(`{"session_id":"s1","hook_event_name":%q,"cwd":"/repo"}`, event)),
+					&bytes.Buffer{}, io.Discard)
+				require.NoError(t, err)
+				require.NotNil(t, captured)
+				assert.Equal(t, tc.injected, captured.Instruction)
+			})
+		}
+	}
 
-	err := runLocalAgentHook(
-		agenthook.AgentZcode, opts,
-		strings.NewReader(`{"session_id":"s1","hook_event_name":"UserPromptSubmit","cwd":"/repo"}`),
-		&bytes.Buffer{}, io.Discard,
-	)
-	require.NoError(t, err)
-	assert.Empty(t, captured.Instruction, "default-filled instruction must not override injected guidance")
+	t.Run("Stop/current built-in", func(t *testing.T) {
+		captured = nil
+		opts.Instruction = agenthook.DefaultInstruction
+		err := runLocalAgentHook(agenthook.AgentZcode, opts,
+			strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop","cwd":"/repo"}`),
+			&bytes.Buffer{}, io.Discard)
+		require.NoError(t, err)
+		require.NotNil(t, captured)
+		assert.Equal(t, agenthook.DefaultInstruction, captured.Instruction)
+	})
+}
 
-	opts.Instruction = "Custom injected instruction."
-	err = runLocalAgentHook(
-		agenthook.AgentZcode, opts,
-		strings.NewReader(`{"session_id":"s1","hook_event_name":"UserPromptSubmit","cwd":"/repo"}`),
-		&bytes.Buffer{}, io.Discard,
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "Custom injected instruction.", captured.Instruction)
+func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {
+	cmd := agentHookRunCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--help"})
 
-	err = runLocalAgentHook(
-		agenthook.AgentZcode, opts,
-		strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop","cwd":"/repo"}`),
-		&bytes.Buffer{}, io.Discard,
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "Custom injected instruction.", captured.Instruction)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `default "built-in triage flow"`)
+	assert.NotContains(t, out.String(), "digraph roborev_triage")
 }

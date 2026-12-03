@@ -115,14 +115,14 @@ type AgentHookConfig struct {
 	TurnThreshold         int    `toml:"turn_threshold" comment:"Stop hook threshold; 0 disables Stop-based prompting."`
 	CommitThreshold       int    `toml:"commit_threshold" comment:"PostToolUse commit threshold; 0 disables commit-based prompting."`
 	FailedReviewThreshold int    `toml:"failed_review_threshold" comment:"Open failed roborev review threshold; 0 disables review-based prompting."`
-	Instruction           string `toml:"instruction" comment:"Instruction emitted when the agent hook decides a review/fix pass is needed."`
+	Instruction           string `toml:"instruction" comment:"Instruction emitted when the agent hook decides a review/fix pass is needed. Empty uses the built-in instruction."`
 }
 
 type DroidHookConfig struct {
 	TurnThreshold         int    `toml:"turn_threshold" comment:"Stop hook threshold; 0 disables Stop-based prompting."`
 	CommitThreshold       int    `toml:"commit_threshold" comment:"PostToolUse commit threshold; 0 disables commit-based prompting."`
 	FailedReviewThreshold int    `toml:"failed_review_threshold" comment:"Open failed roborev review threshold; 0 disables review-based prompting."`
-	Instruction           string `toml:"instruction" comment:"Instruction emitted when the Droid hook decides a review/fix pass is needed."`
+	Instruction           string `toml:"instruction" comment:"Instruction emitted when the Droid hook decides a review/fix pass is needed. Empty uses the built-in instruction."`
 }
 type CodexConfig struct {
 	DisableReviewSkills    bool `toml:"disable_review_skills" comment:"Disable Codex skill instructions for review jobs."`
@@ -794,8 +794,14 @@ func (c *Config) Validate() (err error) {
 	return ValidateEffectiveReviewConfig(c, nil)
 }
 
+// RepoAgentHookConfig holds optional repository reminder settings.
+type RepoAgentHookConfig struct {
+	ReviewFlow any `toml:"review_flow,omitempty"`
+}
+
 // RepoConfig holds per-repo overrides
 type RepoConfig struct {
+	AgentHook                       RepoAgentHookConfig `toml:"agent_hook,omitempty"`
 	experimentOverlay               map[string]any
 	Agent                           string                          `toml:"agent" comment:"Default agent for this repo when no workflow-specific agent is set."`
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
@@ -1047,11 +1053,6 @@ const (
 	DefaultReviewContextCount    = 3
 	DefaultPiJSONSchemaExtension = "npm:@nqbao/pi-json-schema@0.1.1"
 	DefaultAgentQuotaCooldown    = 30 * time.Minute
-	DefaultAgentHookInstruction  = `Triage the review job IDs named in this reminder with the roborev-fix skill,
-and only those IDs. Fix reachable defects with the smallest change that stays
-inside the user's current task, decline or disprove the rest with a recorded
-reason, and ask the user about anything that would grow the task. Then return
-to the work this reminder interrupted.`
 
 	// DefaultHookTimeout bounds how long the post-commit hook waits for the
 	// daemon's enqueue handler before giving up so a stalled daemon never
@@ -1093,13 +1094,13 @@ func DefaultConfig() *Config {
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
 		DroidHook: DroidHookConfig{
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
 		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
 		Agent: AgentConfig{
@@ -1599,7 +1600,10 @@ func LoadRepoConfig(repoPath string) (*RepoConfig, error) {
 // same file contents. The raw map is authoritative for explicit zero-value
 // presence when experiment overlays are merged.
 func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error) {
-	path := RepoConfigPath(repoPath)
+	return loadRepoConfigWithRawPath(RepoConfigPath(repoPath))
+}
+
+func loadRepoConfigWithRawPath(path string) (*RepoConfig, map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil // No repo config
@@ -1880,7 +1884,14 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	return loadRepoConfigFromRefWithRawContext(context.Background(), repoPath, ref)
+}
+
+func loadRepoConfigFromRefWithRawContext(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadFile(ctx, repoPath, ref, ".roborev.toml")
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
 	if err != nil {
 		if git.IsMissingPathError(err) {
 			return nil, nil, nil
@@ -1927,9 +1938,18 @@ type RepoConfigSource struct {
 func LoadRepoConfigWithFallback(
 	repoPath, ref string,
 ) (RepoConfigSource, error) {
+	return loadRepoConfigRefOrPath(context.Background(), repoPath, ref, RepoConfigPath(repoPath))
+}
+
+// loadRepoConfigRefOrPath reads .roborev.toml from ref, then from diskPath
+// only when ref is empty or has no .roborev.toml. Errors reading ref never
+// fall back to disk.
+func loadRepoConfigRefOrPath(
+	ctx context.Context, repoPath, ref, diskPath string,
+) (RepoConfigSource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := loadRepoConfigFromRefWithRawContext(ctx, repoPath, ref)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}
@@ -1937,7 +1957,7 @@ func LoadRepoConfigWithFallback(
 			return RepoConfigSource{Config: cfg, Raw: raw, Ref: ref}, nil
 		}
 	}
-	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
+	cfg, raw, err := loadRepoConfigWithRawPath(diskPath)
 	return RepoConfigSource{Config: cfg, Raw: raw}, err
 }
 
