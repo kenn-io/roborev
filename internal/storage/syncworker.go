@@ -481,6 +481,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// if new jobs keep arriving during sync.
 	batchNum := 0
 	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	resumedComments := cur.comment != 0
 	w.resumeComments = 0
 	for batchNum < maxPushBatches {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
@@ -499,6 +500,12 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		// A refused batch advances the scan and counts toward the push limit.
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 &&
 			(reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused)) {
+			if resumedComments && !reportableSyncError(w.passError) {
+				// Revisit comments that became eligible behind the saved cursor.
+				cur.comment = 0
+				resumedComments = false
+				continue
+			}
 			break
 		}
 		batchNum++
