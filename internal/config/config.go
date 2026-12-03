@@ -479,15 +479,10 @@ type Config struct {
 
 	// Kata task-context integration for review prompts
 	KataContext KataContextConfig `toml:"kata_context"`
-<<<<<<< ours
 	// Agent session context for review prompts. Repos may only set "off".
 	SessionContext SessionContextConfig `toml:"session_context"`
-||||||| base
-=======
-	// Optional connections to other services. Global-only: credentials and
-	// endpoints are the daemon owner's choice, never a repository's.
+	// Optional connections to other services. Global-only: credentials and endpoints are the daemon owner's choice, never a repository's.
 	Integrations IntegrationsConfig `toml:"integrations"`
->>>>>>> theirs
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 

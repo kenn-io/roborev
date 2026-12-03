@@ -608,12 +608,8 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		WithContext(ctx).
 		ForRepo(repoPath, 0).
 		WithRepoConfig(repoCfg, "").
-<<<<<<< HEAD
-		WithKataClient(kata.NewCLIClient(repoPath)).
-		WithSessionContext().
-=======
 		WithKataClient(newKataClient(repoPath, cfg)).
->>>>>>> 45269ab (feat(kata): refresh daemon connection stack)
+		WithSessionContext().
 		WithBinaryEvidence(settings.BinaryEvidence).
 		WithStructuredOutput(true)
 	contextCount := config.ResolveReviewContextCount(repoCfg, cfg)
