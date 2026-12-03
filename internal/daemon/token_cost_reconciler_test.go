@@ -1015,11 +1015,11 @@ func TestTokenCostReconcilerServesRetryDuringPass(t *testing.T) {
 		tc.Pool.tokenCostRetryInterval = 15 * time.Second
 		tc.Pool.tokenUsageLogScanInterval = 24 * time.Hour
 		tc.Pool.Start()
-		t.Cleanup(tc.Pool.Stop)
 		tc.Pool.queueTokenCostRetry(first.ID)
 		time.Sleep(45 * time.Second)
 		synctest.Wait()
 		assert.GreaterOrEqual(t, retries.Load(), int32(1))
+		tc.Pool.Stop()
 	})
 }
 
