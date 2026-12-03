@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -887,6 +889,100 @@ FROM review_jobs j, n WHERE j.id = ?`, first.ID)
 			})
 		})
 	}
+}
+
+func TestTokenCostHTTPBacklogPricesLateUsageWithinHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		first := seedTokenCostCandidate(t, tc, "older-0", `{}`)
+		_, err := tc.DB.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 599)
+INSERT INTO review_jobs (repo_id, git_ref, agent, status, started_at, finished_at, session_id, agent_invoked, source_machine_id, uuid)
+SELECT j.repo_id, j.git_ref, j.agent, 'done', j.started_at, j.finished_at, printf('older-%d', n.i), 1, j.source_machine_id, printf('00000000-0000-4000-8000-%012x', n.i)
+FROM review_jobs j, n WHERE j.id = ?`, first.ID)
+		require.NoError(t, err)
+		target := seedTokenCostCandidate(t, tc, "late-http", `{}`)
+		cfg := config.DefaultConfig()
+		cfg.Cost.Endpoint = "https://example.com/{session_id}"
+		tc.reconfigurePool(cfg)
+		var indexed atomic.Bool
+		tc.Pool.tokenUsageFetcher = func(_ context.Context, id string) (*tokens.Usage, error) {
+			time.Sleep(9 * time.Second)
+			if id == "late-http" && indexed.Load() {
+				return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
+			}
+			return nil, tokens.ErrSessionWithoutUsage
+		}
+		startQuietTokenCostReconciler(t, tc.Pool)
+		t.Cleanup(tc.Pool.Stop)
+		time.Sleep(20 * time.Minute)
+		synctest.Wait()
+		indexed.Store(true)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		updated, err := tc.DB.GetJobByID(target.ID)
+		require.NoError(t, err)
+		usage := tokens.ParseJSON(updated.TokenUsage)
+		require.NotNil(t, usage)
+		assert.InDelta(t, 0.08, usage.CostUSD, 1e-9)
+		aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 601, aggregate.JobsTotal)
+		assert.Equal(t, 1, aggregate.JobsWithCost)
+	})
+}
+
+func TestTokenCostPageUsesConcurrentHTTP(t *testing.T) {
+	var active, peak atomic.Int32
+	both := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := active.Add(1)
+		if n == 2 {
+			peak.Store(n)
+			close(both)
+		}
+		defer active.Add(-1)
+		select {
+		case <-both:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, `{"session_id":"session","agent":"codex","total_output_tokens":1,"peak_context_tokens":1,"has_token_data":true,"cost_usd":0.08,"has_cost":true}`)
+	}))
+	t.Cleanup(server.Close)
+	tc := newWorkerTestContext(t, 1)
+	seedTokenCostCandidate(t, tc, "http-1", `{}`)
+	seedTokenCostCandidate(t, tc, "http-2", `{}`)
+	cfg := config.DefaultConfig()
+	cfg.Cost.Endpoint = server.URL + "/{session_id}"
+	cfg.Cost.Timeout = "2s"
+	tc.reconfigurePool(cfg)
+	tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+	aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), peak.Load())
+	assert.Equal(t, 2, aggregate.JobsWithCost)
+}
+
+func TestTokenCostPageUsesSerialCLI(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		seedTokenCostCandidate(t, tc, "cli-1", `{}`)
+		seedTokenCostCandidate(t, tc, "cli-2", `{}`)
+		tc.Pool.tokenUsageBatchFetcher = func(context.Context, []string) (map[string]tokens.SessionUsageResult, error) {
+			return nil, tokens.ErrBatchUnsupported
+		}
+		var active, peak atomic.Int32
+		tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
+			n := active.Add(1)
+			for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+			}
+			time.Sleep(time.Second)
+			active.Add(-1)
+			return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
+		}
+		tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+		assert.Equal(t, int32(1), peak.Load())
+	})
 }
 
 func TestTokenCostReconcilerServesRetryAndStopsDuringPass(t *testing.T) {

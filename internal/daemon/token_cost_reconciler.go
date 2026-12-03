@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"go.kenn.io/roborev/internal/backfill"
@@ -269,6 +270,20 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 	fetch := wp.fetchTokenUsage
 	if len(ids) > 0 {
 		results, batchErr := wp.fetchTokenUsageBatch(ctx, ids)
+		cfg := wp.cfgGetter.Config()
+		if errors.Is(batchErr, tokens.ErrBatchUnsupported) && (cfg.Cost.Endpoint != "" || cfg.AgentsView.URL != "") {
+			fetchConfig, configErr := tokens.FetchConfigFromConfig(cfg)
+			if configErr == nil {
+				fetchHTTP := wp.tokenUsageFetcher
+				if fetchHTTP == nil {
+					fetchHTTP = func(ctx context.Context, id string) (*tokens.Usage, error) {
+						return tokens.LookupSessionUsage(ctx, id, fetchConfig)
+					}
+				}
+				results = wp.fetchTokenUsageHTTPPage(ctx, ids, fetchHTTP)
+				batchErr = nil
+			}
+		}
 		if ctx.Err() != nil {
 			return afterJobID, false
 		}
@@ -307,6 +322,40 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		return 0, false
 	}
 	return cursor, true
+}
+
+// fetchTokenUsageHTTPPage bounds concurrent HTTP requests by the page size.
+func (wp *WorkerPool) fetchTokenUsageHTTPPage(ctx context.Context, ids []string, fetch func(context.Context, string) (*tokens.Usage, error)) map[string]tokens.SessionUsageResult {
+	results := make([]tokens.SessionUsageResult, len(ids))
+	indexes := make(chan int)
+	var workers sync.WaitGroup
+	for range min(wp.tokenCostPageSize, len(ids)) {
+		workers.Go(func() {
+			for i := range indexes {
+				usage, err := fetch(ctx, ids[i])
+				results[i] = tokens.SessionUsageResult{Usage: usage, Err: err}
+			}
+		})
+	}
+	for i := range ids {
+		select {
+		case indexes <- i:
+		case <-ctx.Done():
+			close(indexes)
+			workers.Wait()
+			return nil
+		}
+	}
+	close(indexes)
+	workers.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	byID := make(map[string]tokens.SessionUsageResult, len(ids))
+	for i, id := range ids {
+		byID[id] = results[i]
+	}
+	return byID
 }
 
 // recordTokenCostMiss schedules another lookup of an unpriced attempt.

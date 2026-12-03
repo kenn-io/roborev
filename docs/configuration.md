@@ -2348,10 +2348,11 @@ provider's reachability or authentication.
 Usage indexing can lag behind job completion. The daemon retries fresh misses
 and periodically revisits terminal jobs from the past week that still lack a
 recorded price. With AgentsView v0.47.0 or later, a successful periodic page
-uses one `session usage-batch` process. A failed batch falls back to individual
-lookups. Fresh retries, older CLIs, and configured HTTP endpoints also use
-individual lookups. The daemon processes full pages back to back. It retries
-unpriced jobs with a wait that starts at one minute and doubles after each
+uses one `session usage-batch` process. A failed batch or an older CLI uses
+serial lookups. Configured HTTP endpoints and AgentsView URLs use up to one page
+(20) of concurrent lookups. Fresh retries stay serial. The daemon processes
+full pages back to back. It retries unpriced jobs with a wait that starts at
+one minute and doubles after each
 miss, up to 30 minutes during the first day after the job started and 12 hours
 afterward. The daemon stores the schedule in SQLite across restarts. It keeps
 retrying when a session has no usage or has not yet been indexed. Rerunning a job
