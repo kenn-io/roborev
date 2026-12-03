@@ -152,7 +152,6 @@ func (hr *HookRunner) Stop() {
 	hr.cancelPublications()
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
-	<-hr.doneCh
 	hr.wg.Wait()
 	hr.cancelShell()
 }
