@@ -517,6 +517,7 @@ type SyncableJob struct {
 	UUID                  uuid.UUID
 	RepoID                int64
 	RepoIdentity          string
+	RepoIdentitySource    string
 	CommitID              *int64
 	CommitSHA             string
 	CommitAuthor          string
@@ -570,7 +571,7 @@ type SyncableJob struct {
 // idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
 var jobsToSyncQuery = `
 		SELECT
-			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''),
+			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
 			j.commit_id, COALESCE(c.sha, ''), COALESCE(c.author, ''), COALESCE(c.subject, ''), COALESCE(c.timestamp, ''),
 			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
 			j.enqueued_at, COALESCE(j.started_at, ''), COALESCE(j.finished_at, ''),
@@ -614,7 +615,7 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 		var dirtyFiles sql.NullString
 
 		err := rows.Scan(
-			&j.ID, &j.UUID, &j.RepoID, &j.RepoIdentity,
+			&j.ID, &j.UUID, &j.RepoID, &j.RepoIdentity, &j.RepoIdentitySource,
 			&commitID, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &commitTimestamp,
 			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
 			&enqueuedAt, &startedAt, &finishedAt,
@@ -1446,7 +1447,7 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 // GetOrCreateRepoByIdentity finds or creates a repo for syncing by identity.
 // The logic is:
 //  1. If exactly one local repo has this identity, or else exactly one has an
-//     equivalent SSH or HTTPS remote, use it (always preferred)
+//     equivalent remote with a recorded remote source, use it
 //  2. If a placeholder repo exists (root_path == identity), use it
 //  3. If 0 or 2+ local repos have this identity, create a placeholder
 //
@@ -1457,14 +1458,14 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 //
 // Note: Single local repos are always preferred, even if a placeholder exists
 // from a previous sync (e.g., when there were 0 or 2+ clones before).
-func (db *DB) GetOrCreateRepoByIdentity(identity string) (int64, error) {
+func (db *DB) GetOrCreateRepoByIdentity(identity, source string) (int64, error) {
 	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
-		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity)
+		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity, source)
 		return id, err
 	})
 }
 
-func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity string) (int64, bool, error) {
+func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity, source string) (int64, bool, error) {
 	// First, check for local repos with this identity
 	// (excluding placeholders where root_path == identity)
 	rows, err := s.query(ctx, `SELECT id FROM repos WHERE identity = ? AND root_path != ?`, identity, identity)
@@ -1485,24 +1486,10 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		return 0, false, fmt.Errorf("iterate repos: %w", err)
 	}
 
-	if remote := config.RemoteIdentity(identity); len(repoIDs) == 0 && remote != "" {
-		matches, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity IS NOT NULL AND root_path != identity`)
+	if len(repoIDs) == 0 && source == "remote" {
+		repoIDs, err = s.equivalentRepoIDs(ctx, identity)
 		if err != nil {
-			return 0, false, fmt.Errorf("find repos by remote: %w", err)
-		}
-		defer matches.Close()
-		for matches.Next() {
-			var id int64
-			var candidate string
-			if err := matches.Scan(&id, &candidate); err != nil {
-				return 0, false, fmt.Errorf("scan repo remote: %w", err)
-			}
-			if config.RemoteIdentity(candidate) == remote {
-				repoIDs = append(repoIDs, id)
-			}
-		}
-		if err := matches.Err(); err != nil {
-			return 0, false, fmt.Errorf("iterate repo remotes: %w", err)
+			return 0, false, err
 		}
 	}
 	// If exactly one local repo exists, always use it (even if placeholder exists)
@@ -1535,6 +1522,29 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		return 0, false, fmt.Errorf("read placeholder repo ID: %w", err)
 	}
 	return id, true, nil
+}
+
+func (s *pullSession) equivalentRepoIDs(ctx context.Context, identity string) ([]int64, error) {
+	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND root_path != identity`)
+	if err != nil {
+		return nil, fmt.Errorf("find repos by remote: %w", err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var candidate string
+		if err := rows.Scan(&id, &candidate); err != nil {
+			return nil, fmt.Errorf("scan repo remote: %w", err)
+		}
+		if config.SameRemoteIdentity(candidate, identity) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate repo remotes: %w", err)
+	}
+	return ids, nil
 }
 
 // ExtractRepoNameFromIdentity extracts a human-readable name from a git identity.

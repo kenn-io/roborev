@@ -1483,7 +1483,7 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 	var repoChanged bool
 	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&repoID)
 	if errors.Is(err, sql.ErrNoRows) {
-		repoID, repoChanged, err = s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity)
+		repoID, repoChanged, err = s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity, j.RepoIdentitySource)
 	}
 	if err != nil {
 		return s.finishRow(ctx, false, fmt.Errorf("get or create repo: %w", err))

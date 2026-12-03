@@ -18,6 +18,9 @@ import (
 //go:embed schemas/postgres_v1.sql
 var postgresV1Schema string
 
+//go:embed schemas/postgres_v25.sql
+var postgresV25Schema string
+
 var defaultTestMachineID = uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
 func TestPgSchemaStatementsSplitsCleanly(t *testing.T) {
@@ -1357,4 +1360,67 @@ func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:parallel
 	).Scan(&source))
 	require.NotNil(t, source)
 	assert.Equal(t, JobSourceCI, *source)
+}
+
+func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	pool := openTestPgPool(t)
+	ctx := t.Context()
+	machine := uuid.New()
+	jobID := uuid.New()
+	identity := "source-" + jobID.String()
+	defer func() {
+		pool.pool.Exec(ctx, `DELETE FROM review_jobs WHERE uuid = $1`, jobID)
+		pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1`, identity)
+		pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, machine)
+	}()
+	require.NoError(t, pool.RegisterMachine(ctx, machine, "test"))
+	repoID, err := pool.GetOrCreateRepo(ctx, identity)
+	require.NoError(t, err)
+	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: machine, EnqueuedAt: time.Now()}
+	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	job.RepoIdentitySource = ""
+	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
+	require.NoError(t, err)
+	jobs, _, err := pool.PullJobs(ctx, uuid.New(), "", 1000)
+	require.NoError(t, err)
+	var found *PulledJob
+	for i := range jobs {
+		if jobs[i].UUID == jobID {
+			found = &jobs[i]
+			break
+		}
+	}
+	require.NotNil(t, found)
+	assert.Equal(t, "remote", found.RepoIdentitySource)
+	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, jobID)
+	require.NoError(t, err)
+	jobs, _, err = pool.PullJobs(ctx, uuid.New(), "", 1000)
+	require.NoError(t, err)
+	for i := range jobs {
+		if jobs[i].UUID == jobID {
+			found = &jobs[i]
+			break
+		}
+	}
+	assert.Empty(t, found.RepoIdentitySource)
+}
+
+func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paralleltest // replaces the PostgreSQL test schema
+	env := NewMigrationTestEnv(t)
+	env.CleanupDropSchema("roborev")
+	env.DropSchema("roborev")
+	for _, stmt := range parseSQLStatements(postgresV25Schema) {
+		env.Exec(stmt)
+	}
+	env.Exec(`INSERT INTO roborev.schema_version (version) VALUES (25)`)
+	pool, err := NewPgPool(t.Context(), getTestPostgresURL(t), DefaultPgPoolConfig())
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, pool.EnsureSchema(t.Context()))
+	var version int
+	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT MAX(version) FROM schema_version`).Scan(&version))
+	assert.Equal(t, pgSchemaVersion, version)
+	var exists bool
+	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'repo_identity_source')`).Scan(&exists))
+	assert.True(t, exists)
 }

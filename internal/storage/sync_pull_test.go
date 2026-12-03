@@ -243,7 +243,7 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	s := newNotifyingPullSession(t, worker)
 	now := time.Now().UTC().Truncate(time.Second)
 	job := PulledJob{
-		UUID: testUUID("remote-identity-old-job"), RepoIdentity: "https://example.com/team/project.git",
+		UUID: testUUID("remote-identity-old-job"), RepoIdentity: "https://example.com/team/project.git", RepoIdentitySource: "remote",
 		CommitSHA: "abc123", CommitTimestamp: now, GitRef: "main", Agent: "test",
 		JobType: JobTypeReview, Status: "done", EnqueuedAt: now, UpdatedAt: now,
 		SourceMachineID: testUUID("remote-identity-peer"),
@@ -251,13 +251,14 @@ func TestPullJobKeepsExistingRepositoryAndCommit(t *testing.T) {
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	var oldCommit int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&oldCommit))
-	checkout, err := h.db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project.git")
+	checkout, err := h.db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project.git", "remote")
 	require.NoError(t, err)
 	job.UpdatedAt = now.Add(time.Minute)
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	var repoID, commitID int64
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))
 	assert.Equal(t, oldCommit, commitID)
+	assert.NotEqual(t, checkout.ID, repoID)
 	job.UUID = testUUID("remote-identity-new-job")
 	require.NoError(t, worker.pullJob(t.Context(), s, job))
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&repoID, &commitID))

@@ -15,6 +15,18 @@ func TrackedIdentityMatches(stored, current string) bool {
 	return identity != "" && identity == RemoteIdentity(current)
 }
 
+// SameRemoteIdentity reports whether two supported remotes name the same repository.
+func SameRemoteIdentity(a, b string) bool {
+	if TrackedIdentityMatches(a, b) {
+		return true
+	}
+	same := isHTTPSRemote(a) && isHTTPSRemote(b) ||
+		isSSHRemote(a) && isSSHRemote(b) &&
+			strings.HasPrefix(a, "ssh://") == strings.HasPrefix(b, "ssh://")
+	id := RemoteIdentity(a)
+	return same && id != "" && id == RemoteIdentity(b)
+}
+
 // RemoteIdentity returns a network remote's host and repository path.
 func RemoteIdentity(remote string) string {
 	if strings.Contains(remote, "://") {
