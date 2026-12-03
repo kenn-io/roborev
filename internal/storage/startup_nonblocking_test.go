@@ -780,3 +780,302 @@ func TestRestoreLegacyPageSkipsArchiveRetiredByRerun(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, got.Output, "Rerun passed.")
 }
+
+func TestGetPanelMemberReviewsIncludesArchivedLegacyReview(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := Open(path)
+	require.NoError(t, err)
+
+	repo := createRepo(t, db, t.TempDir())
+	runID := testUUID("archived-legacy-panel")
+	archivedMember, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:           repo.ID,
+		GitRef:           "panel-head",
+		Agent:            "test",
+		ReviewType:       "security",
+		PanelRunUUID:     &runID,
+		PanelRole:        PanelRoleMember,
+		PanelMemberName:  "sec",
+		PanelMemberIndex: 0,
+	})
+	require.NoError(t, err)
+	retiredMember, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:           repo.ID,
+		GitRef:           "panel-head",
+		Agent:            "test",
+		ReviewType:       "default",
+		PanelRunUUID:     &runID,
+		PanelRole:        PanelRoleMember,
+		PanelMemberName:  "general",
+		PanelMemberIndex: 1,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id IN (?, ?)`, archivedMember.ID, retiredMember.ID)
+	require.NoError(t, err)
+	// Seed an unresolved archive awaiting restoration (no active reviews row)
+	// and a retired archive (resolved_at set) that must stay ignored.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, verdict_bool, structured_output, uuid, migration_error, resolved_at)
+		VALUES (?, 'test', 'Medium: archived finding awaits restoration.', datetime('now'), 0, 0, NULL, ?, 'unstructured', NULL),
+		       (?, 'test', 'Retired finding from superseded attempt.', datetime('now'), 0, 0, NULL, ?, 'unstructured', datetime('now'))
+	`, archivedMember.ID, testUUID("archived-legacy-member"), retiredMember.ID, testUUID("retired-legacy-member"))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+	members, err := deferred.GetPanelMemberReviews(runID)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+
+	assert.Equal(archivedMember.ID, members[0].JobID)
+	assert.Contains(members[0].Output, "Medium: archived finding awaits restoration.")
+	require.NotNil(t, members[0].VerdictBool)
+	assert.Equal(0, *members[0].VerdictBool)
+	doc, err := structuredreview.Decode(members[0].StructuredOutput)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Legacy)
+	assert.Equal("Medium: archived finding awaits restoration.", doc.Legacy.Markdown)
+	require.NotNil(t, doc.Legacy.RecordedVerdict)
+	assert.False(*doc.Legacy.RecordedVerdict)
+
+	assert.Equal(retiredMember.ID, members[1].JobID)
+	assert.Empty(members[1].Output)
+	assert.Empty(members[1].StructuredOutput)
+}
+
+func TestExportReviewsContentPreservesPendingLegacyProseAndSubagents(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := Open(path)
+	require.NoError(t, err)
+
+	repo := createRepo(t, db, t.TempDir())
+	standaloneJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "standalone-legacy", Agent: "test"})
+	require.NoError(t, err)
+	runID := testUUID("export-legacy-panel")
+	memberJob, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:           repo.ID,
+		GitRef:           "panel-head",
+		Agent:            "test",
+		ReviewType:       "security",
+		PanelRunUUID:     &runID,
+		PanelRole:        PanelRoleMember,
+		PanelMemberName:  "sec",
+		PanelMemberIndex: 0,
+	})
+	require.NoError(t, err)
+	synthJob, err := db.EnqueueJob(EnqueueOpts{
+		RepoID:       repo.ID,
+		GitRef:       "panel-head",
+		Agent:        "test",
+		JobType:      JobTypeSynthesis,
+		PanelRunUUID: &runID,
+		PanelRole:    PanelRoleSynthesis,
+	})
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id IN (?, ?, ?)`, standaloneJob.ID, memberJob.ID, synthJob.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+		VALUES (?, 'test', 'High: standalone legacy prose.', NULL, 0, ?),
+		       (?, 'test', 'Medium: panel member legacy prose.', NULL, 0, ?),
+		       (?, 'test', 'Combined legacy panel summary.', NULL, 1, ?)
+	`,
+		standaloneJob.ID, testUUID("export-standalone-rev"),
+		memberJob.ID, testUUID("export-member-rev"),
+		synthJob.ID, testUUID("export-synth-rev"),
+	)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+	page, err := deferred.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent})
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 2)
+
+	byID := make(map[uuid.UUID]ExportReview, len(page.Reviews))
+	for _, r := range page.Reviews {
+		byID[r.ReviewID] = r
+	}
+
+	standalone := byID[testUUID("export-standalone-rev")]
+	require.NotNil(t, standalone.Content)
+	assert.Contains(*standalone.Content, "High: standalone legacy prose.")
+	require.NotNil(t, standalone.Document)
+	require.NotNil(t, standalone.Document.Legacy)
+	assert.Equal("High: standalone legacy prose.", standalone.Document.Legacy.Markdown)
+	require.NotNil(t, standalone.Document.Legacy.RecordedVerdict)
+	assert.False(*standalone.Document.Legacy.RecordedVerdict)
+
+	synth := byID[testUUID("export-synth-rev")]
+	require.NotNil(t, synth.Content)
+	assert.Contains(*synth.Content, "Combined legacy panel summary.")
+	require.NotNil(t, synth.Document)
+	require.NotNil(t, synth.Document.Legacy)
+	assert.Equal("Combined legacy panel summary.", synth.Document.Legacy.Markdown)
+	require.NotNil(t, synth.Document.Legacy.RecordedVerdict)
+	assert.True(*synth.Document.Legacy.RecordedVerdict)
+
+	require.Len(t, synth.Subagents, 1)
+	require.NotNil(t, synth.Subagents[0].Content)
+	assert.Contains(*synth.Subagents[0].Content, "Medium: panel member legacy prose.")
+	require.NotNil(t, synth.Subagents[0].Document)
+	require.NotNil(t, synth.Subagents[0].Document.Legacy)
+	assert.Equal("Medium: panel member legacy prose.", synth.Subagents[0].Document.Legacy.Markdown)
+	require.NotNil(t, synth.Subagents[0].Document.Legacy.RecordedVerdict)
+	assert.False(*synth.Subagents[0].Document.Legacy.RecordedVerdict)
+}
+
+func TestCIStartupAttemptRepairContextCancelsActiveWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("rearm failed attempts", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		setupDB, err := Open(path)
+		require.NoError(t, err)
+		repo := createRepo(t, setupDB, t.TempDir())
+		runID := testUUID("ci-rearm-cancel-panel")
+		member, err := setupDB.EnqueueJob(EnqueueOpts{
+			RepoID:           repo.ID,
+			GitRef:           "deadbeef",
+			Agent:            "test",
+			PanelRunUUID:     &runID,
+			PanelRole:        PanelRoleMember,
+			PanelMemberName:  "m0",
+			PanelMemberIndex: 0,
+		})
+		require.NoError(t, err)
+		_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', error = 'provider failure' WHERE id = ?`, member.ID)
+		require.NoError(t, err)
+		_, err = setupDB.ExecContext(ctx, `
+			INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, outcome)
+			VALUES ('org/repo', 42, 'deadbeef', ?, ?)
+		`, runID, PanelOutcomeNoReviewPosted)
+		require.NoError(t, err)
+		_, err = setupDB.ExecContext(ctx, `
+			INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, updated_at)
+			VALUES ('org/repo', 42, 'deadbeef', 'done', 3, 'transient', datetime('now'), datetime('now'))
+		`)
+		require.NoError(t, err)
+		require.NoError(t, setupDB.Close())
+
+		paused := make(chan struct{})
+		var once sync.Once
+		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
+			if !strings.Contains(query, "UPDATE ci_pr_review_attempts") {
+				return nil
+			}
+			if execCtx.Done() == nil {
+				return fmt.Errorf("rearm update dropped caller context")
+			}
+			once.Do(func() { close(paused) })
+			<-execCtx.Done()
+			return execCtx.Err()
+		})
+
+		repairCtx, cancelRepair := context.WithCancel(ctx)
+		defer cancelRepair()
+		repairErr := make(chan error, 1)
+		go func() {
+			_, err := db.RearmFailedReviewAttemptsContext(repairCtx, time.Now())
+			repairErr <- err
+		}()
+
+		entered := false
+		select {
+		case <-paused:
+			entered = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, entered, "RearmFailedReviewAttemptsContext did not reach active UPDATE")
+
+		drainDone := make(chan error, 1)
+		go func() {
+			drainDone <- db.SetShutdownDraining(true)
+		}()
+		// Wall-clock wait: drain write queues behind active SQLite transaction on the write gate.
+		require.Eventually(t, func() bool {
+			return db.writeGateWaiters() > 0
+		}, 5*time.Second, time.Millisecond)
+
+		cancelRepair()
+		require.ErrorIs(t, <-repairErr, context.Canceled)
+		require.NoError(t, <-drainDone)
+	})
+
+	t.Run("make transient attempts due", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		setupDB, err := Open(path)
+		require.NoError(t, err)
+		future := time.Now().Add(time.Hour).Format(time.RFC3339)
+		_, err = setupDB.ExecContext(ctx, `
+			INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, next_attempt_at, updated_at)
+			VALUES ('org/repo', 43, 'cafebabe', 'deferred', 1, 'transient', datetime('now'), ?, datetime('now'))
+		`, future)
+		require.NoError(t, err)
+		require.NoError(t, setupDB.Close())
+
+		paused := make(chan struct{})
+		var once sync.Once
+		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
+			if !strings.Contains(query, "UPDATE ci_pr_review_attempts") {
+				return nil
+			}
+			if execCtx.Done() == nil {
+				return fmt.Errorf("transient due update dropped caller context")
+			}
+			once.Do(func() { close(paused) })
+			<-execCtx.Done()
+			return execCtx.Err()
+		})
+
+		repairCtx, cancelRepair := context.WithCancel(ctx)
+		defer cancelRepair()
+		repairErr := make(chan error, 1)
+		go func() {
+			_, err := db.MakeTransientReviewAttemptsDueContext(repairCtx, time.Now())
+			repairErr <- err
+		}()
+
+		entered := false
+		select {
+		case <-paused:
+			entered = true
+		case <-time.After(5 * time.Second):
+		}
+		require.True(t, entered, "MakeTransientReviewAttemptsDueContext did not reach active UPDATE")
+
+		drainDone := make(chan error, 1)
+		go func() {
+			drainDone <- db.SetShutdownDraining(true)
+		}()
+		// Wall-clock wait: drain write queues behind active SQLite update on the write gate.
+		require.Eventually(t, func() bool {
+			return db.writeGateWaiters() > 0
+		}, 5*time.Second, time.Millisecond)
+
+		cancelRepair()
+		require.ErrorIs(t, <-repairErr, context.Canceled)
+		require.NoError(t, <-drainDone)
+	})
+}

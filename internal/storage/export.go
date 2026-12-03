@@ -286,6 +286,7 @@ type exportReviewRow struct {
 	reviewUpdated       sql.NullString
 	document            *ExportDocument
 	output              sql.NullString
+	legacyOutput        sql.NullString
 	status              string
 	enqueuedAt          string
 	startedAt           sql.NullString
@@ -341,7 +342,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 	pageLimit := opts.Limit
 	page := ExportReviewsPage{Reviews: []ExportReview{}}
 	for rows.Next() {
-		row, err := scanExportReviewRow(rows)
+		row, err := scanExportReviewRow(rows, db.allowPendingLegacyReviews)
 		if err != nil {
 			return ExportReviewsPage{}, err
 		}
@@ -386,8 +387,10 @@ func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCur
 
 func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (string, []any) {
 	outputExpr := "NULL"
+	legacyOutputExpr := "NULL"
 	if opts.Profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
+		legacyOutputExpr = "rv.output"
 	}
 	completedExpr := sqliteNormalizedTimestampExpr("rv.created_at")
 	var conditions []string
@@ -437,7 +440,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 
 	query := `
 		SELECT rv.uuid, NULLIF(j.source_machine_id, ''), j.uuid, rv.verdict_bool, rv.created_at,
-		       COALESCE(rv.closed, 0), rv.updated_at, ` + outputExpr + `,
+		       COALESCE(rv.closed, 0), rv.updated_at, ` + outputExpr + `, ` + legacyOutputExpr + `,
 		       j.status, j.enqueued_at, j.started_at, j.finished_at, j.agent, j.model,
 		       j.git_ref, COALESCE(j.job_type, 'review'), j.branch, j.ci_base_branch,
 		       j.panel_run_uuid, j.panel_role, j.token_usage,
@@ -453,7 +456,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 	return query, args
 }
 
-func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
+func scanExportReviewRow(rows *sql.Rows, allowPendingLegacy bool) (exportReviewRow, error) {
 	var row exportReviewRow
 	err := rows.Scan(
 		&row.reviewID,
@@ -464,6 +467,7 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.closed,
 		&row.reviewUpdated,
 		&row.output,
+		&row.legacyOutput,
 		&row.status,
 		&row.enqueuedAt,
 		&row.startedAt,
@@ -485,13 +489,26 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 		&row.ciHeadSHA,
 		&row.resumeSourceJobUUID,
 	)
-	if err == nil && row.output.Valid {
-		doc, decodeErr := structuredreview.Decode(jsontext.Value(row.output.String))
-		if decodeErr != nil {
-			return row, decodeErr
+	if err == nil {
+		if row.output.Valid && strings.TrimSpace(row.output.String) != "" {
+			doc, decodeErr := structuredreview.Decode(jsontext.Value(row.output.String))
+			if decodeErr != nil {
+				return row, decodeErr
+			}
+			row.output.String = doc.Markdown("")
+			row.document = &ExportDocument{Document: doc}
+		} else if allowPendingLegacy && row.legacyOutput.Valid && row.legacyOutput.String != "" {
+			doc := pendingLegacyDocument(row.legacyOutput.String, row.verdictBool)
+			row.output = sql.NullString{String: doc.Markdown(""), Valid: true}
+			row.document = &ExportDocument{Document: doc}
+		} else if row.output.Valid {
+			doc, decodeErr := structuredreview.Decode(jsontext.Value(row.output.String))
+			if decodeErr != nil {
+				return row, decodeErr
+			}
+			row.output.String = doc.Markdown("")
+			row.document = &ExportDocument{Document: doc}
 		}
-		row.output.String = doc.Markdown("")
-		row.document = &ExportDocument{Document: doc}
 	}
 
 	return row, err
@@ -574,11 +591,13 @@ func (row exportReviewRow) exportCommitSHA() string {
 
 func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]ExportSubagent, error) {
 	outputExpr := "NULL"
+	legacyOutputExpr := "NULL"
 	if profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
+		legacyOutputExpr = "rv.output"
 	}
 	rows, err := db.Query(`
-		SELECT rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`,
+		SELECT rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`, `+legacyOutputExpr+`,
 		       j.agent, j.model, j.review_type, j.panel_member_name, j.started_at, j.finished_at,
 		       j.token_usage, j.resume_source_job_uuid, j.non_voting
 		FROM review_jobs j
@@ -600,6 +619,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 		var verdictBool sql.NullInt64
 		var completedAt string
 		var output sql.NullString
+		var legacyOutput sql.NullString
 		var agentName string
 		var model sql.NullString
 		var reviewType sql.NullString
@@ -609,7 +629,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 		var tokenUsage sql.NullString
 		var resumeSource sql.Null[uuid.UUID]
 		var nonVoting bool
-		if err := rows.Scan(&reviewID, &verdictBool, &completedAt, &output,
+		if err := rows.Scan(&reviewID, &verdictBool, &completedAt, &output, &legacyOutput,
 			&agentName, &model, &reviewType, &memberName, &startedAt,
 			&finishedAt, &tokenUsage, &resumeSource, &nonVoting); err != nil {
 			return nil, err
@@ -633,13 +653,26 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 		if resumeSource.Valid {
 			sub.ResumeSourceJobUUID = &resumeSource.V
 		}
-		if profile == ExportProfileContent && output.Valid {
-			doc, err := structuredreview.Decode(jsontext.Value(output.String))
-			if err != nil {
-				return nil, err
+		if profile == ExportProfileContent {
+			if output.Valid && strings.TrimSpace(output.String) != "" {
+				doc, err := structuredreview.Decode(jsontext.Value(output.String))
+				if err != nil {
+					return nil, err
+				}
+				sub.Content = new(doc.Markdown(""))
+				sub.Document = &ExportDocument{Document: doc}
+			} else if db.allowPendingLegacyReviews && legacyOutput.Valid && legacyOutput.String != "" {
+				doc := pendingLegacyDocument(legacyOutput.String, verdictBool)
+				sub.Content = new(doc.Markdown(""))
+				sub.Document = &ExportDocument{Document: doc}
+			} else if output.Valid {
+				doc, err := structuredreview.Decode(jsontext.Value(output.String))
+				if err != nil {
+					return nil, err
+				}
+				sub.Content = new(doc.Markdown(""))
+				sub.Document = &ExportDocument{Document: doc}
 			}
-			sub.Content = new(doc.Markdown(""))
-			sub.Document = &ExportDocument{Document: doc}
 		}
 		out = append(out, sub)
 	}

@@ -622,3 +622,83 @@ func TestHealthSearchOpenFailureDegradesHealthyWithoutBlockingReady(t *testing.T
 	assert.True(health.Healthy)
 	assert.False(hasComponent(health.Components, "search"))
 }
+
+func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
+	testenv.SetDataDir(t)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.Web.Enabled = false
+	cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+	cfg.CI.Enabled = true
+	cfg.CI.Repos = []string{"org/repo"}
+	server := NewServer(db, cfg, "")
+
+	// Hold the SQLite write gate inside CI poller startup repair until ctx is canceled.
+	repairHoldingWrite := make(chan struct{})
+	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+	ciPoller.startupRepairFn = func(ctx context.Context) {
+		tx, txErr := db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		close(repairHoldingWrite)
+		<-ctx.Done()
+	}
+	server.SetCIPoller(ciPoller)
+	ciPoller.SetReadySignal(server.Ready())
+	require.NoError(t, ciPoller.Start())
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(t.Context()) }()
+
+	ready := false
+	select {
+	case <-server.Ready():
+		ready = true
+	case startErr := <-errCh:
+		require.NoError(t, startErr)
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, ready, "server did not reach ready state")
+
+	holding := false
+	select {
+	case <-repairHoldingWrite:
+		holding = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, holding, "CI startup repair did not acquire SQLite write lock")
+
+	// /api/shutdown must cancel CI startup repair before writing shutdown_draining
+	// so shutdown succeeds promptly while leaving the completion listener active
+	// until Stop drains workers.
+	out, err := server.humaShutdown(t.Context(), &struct{}{})
+	require.NoError(t, err)
+	assert.Equal(t, "shutting down", out.Body.Status)
+
+	// Confirm the polling/repair loop exited while the completion listener stays
+	// alive for draining workers until Stop runs.
+	pollExited := false
+	select {
+	case <-server.ciPoller.doneCh:
+		pollExited = true
+	case <-time.After(5 * time.Second):
+	}
+	assert.True(t, pollExited, "CI poller loop must exit promptly when startup repair is canceled")
+	eventListenerStopped := false
+	select {
+	case <-server.ciPoller.eventDoneCh:
+		eventListenerStopped = true
+	default:
+	}
+	assert.False(t, eventListenerStopped, "CI completion listener must remain active during shutdown drain")
+
+	stopTestServer(t, server, errCh)
+}

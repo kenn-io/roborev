@@ -4662,6 +4662,9 @@ func (s *Server) InterruptShutdown(ctx context.Context) error {
 	if s.syncWorker != nil {
 		s.syncWorker.CancelStartupBackfills()
 	}
+	if s.ciPoller != nil {
+		s.ciPoller.CancelStartupRepair()
+	}
 	// Hold attempt transitions across the claim gate and the running-job
 	// snapshot so no job can start between them without being interrupted.
 	s.workerPool.attemptTransitionsMu.Lock()
@@ -4695,6 +4698,9 @@ func (s *Server) beginShutdownDrain() error {
 	s.cancelBackgroundStartupTasks()
 	if s.syncWorker != nil {
 		s.syncWorker.CancelStartupBackfills()
+	}
+	if s.ciPoller != nil {
+		s.ciPoller.CancelStartupRepair()
 	}
 	if s.updateDrain == nil {
 		if err := s.db.SetShutdownDraining(true); err != nil {

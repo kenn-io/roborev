@@ -272,23 +272,27 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 	return applyReviewScanWithPending(review, fields, false)
 }
 
+func pendingLegacyDocument(markdown string, verdictBool sql.NullInt64) structuredreview.Document {
+	var recordedVerdict *bool
+	if verdictBool.Valid {
+		recordedVerdict = new(verdictBool.Int64 != 0)
+	}
+	return structuredreview.Document{
+		SchemaVersion: structuredreview.LegacySchemaVersion,
+		Legacy: &structuredreview.LegacyDocument{
+			Markdown:        markdown,
+			RecordedVerdict: recordedVerdict,
+		},
+	}
+}
+
 func applyReviewScanWithPending(review *Review, fields reviewScanFields, allowPendingLegacy bool) error {
 	var legacyDoc *structuredreview.Document
 	if requiresReviewDocument(fields.JobType) {
 		if allowPendingLegacy && strings.TrimSpace(fields.StructuredOutput.String) == "" && review.Output != "" {
 			// Historical prose-only reviews can still exist briefly while
 			// deferred startup maintenance converts them in the background.
-			var recordedVerdict *bool
-			if fields.VerdictBool.Valid {
-				recordedVerdict = new(fields.VerdictBool.Int64 != 0)
-			}
-			doc := structuredreview.Document{
-				SchemaVersion: structuredreview.LegacySchemaVersion,
-				Legacy: &structuredreview.LegacyDocument{
-					Markdown:        review.Output,
-					RecordedVerdict: recordedVerdict,
-				},
-			}
+			doc := pendingLegacyDocument(review.Output, fields.VerdictBool)
 			legacyDoc = &doc
 			review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
 		} else {

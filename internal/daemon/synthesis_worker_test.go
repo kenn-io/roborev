@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/tokens"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 type observingBroadcaster struct {
@@ -1683,4 +1684,122 @@ func TestSynthesisTimeoutFailsOver(t *testing.T) {
 			assertTimeoutFailsOver(t, tc, releaseAndClaimSynthesis(t, tc, runUUID), tt.wantBackup, &calls)
 		})
 	}
+}
+
+func TestSynthesisPendingLegacyMembersBypassShortcuts(t *testing.T) {
+	t.Parallel()
+
+	openDeferredPanelDB := func(t *testing.T, memberOutputs []string, verdicts []int) (*storage.DB, *WorkerPool, uuid.UUID, *storage.ReviewJob, *synthesisEntrypointTestAgent) {
+		t.Helper()
+		ctx := t.Context()
+		path := filepath.Join(t.TempDir(), "reviews.db")
+		setupDB, err := storage.Open(path)
+		require.NoError(t, err)
+
+		repoDir := t.TempDir()
+		repo, err := setupDB.GetOrCreateRepo(repoDir)
+		require.NoError(t, err)
+
+		synthAgent := &synthesisEntrypointTestAgent{
+			name:   "legacy-panel-synth-" + t.Name(),
+			result: `{"schema_version":4,"summary":"Synthesized from legacy prose.","verdict":"pass","findings":[{"severity":"low","kind":"improvement","confidence":0.7,"problem":"unused helper reported in prose","fix":"remove helper","file":null,"start_line":null,"end_line":null,"sources":[1]}]}`,
+		}
+		agent.RegisterForTest(t, synthAgent)
+
+		runID := uuid.New()
+		for i, prose := range memberOutputs {
+			member, err := setupDB.EnqueueJob(storage.EnqueueOpts{
+				RepoID:           repo.ID,
+				GitRef:           "panel-head",
+				Agent:            "test",
+				ReviewType:       "default",
+				PanelRunUUID:     &runID,
+				PanelRole:        storage.PanelRoleMember,
+				PanelMemberName:  fmt.Sprintf("m%d", i),
+				PanelMemberIndex: i,
+			})
+			require.NoError(t, err)
+			_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, member.ID)
+			require.NoError(t, err)
+			_, err = setupDB.ExecContext(ctx, `
+				INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+				VALUES (?, 'test', ?, NULL, ?, ?)
+			`, member.ID, prose, verdicts[i], uuid.New())
+			require.NoError(t, err)
+		}
+		synthJob, err := setupDB.EnqueueJob(storage.EnqueueOpts{
+			RepoID:       repo.ID,
+			GitRef:       "panel-head",
+			Agent:        synthAgent.name,
+			JobType:      storage.JobTypeSynthesis,
+			PanelRunUUID: &runID,
+			PanelRole:    storage.PanelRoleSynthesis,
+			MinSeverity:  "medium",
+		})
+		require.NoError(t, err)
+		_, err = setupDB.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, storage.SyncStateHistoricalReviewsMigrated)
+		require.NoError(t, err)
+		require.NoError(t, setupDB.Close())
+
+		deferred, err := storage.OpenWithOptions(path, storage.OpenOptions{DeferMaintenance: true})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, deferred.Close()) })
+
+		cfg := config.DefaultConfig()
+		pool := NewWorkerPool(deferred, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+		claimed, err := deferred.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.Equal(t, synthJob.ID, claimed.ID)
+		return deferred, pool, runID, claimed, synthAgent
+	}
+
+	t.Run("passing multi-member prose bypasses clean-panel shortcut", func(t *testing.T) {
+		t.Parallel()
+		assert := assert.New(t)
+		db, pool, _, synth, synthAgent := openDeferredPanelDB(
+			t,
+			[]string{
+				"Low: unused helper can be removed.",
+				"Low: minor naming inconsistency in helper.",
+			},
+			[]int{1, 1},
+		)
+
+		pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+
+		stored, err := db.GetJobByID(synth.ID)
+		require.NoError(t, err)
+		assert.Equal(storage.JobStatusDone, stored.Status)
+		assert.Contains(synthAgent.synthPrompt, "Low: unused helper can be removed.")
+		assert.Contains(synthAgent.synthPrompt, "Low: minor naming inconsistency in helper.")
+
+		review, err := db.GetReviewByJobID(synth.ID)
+		require.NoError(t, err)
+		assert.Contains(review.Output, "unused helper reported in prose")
+		assert.NotEqual("No issues found.", review.Output)
+	})
+
+	t.Run("single legacy member bypasses verbatim passthrough", func(t *testing.T) {
+		t.Parallel()
+		assert := assert.New(t)
+		db, pool, _, synth, synthAgent := openDeferredPanelDB(
+			t,
+			[]string{"Low: unused helper can be removed."},
+			[]int{1},
+		)
+
+		pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+
+		stored, err := db.GetJobByID(synth.ID)
+		require.NoError(t, err)
+		assert.Equal(storage.JobStatusDone, stored.Status)
+		assert.Contains(synthAgent.synthPrompt, "Low: unused helper can be removed.")
+
+		review, err := db.GetReviewByJobID(synth.ID)
+		require.NoError(t, err)
+		assert.Contains(review.Output, "unused helper reported in prose")
+		schemaVersion, ok := review.StructuredOutput["schema_version"].(float64)
+		require.True(t, ok)
+		assert.Equal(structuredreview.SchemaVersion, int(schemaVersion))
+	})
 }

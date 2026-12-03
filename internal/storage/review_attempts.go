@@ -175,8 +175,12 @@ func (db *DB) DeferReviewAttempt(repo string, pr int, sha, errClass, excerpt str
 // provider recovers should let the retry sweep run immediately. Genuine
 // deterministic failures keep their scheduled backoff.
 func (db *DB) MakeTransientReviewAttemptsDue(now time.Time) (int64, error) {
+	return db.MakeTransientReviewAttemptsDueContext(context.Background(), now)
+}
+
+func (db *DB) MakeTransientReviewAttemptsDueContext(ctx context.Context, now time.Time) (int64, error) {
 	nowTS := now.Format(time.RFC3339)
-	res, err := db.Exec(`
+	res, err := db.ExecContext(ctx, `
 		UPDATE ci_pr_review_attempts
 		SET next_attempt_at = ?, updated_at = ?
 		WHERE state = 'deferred'
@@ -201,12 +205,16 @@ func (db *DB) MakeTransientReviewAttemptsDue(now time.Time) (int64, error) {
 // does not clear failure health. Empty results and permanent GitHub failures
 // are not agent failures and remain terminal.
 func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
-	tx, err := db.Begin()
+	return db.RearmFailedReviewAttemptsContext(context.Background(), now)
+}
+
+func (db *DB) RearmFailedReviewAttemptsContext(ctx context.Context, now time.Time) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.Query(`SELECT p.id, p.github_repo, p.pr_number, p.head_sha
+	rows, err := tx.QueryContext(ctx, `SELECT p.id, p.github_repo, p.pr_number, p.head_sha
 		FROM ci_pr_panels p JOIN ci_pr_review_attempts a
 		  ON a.github_repo = p.github_repo AND a.pr_number = p.pr_number AND a.head_sha = p.head_sha
 		WHERE a.state = 'done' AND a.last_error_class IN ('genuine', 'transient')
@@ -236,7 +244,7 @@ func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
 		return 0, err
 	}
 	for _, panel := range panels {
-		_, err := tx.Exec(`UPDATE ci_pr_review_attempts
+		_, err := tx.ExecContext(ctx, `UPDATE ci_pr_review_attempts
 			SET state = 'deferred', attempt = 0, consecutive_genuine_attempts = 0,
 			    first_attempt_at = ?, next_attempt_at = ?, updated_at = ?
 			WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
@@ -247,7 +255,7 @@ func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
 		}
 		// This finalized failure is retired to free retry ownership. It is
 		// posted history, so it has no unposted discard reason.
-		if _, err := tx.Exec(`UPDATE ci_pr_panels SET retired_at = ?, posting_claimed_at = NULL WHERE id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE ci_pr_panels SET retired_at = ?, posting_claimed_at = NULL WHERE id = ?`,
 			now.Format(time.RFC3339), panel.ID); err != nil {
 			return 0, err
 		}

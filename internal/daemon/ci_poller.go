@@ -155,26 +155,28 @@ type CIPoller struct {
 	// owned by the single poll goroutine.
 	quietHours *config.QuietHoursWindow
 
-	subID              int // broadcaster subscription ID for event listening
-	stopCh             chan struct{}
-	doneCh             chan struct{}
-	eventDoneCh        chan struct{}
-	readyCh            <-chan struct{}
-	cancelFunc         context.CancelFunc // cancels the context for external commands
-	mu                 sync.Mutex
-	running            bool
-	stopping           bool
-	pollStopping       bool
-	eventsStopping     bool
-	prCommentIDs       map[ciPRKey]int64                // guarded by mu
-	refusedPanelPosts  map[int64]bool                   // guarded by mu
-	skipPublished      map[ciSkipKey]string             // guarded by mu
-	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
-	monitoredRepos     []string                         // last successful discovery; guarded by mu
-	dispatchingRetries map[ciPollTarget]int             // live retry enqueue owners; guarded by mu
-	codeowners         map[ciCodeownersKey]ciCodeowners // CODEOWNERS reads per repo and base branch for the current poll; guarded by mu
-	trustedActors      map[string]map[string]struct{}   // collaborator reads per repo for the current poll; guarded by mu
-	initialPollPending bool                             // guarded by mu; startup has not established health yet
+	subID                 int // broadcaster subscription ID for event listening
+	stopCh                chan struct{}
+	doneCh                chan struct{}
+	eventDoneCh           chan struct{}
+	readyCh               <-chan struct{}
+	cancelFunc            context.CancelFunc // cancels the context for external commands
+	startupRepairCancel   context.CancelFunc // guarded by mu; cancels in-flight startup attempt repair on shutdown drain
+	startupRepairCanceled bool               // guarded by mu; skips startup repair and polling once shutdown drain starts
+	mu                    sync.Mutex
+	running               bool
+	stopping              bool
+	pollStopping          bool
+	eventsStopping        bool
+	prCommentIDs          map[ciPRKey]int64                // guarded by mu
+	refusedPanelPosts     map[int64]bool                   // guarded by mu
+	skipPublished         map[ciSkipKey]string             // guarded by mu
+	pollErrors            map[ciPollTarget]ciPollFailure   // guarded by mu
+	monitoredRepos        []string                         // last successful discovery; guarded by mu
+	dispatchingRetries    map[ciPollTarget]int             // live retry enqueue owners; guarded by mu
+	codeowners            map[ciCodeownersKey]ciCodeowners // CODEOWNERS reads per repo and base branch for the current poll; guarded by mu
+	trustedActors         map[string]map[string]struct{}   // collaborator reads per repo for the current poll; guarded by mu
+	initialPollPending    bool                             // guarded by mu; startup has not established health yet
 }
 
 type ciPRKey struct {
@@ -327,6 +329,8 @@ func (p *CIPoller) Start() error {
 	p.doneCh = make(chan struct{})
 	p.eventDoneCh = make(chan struct{})
 	p.cancelFunc = cancel
+	p.startupRepairCancel = nil
+	p.startupRepairCanceled = false
 	p.running = true
 	p.initialPollPending = true
 	p.stopping = false
@@ -481,6 +485,26 @@ func (p *CIPoller) SetReadySignal(ch <-chan struct{}) {
 	p.mu.Unlock()
 }
 
+// CancelStartupRepair interrupts in-flight CI startup attempt repair before
+// shutdown drain writes so a long SQLite update releases the write gate
+// promptly while keeping the event listener subscribed for completion draining.
+func (p *CIPoller) CancelStartupRepair() {
+	p.mu.Lock()
+	p.startupRepairCanceled = true
+	cancel := p.startupRepairCancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (p *CIPoller) isStartupRepairCanceled() bool {
+	p.mu.Lock()
+	canceled := p.startupRepairCanceled
+	p.mu.Unlock()
+	return canceled
+}
+
 func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interval time.Duration) {
 	defer close(doneCh)
 
@@ -495,11 +519,11 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 		}
 	}
 
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || p.isStartupRepairCanceled() {
 		return
 	}
 	p.runStartupAttemptRepair(ctx)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || p.isStartupRepairCanceled() {
 		return
 	}
 
@@ -524,24 +548,42 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 }
 
 func (p *CIPoller) runStartupAttemptRepair(ctx context.Context) {
-	if p.startupRepairFn != nil {
-		p.startupRepairFn(ctx)
+	p.mu.Lock()
+	if p.startupRepairCanceled {
+		p.mu.Unlock()
 		return
 	}
-	p.rearmAndWakeStartupAttempts(ctx)
+	repairCtx, cancel := context.WithCancel(ctx)
+	p.startupRepairCancel = cancel
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.startupRepairCancel = nil
+		p.mu.Unlock()
+		cancel()
+	}()
+	if p.startupRepairFn != nil {
+		p.startupRepairFn(repairCtx)
+		return
+	}
+	p.rearmAndWakeStartupAttempts(repairCtx)
 }
 
 func (p *CIPoller) rearmAndWakeStartupAttempts(ctx context.Context) {
-	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
-		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
+	if rearmed, err := p.db.RearmFailedReviewAttemptsContext(ctx, time.Now()); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
+		}
 	} else if rearmed > 0 {
 		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
-		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
+	if woke, err := p.db.MakeTransientReviewAttemptsDueContext(ctx, time.Now()); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
+		}
 	} else if woke > 0 {
 		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
 	}
