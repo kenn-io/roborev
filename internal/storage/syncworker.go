@@ -382,7 +382,7 @@ func (w *SyncWorker) FinalPush() error {
 	var totalJobs, totalReviews, totalResponses int
 	cur := pushCursor{}
 	for {
-		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
+		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
@@ -393,7 +393,7 @@ func (w *SyncWorker) FinalPush() error {
 		totalResponses += stats.Responses
 
 		// If no items were pushed this round, we're done
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) || reportableSyncError(w.passError)) {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused) || reportableSyncError(w.passError)) {
 			break
 		}
 	}
@@ -481,7 +481,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	batchNum := 0
 	cur := pushCursor{unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
 	for batchNum < maxPushBatches {
-		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
+		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
@@ -496,7 +496,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 
 		// If nothing was pushed, we're done with push phase
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {
-			if reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) {
+			if reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused) {
 				break
 			}
 			continue
@@ -868,7 +868,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil {
 			return false, nil
 		}
-		prevJob, prevReview, prevRefused, prevAcknowledged := cur.job, cur.reviewJob, len(cur.refusedComments), cur.acknowledged
+		prevJob, prevReview, prevComment, prevRefused, prevAcknowledged := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments), cur.acknowledged
 		err := syncPass()
 		if err == nil {
 			return true, nil
@@ -880,7 +880,7 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if ctx.Err() != nil || probe() != nil {
 			return false, nil
 		}
-		if cur.job != prevJob || cur.reviewJob != prevReview || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged {
+		if cur.job != prevJob || cur.reviewJob != prevReview || cur.comment != prevComment || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged {
 			stalled = 0
 		} else {
 			stalled++
@@ -917,7 +917,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	failed := false
 	for {
 		w.passError = nil
-		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
+		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, cur)
 		cur.acknowledged += stats.Jobs + stats.Reviews + stats.Responses
 		if err == nil {
@@ -928,10 +928,10 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
-			cur.job, cur.reviewJob = prevJob, prevReview // replay the interrupted batch
+			cur.job, cur.reviewJob, cur.comment = prevJob, prevReview, prevComment // replay the interrupted batch
 			return fmt.Errorf("push: %w", classifySyncDeadline(ctx, err))
 		}
-		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && len(cur.refusedComments) == prevRefused) || batchFailed) {
+		if stats.Jobs == 0 && stats.Reviews == 0 && stats.Responses == 0 && ((cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused) || batchFailed) {
 			break
 		}
 		totalJobs += stats.Jobs
@@ -1030,7 +1030,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
 	var jobs []SyncableJob
-	if cur.unsentJobs == nil || !cur.commentsStarted {
+	if !cur.commentsStarted {
 		jobs, err = w.db.jobsToSync(machineID, cur.job, syncBatchSize)
 		if err != nil {
 			return stats, fmt.Errorf("get jobs to sync: %w", err)
@@ -1137,26 +1137,19 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	// Finish scanning jobs before comments so a newly synced parent cannot
-	// make an earlier comment eligible behind the manual sync's cursor.
-	if cur.unsentJobs != nil && len(jobs) > 0 {
+	// make an earlier comment eligible behind the cursor.
+	if len(jobs) > 0 {
 		return stats, nil
 	}
 	cur.commentsStarted = true
 
-	// Background passes retain their existing scan; manual sync visits each ID once.
-	afterID, limit := int64(0), syncBatchSize+len(cur.refusedComments)
-	if cur.unsentJobs != nil {
-		afterID, limit = cur.comment, syncBatchSize
-	}
-	rows, err := w.db.commentsToSync(machineID, afterID, limit)
+	rows, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
 	var responses []SyncableResponse
 	for _, response := range rows {
-		if cur.unsentJobs != nil {
-			cur.comment = response.ID
-		}
+		cur.comment = response.ID
 		if _, refused := cur.refusedComments[response.ID]; refused {
 			continue
 		}
