@@ -21,9 +21,9 @@ func RemoteIdentity(remote string) string {
 		if !isHTTPSRemote(remote) && !strings.HasPrefix(remote, "http://") && !strings.HasPrefix(remote, "ssh://") {
 			return ""
 		}
-		// Port 22 is the SSH default and does not change the remote host.
-		if parsed, err := url.Parse(remote); err == nil && parsed.Scheme == "ssh" && parsed.Port() == "22" {
-			parsed.Host = strings.TrimSuffix(parsed.Host, ":22")
+		// Default ports do not change the remote host.
+		if parsed, err := url.Parse(remote); err == nil && ((parsed.Scheme == "ssh" && parsed.Port() == "22") || (parsed.Scheme == "https" && parsed.Port() == "443")) {
+			parsed.Host = strings.TrimSuffix(parsed.Host, ":"+parsed.Port())
 			remote = parsed.String()
 		}
 	} else if _, ok := scpPath(remote); !ok {
