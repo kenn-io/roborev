@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -417,7 +418,7 @@ func TestGoalReviewTimeoutFailsOver(t *testing.T) {
 	c.Pool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		calls++
 		<-ctx.Done()
-		return nil, &goalreview.ExecutionError{Err: ctx.Err()}
+		return nil, &goalreview.ExecutionError{Err: errors.New("signal: killed")}
 	})
 	claimed, err := c.DB.ClaimJob(testWorkerID)
 	require.NoError(t, err)

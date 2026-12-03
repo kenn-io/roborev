@@ -490,7 +490,7 @@ func TestWorkerPlanTimeoutMessageUsesPerJobTimeout(t *testing.T) {
 	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _ string, _ string, _ string, _ io.Writer) (string, error) {
 		calls++
 		<-ctx.Done()
-		return "", ctx.Err()
+		return "", nil
 	}})
 	t.Cleanup(func() { agent.Unregister(name) })
 	job := enqueuePlanTestJob(t, tc, name, prompt.EncodeFixPlan("Analyze cancellation", "Fix cancellation"))
