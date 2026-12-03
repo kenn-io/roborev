@@ -2523,11 +2523,12 @@ func TestIntegration_SyncCommentsSkipEarlierRefusals(t *testing.T) { //nolint:pa
 			}
 			env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
 			var err error
-			if mode == "sync now" {
+			switch mode {
+			case "sync now":
 				_, err = node.Worker.SyncNow()
-			} else if mode == "background" {
+			case "background":
 				err = node.Worker.doSync()
-			} else {
+			default:
 				err = node.Worker.FinalPush()
 			}
 			require.NoError(t, err)
