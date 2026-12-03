@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -380,7 +381,15 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 	case refused:
 		log.Printf("CI poller: default-branch status for %s will not be published: %v", target, sendErr)
 	case sendErr != nil:
-		log.Printf("CI poller: failed to set default-branch status for %s: %v", target, sendErr)
+		finished, err := p.db.CIBranchReviewFinishedAt(context.WithoutCancel(ctx), review)
+		if err != nil {
+			log.Printf("CI poller: error reading default-branch review finish time for %s: %v", target, err)
+		} else if reviewpkg.DefaultRetrySchedule.TransientExhausted(p.nowFn().Sub(finished)) {
+			refused = true
+			log.Printf("CI poller: giving up on default-branch status for %s after %s: %v", target, reviewpkg.DefaultRetrySchedule.TransientWall, sendErr)
+		} else {
+			log.Printf("CI poller: failed to set default-branch status for %s: %v", target, sendErr)
+		}
 	}
 	// The send already happened. Record its outcome even when the poller is
 	// stopping, so a restart does not publish the status again.
@@ -390,15 +399,12 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 }
 
 // errBranchStatusNoToken means the daemon has no GitHub credentials. Reviews
-// still run and are stored; only their commit statuses are skipped.
+// still run and are stored; their commit statuses wait for credentials.
 var errBranchStatusNoToken = errors.New("GitHub token required to publish commit status")
 
 // branchStatusRefused reports whether GitHub will never accept a commit status
 // from this daemon, so sending it again cannot succeed.
 func branchStatusRefused(err error) bool {
-	if errors.Is(err, errBranchStatusNoToken) || isPermanentGitHubAccessError(err) {
-		return true
-	}
 	// GitHub answers 422 for a commit it no longer has, such as one removed by
 	// a force push, and for a commit that already holds its maximum number of
 	// statuses for one context.
@@ -425,10 +431,8 @@ func (p *CIPoller) callSetBranchStatus(ctx context.Context, ghRepo, sha, state, 
 	}
 	err = client.SetNamedCommitStatus(ctx, ghRepo, sha, ciBranchStatusContext, state, description)
 	if err != nil && appErr != nil {
-		// The fallback token stood in for a GitHub App token that could not be
-		// fetched. Its rejection says nothing about what the App may do, so the
-		// GitHub error is not wrapped and the status stays retryable.
-		return fmt.Errorf("get GitHub App token: %w; fallback token: %s", appErr, err.Error())
+		// Preserve the fallback response so a missing commit stops retries.
+		return fmt.Errorf("get GitHub App token: %w; fallback token: %w", appErr, err)
 	}
 	return err
 }
