@@ -86,9 +86,9 @@ pending job IDs or panel UUIDs that remain on this machine, and tells you to use
 a new ID for future reviews. Changing the sync target clears the old hold, but
 the next sync can hold the same experiment again if the new database already has
 a different definition under that ID. Existing assignments stay on their source
-machines. This release advances the local database version so older RoboRev
-binaries refuse to open it and ask you to upgrade instead of ignoring experiment
-holds.
+machines. This release advances the local database version. RoboRev v0.72.0 and
+later releases without support for the new schema refuse to open it and ask you
+to upgrade RoboRev, instead of silently ignoring experiment holds.
 
 `Pending push` counts every unsynced job, review, and comment, including held
 items. The held-item list shows which ones have stopped retrying.
