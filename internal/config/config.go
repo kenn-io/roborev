@@ -2980,5 +2980,11 @@ func stripURLCredentials(rawURL string) string {
 
 // RedactRemoteCredentials removes credentials from a remote address.
 func RedactRemoteCredentials(remote string) string {
-	return stripURLCredentials(remote)
+	remote = stripURLCredentials(remote)
+	parsed, err := url.Parse(remote)
+	if err != nil || parsed.Scheme == "" {
+		return remote
+	}
+	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
+	return parsed.String()
 }

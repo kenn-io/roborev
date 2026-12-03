@@ -149,6 +149,17 @@ func TestDoctorChangedRepositoryWorktree(t *testing.T) {
 	assert.Contains(t, check.Fix, "run roborev repo move . . from the main checkout at "+repo.Path())
 }
 
+func TestDoctorRemoteQueryCredentials(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.AddRemote("origin", "https://example.com/team/project.git?token=current#current-fragment")
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("https://example.com/team/project.git?token=stored#stored-fragment")}}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.NotContains(t, check.Summary, "token=")
+	assert.NotContains(t, check.Summary, "fragment")
+}
+
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
 	t.Helper()
 	idx := slices.IndexFunc(checks, func(c doctorCheck) bool { return c.ID == id })
