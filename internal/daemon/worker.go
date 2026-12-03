@@ -1167,6 +1167,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	ctx, cancel := withWallClockTimeout(context.Background(), timeoutDuration)
 	defer cancel()
+	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
 	if job.IsCIReview() {
 		// CI jobs run in a checkout of the pull request head, so the agent
 		// must not load project configuration its author controls.
@@ -1888,11 +1889,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			return // Job already marked as canceled in DB, nothing more to do
 		}
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
-			timeoutErr := fmt.Sprintf(
-				"%s %s",
-				agentTimeoutErrorPrefix,
-				jobTimeoutDuration.Round(time.Second),
-			)
+			timeoutErr := agentTimeoutMessage(ctx)
 			log.Printf("[%s] Job %d timed out: %v", workerID, job.ID, err)
 			if planningPrompt != "" && !implementationInvoked {
 				wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, timeoutErr)
@@ -2190,6 +2187,17 @@ func (wp *WorkerPool) failOrRetryContext(
 	})
 }
 
+// jobTimeoutKey carries the timeout processJob resolved from its config
+// snapshot on the job context.
+type jobTimeoutKey struct{}
+
+// agentTimeoutMessage reports the configured timeout of a context derived from
+// processJob's job context.
+func agentTimeoutMessage(ctx context.Context) string {
+	timeout := ctx.Value(jobTimeoutKey{}).(time.Duration)
+	return fmt.Sprintf("%s %s", agentTimeoutErrorPrefix, timeout.Round(time.Second))
+}
+
 // failOrRetryAgent is like failOrRetry but allows failover to a backup agent
 // when retries are exhausted. Used for agent-execution errors where switching
 // agents may resolve the issue.
@@ -2201,7 +2209,7 @@ func (wp *WorkerPool) failOrRetryAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
 	if ctx.Err() == context.DeadlineExceeded {
-		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, errorMsg)
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, agentTimeoutMessage(ctx))
 		return
 	}
 	wp.runAttemptTransition(workerID, job, func() {
@@ -2222,7 +2230,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	executionErr error,
 ) {
 	if ctx.Err() == context.DeadlineExceeded {
-		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, fmt.Sprintf("agent: %v", executionErr))
+		wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, agentName, agentTimeoutMessage(ctx))
 		return
 	}
 	// A review that ran but produced no verdict (typically an unreadable

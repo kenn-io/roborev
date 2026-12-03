@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -402,41 +401,33 @@ func TestGoalWorkerFailsWithoutRerunWhenResultCannotBeStored(t *testing.T) {
 }
 
 func TestGoalReviewTimeoutFailsOver(t *testing.T) {
-	const backup = "claude-code"
-	c := newWorkerTestContext(t, 1)
-	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
-	original, err := agent.Get("claude-code")
-	require.NoError(t, err)
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	agent.Register(agent.NewClaudeAgent(executable))
-	t.Cleanup(func() { agent.Register(original) })
-	c.Pool.cfgGetter.Config().JobTimeoutMinutes = 1
-	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen\n"}}}
-	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
-	require.NoError(t, err)
-	_, err = c.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
-	require.NoError(t, err)
-	c.Pool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
-		<-ctx.Done()
-		return nil, &goalreview.ExecutionError{Err: ctx.Err()}
-	})
-	claimed, err := c.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	synctest.Test(t, func(t *testing.T) { c.Pool.processJob(testWorkerID, claimed) })
-	updated, err := c.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusQueued, updated.Status)
-	assert.Equal(t, backup, updated.Agent)
-	assert.Zero(t, updated.RetryCount)
-	claimed, err = c.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	synctest.Test(t, func(t *testing.T) { c.Pool.processJob(testWorkerID, claimed) })
-	updated, err = c.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, updated.Status)
-	assert.Equal(t, "agent: context deadline exceeded", updated.Error)
-	assert.Zero(t, updated.RetryCount)
+	for _, backup := range []string{"claude-code", ""} {
+		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
+			c := newWorkerTestContext(t, 1)
+			cfg := c.Pool.cfgGetter.Config()
+			registerGoalReviewPi(t, cfg)
+			original, err := agent.Get("claude-code")
+			require.NoError(t, err)
+			agent.Register(agent.NewClaudeAgent(cfg.PiCmd))
+			t.Cleanup(func() { agent.Register(original) })
+			cfg.ClaudeCodeCmd = cfg.PiCmd
+			cfg.JobTimeoutMinutes = 1
+			require.NoError(t, os.WriteFile(filepath.Join(c.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen\n"}}}
+			job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+			require.NoError(t, err)
+			_, err = c.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
+			require.NoError(t, err)
+			calls := 0
+			c.Pool.goalReviewRunner = goalReviewTestRunner(func(ctx context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+				calls++
+				<-ctx.Done()
+				return nil, &goalreview.ExecutionError{Err: ctx.Err()}
+			})
+			claimed, err := c.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			assertTimeoutFailsOver(t, c, claimed, backup, &calls)
+		})
+	}
 }

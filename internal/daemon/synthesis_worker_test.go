@@ -1665,44 +1665,50 @@ func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {
 }
 
 func TestSynthesisTimeoutFailsOver(t *testing.T) {
-	const backup = "synthesis-timeout-backup"
-	tc := newWorkerTestContext(t, 1)
-	const name = "synthesis-timeout"
-	for _, agentName := range []string{name, "synthesis-timeout-backup"} {
-		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: agentName, ReviewFn: func(ctx context.Context, _ string, _ string, _ string, _ io.Writer) (string, error) {
-			<-ctx.Done()
-			return "", ctx.Err()
-		}})
+	for _, backup := range []string{"synthesis-timeout-backup", ""} {
+		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			tc.Pool.cfgGetter.Config().JobTimeoutMinutes = 1
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			const primary = "synthesis-timeout"
+			calls := 0
+			for _, name := range []string{primary, "synthesis-timeout-backup"} {
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+					calls++
+					<-ctx.Done()
+					return "", ctx.Err()
+				}})
+			}
+			runUUID, members, synth := enqueuePanelRun(t, tc, "timeout-panel", []memberSpec{{name: "m0", agent: "test"}, {name: "m1", agent: "test"}})
+			setSynthesisAgent(t, tc, runUUID, primary)
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, synth.ID)
+			require.NoError(t, err)
+			for _, member := range members {
+				completeMember(t, tc, member.ID, "test", "## Review Findings\n\n- Severity: Medium\n- Location: a.go:1\n- Problem: A\n- Fix: Fix A")
+			}
+			assertTimeoutFailsOver(t, tc, releaseAndClaimSynthesis(t, tc, runUUID), backup, &calls)
+		})
 	}
-	_, _, synth := enqueuePanelRun(t, tc, "timeout-panel", []memberSpec{{name: "m0", agent: "test"}})
-	_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status='running', worker_id=?, agent=?, backup_agent=?, git_ref=? WHERE id=?`, testWorkerID, name, backup, testutil.GetHeadSHA(t, tc.TmpDir), synth.ID)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synth.ID)
-	require.NoError(t, err)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := withWallClockTimeout(t.Context(), time.Minute)
-		defer cancel()
-		_, _, _, err = tc.Pool.runSynthesisAgent(ctx, testWorkerID, job, nil, "prompt")
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
-	updated, err := tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusQueued, updated.Status)
-	assert.Equal(t, backup, updated.Agent)
-	assert.Zero(t, updated.RetryCount)
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status='running', worker_id=? WHERE id=?`, testWorkerID, job.ID)
-	require.NoError(t, err)
-	claimed, err := tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := withWallClockTimeout(t.Context(), time.Minute)
-		defer cancel()
-		_, _, _, err = tc.Pool.runSynthesisAgent(ctx, testWorkerID, claimed, nil, "prompt")
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
-	updated, err = tc.DB.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, updated.Status)
-	assert.Equal(t, "agent: context deadline exceeded", updated.Error)
-	assert.Zero(t, updated.RetryCount)
+}
+
+// assertTimeoutFailsOver runs a claimed job whose agents all block until a
+// two-minute job timeout, and checks each agent runs once before it fails.
+func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.ReviewJob, backup string, calls *int) {
+	t.Helper()
+	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
+	assert.Equal(1, *calls)
+	if backup != "" {
+		queued := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(backup, queued.Agent)
+		assert.Zero(queued.RetryCount)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+		assert.Equal(2, *calls)
+	}
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Equal("agent timeout after 2m0s", failed.Error)
+	assert.Zero(failed.RetryCount)
 }
