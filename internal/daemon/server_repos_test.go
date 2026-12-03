@@ -866,10 +866,13 @@ func TestTrackedLegacyRemoteIdentity(t *testing.T) {
 	identity := config.ResolveRepoIdentity(repo.Path(), nil)
 	_, err := db.GetOrCreateRepo(repo.Path(), identity)
 	require.NoError(t, err)
-	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
 	resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 	require.NoError(t, err)
 	assert.True(t, resolved.Tracked)
+	repo.RunGit("remote", "set-url", "origin", "https://example.com/team/project.git")
+	resolved, err = resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
+	require.NoError(t, err)
+	assert.False(t, resolved.Tracked)
 }
 
 func TestTrackedExplicitIdentityMatchesExactly(t *testing.T) {
@@ -908,10 +911,10 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 			require.NoError(t, os.Remove(idPath))
 			resolved, err := resolveTrackedRepo(t.Context(), db, repo.Path(), "main")
 			require.NoError(t, err)
-			assert.Equal(t, source == "", resolved.Tracked)
+			assert.False(t, resolved.Tracked)
 			doctor, err := server.humaResolveRepo(t.Context(), &ResolveRepoInput{Path: repo.Path()})
 			require.NoError(t, err)
-			assert.Equal(t, source == "", doctor.Body.Tracked)
+			assert.False(t, doctor.Body.Tracked)
 			move := &MoveRepoInput{}
 			move.Body.RepoID, move.Body.Path, move.Body.Identity = stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)
 			_, err = server.humaMoveRepo(t.Context(), move)
