@@ -133,10 +133,7 @@ func TestAutoDesignIndexUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	db := &DB{DB: raw}
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
-	result, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name) VALUES (?, ?)`, "/synthetic/repo", "repo")
-	require.NoError(t, err)
-	repoID, err := result.LastInsertId()
-	require.NoError(t, err)
+	repoID := createLegacyRepo(t, db, "/synthetic/repo").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
 	// A version 21 database could retain the narrow index after an earlier upgrade.
 	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref;

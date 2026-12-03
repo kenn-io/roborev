@@ -92,13 +92,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 		// Update identity if provided and not already set
 		if repoIdentity != "" && repo.Identity == "" {
-			_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = ?,
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, identitySource, basename, name, repo.ID)
+			_, err = db.Exec(`UPDATE repos SET identity = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, repo.ID)
 			if err != nil {
 				return nil, fmt.Errorf("update identity: %w", err)
 			}
 			repo.Identity = repoIdentity
-			repo.IdentitySource = identitySource
 			if repo.Name == basename {
 				repo.Name = name
 			}
@@ -115,7 +114,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// Create new — use INSERT OR IGNORE to handle concurrent inserts on the
 	// same root_path (UNIQUE constraint). If the row already exists, re-read it.
 	if repoIdentity != "" {
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, ?)`, absPath, name, repoIdentity, identitySource)
+		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity) VALUES (?, ?, ?)`, absPath, name, repoIdentity)
 	} else {
 		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
 	}
@@ -138,13 +137,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 	// Update identity if provided and not already set
 	if repoIdentity != "" && created.Identity == "" {
-		_, err = db.Exec(`UPDATE repos SET identity = ?, identity_source = ?,
-				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, identitySource, basename, name, created.ID)
+		_, err = db.Exec(`UPDATE repos SET identity = ?,
+				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, created.ID)
 		if err != nil {
 			return nil, fmt.Errorf("update identity: %w", err)
 		}
 		created.Identity = repoIdentity
-		created.IdentitySource = identitySource
 		if created.Name == basename {
 			created.Name = name
 		}
