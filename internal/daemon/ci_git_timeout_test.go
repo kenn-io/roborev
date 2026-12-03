@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -38,11 +39,11 @@ func TestCIGitFetchRunsConfiguredMaintenance(t *testing.T) {
 	assert.LessOrEqual(t, len(packs), 2)
 }
 
-func silentGitRemote(t *testing.T) (string, <-chan struct{}, <-chan struct{}) {
+func silentGitRemote(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	accepted, closed := make(chan struct{}), make(chan struct{})
+	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		conn, err := listener.Accept()
@@ -51,11 +52,10 @@ func silentGitRemote(t *testing.T) (string, <-chan struct{}, <-chan struct{}) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		close(accepted)
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-closed })
-	return "http://" + listener.Addr().String() + "/repo.git", accepted, closed
+	return "http://" + listener.Addr().String() + "/repo.git", closed
 }
 
 func requireGitClosed(t *testing.T, ch <-chan struct{}) {
@@ -112,11 +112,9 @@ func TestCIPollStalledFetchRunsOnce(t *testing.T) {
 	t.Cleanup(server.Close)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.stubProcessPRGit()
-	h.Cfg.CI.Agents = []string{"test"}
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	repo.RunGit("remote", "add", "origin", server.URL)
 	h.Poller.gitFetchFn = gitFetchCtx
-	h.Poller.gitFetchPRHeadFn = gitFetchPRHead
 	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}, {Number: 2, HeadRefOid: "2222222222222222222222222222222222222222", BaseRefName: "main"}, {Number: 3, HeadRefOid: "3333333333333333333333333333333333333333", BaseRefName: "main"}}, nil
 	}

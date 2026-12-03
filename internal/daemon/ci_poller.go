@@ -2516,7 +2516,7 @@ var ciGitFetchTimeout = 5 * time.Minute
 type ciFetchStalledKey struct{}
 
 func ciGitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := (gitcmd.Runner{Env: env, DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
+	cmd := (gitcmd.Runner{DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
 	cmd.Env = env
 	return cmd
 }
@@ -2529,7 +2529,7 @@ func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (
 	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
 	defer cancel()
 	out, err := ciGitCommand(fetchCtx, dir, env, args...).CombinedOutput()
-	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
 		if stalled != nil {
 			*stalled = err
@@ -2542,7 +2542,8 @@ func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (
 func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 	unlock := lockGitMetadata(repoPath)
 	defer unlock()
-	// Name origin: the checked-out branch may track a contributor's fork.
+	// Name origin: without a remote, fetch follows the checked-out branch's
+	// remote, which in a registered checkout can be a contributor's fork.
 	if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}

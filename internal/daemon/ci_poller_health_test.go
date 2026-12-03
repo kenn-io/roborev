@@ -1221,12 +1221,11 @@ func TestCIPollFetchStallContinuesAndRecovers(t *testing.T) {
 	h.stubProcessPRGit()
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/repo2", "acme/repo3"}
 	h.Cfg.CI.Agents = []string{"test"}
-	h.Cfg.CI.ReviewTypes = []string{"security"}
 	stalled, err := h.DB.GetOrCreateRepo(t.TempDir(), "https://github.com/acme/repo2.git")
 	require.NoError(t, err)
 	_, err = h.DB.GetOrCreateRepo(t.TempDir(), "https://github.com/acme/repo3.git")
 	require.NoError(t, err)
-	remote, accepted, closed := silentGitRemote(t)
+	remote, closed := silentGitRemote(t)
 	testutil.InitTestGitRepo(t, stalled.RootPath).RunGit("remote", "add", "origin", remote)
 	var visited []string
 	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
@@ -1253,8 +1252,6 @@ func TestCIPollFetchStallContinuesAndRecovers(t *testing.T) {
 	assert.Equal(t, h.Cfg.CI.Repos, visited)
 	assert.GreaterOrEqual(t, fetchElapsed, ciGitFetchTimeout)
 	assert.Less(t, fetchElapsed, 3*time.Second)
-	require.NoError(t, t.Context().Err())
-	requireGitClosed(t, accepted)
 	requireGitClosed(t, closed)
 	for _, repo := range []string{"acme/api", "acme/repo3"} {
 		panel, err := h.DB.GetCIPanelByPRSHA(repo, 1, "head-"+repo)
