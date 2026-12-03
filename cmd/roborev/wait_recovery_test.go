@@ -83,24 +83,40 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 }
 
 func TestReviewWaitRecoversFailedPoll(t *testing.T) {
-	setupFastPolling(t)
-	repo, mux := setupTestEnvironment(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
-	mockEnqueueQueued(mux, "abc123")
-	var polls atomic.Int32
-	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if polls.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		handleJobsDone(w, r, storage.JobStatusDone)
-	})
-	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "Found an issue", VerdictBool: new(0)})
-	})
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
-	requireExitCode(t, err, 1)
-	assert.EqualValues(t, 2, polls.Load())
+	for _, tc := range []struct {
+		name    string
+		output  string
+		verdict int
+	}{
+		{"pass", "No issues found.", 1},
+		{"fail", "Found a missing check.", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupFastPolling(t)
+			repo, mux := setupTestEnvironment(t)
+			repo.CommitFile("file.txt", "content", "initial commit")
+			mockEnqueueQueued(mux, "abc123")
+			var polls atomic.Int32
+			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+				if polls.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				handleJobsDone(w, r, storage.JobStatusDone)
+			})
+			mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
+				respondJSON(w, http.StatusOK, storage.Review{ID: 1, JobID: 1, Agent: "test", Output: tc.output, VerdictBool: new(tc.verdict)})
+			})
+			stdout, _, err := executeReviewCmd("--repo", repo.Dir, "--wait")
+			if tc.verdict == 1 {
+				require.NoError(t, err)
+			} else {
+				requireExitCode(t, err, 1)
+			}
+			assert.Contains(t, stdout, tc.output)
+			assert.EqualValues(t, 2, polls.Load())
+		})
+	}
 }
 
 func TestGoalReviewWaitRecoversFailedPoll(t *testing.T) {
