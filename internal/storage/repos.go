@@ -157,7 +157,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 }
 
 func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) error {
-	if identity == "" || (source != "explicit" && source != "remote") {
+	if identity == "" || (source != "explicit" && source != "remote" && source != "local") {
 		return nil
 	}
 	err := db.QueryRow(`UPDATE repos SET identity_source = ?

@@ -102,10 +102,13 @@ from the new directory.
 
 ### Changing a remote
 
-Agent reminders continue when the same remote switches between HTTPS and
-`ssh://` or `git@host:path` addresses. Other identity changes stop reminders. A
-valid `.roborev-id` must match the registered identity exactly. Run
-`roborev doctor` to see the registered and current identities.
+Agent reminders continue when a registered remote switches between HTTPS and
+`ssh://` or `git@host:path` addresses. Older registrations with an unknown
+identity source require an exact match until a review with the same identity
+records their source or you confirm the identity with `repo move`. Other
+identity changes stop reminders. A valid `.roborev-id` must match the
+registered identity exactly. Run `roborev doctor` to see the registered and
+current identities.
 
 If both addresses name the same repository, run `roborev repo move . .` from the
 main checkout to confirm the change. This moves the checkout's earlier reviews

@@ -2921,7 +2921,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	return identity
 }
 
-// ResolveRepoIdentitySource also reports whether the identity came from a remote.
+// ResolveRepoIdentitySource also reports where the identity came from.
 func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remoteName string) string) (string, string) {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
@@ -2945,7 +2945,7 @@ func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remo
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath, ""
+	return "local://" + absPath, "local"
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.

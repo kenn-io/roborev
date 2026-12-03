@@ -337,7 +337,7 @@ func (db *DB) ClearAllSyncedAt() error {
 }
 
 // BackfillRepoIdentities computes and sets identity for repos that don't have one.
-// Uses config.ResolveRepoIdentity to ensure consistency with new repo creation.
+// Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
 // Returns the number of repos backfilled.
 func (db *DB) BackfillRepoIdentities() (int, error) {
 	// Get repos without identity
@@ -366,14 +366,14 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 	backfilled := 0
 	for _, r := range repos {
 		// Use the same resolver as new repo creation to ensure consistency
-		identity := config.ResolveRepoIdentity(r.path, nil)
+		identity, source := config.ResolveRepoIdentitySource(r.path, nil)
 		if identity == "" {
 			// Shouldn't happen since ResolveRepoIdentity always returns something,
 			// but skip if it does
 			continue
 		}
 
-		if _, err := db.GetOrCreateRepo(r.path, identity); err != nil {
+		if _, err := db.GetOrCreateRepo(r.path, identity, source); err != nil {
 			// May fail due to duplicate identity - skip
 			continue
 		}
