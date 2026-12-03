@@ -120,6 +120,8 @@ func TestDoctorChangedRepository(t *testing.T) {
 	}{
 		{"malformed remote", "https://user:secret/part@example.com/team/old.git", "https://user:secret/part@example.com/team/new.git", []string{"an address roborev can't read"}},
 		{"same short name", "http://example.com/team/project.git", "https://example.com/team/project.git", []string{"http://example.com/team/project.git", "https://example.com/team/project.git"}},
+		{"absolute SCP path", "git@example.com:/team/old.git", "https://example.com/team/new.git", []string{"example.com/team/old", "example.com/team/new"}},
+		{"absolute SCP same short name", "git@example.com:/team/project.git", "https://example.com/team/project.git", []string{"git@example.com:/team/project.git", "https://example.com/team/project.git"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testutil.NewGitRepo(t)

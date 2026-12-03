@@ -39,8 +39,8 @@ func isHTTPSRemote(remote string) bool {
 // isSSHRemote accepts ssh:// and SCP-style remotes whose path is relative to
 // the SSH user's home.
 func isSSHRemote(remote string) bool {
-	_, ok := scpPath(remote)
-	return strings.HasPrefix(remote, "ssh://") || ok
+	path, ok := scpPath(remote)
+	return strings.HasPrefix(remote, "ssh://") || (ok && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`))
 }
 
 // scpPath returns the path of an SCP-style remote, [user@]host:path.
@@ -52,5 +52,5 @@ func scpPath(remote string) (string, bool) {
 		remote = after
 	}
 	host, path, ok := strings.Cut(remote, ":")
-	return path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != "" && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`)
+	return path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != ""
 }
