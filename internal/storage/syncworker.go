@@ -483,7 +483,8 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
 	resumedComments := cur.comment != 0
 	w.resumeComments = 0
-	for batchNum < maxPushBatches {
+	batchLimit := maxPushBatches
+	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if err != nil {
@@ -509,6 +510,11 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			break
 		}
 		batchNum++
+		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
+			// Give comments a bounded scan even when jobs fill the push budget.
+			cur.commentsStarted = true
+			batchLimit += maxPushBatches
+		}
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 {
 			continue
 		}
@@ -546,12 +552,12 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		if batchNum == maxPushBatches && stats.UploadsRemaining {
+		if batchNum >= maxPushBatches && stats.UploadsRemaining {
 			w.resumeComments = cur.comment
 		}
 	}
-	if batchNum == maxPushBatches {
-		log.Printf("Sync: reached max push batches (%d), proceeding to pull", maxPushBatches)
+	if batchNum == batchLimit {
+		log.Printf("Sync: reached max push batches (%d), proceeding to pull", batchLimit)
 	}
 
 	// Pull remote changes
