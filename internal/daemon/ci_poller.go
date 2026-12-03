@@ -2528,23 +2528,6 @@ func ciGitCommand(ctx context.Context, dir string, env []string, args ...string)
 	return cmd
 }
 
-func ciGitFetch(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	stalled, _ := ctx.Value(ciFetchStalledKey{}).(*error)
-	if stalled != nil && *stalled != nil {
-		return "", *stalled
-	}
-	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
-	defer cancel()
-	out, err := ciGitCommand(fetchCtx, dir, env, args...).CombinedOutput()
-	if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
-		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
-		if stalled != nil {
-			*stalled = err
-		}
-	}
-	return string(out), err
-}
-
 func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Context) error) error {
 	if err := ciFetchStalled(ctx); err != nil {
 		return err
@@ -2556,7 +2539,7 @@ func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Co
 		defer unlock()
 		err = fetch(fetchCtx)
 	}
-	if ctx.Err() == nil && errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
 		if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
 			*stalled = err
@@ -2570,8 +2553,8 @@ func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
 		// Name origin: without a remote, fetch follows the checked-out branch's
 		// remote, which in a registered checkout can be a contributor's fork.
-		if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
-			return fmt.Errorf("%w: %s", err, out)
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin").CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, string(out))
 		}
 		return nil
 	})
@@ -2586,8 +2569,8 @@ func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string)
 		if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
 			return nil
 		}
-		if out, err := ciGitFetch(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA); err != nil {
-			return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(out))
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA).CombinedOutput(); err != nil {
+			return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
 		}
 		return gitHasCommit(ctx, repoPath, headSHA, env)
 	})
