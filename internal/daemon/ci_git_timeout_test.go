@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -85,15 +86,27 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h, _ := newCIHealthHarness(t)
 	h.stubProcessPRGit()
+	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	repo.RunGit("remote", "add", "origin", server.URL)
-	h.Poller.gitFetchFn = gitFetchCtx
+	var fetchErr error
+	h.Poller.gitFetchFn = func(ctx context.Context, path string, env []string) error {
+		fetchErr = gitFetchCtx(ctx, path, env)
+		return fetchErr
+	}
 	h.Cfg.CI.ReviewDefaultBranch = true
-	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+	var visited []string
+	h.Poller.listOpenPRsFn = func(_ context.Context, repo string) ([]ghPR, error) {
+		visited = append(visited, repo)
+		if repo == "acme/web" {
+			return nil, errors.New("stop after observing the next repository")
+		}
 		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}, {Number: 2, HeadRefOid: "2222222222222222222222222222222222222222", BaseRefName: "main"}, {Number: 3, HeadRefOid: "3333333333333333333333333333333333333333", BaseRefName: "main"}}, nil
 	}
-	require.Error(t, h.Poller.pollRepo(t.Context(), "acme/api", h.Cfg))
+	h.Poller.poll(t.Context())
+	assert.ErrorIs(t, fetchErr, context.DeadlineExceeded)
+	assert.Equal(t, []string{"acme/api", "acme/web"}, visited)
 	assert.Equal(t, int32(1), requests.Load())
 }
