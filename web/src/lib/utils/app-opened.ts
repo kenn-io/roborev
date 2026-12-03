@@ -18,7 +18,7 @@ let hasInterval = false;
 let intervalEnded = false;
 let hiddenAt: number | undefined;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
-export type Screen = "reviews" | "analytics";
+export type Screen = "reviews" | "analytics" | "settings";
 
 function pauseSession(): void {
   if (started === undefined) return;

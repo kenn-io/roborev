@@ -117,6 +117,7 @@ describe("canCancelJob", () => {
     cancelAnyJob: false,
     cancelReviewJob: true,
     rerunJob: false,
+    editSettings: false,
   };
 
   it("limits remote cancellation to standalone non-CI reviews", () => {

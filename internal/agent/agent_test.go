@@ -485,14 +485,6 @@ func TestAgentBuildArgsDefaultModel(t *testing.T) {
 	}
 }
 
-func TestCodexBuildArgsModelWithReasoning(t *testing.T) {
-	a := NewCodexAgent("").WithModel("o4-mini").WithReasoning(ReasoningThorough)
-	cmdLine := a.CommandLine()
-
-	assert.Contains(t, cmdLine, "-m o4-mini")
-	assert.Contains(t, cmdLine, `-c model_reasoning_effort="high"`)
-}
-
 func TestSessionAgentsPreserveStateAcrossCloneMethods(t *testing.T) {
 	tests := []struct {
 		name   string

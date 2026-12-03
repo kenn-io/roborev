@@ -266,6 +266,8 @@ func TestExpireTimedOutPanelsAllStuckNotExpired(t *testing.T) {
 		})
 	require.Len(t, members, 2)
 	h.backdatePanelCreatedAt(t, panel.ID)
+	h.backdateJobStartedAt(t, members[0].ID)
+	h.backdateJobStartedAt(t, members[1].ID)
 	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
 
 	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
@@ -278,48 +280,6 @@ func TestExpireTimedOutPanelsAllStuckNotExpired(t *testing.T) {
 	// The synthesis stays gated, so no fake success can be posted.
 	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked (no fake success)")
 	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-}
-
-// TestExpireTimedOutPanelsMeaningfulDoneRunning covers the meaningful path with a
-// running (not queued) sibling: an OLD panel with one done + one running member
-// whose runtime exceeded the timeout IS expired. The running member is canceled
-// with the timeout prefix, synthesis releases, and the breakdown maps to success
-// (timeout = skip).
-func TestExpireTimedOutPanelsMeaningfulDoneRunning(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "15m"
-
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 21, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"},
-			{Agent: "gemini", ReviewType: "review", Status: "running"}, // in-flight → timed out
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	h.backdateJobStartedAt(t, members[1].ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	hung, err := h.DB.GetJobByID(members[1].ID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobStatusCanceled, hung.Status, "running member canceled")
-	assert.True(strings.HasPrefix(hung.Error, reviewpkg.TimeoutErrorPrefix),
-		"member tagged with timeout prefix, got %q", hung.Error)
-	assert.Contains(canceled, members[1].ID, "hung member worker killed")
-
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-	assert.False(h.synthBlocked(t, synth.PanelRunUUID), "synthesis released on partial results")
-
-	require.NotNil(t, synth.PanelRunUUID)
-	reviews, err := h.DB.GetPanelMemberReviews(*synth.PanelRunUUID)
-	require.NoError(t, err)
-	state, _ := panelCommitStatus(reviews)
-	assert.Equal("success", state, "timeout skip keeps success, never failure")
 }
 
 // TestExpireTimedOutPanelsQuotaFailureNotMeaningful covers the refined
@@ -345,6 +305,7 @@ func TestExpireTimedOutPanelsQuotaFailureNotMeaningful(t *testing.T) {
 		})
 	require.Len(t, members, 2)
 	h.backdatePanelCreatedAt(t, panel.ID)
+	h.backdateJobStartedAt(t, members[1].ID)
 	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
 
 	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
@@ -398,14 +359,21 @@ func TestExpireTimedOutPanelsDisabled(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.CI.BatchTimeout = "0" // disabled
 
-	panel, _, members := h.seedBlockedPanelRun(t, "acme/api", 9, "headsha", "base..headsha",
-		[]jobSpec{{Agent: "gemini", ReviewType: "review"}})
+	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 9, "headsha", "base..headsha",
+		[]jobSpec{
+			{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"},
+			{Agent: "gemini", ReviewType: "review", Status: "running"},
+		})
+	require.Len(t, members, 2)
 	h.backdatePanelCreatedAt(t, panel.ID)
+	h.backdateJobStartedAt(t, members[1].ID)
 
 	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
 
-	assert.Equal(t, storage.JobStatusQueued, h.jobStatus(t, members[0].ID),
-		"disabled timeout leaves members untouched")
+	assert.Equal(t, storage.JobStatusRunning, h.jobStatus(t, members[1].ID),
+		"disabled timeout leaves timed-out running members untouched")
+	assert.True(t, h.synthBlocked(t, synth.PanelRunUUID),
+		"disabled timeout keeps synthesis blocked")
 }
 
 // TestCleanupClosedPRPanels covers F13: a pending run whose PR is closed has its

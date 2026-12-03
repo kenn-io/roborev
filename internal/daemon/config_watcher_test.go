@@ -130,60 +130,6 @@ func requireNever(t *testing.T, condition func() bool, duration, interval time.D
 	}
 }
 
-func TestStaticConfig(t *testing.T) {
-	cfg := &config.Config{
-		DefaultAgent: "test-agent",
-		MaxWorkers:   5,
-	}
-
-	sc := NewStaticConfig(cfg)
-
-	// Should always return the same config
-	if sc.Config() != cfg {
-		assert.Condition(t, func() bool {
-			return false
-		}, "StaticConfig.Config() should return the same config object")
-	}
-
-	// Call multiple times to verify consistency
-	for range 3 {
-		if sc.Config().DefaultAgent != "test-agent" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "StaticConfig.Config().DefaultAgent = %q, want %q", sc.Config().DefaultAgent, "test-agent")
-		}
-	}
-}
-
-func TestNewConfigWatcher(t *testing.T) {
-	cfg := &config.Config{
-		DefaultAgent: "initial-agent",
-		MaxWorkers:   3,
-	}
-	broadcaster := NewBroadcaster()
-
-	cw := NewConfigWatcher("/path/to/config.toml", cfg, broadcaster, nil)
-
-	if cw.Config() != cfg {
-		assert.Condition(t, func() bool {
-			return false
-		}, "NewConfigWatcher should store the initial config")
-	}
-
-	if cw.configPath != "/path/to/config.toml" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "configPath = %q, want %q", cw.configPath, "/path/to/config.toml")
-	}
-
-	// LastReloadedAt should be zero initially
-	if !cw.LastReloadedAt().IsZero() {
-		assert.Condition(t, func() bool {
-			return false
-		}, "LastReloadedAt should be zero initially")
-	}
-}
-
 func TestConfigWatcher_NoConfigPath(t *testing.T) {
 	cw := setupUnstartedWatcher(t, "")
 
@@ -371,12 +317,6 @@ dims = 768
 	assert.Equal(t, 1024, h.Watcher.Config().Search.Embeddings.Dims)
 }
 
-func TestConfigGetter_Interface(t *testing.T) {
-	// Verify both StaticConfig and ConfigWatcher implement ConfigGetter
-	var _ ConfigGetter = (*StaticConfig)(nil)
-	var _ ConfigGetter = (*ConfigWatcher)(nil)
-}
-
 func TestConfigWatcher_DoubleStopSafe(t *testing.T) {
 	cw := setupUnstartedWatcher(t, "")
 
@@ -480,7 +420,7 @@ func TestConfigWatcherRejectsUnreadableWebTokenFile(t *testing.T) {
 	old.HookTimeoutSeconds = 17
 	watcher := NewConfigWatcher(path, old, NewBroadcaster(), nil)
 	require.NoError(t, os.WriteFile(path, []byte("hook_timeout_seconds = 29\n[web]\nauth_token_file = 'missing-token'\n"), 0o600))
-	watcher.reloadConfig()
+	require.Error(t, watcher.reloadConfig())
 	assert.Same(t, old, watcher.Config())
 	assert.Zero(t, watcher.ReloadCounter())
 }

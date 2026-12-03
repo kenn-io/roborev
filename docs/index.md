@@ -38,6 +38,12 @@ documentation. For the product story, start at the
     powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
     ```
 
+=== "Python (PyPI)"
+
+    ```bash
+    uv tool install roborev   # or: pip install roborev
+    ```
+
 === "Go"
 
     ```bash

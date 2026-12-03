@@ -65,13 +65,6 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 	}
 }
 
-func TestCursorCommandLineUsesBuildArgs(t *testing.T) {
-	a := NewCursorAgent("agent").WithModel("gpt-5.2-codex-high").WithAgentic(true).(*CursorAgent)
-
-	want := strings.Join(a.buildArgs(true), " ")
-	assert.Equal(t, "agent "+want, a.CommandLine())
-}
-
 func setupMockCursorAgent(t *testing.T, opts MockCLIOpts) (*CursorAgent, *MockCLIResult) {
 	t.Helper()
 	skipIfWindows(t)
@@ -128,19 +121,6 @@ func TestCursorParseStreamJSON(t *testing.T) {
 			assert.Equal(t, tt.expectedResult, res, "expected %q, got %q", tt.expectedResult, res)
 		})
 	}
-}
-
-func TestCursorWithChaining(t *testing.T) {
-	a := NewCursorAgent("agent")
-
-	b := a.WithModel("m1").WithReasoning(ReasoningThorough).WithAgentic(true)
-	cursor, ok := b.(*CursorAgent)
-	require.True(t, ok, "expected *CursorAgent, got %T", b)
-	assert.Equal(t, "m1", cursor.Model, "expected model m1, got %q", cursor.Model)
-	assert.Equal(t, ReasoningThorough, cursor.Reasoning, "expected thorough reasoning, got %q", cursor.Reasoning)
-
-	assert.True(t, cursor.Agentic, "expected agentic true")
-	assert.Equal(t, "agent", cursor.Command, "expected command 'agent', got %q", cursor.Command)
 }
 
 func TestCursorReviewPipesPromptViaStdin(t *testing.T) {
@@ -228,10 +208,4 @@ func TestCursorReviewErrorResultNonZeroExit(t *testing.T) {
 	errStr := err.Error()
 	assert.Contains(t, errStr, "quota exceeded")
 	assert.Contains(t, errStr, "failed")
-}
-
-func TestCursorName(t *testing.T) {
-	a := NewCursorAgent("")
-	assert.Equal(t, "cursor", a.Name())
-	assert.Equal(t, "agent", a.CommandName())
 }

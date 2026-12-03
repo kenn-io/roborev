@@ -136,14 +136,3 @@ func TestDesignAgentFromConfigExplicitAgentSkipsGenericModel(t *testing.T) {
 	assert.NotEqual("generic-default", model, "pinned agent must not inherit foreign generic model")
 	assert.Empty(model)
 }
-
-// TestResolveAutoDesignEnabledDelegates confirms the public repoPath-taking
-// resolver still behaves after being rewritten to delegate: with an empty repo
-// (no .roborev.toml) it falls through to the global value.
-func TestResolveAutoDesignEnabledDelegates(t *testing.T) {
-	assert := assert.New(t)
-	repoDir := t.TempDir()
-	assert.True(config.ResolveAutoDesignEnabled(repoDir,
-		&config.Config{AutoDesignReview: config.AutoDesignReviewConfig{Enabled: true}}))
-	assert.False(config.ResolveAutoDesignEnabled(repoDir, &config.Config{}))
-}

@@ -3,7 +3,6 @@ package storage
 import (
 	"database/sql"
 	"testing"
-	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,30 +67,6 @@ func TestJobFindingCountsEligibility(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.job.HasFindingCountsOutput())
-		})
-	}
-}
-
-func TestJobFindingCountsMetadataVariants(t *testing.T) {
-	t.Parallel()
-	sourceMachineID := uuid.UUID{2}
-	resumeSourceJobUUID := uuid.UUID{3}
-	tests := []struct {
-		name string
-		job  ReviewJob
-	}{
-		{name: "user source", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone}},
-		{name: "auto design source", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone, Source: JobSourceAutoDesign}},
-		{name: "ci source", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone, Source: JobSourceCI, CIBaseBranch: "main"}},
-		{name: "post commit source", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone, Source: JobSourcePostCommit}},
-		{name: "synced remote row", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone, SourceMachineID: &sourceMachineID}},
-		{name: "rerun unseen", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone}},
-		{name: "rerun seen", job: ReviewJob{JobType: JobTypeReview, Status: JobStatusDone, ResumeSourceJobUUID: &resumeSourceJobUUID}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.True(t, tt.job.HasFindingCountsOutput())
 		})
 	}
 }

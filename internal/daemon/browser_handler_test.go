@@ -340,6 +340,7 @@ func TestBrowserHandlerLoginBootstrapAndAuthenticatedRoutes(t *testing.T) {
 		"cancel_any_job":    false,
 		"cancel_review_job": true,
 		"rerun_job":         false,
+		"edit_settings":     false,
 	}, loginEnvelope.Capabilities)
 	cookies := recorder.Result().Cookies()
 	require.Len(t, cookies, 1)
@@ -1134,6 +1135,7 @@ func TestBrowserHandlerLocalBootstrapRequiresFetchMetadata(t *testing.T) {
 		"cancel_any_job":    true,
 		"cancel_review_job": true,
 		"rerun_job":         true,
+		"edit_settings":     true,
 	}, envelope.Capabilities)
 }
 

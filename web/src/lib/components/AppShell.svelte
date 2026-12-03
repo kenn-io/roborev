@@ -29,6 +29,7 @@
   import { tabTitle } from "../utils/tab-title";
   import AnalyticsView from "../views/AnalyticsView.svelte";
   import ReviewsView from "../views/ReviewsView.svelte";
+  import SettingsView from "../views/SettingsView.svelte";
   import BrandMark from "./BrandMark.svelte";
   import ReleaseNotesModal from "./ReleaseNotesModal.svelte";
 
@@ -44,9 +45,14 @@
   const navigationTabs: TopBarTab[] = [
     { id: "reviews", label: "Reviews" },
     { id: "analytics", label: "Analytics" },
+    { id: "settings", label: "Settings" },
   ];
   let actionError = $state<string | null>(null);
   let releaseNotesOpen = $state(false);
+  let settingsVisited = $state(false);
+  $effect(() => {
+    if (page === "settings") settingsVisited = true;
+  });
   let releaseNotes = $state<ReadonlyArray<ReleaseNote>>([]);
   let releaseNotesLoading = $state(false);
   let releaseNotesStale = $state(false);
@@ -97,6 +103,10 @@
   function navigatePage(page: string): void {
     if (page === "analytics") {
       router.navigateToAnalytics();
+      return;
+    }
+    if (page === "settings") {
+      router.navigateToSettings();
       return;
     }
     router.navigateToReview();
@@ -172,8 +182,13 @@
   <div class="app-content">
     {#if route.page === "analytics"}
       <AnalyticsView />
-    {:else}
+    {:else if route.page === "reviews"}
       <ReviewsView jobId={route.jobId} />
+    {/if}
+    {#if settingsVisited}
+      <div class="settings-container" hidden={route.page !== "settings"}>
+        <SettingsView editable={capabilities.editSettings} />
+      </div>
     {/if}
   </div>
   {#if actionError}
@@ -228,6 +243,16 @@
     min-height: 0;
     min-width: 0;
     flex: 1;
+  }
+
+  .settings-container {
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .settings-container:not([hidden]) {
+    display: flex;
   }
 
   .action-error {

@@ -529,40 +529,44 @@ func TestRepoResolver_DegradedFallsBackToStaleCache(t *testing.T) {
 	})
 }
 
-func TestRepoResolver_CancelledContextReturnsError(t *testing.T) {
-	r := &RepoResolver{
-		listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
-			return nil, ctx.Err()
+func TestRepoResolver_ContextErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		makeCtx func(t *testing.T) context.Context
+		wantErr error
+	}{
+		{
+			name: "canceled",
+			makeCtx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				return ctx
+			},
+			wantErr: context.Canceled,
+		},
+		{
+			name: "deadline exceeded",
+			makeCtx: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithTimeout(t.Context(), 0)
+				t.Cleanup(cancel)
+				return ctx
+			},
+			wantErr: context.DeadlineExceeded,
 		},
 	}
 
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &RepoResolver{
+				listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
+					return nil, ctx.Err()
+				},
+			}
+			ci := &config.CIConfig{Repos: []string{"acme/*"}}
+			_, err := r.Resolve(tt.makeCtx(t), ci, nil)
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
 	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	_, err := r.Resolve(ctx, ci, nil)
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
-func TestRepoResolver_DeadlineExceededReturnsError(t *testing.T) {
-	r := &RepoResolver{
-		listReposFn: func(ctx context.Context, _ string, _ string) ([]string, error) {
-			return nil, ctx.Err()
-		},
-	}
-
-	ci := &config.CIConfig{
-		Repos: []string{"acme/*"},
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 0)
-	defer cancel()
-
-	_, err := r.Resolve(ctx, ci, nil)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestExactReposOnly(t *testing.T) {

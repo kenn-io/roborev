@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -742,10 +744,9 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 		retried bool
 	}{
 		{name: "a failed request is retried", err: errors.New("connection reset"), retried: true},
-		{name: "a server error is retried", err: githubError(http.StatusBadGateway, "Bad Gateway"), retried: true},
-		{name: "a token that cannot write statuses", err: githubError(http.StatusForbidden, "Resource not accessible by integration")},
+		{name: "a token that cannot write statuses", err: githubError(http.StatusForbidden, "Resource not accessible by integration"), retried: true},
 		{name: "a commit GitHub no longer has", err: githubError(http.StatusUnprocessableEntity, "No commit found for SHA")},
-		{name: "no GitHub credentials", err: errBranchStatusNoToken},
+		{name: "no GitHub credentials", err: errBranchStatusNoToken, retried: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -768,12 +769,14 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 			h.origin.CommitFile("app.txt", "changed\n", "change")
 			h.poll(t)
 			h.runJobs(t)
+			runs := h.synthesisJobs(t)
 			h.poll(t)
 			h.poll(t)
 			failing = false
 			h.poll(t)
 			h.poll(t)
 
+			assert.Equal(runs, h.synthesisJobs(t), "delivery recovery does not rerun reviews")
 			if tt.retried {
 				assert.Equal(2, failed, "delivery is tried once on each of the two failing polls")
 				assert.Equal(1, published, "the result is published once GitHub accepts it")
@@ -785,11 +788,50 @@ func TestCIDefaultBranchStatusDelivery(t *testing.T) {
 	}
 }
 
+func TestCIDefaultBranchStatusGivesUpAfterRetryLimit(t *testing.T) {
+	h := newBranchReviewHarness(t)
+	h.poll(t)
+	first := h.origin.CommitFile("app.txt", "first\n", "first change")
+	second := h.origin.CommitFile("app.txt", "second\n", "second change")
+	attempts := map[string]int{}
+	recovered := false
+	h.poller.setBranchStatusFn = func(_, sha, state, _ string) error {
+		if state == "pending" {
+			return nil
+		}
+		attempts[sha]++
+		if recovered && sha == first {
+			return nil
+		}
+		return &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}}
+	}
+	h.poll(t)
+	h.runJobs(t)
+	h.poll(t)
+	recovered = true
+	h.poller.nowFn = func() time.Time { return time.Now().Add(73 * time.Hour) }
+	var output bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(original) })
+	h.poll(t)
+	h.poll(t)
+	assert.Equal(t, map[string]int{first: 2, second: 2}, attempts)
+	assert.Equal(t, 1, strings.Count(output.String(), "giving up on default-branch status"))
+	assert.Contains(t, output.String(), second[:7])
+	assert.NotContains(t, output.String(), first[:7])
+}
+
 func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
-	for _, tt := range []struct{ name, fallback string }{
-		{name: "no fallback token"},
+	for _, tt := range []struct {
+		name, fallback, message string
+		statusCode, attempts    int
+		published               []string
+	}{
+		{name: "no fallback token", statusCode: http.StatusForbidden, attempts: 1, published: []string{"success"}},
 		// The fallback token can read the repo but not write statuses.
-		{name: "fallback token without status access", fallback: "fallback_token"},
+		{name: "fallback token without status access", fallback: "fallback_token", statusCode: http.StatusForbidden, message: "Resource not accessible by integration", attempts: 2, published: []string{"success"}},
+		{name: "fallback token with missing commit", fallback: "fallback_token", statusCode: http.StatusUnprocessableEntity, message: "No commit found for SHA", attempts: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newBranchReviewHarness(t)
@@ -799,6 +841,7 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 			installFakeGHAuthToken(t, "")
 			var mu sync.Mutex
 			tokenFails := true
+			attempts := 0
 			var published []string
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -814,13 +857,16 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 						"token": "ghs_recovered", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
 					})
 				case strings.Contains(r.URL.Path, "/statuses/"):
-					if !strings.Contains(r.Header.Get("Authorization"), "ghs_recovered") {
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
-						return
-					}
 					var status struct{ State string }
 					_ = json.NewDecoder(r.Body).Decode(&status)
+					if status.State != "pending" {
+						attempts++
+					}
+					if !strings.Contains(r.Header.Get("Authorization"), "ghs_recovered") {
+						w.WriteHeader(tt.statusCode)
+						_ = json.NewEncoder(w).Encode(map[string]string{"message": tt.message})
+						return
+					}
 					published = append(published, status.State)
 					w.WriteHeader(http.StatusCreated)
 					_, _ = w.Write([]byte("{}"))
@@ -850,8 +896,8 @@ func TestCIDefaultBranchStatusWaitsForGitHubAppTokenRecovery(t *testing.T) {
 
 			mu.Lock()
 			defer mu.Unlock()
-			assert.Equal(t, []string{"success"}, published,
-				"a result whose GitHub App token failed is published once the token can be fetched")
+			assert.Equal(t, tt.published, published)
+			assert.Equal(t, tt.attempts, attempts)
 		})
 	}
 }

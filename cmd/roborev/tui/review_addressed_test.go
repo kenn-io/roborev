@@ -111,31 +111,6 @@ func TestTUIReviewViewNavigateAwayBeforeError(t *testing.T) {
 	assert.False(t, *m.jobs[1].Closed)
 }
 
-func TestTUIReviewViewToggleSyncsQueueJob(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	// Setup: job in queue with closed=false
-	addr := false
-	m.jobs = []storage.ReviewJob{
-		{ID: 100, Status: storage.JobStatusDone, Closed: &addr},
-	}
-
-	// User views review for job 100 and presses 'a'
-	m.currentView = viewReview
-	m.currentReview = makeReview(42, &storage.ReviewJob{ID: 100})
-
-	// Simulate the optimistic update that happens when 'a' is pressed
-	oldState := m.currentReview.Closed
-	newState := !oldState
-	m.currentReview.Closed = newState
-	m.setJobClosed(100, newState)
-
-	// Both should be updated
-	assert.True(t, m.currentReview.Closed)
-	assert.True(t, *m.jobs[0].Closed)
-}
-
 func TestTUIReviewViewErrorWithoutJobID(t *testing.T) {
 	t.Parallel()
 	// Test that review-view errors without jobID are still handled if

@@ -13,11 +13,6 @@ const (
 	testReview = "security"
 )
 
-func assertEq[T comparable](t *testing.T, name string, got, want T) {
-	t.Helper()
-	assert.Equalf(t, want, got, "assertion failed for %s: got=%v, want=%v", name, got, want)
-}
-
 func mustEnqueueReviewJob(t *testing.T, db *DB, repoID int64, gitRef, agent, reviewType string) *ReviewJob {
 	t.Helper()
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -25,32 +20,6 @@ func mustEnqueueReviewJob(t *testing.T, db *DB, repoID int64, gitRef, agent, rev
 	})
 	require.NoError(t, err, "EnqueueJob")
 	return job
-}
-
-func TestCancelJob_ReturnsErrNoRowsForTerminalJobs(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo, err := db.GetOrCreateRepo("/tmp/test-cancel")
-	require.NoError(t, err, "GetOrCreateRepo")
-
-	t.Run("TerminalJob_ReturnsErrNoRows", func(t *testing.T) {
-		job := mustEnqueueReviewJob(t, db, repo.ID, "a..b", testAgent, testReview)
-		setJobStatus(t, db, job.ID, JobStatusDone)
-
-		err := db.CancelJob(job.ID)
-		require.ErrorIs(t, err, sql.ErrNoRows, "expected sql.ErrNoRows, got: %v", err)
-	})
-
-	t.Run("QueuedJob_Succeeds", func(t *testing.T) {
-		job := mustEnqueueReviewJob(t, db, repo.ID, "c..d", testAgent, testReview)
-		require.NoError(t, db.CancelJob(job.ID), "CancelJob on queued job")
-
-		var status string
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT status FROM review_jobs WHERE id = ?`, job.ID).Scan(&status), "query status")
-		assertEq(t, "status", status, "canceled")
-	})
 }
 
 func TestCancelJobWithError(t *testing.T) {

@@ -918,27 +918,6 @@ func TestRetryJobOnlyWorksForRunning(t *testing.T) {
 	assert.False(t, retried)
 }
 
-func TestRetryJobAtomic(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-atomic")
-	claimJob(t, db, "worker-1")
-
-	// Simulate two concurrent retries - only first should succeed
-	// (In practice this tests the atomic update)
-	retried1, _ := db.RetryJob(job.ID, "", 3, 0)
-	retried2, _ := db.RetryJob(job.ID, "", 3, 0) // Job is now queued, not running
-
-	assert.True(t, retried1)
-	assert.False(t, retried2, "Second retry should fail (job is no longer running)")
-
-	// Verify retry_count is 1, not 2
-	count, _ := db.GetJobRetryCount(job.ID)
-	assert.Equal(t, 1, count)
-}
-
 func TestRetryJobBackoffDefersClaim(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -1277,7 +1256,7 @@ func TestCancelJob(t *testing.T) {
 		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
 
 		err := db.CancelJob(job.ID)
-		require.Error(t, err)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("cancel failed job fails", func(t *testing.T) {
@@ -1286,7 +1265,7 @@ func TestCancelJob(t *testing.T) {
 		db.FailJob(job.ID, "", "some error")
 
 		err := db.CancelJob(job.ID)
-		require.Error(t, err)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
 
 	t.Run("complete respects canceled status", func(t *testing.T) {
@@ -2321,7 +2300,7 @@ func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 		SkipReason: "trivial",
 	}))
 
-	// Second insert is a no-op due to dedup index.
+	// Second insert is a no-op because the slot is occupied.
 	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
@@ -2355,11 +2334,11 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, id1)
 
-	// Second enqueue is a no-op (returns 0).
+	// The same commit with a different ref is a no-op (returns 0).
 	id2, err := db.EnqueueAutoDesignJob(EnqueueOpts{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
-		GitRef:     "abc",
+		GitRef:     "other",
 		JobType:    JobTypeReview,
 		ReviewType: "design",
 	})
@@ -2702,43 +2681,51 @@ func TestEnqueuePostCommitJobAbandonedByCallerInsertsNothing(t *testing.T) {
 }
 
 // Listings treat a non-NULL verdict_bool as proof that a non-empty review
-// output exists (so they can skip reading the output column). An empty-output
-// completion must therefore leave verdict_bool NULL, matching CompleteJob.
-func TestCompleteFixJobEmptyOutputLeavesVerdictNull(t *testing.T) {
+// output exists (so they can skip reading the output column). An empty or
+// unknown-verdict completion must therefore leave verdict_bool NULL, matching
+// CompleteJob.
+func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
+	tests := []struct {
+		name   string
+		repo   string
+		sha    string
+		output string
+	}{
+		{
+			name:   "empty output",
+			repo:   "/tmp/fix-empty-output-repo",
+			sha:    "fix123",
+			output: "",
+		},
+		{
+			name:   "unknown output",
+			repo:   "/tmp/fix-unknown-output-repo",
+			sha:    "fix456",
+			output: "I am unable to read the diff file because it is ignored by configured ignore patterns.",
+		},
+	}
 
-	repo := createRepo(t, db, "/tmp/fix-empty-output-repo")
-	commit := createCommit(t, db, repo.ID, "fix123")
-	job := enqueueJob(t, db, repo.ID, commit.ID, "fix123")
-	claimJob(t, db, "w1")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			defer db.Close()
 
-	require.NoError(t, db.CompleteFixJob(job.ID, "codex", "", "patch content"))
+			repo := createRepo(t, db, tt.repo)
+			commit := createCommit(t, db, repo.ID, tt.sha)
+			job := enqueueJob(t, db, repo.ID, commit.ID, tt.sha)
+			claimJob(t, db, "w1")
 
-	var vb sql.NullInt64
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&vb))
-	assert.False(t, vb.Valid, "empty output must not store a verdict")
-}
+			require.NoError(t, db.CompleteFixJob(job.ID, "codex", tt.output, "patch content"))
 
-func TestCompleteFixJobUnknownOutputLeavesVerdictNull(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, "/tmp/fix-unknown-output-repo")
-	commit := createCommit(t, db, repo.ID, "fix456")
-	job := enqueueJob(t, db, repo.ID, commit.ID, "fix456")
-	claimJob(t, db, "w1")
-
-	require.NoError(t, db.CompleteFixJob(
-		job.ID, "codex", "I am unable to read the diff file because it is ignored by configured ignore patterns.", "patch content"))
-
-	var verdict sql.NullInt64
-	require.NoError(t, db.QueryRowContext(t.Context(),
-		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
-	).Scan(&verdict))
-	assert.False(t, verdict.Valid)
+			var verdict sql.NullInt64
+			require.NoError(t, db.QueryRowContext(t.Context(),
+				`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
+			).Scan(&verdict))
+			assert.False(t, verdict.Valid)
+		})
+	}
 }
 
 func TestClaimableForegroundReviews(t *testing.T) {

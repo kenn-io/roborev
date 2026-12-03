@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func TestPostCommitQuietPeriodSchedulesAndFlushes(t *testing.T) {
@@ -108,20 +112,50 @@ func TestPostCommitQuietPeriodCountAndPushFlush(t *testing.T) {
 }
 
 func TestPostCommitQuietPeriodScheduleFailureEnqueuesRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	requests := mockEnqueue(t, mux)
-	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
-	repo.CommitFile("base.txt", "base", "base")
-	base := repo.Run("rev-parse", "HEAD")
-	repo.CommitFile("one.txt", "one", "one")
-	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
-	require.Len(t, requests, 1)
-	assert.Equal(t, base+".."+repo.Run("rev-parse", "HEAD"), (<-requests).GitRef)
+	for _, deferred := range []bool{false, true} {
+		name := "schedule unavailable"
+		if deferred {
+			name = "upgrade deferred"
+		}
+		t.Run(name, func(t *testing.T) {
+			isolateDaemonSelection(t)
+			repo, mux := setupTestEnvironment(t)
+			requests := mockEnqueue(t, mux)
+			reads := 0
+			if deferred {
+				serverAddr, parsedServerEndpoint = "", nil
+				t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
+				oldOut, oldStatus := lifecycleOut, fetchStatusForEnsure
+				t.Cleanup(func() { lifecycleOut, fetchStatusForEnsure = oldOut, oldStatus })
+				lifecycleOut = io.Discard
+				probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+					return &daemon.PingInfo{OK: true, Service: "roborev", Version: "v-old"}, nil
+				}
+				fetchStatusForEnsure = func(context.Context, daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+					reads++
+					return &generated.DaemonStatus{RunningJobs: 1}, nil
+				}
+			} else {
+				mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				})
+			}
+			writeRoborevConfig(t, repo, `post_commit_quiet_period = "5m"`)
+			base := repo.CommitFile("base.txt", "base", "base")
+			head := repo.CommitFile("one.txt", "one", "one")
+			_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+			require.NoError(t, err)
+			assert.Empty(t, stderr)
+			require.Len(t, requests, 1)
+			assert.Equal(t, base+".."+head, (<-requests).GitRef)
+			if deferred {
+				assert.Equal(t, 1, reads)
+				log, err := os.ReadFile(postCommitLogPath())
+				require.NoError(t, err)
+				assert.NotContains(t, string(log), `"outcome":"fail"`)
+			}
+		})
+	}
 }
 
 func TestPostCommitQuietFlushReportsUnqueuedRange(t *testing.T) {

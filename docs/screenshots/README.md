@@ -32,10 +32,10 @@ Set `ROBOREV_DOCS_SOURCE_DB` to use a source other than
 other than `$HOME`; the private terms file default moves with it. The output is written to the ignored
 `docs/assets/generated/` directory.
 
-Terminal captures use tmux and Freeze. The browser capture uses Playwright with
-a 1440 x 900 dark-mode Chromium viewport. The browser test opens the newest
-visible failing review so the image shows both the review queue and its detail
-drawer.
+Terminal captures use tmux and Freeze. The browser captures use Playwright with
+a 1440 x 900 dark-mode Chromium viewport: `web-ui.png` opens the newest visible
+failing review so the image shows both the review queue and its detail drawer,
+and `web-analytics.png` captures the Analytics workspace.
 
 To replace the local orphan asset branch after inspecting every generated
 image:

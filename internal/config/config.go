@@ -23,6 +23,7 @@ import (
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
@@ -235,8 +236,13 @@ func (c CostConfig) ResolvedTimeout() time.Duration {
 // Config holds the daemon configuration
 type Config struct {
 	// project holds the remote-specific defaults selected by ForRepo.
-	project    ProjectConfig
-	daemonErrs []error
+	project                   ProjectConfig
+	daemonErrs                []error
+	legacyAPIKeyEnv           string
+	legacyAPIKeyEnvNote       string
+	legacyAPIKeyEnvRaw        any
+	hasLegacyInvalidAPIKeyEnv bool
+	deprecationWarnings       []string
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
 	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared key for daemon API access: 64 lowercase hex characters from openssl rand -hex 32. Empty disables authentication. Requires daemon restart."`
@@ -473,6 +479,8 @@ type Config struct {
 
 	// Kata task-context integration for review prompts
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context for review prompts. Repos may only set "off".
+	SessionContext SessionContextConfig `toml:"session_context"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -746,6 +754,9 @@ func (c *Config) Validate() (err error) {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
@@ -967,6 +978,8 @@ type RepoConfig struct {
 
 	// Kata task-context integration for review prompts (per-repo)
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context can be disabled per repository.
+	SessionContext SessionContextConfig `toml:"session_context"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -987,6 +1000,9 @@ func (c *RepoConfig) Validate() (err error) {
 		err = markConfigValidationError(err)
 	}()
 	if err := c.Schedule.Validate(); err != nil {
+		return err
+	}
+	if err := c.SessionContext.Validate(); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
@@ -1182,6 +1198,9 @@ func parseGlobalFrom(path string) (*Config, error) {
 		return nil, safeGlobalConfigError(path, err)
 	}
 	cfg.migrateDeprecated(md)
+	if err := cfg.migrateSearchEmbeddingsAPIKeyEnv(path, md); err != nil {
+		return nil, safeGlobalConfigError(path, err)
+	}
 	return cfg, nil
 }
 
@@ -1191,6 +1210,14 @@ func normalizeGlobalConfig(cfg *Config) error {
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)
 	return errors.Join(cfg.daemonErrs...)
+}
+
+// ValidateForDaemon validates workflow settings and daemon-only sections together.
+func (c *Config) ValidateForDaemon() error {
+	if err := normalizeGlobalConfig(c); err != nil {
+		return err
+	}
+	return c.Validate()
 }
 
 func normalizeClientConfig(cfg *Config) error {
@@ -1208,6 +1235,19 @@ func (c *Config) DaemonConfigWarnings() []error {
 	return c.daemonErrs
 }
 
+// DeprecationWarnings returns human-readable deprecation notices recorded while
+// loading the configuration file.
+func (c *Config) DeprecationWarnings() []string {
+	return slices.Clone(c.deprecationWarnings)
+}
+
+// SearchEmbeddingsLegacyAPIKeyEnv reports whether [search.embeddings] used the
+// deprecated api_key_env key, returning the promoted env var name or a note when
+// the legacy value had no usable variable name.
+func (c *Config) SearchEmbeddingsLegacyAPIKeyEnv() (envName, invalidNote string) {
+	return c.legacyAPIKeyEnv, c.legacyAPIKeyEnvNote
+}
+
 func applyDaemonSections(c *Config) []error {
 	var errs []error
 	for _, section := range []struct {
@@ -1215,6 +1255,7 @@ func applyDaemonSections(c *Config) []error {
 		validate func() error
 	}{
 		{"agentsview", func() error { return c.AgentsView.Validate(c.Cost) }},
+		{"session_context", c.SessionContext.Validate},
 		{"budget", c.Budget.Validate},
 		{"ci", func() error {
 			return errors.Join(
@@ -1454,6 +1495,52 @@ func (c *Config) migrateDeprecated(md toml.MetaData) {
 	if explicitlyEmpty {
 		c.HiddenColumns = []string{HiddenColumnsNoneSentinel}
 	}
+}
+
+func (c *Config) migrateSearchEmbeddingsAPIKeyEnv(path string, md toml.MetaData) error {
+	if !md.IsDefined("search", "embeddings", "api_key_env") {
+		return nil
+	}
+	raw := make(map[string]any)
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		return err
+	}
+	searchTbl, _ := raw["search"].(map[string]any)
+	embedTbl, _ := searchTbl["embeddings"].(map[string]any)
+	rawVal, ok := embedTbl["api_key_env"]
+	if !ok {
+		return nil
+	}
+	envName, isString := rawVal.(string)
+	envName = strings.TrimSpace(envName)
+	rawAPIKey, hasAPIKeyEntry := embedTbl["api_key"]
+	emptyAPIKeyTable := false
+	if m, ok := rawAPIKey.(map[string]any); ok && len(m) == 0 {
+		emptyAPIKeyTable = true
+	}
+	hasExplicitAPIKey := md.IsDefined("search", "embeddings", "api_key") && hasAPIKeyEntry && !emptyAPIKeyTable
+	if isString && envName != "" {
+		c.deprecationWarnings = append(
+			c.deprecationWarnings,
+			fmt.Sprintf(
+				"search.embeddings.api_key_env is deprecated; use api_key = { env = %q } instead",
+				envName,
+			),
+		)
+		if !hasExplicitAPIKey && c.Search.Embeddings != nil && c.Search.Embeddings.APIKey.IsZero() {
+			c.Search.Embeddings.APIKey = secretref.Ref{Env: envName}
+			c.legacyAPIKeyEnv = envName
+		}
+		return nil
+	}
+	const note = `search.embeddings.api_key_env is deprecated and has no valid variable name; set api_key = { env = "NAME" }`
+	c.deprecationWarnings = append(c.deprecationWarnings, note)
+	if !hasExplicitAPIKey {
+		c.legacyAPIKeyEnvNote = note
+		c.legacyAPIKeyEnvRaw = rawVal
+		c.hasLegacyInvalidAPIKeyEnv = true
+	}
+	return nil
 }
 
 // RepoConfigPath returns the .roborev.toml path that should be read for
@@ -2499,6 +2586,9 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	if data, err = preserveLegacyEmbeddingAPIKeyEnvTOML(data, cfg); err != nil {
+		return err
+	}
 
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
 	if err != nil {
@@ -2518,6 +2608,65 @@ func SaveGlobalTo(path string, cfg *Config) error {
 		return err
 	}
 	return atomicfile.Replace(tmpPath, path)
+}
+
+func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, error) {
+	if !cfg.hasLegacyInvalidAPIKeyEnv || cfg.Search.Embeddings == nil || !cfg.Search.Embeddings.APIKey.IsZero() {
+		return data, nil
+	}
+	var wrapper struct {
+		Search struct {
+			Embeddings struct {
+				APIKeyEnv any `toml:"api_key_env"`
+			} `toml:"embeddings"`
+		} `toml:"search"`
+	}
+	wrapper.Search.Embeddings.APIKeyEnv = cfg.legacyAPIKeyEnvRaw
+	wrapped, err := tomlv2.Marshal(wrapper)
+	if err != nil {
+		return nil, err
+	}
+	const prefix = "[search]\n[search.embeddings]\n"
+	wrappedText := strings.ReplaceAll(string(wrapped), "\r\n", "\n")
+	fragment := strings.TrimPrefix(wrappedText, prefix)
+	if fragment == wrappedText {
+		return append(data, append([]byte("\n"), wrapped...)...), nil
+	}
+
+	text := string(data)
+	header := "[search.embeddings]\n"
+	idx := strings.Index(text, header)
+	if idx < 0 {
+		header = "[search.embeddings]\r\n"
+		idx = strings.Index(text, header)
+	}
+	if idx < 0 {
+		return append(data, []byte("\n[search.embeddings]\n"+fragment)...), nil
+	}
+	sectionStart := idx + len(header)
+	trimmed := strings.TrimLeft(fragment, "\r\n")
+	if strings.HasPrefix(trimmed, "[") {
+		// Table / array-of-tables headers ([search.embeddings.api_key_env]) must come
+		// after all scalar keys in [search.embeddings] so subsequent keys remain inside
+		// [search.embeddings] instead of landing under api_key_env.
+		insertAt := len(text)
+		rest := text[sectionStart:]
+		if nextHeader := strings.Index(rest, "\n["); nextHeader >= 0 {
+			insertAt = sectionStart + nextHeader + 1
+		}
+		block := trimmed
+		if !strings.HasSuffix(block, "\n") {
+			block += "\n"
+		}
+		if insertAt < len(text) && !strings.HasSuffix(block, "\n\n") {
+			block += "\n"
+		}
+		if insertAt == len(text) && !strings.HasSuffix(text, "\n") {
+			block = "\n" + block
+		}
+		return []byte(text[:insertAt] + block + text[insertAt:]), nil
+	}
+	return []byte(text[:sectionStart] + fragment + text[sectionStart:]), nil
 }
 
 // defaultHooksExample is appended (commented) only when creating the global
@@ -2550,6 +2699,9 @@ func WriteDefaultGlobalConfigTo(path string, cfg *Config) error {
 
 	data, err := tomlv2.Marshal(cfg)
 	if err != nil {
+		return err
+	}
+	if data, err = preserveLegacyEmbeddingAPIKeyEnvTOML(data, cfg); err != nil {
 		return err
 	}
 	data = append(data, []byte(defaultHooksExample)...)

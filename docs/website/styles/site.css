@@ -58,7 +58,7 @@
   --fail: #ff7b72;
   --text: #eef7f2;
   --muted: #a3b5ac;
-  --dim: #64776d;
+  --dim: #758a7e;
   --body: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   background: var(--ink);
@@ -119,6 +119,10 @@ a:hover {
 
 .skip-link:focus {
   transform: none;
+}
+
+.skip-link:hover {
+  color: var(--ink);
 }
 
 .site-header {
@@ -207,7 +211,6 @@ a:hover {
 }
 
 .wordmark,
-.eyebrow,
 .section-index,
 .ledger strong,
 .proof-tag,
@@ -345,7 +348,6 @@ h3 {
   font-weight: 500;
 }
 
-.eyebrow,
 .section-index,
 .proof-tag,
 .choice-label {
@@ -645,6 +647,10 @@ button.button:hover {
 
 .capture {
   margin: 0;
+}
+
+.capture + .proof-grid {
+  margin-top: clamp(2rem, 5vw, 3rem);
 }
 
 .capture > a {

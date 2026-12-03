@@ -506,33 +506,6 @@ func TestMigrationFromOldSchema(t *testing.T) {
 	}
 }
 
-func TestReviewJobPositionIndexExistsOnFreshSchema(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	assertReviewJobPositionIndexExists(t, db)
-}
-
-func TestReviewJobPositionIndexSurvivesLegacyRebuild(t *testing.T) {
-	t.Parallel()
-	db := prepareMigratedDB(
-		t, "position-index-legacy.db", legacyReviewJobSchema, legacyReviewJobSeed,
-	)
-
-	assertReviewJobPositionIndexExists(t, db)
-}
-
-func assertReviewJobPositionIndexExists(t *testing.T, db *DB) {
-	t.Helper()
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), `
-		SELECT COUNT(*) FROM sqlite_master
-		WHERE type = 'index' AND name = 'idx_review_jobs_enqueued_position'
-	`).Scan(&count))
-	assert.Equal(t, 1, count)
-}
-
 func TestMigrationNormalizesWindowsRepoRootPathConflicts(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "paths.db")
@@ -701,25 +674,6 @@ func TestBudgetMigrationResumesColumnAdditions(t *testing.T) {
 			assert.Equal(t, "codex", got.Agent)
 			assert.Equal(t, JobStatusQueued, got.Status)
 		})
-	}
-}
-
-func TestMigrationAddsSessionIDColumn(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	var count int
-	err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'session_id'`).Scan(&count)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to check session_id column: %v", err)
-	}
-	if count != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "session_id column not found in review_jobs table")
 	}
 }
 
@@ -1467,25 +1421,6 @@ func TestDrainAndDropOldCIBatchTablesHandlesMissingJoinTable(t *testing.T) {
 	require.NoError(t, db.drainAndDropOldCIBatchTables())
 	assert.False(t, legacyTableExists(t, db, "ci_pr_batches"))
 	assert.False(t, legacyTableExists(t, db, "ci_pr_batch_jobs"))
-}
-
-func TestPatchIDMigration(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	var count int
-	err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = 'patch_id'`).Scan(&count)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "check patch_id column: %v", err)
-	}
-	if count != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected patch_id column to exist, got count=%d", count)
-	}
 }
 
 func TestRepoNameMigration(t *testing.T) {

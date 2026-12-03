@@ -23,6 +23,7 @@ describe("review store composition", () => {
         cancelAnyJob: true,
         cancelReviewJob: true,
         rerunJob: true,
+        editSettings: true,
       }),
       daemonInitiallyAvailable: true,
     });
@@ -42,6 +43,7 @@ describe("review store composition", () => {
         cancelAnyJob: true,
         cancelReviewJob: true,
         rerunJob: true,
+        editSettings: true,
       }),
     });
 
@@ -119,6 +121,7 @@ describe("review store composition", () => {
         cancelAnyJob: true,
         cancelReviewJob: true,
         rerunJob: true,
+        editSettings: true,
       }),
     });
 

@@ -224,7 +224,7 @@ func acceptsHTML(r *http.Request) bool {
 }
 
 func isNavigationPath(requestPath string) bool {
-	if requestPath != "/reviews" && !strings.HasPrefix(requestPath, "/reviews/") && requestPath != "/analytics" {
+	if requestPath != "/reviews" && !strings.HasPrefix(requestPath, "/reviews/") && requestPath != "/analytics" && requestPath != "/settings" {
 		return false
 	}
 	for segment := range strings.SplitSeq(strings.TrimPrefix(requestPath, "/"), "/") {

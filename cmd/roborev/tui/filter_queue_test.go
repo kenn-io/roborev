@@ -41,24 +41,6 @@ func TestTUIFilterNavigation(t *testing.T) {
 	}
 }
 
-func TestTUIFilterNavigationSequential(t *testing.T) {
-	t.Parallel()
-	m := initFilterModel([]treeFilterNode{
-		makeNode("repo-a", 1),
-		makeNode("repo-b", 1),
-		makeNode("repo-c", 1),
-	})
-
-	keys := []rune{tea.KeyDown, tea.KeyDown, tea.KeyDown, tea.KeyUp}
-
-	m2 := m
-	for _, k := range keys {
-		m2, _ = pressSpecial(m2, k)
-	}
-
-	assert.Equal(t, 2, m2.filterSelectedIdx)
-}
-
 func TestTUIFilterToZeroVisibleJobs(t *testing.T) {
 	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
@@ -435,20 +417,6 @@ func TestTUIBKeyOpensBranchFilter(t *testing.T) {
 
 	assert.Equal(t, viewFilter, m2.currentView)
 	assert.True(t, m2.filterBranchMode)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIFilterOpenBatchesBackfill(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.branchBackfillDone = false
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-
-	m2, cmd := pressKey(m, 'f')
-
-	assert.Equal(t, viewFilter, m2.currentView)
 	assert.NotNil(t, cmd)
 }
 

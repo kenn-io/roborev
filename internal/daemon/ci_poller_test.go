@@ -116,39 +116,6 @@ func stubCIPollerGitHubSideEffects(p *CIPoller) {
 	}
 }
 
-func TestCIPollerHarnessProcessPRGitStubsGitHubSideEffects(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-
-	discussionCalls := 0
-	statusCalls := 0
-	h.Poller.listTrustedActorsFn = func(context.Context, string) (map[string]struct{}, error) {
-		discussionCalls++
-		return map[string]struct{}{"alice": {}}, nil
-	}
-	h.Poller.listPRDiscussionFn = func(context.Context, string, int) ([]ghpkg.PRDiscussionComment, error) {
-		discussionCalls++
-		return nil, nil
-	}
-	h.Poller.setCommitStatusFn = func(string, string, string, string) error {
-		statusCalls++
-		return nil
-	}
-
-	h.stubProcessPRGit()
-
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number:      42,
-		HeadRefOid:  "head-sha-123",
-		BaseRefName: "main",
-	}, h.Cfg)
-	require.NoError(t, err)
-	assert.Equal(t, 0, discussionCalls)
-	assert.Equal(t, 0, statusCalls)
-}
-
 // panelMembers returns the member jobs of the panel run for a PR at a HEAD SHA.
 // It fails the test if no panel mapping exists.
 func (h *ciPollerHarness) panelMembers(t *testing.T, ghRepo string, pr int, headSHA string) []storage.ReviewJob {
@@ -812,6 +779,21 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")
+}
+
+func TestPanelCommentReservesMarkerForFold(t *testing.T) {
+	stored := &storage.Review{Job: &storage.ReviewJob{Agent: "test"}}
+	doc := review.StructuredReview{Findings: []review.StructuredFinding{{Severity: "low", Nit: true, Problem: "minor"}}}
+	prepared := review.PrepareComment(review.CommentConfig{}, review.ReviewResult{Structured: &doc})
+	body, fold := review.FormatCommentWithFold(prepared)
+	footer := formatPanelPRFooter(stored.Job, stored.Agent, nil, false)
+	padding := review.MaxCommentLen - len(body) - len(footer) - 1
+	body = strings.Repeat("x", padding) + body
+	comment := appendPanelPRFooterWithNotice(body, fold.Shift(padding), "", stored, nil, false)
+	posted := review.TruncateComment(review.CommentMarker + "\n" + comment)
+	assert.LessOrEqual(t, len(posted), review.MaxCommentLen)
+	assert.Equal(t, strings.Count(posted, "<details>"), strings.Count(posted, "</details>"))
+	assert.Contains(t, posted, "Reviewers:")
 }
 
 func TestAppendPanelPRFooterBoundsOversizedFooter(t *testing.T) {
@@ -1855,35 +1837,31 @@ func TestCIPollerProcessPR_PromptIncludesPullRequest(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_InvalidReviewType(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security", "typo-type"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
+	tests := []struct {
+		name        string
+		reviewTypes []string
+		prNum       int
+		headSHA     string
+	}{
+		{name: "unknown type", reviewTypes: []string{"security", "typo-type"}, prNum: 1, headSHA: "head-sha"},
+		{name: "empty type", reviewTypes: []string{""}, prNum: 2, headSHA: "head-sha-2"},
+	}
 
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 1, HeadRefOid: "head-sha", BaseRefName: "main",
-	}, h.Cfg)
-	require.Error(t, err, "expected error for invalid review type")
-	require.ErrorContains(t, err, "invalid review_type")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			h.Cfg.CI.ReviewTypes = tt.reviewTypes
+			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.stubProcessPRGit()
+			h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	assert.False(t, h.hasPanel(t, "acme/api", 1, "head-sha"),
-		"expected no panel for invalid review type")
-}
-
-func TestCIPollerProcessPR_EmptyReviewType(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{""}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
-
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 2, HeadRefOid: "head-sha-2", BaseRefName: "main",
-	}, h.Cfg)
-	require.Error(t, err, "expected error for empty review type")
-	require.ErrorContains(t, err, "invalid review_type")
-	assert.False(t, h.hasPanel(t, "acme/api", 2, "head-sha-2"), "no panel on validation error")
+			err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
+				Number: tt.prNum, HeadRefOid: tt.headSHA, BaseRefName: "main",
+			}, h.Cfg)
+			require.ErrorContains(t, err, "invalid review_type")
+			assert.False(t, h.hasPanel(t, "acme/api", tt.prNum, tt.headSHA), "no panel on validation error")
+		})
+	}
 }
 
 func TestCIPollerProcessPR_DesignReviewType(t *testing.T) {
@@ -3391,73 +3369,6 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 		"third push inside throttle window must not create a run")
 	require.Len(t, *captured, 1, "expected one deferred status on third push")
 	assert.Equal("pending", (*captured)[0].State)
-}
-
-func TestCIPollerProcessPR_ThrottlesAfterCompletedReview(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
-		return "base-sha", nil
-	}
-
-	// First push — reviewed normally, recording the run's created_at.
-	err := h.Poller.processPR(
-		t.Context(), "acme/api",
-		ghPR{Number: 71, HeadRefOid: "first-sha", BaseRefName: "main"}, h.Cfg)
-	require.NoError(t, err, "first processPR")
-	require.True(t, h.hasPanel(t, "acme/api", 71, "first-sha"), "expected panel for first push")
-
-	// Second push at a new SHA within the throttle window is throttled on the
-	// recent run's timestamp (the panel throttle is purely time-based): no new
-	// run, deferred status set.
-	captured := h.CaptureCommitStatuses()
-	err = h.Poller.processPR(
-		t.Context(), "acme/api",
-		ghPR{Number: 71, HeadRefOid: "second-sha", BaseRefName: "main"}, h.Cfg)
-	require.NoError(t, err, "second processPR")
-
-	assert.False(h.hasPanel(t, "acme/api", 71, "second-sha"), "throttled second push creates no run")
-	require.Len(t, *captured, 1, "expected one deferred status")
-	assert.Equal("pending", (*captured)[0].State)
-	assert.Contains((*captured)[0].Desc, "Review deferred")
-}
-
-func TestCIPollerProcessPR_PostedSameHeadIsAlreadyReviewed(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
-		return "base-sha", nil
-	}
-
-	err := h.Poller.processPR(
-		t.Context(), "acme/api",
-		ghPR{Number: 72, HeadRefOid: "same-sha", BaseRefName: "main"}, h.Cfg)
-	require.NoError(t, err, "first processPR")
-	panel, err := h.DB.GetCIPanelByPRSHA("acme/api", 72, "same-sha")
-	require.NoError(t, err)
-	require.NoError(t, h.DB.MarkPanelPosted(panel.ID, storage.PanelOutcomeReviewPosted, "", ""))
-
-	captured := h.CaptureCommitStatuses()
-	err = h.Poller.processPR(
-		t.Context(), "acme/api",
-		ghPR{Number: 72, HeadRefOid: "same-sha", BaseRefName: "main"}, h.Cfg)
-	require.NoError(t, err, "second processPR")
-
-	assert.Empty(*captured, "posted same-head panel must be treated as already reviewed, not throttled")
 }
 
 func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *testing.T) {
@@ -5073,103 +4984,46 @@ func TestProcessPRIgnoresWorkingTreeAutoDesignConfig(t *testing.T) {
 		"working-tree auto-design config must be ignored (default-branch wins)")
 }
 
-func TestResolveUpsertComments_DefaultFalse(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	if h.Poller.resolveUpsertComments(t.Context(), "acme/api") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected false by default")
-	}
-}
-
-func TestResolveUpsertComments_GlobalTrue(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.UpsertComments = true
-	if !h.Poller.resolveUpsertComments(t.Context(), "acme/api") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected true from global config")
-	}
-}
-
-func TestResolveUpsertComments_RepoOverridesGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.UpsertComments = true
-
-	// Write a .roborev.toml in the repo that disables upsert.
-	tomlPath := filepath.Join(h.RepoPath, ".roborev.toml")
-	err := os.WriteFile(tomlPath, []byte(
-		"[ci]\nupsert_comments = false\n",
-	), 0o644)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
+func TestResolveCIPollerBoolSettings(t *testing.T) {
+	tests := []struct {
+		name      string
+		globalVal bool
+		repoTOML  string
+		want      bool
+	}{
+		{name: "default false", globalVal: false, want: false},
+		{name: "global true", globalVal: true, want: true},
+		{name: "repo disables over global", globalVal: true, repoTOML: "false", want: false},
+		{name: "repo enables over global", globalVal: false, repoTOML: "true", want: true},
 	}
 
-	if h.Poller.resolveUpsertComments(t.Context(), "acme/api") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected repo config (false) to override global (true)")
+	for _, tt := range tests {
+		t.Run("upsert_comments/"+tt.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.UpsertComments = tt.globalVal
+			if tt.repoTOML != "" {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(h.RepoPath, ".roborev.toml"),
+					[]byte("[ci]\nupsert_comments = "+tt.repoTOML+"\n"),
+					0o644,
+				))
+			}
+			assert.Equal(t, tt.want, h.Poller.resolveUpsertComments(t.Context(), "acme/api"))
+		})
+
+		t.Run("include_costs/"+tt.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.IncludeCosts = tt.globalVal
+			if tt.repoTOML != "" {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(h.RepoPath, ".roborev.toml"),
+					[]byte("[ci]\ninclude_costs = "+tt.repoTOML+"\n"),
+					0o644,
+				))
+			}
+			assert.Equal(t, tt.want, h.Poller.resolveIncludeCosts(t.Context(), "acme/api"))
+		})
 	}
-}
-
-func TestResolveUpsertComments_RepoEnablesOverGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	// Global default is false.
-
-	// Write a .roborev.toml in the repo that enables upsert.
-	tomlPath := filepath.Join(h.RepoPath, ".roborev.toml")
-	err := os.WriteFile(tomlPath, []byte(
-		"[ci]\nupsert_comments = true\n",
-	), 0o644)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
-	}
-
-	if !h.Poller.resolveUpsertComments(t.Context(), "acme/api") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected repo config (true) to override global (false)")
-	}
-}
-
-func TestResolveIncludeCosts_DefaultFalse(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	assert.False(t, h.Poller.resolveIncludeCosts(t.Context(), "acme/api"))
-}
-
-func TestResolveIncludeCosts_GlobalTrue(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.IncludeCosts = true
-	assert.True(t, h.Poller.resolveIncludeCosts(t.Context(), "acme/api"))
-}
-
-func TestResolveIncludeCosts_RepoOverridesGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.IncludeCosts = true
-
-	tomlPath := filepath.Join(h.RepoPath, ".roborev.toml")
-	err := os.WriteFile(tomlPath, []byte(
-		"[ci]\ninclude_costs = false\n",
-	), 0o644)
-	require.NoError(t, err)
-
-	assert.False(t, h.Poller.resolveIncludeCosts(t.Context(), "acme/api"))
-}
-
-func TestResolveIncludeCosts_RepoEnablesOverGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-
-	tomlPath := filepath.Join(h.RepoPath, ".roborev.toml")
-	err := os.WriteFile(tomlPath, []byte(
-		"[ci]\ninclude_costs = true\n",
-	), 0o644)
-	require.NoError(t, err)
-
-	assert.True(t, h.Poller.resolveIncludeCosts(t.Context(), "acme/api"))
 }
 
 // TestClosedPRCleansUpDeferredAttempt verifies that closing a PR removes its

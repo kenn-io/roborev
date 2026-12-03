@@ -49,9 +49,10 @@ machine_name = "laptop"   # Friendly name for this machine
     ensure PostgreSQL stores only one copy of each item.
 - **Local-first**: SQLite remains the source of truth. CLI commands use the
     generated daemon API; the daemon owns SQLite access.
-- **Review text compatibility**: Invalid UTF-8 and NUL bytes in review text,
-    including strings nested in structured review JSON, are replaced in the
-    PostgreSQL copy. Pushing a review leaves its local SQLite data unchanged.
+- **Text compatibility**: Invalid UTF-8 and NUL bytes in review text, including
+    strings nested in structured review JSON, and in commit authors and subjects
+    are replaced in the PostgreSQL copy. Pushing reviews and commits leaves the
+    source SQLite data unchanged.
 - **Graceful degradation**: If PostgreSQL is unreachable, everything continues
     to work. Sync resumes when connectivity returns.
 - **Schema isolation**: Tables are created in a dedicated `roborev` schema,
@@ -69,6 +70,10 @@ roborev sync now       # Trigger immediate sync
 If the daemon is pushing a backlog, `roborev sync now` takes over after the
 current batch, pushes up to 500 items and pulls, then background sync pushes the
 rest.
+
+If the daemon's stream ends before it reports completion, `sync now` returns an
+error. Retry `roborev sync now`, or run `roborev sync status` to check the
+connection and pending pushes.
 
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first

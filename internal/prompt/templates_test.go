@@ -422,15 +422,6 @@ func TestGetSystemPrompt_DefaultFallbacksRenderFromTemplates(t *testing.T) {
 	assert.Contains(t, got, "Current date: 2030-06-15 (UTC)")
 }
 
-func TestRenderSystemPrompt_AgentSpecificTemplates(t *testing.T) {
-	body, err := renderSystemPrompt("claude-code_review.md.gotmpl", systemPromptView{
-		NoSkillsInstruction: noSkillsInstruction,
-		CurrentDate:         "2030-06-15",
-	})
-	require.NoError(t, err)
-	assert.Contains(t, body, "You are a code reviewer")
-}
-
 func TestRenderSystemPrompt_AllEmbeddedAgentSpecificTemplates(t *testing.T) {
 	matches, err := fs.Glob(templateFS, "templates/*.md.gotmpl")
 	require.NoError(t, err)

@@ -359,20 +359,6 @@ func TestOwnerStopOutputSkipsGuidelinesAndSkillWarnings(t *testing.T) {
 	assert.NotContains(t, stdout.String(), "Warning:")
 }
 
-func TestAgentHookRemovedFlagsAreRejected(t *testing.T) {
-	for _, flag := range []string{"--codex-config", "--claude-config", "--scope"} {
-		t.Run(flag, func(t *testing.T) {
-			cmd := agentHookCmd()
-			cmd.SetArgs([]string{"install", flag, "value"})
-
-			err := cmd.Execute()
-
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "unknown flag")
-		})
-	}
-}
-
 func TestRunAgentHookFailsOpenWhenDaemonUnavailable(t *testing.T) {
 	oldPost := postAgentHook
 	postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {

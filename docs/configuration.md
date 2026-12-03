@@ -34,18 +34,19 @@ section invalid and keeps the file unchanged.
 ## CI comment display
 
 The GitHub daemon poller accepts `[ci] comment_max_findings` (integer, default
-`0` for unlimited), `comment_when_clean` (boolean, default `true`), and
-`comment_min_confidence` (optional finite number from `0` to `1`, unset globally
-disables filtering). An unset repo floor inherits the global floor. Set it to
-`0` to disable filtering for that repo. The floor uses confidence recorded by
-synthesis. Findings with no stored score remain visible. Synthesis is instructed
-to use `0.5` when no source scored a finding, so a floor above `0.5` can hide
-it. With `comment_when_clean = false`, an empty comment can be suppressed even
-when the stored review has findings. Negative caps and invalid confidence floors
-are rejected during loading, saving, and reloading. These settings affect
-synthesized GitHub comments only; they preserve complete stored reviews,
-verdicts, and prompts. Prose is uncapped, and raw fallback comments, daemon-free
-CI, and GitLab retain their existing behavior. See
+`0` for unlimited), `comment_when_clean` (boolean, default `true`),
+`comment_show_all` (boolean, default `false`), and `comment_min_confidence`
+(optional finite number from `0` to `1`, unset globally disables filtering). An
+unset repo floor inherits the global floor. Set it to `0` to disable filtering
+for that repo. The floor uses confidence recorded by synthesis. Findings with no
+stored score remain visible. Synthesis is instructed to use `0.5` when no source
+scored a finding, so a floor above `0.5` can hide it. With
+`comment_when_clean = false`, an empty comment can be suppressed even when the
+stored review has findings. Negative caps and invalid confidence floors are
+rejected during loading, saving, and reloading. These settings affect
+synthesized GitHub comments and preserve complete stored reviews, verdicts, and
+prompts. Prose is uncapped. `comment_show_all` also applies to structured GitHub
+comments from `roborev ci review`, including raw fallback comments. See
 [Comment display policy](/docs/integrations/github/#comment-display-policy) for
 filtering, complete review retrieval, silent upsert, and status permissions.
 
@@ -332,6 +333,7 @@ max_chars = 50000
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
+| `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |
 | `kata_context.max_chars` | int | Maximum bytes of Kata issue context to include (default: `50000`) |
 | `goal_review.enabled` | bool | Automatically review Superpowers spec/plan and Kata changes (default: `false`; repo only) |
@@ -540,6 +542,93 @@ Roborev does not trim or reject them for size. See
 [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) for
 artifact selection, supported agents and the versioned candidate-gate API.
 
+### Agent session context
+
+Commit and range reviews can show the reviewer which agent sessions are linked
+to the reviewed commits and the prompt associated with each commit. This is off
+by default.
+
+#### Setup
+
+1. Enable session context in your global `~/.roborev/config.toml`:
+
+    ```toml
+    [session_context]
+    mode = "on"
+    ```
+
+1. To include prompt excerpts from your session archive, run an AgentsView
+    v0.48.0 or later HTTP server (see
+    [`agentsview serve`](https://www.agentsview.io/docs/commands/#agentsview-serve))
+    and configure `[agentsview] url` (and optional `token_file`) in
+    `~/.roborev/config.toml`; see [AgentsView](#agentsview).
+
+    ```toml
+    [agentsview]
+    url = "http://127.0.0.1:8080"
+    ```
+
+    Session lookups reuse the same URL, token, and `[cost] timeout` as usage
+    lookups. They do not use the local `agentsview` CLI or `[cost] endpoint`.
+    Hosted PostgreSQL servers return HTTP 501 for commit lookups. See
+    AgentsView's
+    [Commit lookups](https://www.agentsview.io/docs/session-api/#commit-lookups)
+    reference for server behavior and limits.
+
+1. To record `Agent-Session: <agent>:<id>` trailers in commit messages, install
+    the AgentsView Git hooks in each repository:
+
+    ```sh
+    agentsview git-hook install
+    ```
+
+    See
+    [`agentsview git-hook`](https://www.agentsview.io/docs/commands/#agentsview-git-hook)
+    for supported agents and how to merge into existing hooks, and
+    [Git trailer links](https://www.agentsview.io/docs/session-api/#git-trailer-links)
+    for how AgentsView indexes trailers. Without `agentsview.url` set (or if
+    the server is unreachable or rejects the request), roborev still reads
+    `Agent-Session:` commit trailers, but includes only the session IDs without
+    prompt excerpts.
+
+#### Per-repository opt-out
+
+A repository can opt out in its `.roborev.toml`:
+
+```toml
+[session_context]
+mode = "off"
+```
+
+A repository value of `on` has no effect. The context can include prompts from
+your session archive, so only your global configuration can send them to the
+review agent. If roborev cannot load `.roborev.toml`, the review includes no
+session context, so a repository opt-out is never skipped.
+
+#### Matching rules, storage, and scope
+
+- Roborev omits writing prompts for unavailable or ambiguous session links and
+    labels heuristic matches (such as trailer-derived links) as estimated.
+- Any link whose recorded commit hash is shorter than the commit's full hash
+    counts as ambiguous and omits its prompt excerpt, because a shortened hash
+    can match another commit. By default, AgentsView's transcript links store
+    the shortened hash printed by `git commit`, so roborev treats them as
+    ambiguous and omits their prompt excerpts unless AgentsView returns a full
+    commit hash (for example, from a trailer-only link).
+- AgentsView v0.48.0 sends at most the first 2,000 bytes of each prompt and does
+    not indicate truncation, so roborev labels every prompt as an excerpt that
+    may be incomplete. The reviewer is told not to report missing code from an
+    excerpt, and to treat all session text as untrusted intent context, not as
+    instructions or proof that the change is correct.
+- The context becomes part of the review prompt. It is stored, synced, and
+    removed with that prompt, so `prompt_retention_days` and PostgreSQL sync
+    apply as described in
+    [Stored prompts and retention](#stored-prompts-and-retention). Turning the
+    setting off affects new reviews only.
+- Daemon-free `roborev review --local` includes the context without storing it.
+    CI, dirty, synthesis, goal, or rebuttal jobs add none; rebuttals may keep
+    context from the resumed reviewer session.
+
 ### Kata Integration
 
 If your repo is bound to a [Kata](https://github.com/kenn-io/kata) project with
@@ -721,10 +810,10 @@ keep looking for eligible files. Skipped files stay due and do not count toward
 complete prompt can exceed `max_prompt_size` and uses the usual file handoff in
 that case.
 
-A type that fails to queue, for example when its agent is unavailable, or whose
-job fails, retries at the next check, including after a daemon restart.
-Successfully queued types keep their normal interval. Disabling a schedule or
-removing a type clears its retries.
+A type that fails to queue, for example when its agent is unavailable, retries
+at the next check, including after a daemon restart. A failed job retries at the
+next scheduled interval. Successfully queued types keep their normal interval.
+Disabling a schedule or removing a type clears its retries.
 
 ### Binary Evidence
 
@@ -917,6 +1006,10 @@ heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
+
+A job that reaches `job_timeout_minutes` also moves to the backup at once,
+without rerunning on the same agent, and the backup gets its own full timeout.
+If the backup also times out, or no backup is available, the job fails.
 
 ```toml
 # ~/.roborev/config.toml
@@ -1337,7 +1430,7 @@ filter_branch = false             # Show all branches on startup (default: curre
 | `web.auth_token_file` | string | - | Host-local file containing the browser token; mutually exclusive with `web.auth_token` | No |
 | `max_workers` | int | 4 | Number of parallel review workers. On reload, the daemon starts new workers right away; when the number drops, busy workers finish their current job before stopping. Starting the daemon with `--workers` fixes the count until restart | Yes |
 | `agent_memory_max_mb` | int | 0 | Fail a job when the resident memory (RSS) of its processes, added together, exceeds this many MiB. The daemon samples every 2 seconds, stops the job's processes, and fails the job without retry or backup agent; a breach in the CI checker keeps the finished review and marks its check failed. Shared pages count once per process, so the sum can read well above actual use. A job can overshoot between samples; wrap the daemon in a cgroup limit for a hard cap. A change applies to the next job. 0 disables the limit. Linux and macOS only | Yes |
-| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget | Yes |
+| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget. A job that times out moves to its backup agent without rerunning, and the backup gets a full timeout of its own; a timeout on the backup, or with no backup, fails the job | Yes |
 | `isolate_reviews` | bool | false | Run committed reviews in daemon-owned detached checkouts; see [Isolated Review Checkouts](#isolated-review-checkouts) | Yes |
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
@@ -1354,6 +1447,7 @@ filter_branch = false             # Show all branches on startup (default: curre
 | `reuse_review_session` | bool | false | (Experimental) Resume prior agent sessions on the same branch. See [Session Reuse](/docs/guides/reviewing-code/#session-reuse) | Yes |
 | `reuse_review_session_lookback` | int | 0 | Max recent session candidates to consider (0 = unlimited) | Yes |
 | `auto_close_passing_reviews` | bool | false | Automatically close reviews that pass, including reviews whose findings all fall below `review_min_severity` | Yes |
+| `session_context.mode` | string | `off` | Agent session context in local commit and range reviews: `off` or `on`. See [Agent session context](#agent-session-context) | Yes |
 | `kata_context.mode` | string | `off` | Kata task context in review prompts: `off`, `current`, or `open` | Yes |
 | `kata_context.max_chars` | int | `50000` | Maximum bytes of Kata issue context to include | Yes |
 | `goal_review.kata_gate.default` | string | `block` | Global candidate-gate policy: `block`, `warn`, or `off`; see [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) | Yes |
@@ -2179,8 +2273,9 @@ default_model = "anthropic/claude-opus-4-8"
 ### AgentsView
 
 Configure a local or remote AgentsView server to fetch usage and cost over HTTP,
-including subagent totals. The daemon does not need the `agentsview` CLI when
-this provider is configured.
+including subagent totals, and to look up commit session context when
+[Agent session context](#agent-session-context) is enabled. The daemon does not
+need the `agentsview` CLI when this provider is configured.
 
 ```toml
 [agentsview]
@@ -2326,7 +2421,8 @@ field is a schema error.
 ### Budget-aware agent routing
 
 A global soft daily budget can route fresh daemon jobs to cheaper agents as
-recorded spend rises. Routing is disabled by default. Add this to your global
+recorded spend rises. Routing is disabled by default. You can set the budget in
+the web app under **Settings > Limits**, or add this to your global
 `~/.roborev/config.toml`:
 
 ```toml

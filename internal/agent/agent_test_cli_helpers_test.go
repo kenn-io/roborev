@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -254,21 +253,6 @@ func mockAgentCLI(t *testing.T, opts MockCLIOpts) *MockCLIResult {
 	return result
 }
 
-// makeToolCallJSON returns a JSON string representing a tool call with the
-// given name and arguments. It is useful for building test inputs that
-// contain tool-call lines without hardcoding brittle JSON strings.
-func makeToolCallJSON(name string, args map[string]any) string {
-	m := map[string]any{
-		"name":      name,
-		"arguments": args,
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		panic(fmt.Sprintf("makeToolCallJSON: %v", err))
-	}
-	return string(b)
-}
-
 // ScriptBuilder helps construct shell scripts for mocking CLI output in tests.
 type ScriptBuilder struct {
 	lines []string
@@ -282,14 +266,6 @@ func NewScriptBuilder() *ScriptBuilder {
 // AddOutput adds a line that echoes the given string to stdout.
 func (b *ScriptBuilder) AddOutput(s string) *ScriptBuilder {
 	b.lines = append(b.lines, fmt.Sprintf("echo %q", s))
-	return b
-}
-
-// AddToolCall adds a line that prints a tool-call JSON object to stdout.
-func (b *ScriptBuilder) AddToolCall(name string, args map[string]any) *ScriptBuilder {
-	j := makeToolCallJSON(name, args)
-	escaped := strings.ReplaceAll(j, "'", "'\\''")
-	b.lines = append(b.lines, fmt.Sprintf("printf '%%s\\n' '%s'", escaped))
 	return b
 }
 

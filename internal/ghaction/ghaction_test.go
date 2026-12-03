@@ -12,12 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestDefaultConfig(t *testing.T) {
-	cfg := DefaultConfig()
-	require.Len(t, cfg.Agents, 1, "expected 1 agent, got %d", len(cfg.Agents))
-	require.Equal(t, "codex", cfg.Agents[0], "expected default agent to be codex")
-}
-
 func TestValidate(t *testing.T) {
 	tests := []struct {
 		name    string

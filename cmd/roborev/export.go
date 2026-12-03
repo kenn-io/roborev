@@ -26,7 +26,10 @@ const (
 	exportReviewsCursorResetExitCode = 3
 )
 
-var errExportCursorDatabaseReset = errors.New("export cursor database reset")
+var (
+	errExportCursorDatabaseReset = errors.New("export cursor database reset")
+	errExportCursorStale         = errors.New("export cursor reset")
+)
 
 type exportReviewsOpts struct {
 	format           string
@@ -85,14 +88,13 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
-Cursor tokens are opaque and versioned for stability across invocations and
-roborev upgrades. Export documents include database_id; a cursor from a
-different database is rejected with exit code 3 so callers can discard it and
-backfill. Other cursor rejections exit non-zero and should also be handled by
-discarding the cursor and retrying with a window backfill. Reviews that complete
-late with completed_at before an already consumed cursor position are not
-returned by cursor resume; consumers that need convergence should use an
-overlapping window separately.
+A cursor that can no longer resume exits with code 3: it is from another
+database, or its review was rerun or removed. Discard it and backfill with
+--since. Other cursor errors exit 1.
+
+Reviews that complete late with completed_at before an already consumed cursor
+position are not returned by cursor resume; consumers that need convergence
+should use an overlapping window separately.
 
 Each review reports closed and updated_at. updated_at advances when a review is
 closed or reopened, but completed_at does not, so cursor resume never returns a
@@ -108,8 +110,8 @@ that require stability across upgrades should pass --schema-version explicitly.
 Within a schema version, changes are strictly additive: existing fields are
 never removed, renamed, or changed in type or nullability, and consumers should
 ignore unknown fields. Export schema_version 2 emits structured document objects
-in document version 3 (and version 0 for historical unstructured Markdown
-reviews).`),
+in document version 3 without unlikely or nit (and version 0 for historical
+unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
@@ -122,10 +124,7 @@ reviews).`),
 
 			doc, err := fetchAllExportReviews(cmd.Context(), getDaemonEndpoint(), opts, limitSet)
 			if err != nil {
-				if errors.Is(err, errExportCursorDatabaseReset) {
-					return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
-				}
-				return err
+				return exportCommandError(err)
 			}
 			return writeExportReviewsDocument(cmd.OutOrStdout(), doc)
 		},
@@ -179,6 +178,34 @@ func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {
 	return nil
 }
 
+func exportCursorResponseError(code int, status, body string) error {
+	var cursorErr error
+	switch code {
+	case http.StatusConflict:
+		cursorErr = errExportCursorDatabaseReset
+	case http.StatusGone:
+		cursorErr = errExportCursorStale
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: daemon returned %s: %s", cursorErr, status, body)
+}
+
+func exportPageError(err error, hasPreviousPage bool) error {
+	if hasPreviousPage && errors.Is(err, errExportCursorStale) {
+		// The rejected cursor belongs to this run, not the caller's saved cursor.
+		return &exitError{code: 1, cause: fmt.Errorf("export page cursor rejected; retry the export: %w", err)}
+	}
+	return err
+}
+
+func exportCommandError(err error) error {
+	if _, ok := errors.AsType[*exitError](err); !ok && (errors.Is(err, errExportCursorDatabaseReset) || errors.Is(err, errExportCursorStale)) {
+		return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
+	}
+	return err
+}
+
 func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts exportReviewsOpts, limitSet bool) (map[string]jsontext.Value, error) {
 	var out *exportReviewsRawPage
 	cursor := opts.cursor
@@ -190,7 +217,7 @@ func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts e
 		}
 		page, err := fetchExportReviewsPage(ctx, ep, opts, cursor, pageLimit)
 		if err != nil {
-			return nil, err
+			return nil, exportPageError(err, out != nil)
 		}
 		if opts.schemaVersionSet && page.schemaVersion != opts.schemaVersion {
 			return nil, invalidValue(fmt.Errorf(
@@ -327,9 +354,8 @@ func fetchExportReviewsPage(ctx context.Context, ep daemon.DaemonEndpoint, opts 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		bodyText := strings.TrimSpace(string(body))
-		if resp.StatusCode == http.StatusConflict {
-			return exportReviewsRawPage{}, fmt.Errorf("%w: daemon returned %s: %s",
-				errExportCursorDatabaseReset, resp.Status, bodyText)
+		if err := exportCursorResponseError(resp.StatusCode, resp.Status, bodyText); err != nil {
+			return exportReviewsRawPage{}, err
 		}
 		if opts.schemaVersionSet && resp.StatusCode == http.StatusBadRequest && isDaemonSchemaVersionError(bodyText) {
 			return exportReviewsRawPage{}, invalidValue(fmt.Errorf("daemon returned %s: %s", resp.Status, bodyText))

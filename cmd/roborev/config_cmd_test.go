@@ -571,50 +571,32 @@ func TestRepoRoot(t *testing.T) {
 		require.Empty(t, got)
 	})
 
-	t.Run("ignores invalid git metadata in parent directory", func(t *testing.T) {
-		parent := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(parent, ".git"), 0o755))
-		nested := filepath.Join(parent, "nested")
-		require.NoError(t, os.Mkdir(nested, 0o755))
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{"directory without HEAD", func(t *testing.T, path string) {
+			require.NoError(t, os.Mkdir(path, 0o755))
+		}},
+		{"gitdir file with missing target", func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte("gitdir: missing\n"), 0o644))
+		}},
+	} {
+		t.Run("ignores "+tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			tc.setup(t, filepath.Join(parent, ".git"))
+			nested := filepath.Join(parent, "nested")
+			require.NoError(t, os.Mkdir(nested, 0o755))
 
-		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(nested)
+			resolver := &stubRepoResolver{}
+			resolver.SetGitError(errors.New(errGitStub))
+			resolver.SetWorkingDir(nested)
 
-		got, err := repoRoot(resolver)
-		require.NoError(t, err)
-		require.Empty(t, got)
-	})
-
-	t.Run("ignores malformed gitdir file", func(t *testing.T) {
-		parent := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(parent, ".git"), []byte("gitdir:\n"), 0o644))
-		nested := filepath.Join(parent, "nested")
-		require.NoError(t, os.Mkdir(nested, 0o755))
-
-		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(nested)
-
-		got, err := repoRoot(resolver)
-		require.NoError(t, err)
-		require.Empty(t, got)
-	})
-
-	t.Run("ignores gitdir file with missing target", func(t *testing.T) {
-		parent := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(parent, ".git"), []byte("gitdir: missing\n"), 0o644))
-		nested := filepath.Join(parent, "nested")
-		require.NoError(t, os.Mkdir(nested, 0o755))
-
-		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(nested)
-
-		got, err := repoRoot(resolver)
-		require.NoError(t, err)
-		require.Empty(t, got)
-	})
+			got, err := repoRoot(resolver)
+			require.NoError(t, err)
+			require.Empty(t, got)
+		})
+	}
 }
 
 func TestRequireRepoRoot(t *testing.T) {

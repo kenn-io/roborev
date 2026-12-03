@@ -6,8 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestNoteClaimErrorSkipsBusy(t *testing.T) {
@@ -31,9 +29,4 @@ func TestNoteClaimErrorNilErrorLogBusy(t *testing.T) {
 	// Must not panic when errorLog is unset (production Start can omit it).
 	wp.noteClaimError("worker-1", errors.New("database is locked"))
 	wp.noteClaimError("worker-1", errors.New("boom"))
-}
-
-func TestIsSQLiteBusyMatchesClaimErrors(t *testing.T) {
-	assert.True(t, storage.IsSQLiteBusy(errors.New("database is locked (5) (SQLITE_BUSY)")))
-	assert.False(t, storage.IsSQLiteBusy(errors.New("disk I/O error")))
 }

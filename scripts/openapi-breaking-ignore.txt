@@ -17,3 +17,11 @@ GET /api/export/reviews the `reviews/items/document/oneOf[#/components/schemas/S
 # The CI summary's hot_prs list used a fixed five-run threshold and never
 # shipped in a release; each PR now reports peak_hour_runs instead.
 GET /api/summary removed the required property `ci/hot_prs` from the response with the `200` status
+
+# The settings endpoint entered main after v0.77.0 and is unreleased. These
+# fields define its first released request contract.
+PUT /api/ui/settings added the new required request property `budget`
+PUT /api/ui/settings added the new required request property `job_log_retention_days`
+PUT /api/ui/settings added the new required request property `job_timeout_minutes`
+PUT /api/ui/settings added the new required request property `max_workers`
+PUT /api/ui/settings added the new required request property `prompt_retention_days`

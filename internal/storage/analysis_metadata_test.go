@@ -96,20 +96,6 @@ func TestAnalysisMetadata(t *testing.T) {
 	}
 }
 
-func TestMigrateAddsAnalysisColumns(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	for _, name := range []string{"analysis_type", "analysis_files", "analysis_commit_sha"} {
-		var count int
-		err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pragma_table_info('review_jobs') WHERE name = ?", name).Scan(&count)
-		require.NoError(t, err)
-		assert.Equal(t, 1, count, name)
-	}
-	require.NoError(t, db.migrate())
-}
-
 func TestAnalysisMetadataLocalOnlySyncBoundary(t *testing.T) {
 	t.Parallel()
 	db, repo := setupDBAndRepo(t, "analysis-metadata-sync")

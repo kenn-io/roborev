@@ -159,7 +159,7 @@ Output and errors:
   Commands with --json emit structured errors on stderr; job search --agent uses
   concise errors. Quiet commands retain their existing reduced output.
   Exit codes: 0 success; 1 runtime failure or a completed FAIL review;
-  2 invocation/usage error; 3 export cursor belongs to a different database
+  2 invocation/usage error; 3 export cursor can no longer be resumed
   (discard it and backfill); 4 invalid user-supplied value. Displaying a FAIL
   with job show succeeds; doctor/quickstart report failed diagnosis with exit 1.
 

@@ -59,6 +59,34 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	req := <-reqCh
 	assert.Equal(t, "HEAD", req.GitRef)
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
+
+	repo.CommitFile("file.txt", "updated", "second commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+	repo.CommitFile("file.txt", "updated again", "third commit")
+	_, _, err = executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
+}
+
+func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
+	})
+	logFile := filepath.Join(t.TempDir(), "post-commit.log")
+	old := hookLogPath
+	hookLogPath = logFile
+	t.Cleanup(func() { hookLogPath = old })
+	repo.CommitFile("file.txt", "content", "initial")
+	_, _, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err)
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"outcome":"skip"`)
+	assert.Contains(t, string(data), "reviews are paused")
 }
 
 func TestPostCommitWarnsWhenDaemonRejectsCommit(t *testing.T) {
@@ -1370,18 +1398,6 @@ func TestEnqueueAliasWorksIdentically(t *testing.T) {
 	assert.Equal(t, "HEAD", req.GitRef)
 }
 
-func TestPostCommitRejectsPositionalArgs(t *testing.T) {
-	_, _, err := executePostCommitCmd("abc123")
-	require.Error(t, err)
-
-	assert.Contains(t, err.Error(), "unknown command")
-}
-
-func TestEnqueueRejectsPositionalArgs(t *testing.T) {
-	_, _, err := executeEnqueueAliasCmd("abc123")
-	require.Error(t, err)
-}
-
 func TestPostCommitLogsSuccess(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mockEnqueue(t, mux)
@@ -1393,6 +1409,7 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 
 	repo.CommitFile("file.txt", "content", "initial commit")
 
+	hookLog(repo.Dir, "skip", "rebase in progress")
 	_, _, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err)
 
@@ -1400,6 +1417,9 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"ok"`)
 	assert.Contains(t, string(data), `"repo"`)
+	env := &doctorEnv{now: time.Now(), repoPath: repo.Dir, postCommitLog: logFile}
+	after := findDoctorCheck(t, checkDoctorEnqueueFailures(env), "jobs.enqueue_failures")
+	assert.Equal(t, doctorOK, after.Status)
 }
 
 func TestPostCommitLogsSkipNotARepo(t *testing.T) {

@@ -30,22 +30,28 @@ const (
 )
 
 var browserAPIRoutes = map[routeKey]routePolicy{
-	{http.MethodGet, "/api/ping"}:                 publicRoute,
-	{http.MethodGet, "/api/status"}:               authenticatedRoute,
-	{http.MethodGet, "/api/jobs"}:                 authenticatedRoute,
-	{http.MethodGet, "/api/review"}:               authenticatedRoute,
-	{http.MethodGet, "/api/comments"}:             authenticatedRoute,
-	{http.MethodGet, "/api/repos"}:                authenticatedRoute,
-	{http.MethodGet, "/api/branches"}:             authenticatedRoute,
-	{http.MethodGet, "/api/job/output"}:           authenticatedRoute,
-	{http.MethodGet, "/api/stream/events"}:        authenticatedRoute,
-	{http.MethodGet, "/api/ui/review-projection"}: authenticatedRoute,
-	{http.MethodGet, "/api/ui/analytics"}:         authenticatedRoute,
-	{http.MethodPost, "/api/job/cancel"}:          mutationRoute,
-	{http.MethodPost, "/api/job/rerun"}:           mutationRoute,
-	{http.MethodPost, "/api/review/close"}:        mutationRoute,
-	{http.MethodPost, "/api/comment"}:             mutationRoute,
-	{http.MethodPost, "/api/telemetry/events"}:    mutationRoute,
+	{http.MethodGet, "/api/ping"}:                    publicRoute,
+	{http.MethodGet, "/api/status"}:                  authenticatedRoute,
+	{http.MethodGet, "/api/jobs"}:                    authenticatedRoute,
+	{http.MethodGet, "/api/review"}:                  authenticatedRoute,
+	{http.MethodGet, "/api/comments"}:                authenticatedRoute,
+	{http.MethodGet, "/api/repos"}:                   authenticatedRoute,
+	{http.MethodGet, "/api/branches"}:                authenticatedRoute,
+	{http.MethodGet, "/api/job/output"}:              authenticatedRoute,
+	{http.MethodGet, "/api/stream/events"}:           authenticatedRoute,
+	{http.MethodGet, "/api/ui/review-projection"}:    authenticatedRoute,
+	{http.MethodGet, "/api/ui/analytics"}:            authenticatedRoute,
+	{http.MethodGet, "/api/ui/repositories"}:         authenticatedRoute,
+	{http.MethodPost, "/api/ui/repositories"}:        mutationRoute,
+	{http.MethodPost, "/api/ui/repositories/paused"}: mutationRoute,
+	{http.MethodPost, "/api/ui/repositories/remove"}: mutationRoute,
+	{http.MethodGet, "/api/ui/settings"}:             authenticatedRoute,
+	{http.MethodPut, "/api/ui/settings"}:             mutationRoute,
+	{http.MethodPost, "/api/job/cancel"}:             mutationRoute,
+	{http.MethodPost, "/api/job/rerun"}:              mutationRoute,
+	{http.MethodPost, "/api/review/close"}:           mutationRoute,
+	{http.MethodPost, "/api/comment"}:                mutationRoute,
+	{http.MethodPost, "/api/telemetry/events"}:       mutationRoute,
 }
 
 type browserPrincipalContextKey struct{}
@@ -578,7 +584,7 @@ func writeBrowserCredentials(w http.ResponseWriter, credentials SessionCredentia
 
 func webSessionCapabilities(principal BrowserPrincipal) WebSessionCapabilities {
 	return WebSessionCapabilities{
-		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local,
+		CancelAnyJob: principal.Local, CancelReviewJob: true, RerunJob: principal.Local, EditSettings: principal.Local,
 	}
 }
 

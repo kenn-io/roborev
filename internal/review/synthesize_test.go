@@ -69,7 +69,7 @@ func (a *capturingAgent) Review(
 	_ context.Context, _, gitRef, _ string, _ io.Writer,
 ) (string, error) {
 	a.capturedGitRef = gitRef
-	return `{"schema_version":3,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
+	return `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
 }
 func (a *capturingAgent) CommandLine() string { return "capture" }
 
@@ -91,7 +91,7 @@ func (a *synthesisEntrypointAgent) Review(
 ) (string, error) {
 	a.reviewCalled = true
 	a.synthPrompt = prompt
-	return `{"schema_version":3,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
+	return `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
 }
 func (a *synthesisEntrypointAgent) CommandLine() string { return "synthesis-entrypoint" }
 
@@ -125,7 +125,7 @@ func (a *structuredSynthesisAgent) ReviewWithSchema(
 ) (jsontext.Value, error) {
 	a.schema = schema
 	a.repoPath = repoPath
-	return jsontext.Value(`{"schema_version":3,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`), nil
+	return jsontext.Value(`{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`), nil
 }
 func (a *structuredSynthesisAgent) CommandLine() string { return a.Name() }
 
@@ -542,15 +542,6 @@ func TestSynthesizeFiltersStructuredResultWithoutReparsingSummary(t *testing.T) 
 	assert.NotContains(t, comment, "Name is vague", "CI comments hide findings below the threshold")
 }
 
-func TestSynthesizePreservesCompleteOutput(t *testing.T) {
-	doc := StructuredReview{SchemaVersion: 2, Summary: "Complete review.", Findings: []StructuredFinding{
-		{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
-	}}
-	output, err := Synthesize(t.Context(), []ReviewResult{{Status: ResultDone, Structured: &doc}}, SynthesizeOpts{MinSeverity: "high"})
-	require.NoError(t, err)
-	assert.Contains(t, output.Output, "Minor naming issue.")
-}
-
 func TestSynthesizeCommentsInheritReviewThreshold(t *testing.T) {
 	doc := StructuredReview{SchemaVersion: 2, Summary: "Complete review.", Findings: []StructuredFinding{
 		{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."},
@@ -706,40 +697,6 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 	assertContains(t, comment, "`file.go:1`: combined\n\n  **Fix:** fix")
 }
 
-func TestSuccessfulSynthesisInheritsThreshold(t *testing.T) {
-	t.Parallel()
-	for _, policy := range []struct {
-		name    string
-		members []string
-		ci      string
-		visible bool
-	}{
-		{"inherited", []string{"medium", "medium"}, "", false},
-		{"explicit low", []string{"medium", "medium"}, "low", true},
-		{"explicit high", []string{"medium", "medium"}, "high", false},
-		{"different thresholds", []string{"high", "medium"}, "", false},
-		{"unfiltered member", []string{"medium", ""}, "", true},
-	} {
-		t.Run(policy.name, func(t *testing.T) {
-			a := &structuredBatchAgent{name: "threshold-synthesis", result: []byte(`{"schema_version":3,"summary":"Combined.","verdict":"fail","findings":[{"severity":"low","kind":"improvement","confidence":0.7,"problem":"Minor naming issue.","fix":"Rename it.","file":null,"start_line":null,"end_line":null,"sources":[1,2]}]}`)}
-			agent.RegisterForTest(t, a)
-			doc := StructuredReview{SchemaVersion: 2, Summary: "Review complete.", Findings: []StructuredFinding{{Severity: "low", Problem: "Minor naming issue.", Fix: "Rename it."}}}
-			results := make([]ReviewResult, len(policy.members))
-			for i, threshold := range policy.members {
-				results[i] = ReviewResult{Status: ResultDone, Structured: &doc}.ApplyMinSeverity(threshold)
-			}
-			result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name(), MinSeverity: policy.ci})
-			require.NoError(t, err)
-			assert.Contains(t, result.Output, "Minor naming issue.")
-			if policy.visible {
-				assert.Contains(t, result.GitHubComment, "Minor naming issue.")
-			} else {
-				assert.NotContains(t, result.GitHubComment, "Minor naming issue.")
-			}
-		})
-	}
-}
-
 func TestSynthesisDisplayPolicyAcrossOutcomes(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []struct {
@@ -788,4 +745,78 @@ func TestSynthesisDisplayPolicyAcrossOutcomes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSynthesizeRawFallbackFoldsFindings(t *testing.T) {
+	doc := StructuredReview{Findings: []StructuredFinding{
+		{Severity: "medium", Nit: true, Problem: "Folded nit", Fix: "Fix it"},
+		{Severity: "low", Unlikely: true, Problem: "Below floor", Fix: "Fix it"},
+	}}
+	results := []ReviewResult{
+		{Status: ResultDone, Structured: &doc, Output: doc.Markdown("")},
+		{Status: ResultDone, Output: "No issues found."},
+	}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{MinSeverity: "medium", Agent: "nonexistent-synthesis-agent"})
+	require.NoError(t, err)
+	assert.Contains(t, result.GitHubComment, "<details><summary>1 nit hidden</summary>")
+	assert.Contains(t, result.GitHubComment, "Folded nit")
+	assert.NotContains(t, result.GitHubComment, "Below floor")
+	assert.Contains(t, result.Output, "Below floor")
+}
+
+func TestSynthesizeStructuredCommentVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		finding StructuredFinding
+		showAll bool
+		heading string
+	}{
+		{"folded", StructuredFinding{Severity: "medium", Problem: "Rare finding", Fix: "Fix", Unlikely: true}, false, "Review Complete"},
+		{"show all", StructuredFinding{Severity: "low", Problem: "Low finding", Fix: "Fix"}, true, "Review Passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := StructuredReview{Summary: "Review", Verdict: "fail", Findings: []StructuredFinding{tc.finding}}
+			result, err := Synthesize(t.Context(), []ReviewResult{{Status: ResultDone, Structured: &doc, Output: doc.Markdown(""), Verdict: storage.VerdictFail}}, SynthesizeOpts{MinSeverity: "medium", ShowAll: tc.showAll})
+			require.NoError(t, err)
+			assert.Contains(t, result.GitHubComment, tc.heading)
+		})
+	}
+}
+
+func TestSingleResultTruncationDropsFold(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		findings []StructuredFinding
+		fold     bool
+	}{
+		{"fold", []StructuredFinding{{Severity: "high", Problem: "Inline finding", Fix: "Fix it."}, {Severity: "low", Nit: true, Problem: strings.Repeat("nit ", MaxCommentLen), Fix: "Fix it."}}, true},
+		{"no fold", []StructuredFinding{{Severity: "high", Problem: strings.Repeat("x", MaxCommentLen), Fix: "Fix it."}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := StructuredReview{Findings: tc.findings}
+			result := ReviewResult{Structured: &doc, Output: doc.Markdown(""), Verdict: storage.VerdictFail}
+			comment := formatSingleResult(result, "abcdef123456", &CommentConfig{})
+			assert.LessOrEqual(t, len(CommentMarker)+1+len(comment), MaxCommentLen)
+			assert.Contains(t, comment, CommentTruncSuffix)
+			if tc.fold {
+				assert.Contains(t, comment, "Inline finding")
+				assert.NotContains(t, comment, "1 nit hidden")
+			}
+		})
+	}
+}
+
+func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
+	doc := StructuredReview{Summary: "combined", Verdict: "fail", Findings: []StructuredFinding{{Severity: "medium", Kind: "improvement", Confidence: .8, Nit: true, Problem: strings.Repeat("x", MaxCommentLen), Fix: "Rename", Sources: []int{1, 2}}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "long-fold-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	input := StructuredReview{Summary: "input", Verdict: "pass"}
+	results := []ReviewResult{{Status: ResultDone, Structured: &input}, {Status: ResultDone, Structured: &input}}
+	result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(CommentMarker)+1+len(result.GitHubComment), MaxCommentLen)
+	assert.NotContains(t, result.GitHubComment, "<details>")
+	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
 }

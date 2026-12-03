@@ -5,7 +5,8 @@ description: Install roborev on your system
 
 On macOS, use [Homebrew](#homebrew-macos). On Linux, use the
 [install script](#install-script) or a
-[DEB or RPM package](#linux-packages-deb-and-rpm).
+[DEB or RPM package](#linux-packages-deb-and-rpm). On macOS, Linux, or Windows,
+you can also install prebuilt wheels from [PyPI](#python-pypi).
 
 ## Homebrew (macOS)
 
@@ -46,6 +47,28 @@ The install script downloads the latest release binary for your platform:
     | `ROBOREV_INSTALL_DIR` | Custom install directory (default: `%USERPROFILE%\.roborev\bin`) |
     | `ROBOREV_NO_MODIFY_PATH` | Set to skip adding install dir to PATH |
     | `ROBOREV_SKIP_CHECKSUM` | Set to skip checksum verification (not recommended) |
+
+## Python (PyPI)
+
+Install prebuilt binaries from [PyPI](https://pypi.org/project/roborev/) with
+`uv` or `pip`:
+
+```bash
+uv tool install roborev   # or: pip install roborev
+```
+
+To run a one-off command without installing permanently:
+
+```bash
+uvx roborev version
+```
+
+PyPI publishes platform-specific wheels for macOS (`arm64`, `x86_64`), Linux
+(`x86_64`, `aarch64`), and Windows (`amd64`, `arm64`), requiring Python 3.9 or
+newer. Each wheel bundles the full release binary, including the CLI, terminal
+UI, and browser application. Because `roborev init` installs a Git hook pointing
+to the `roborev` binary, install permanently (`uv tool install`, `pip`, or
+`pipx`) rather than using `uvx` for per-commit reviews.
 
 ## Linux Packages: DEB and RPM
 
@@ -118,6 +141,12 @@ For Homebrew installations:
 brew upgrade roborev
 ```
 
+For PyPI installations:
+
+```bash
+uv tool upgrade roborev   # or: pip install --upgrade roborev
+```
+
 Homebrew builds do not replace themselves with `roborev update`. Use your
 package manager to upgrade other
 [package-managed builds](/docs/development/#package-builds).
@@ -132,6 +161,15 @@ This downloads and replaces the current binary with the latest release. Read the
 [changelog](/docs/changelog/) before updating, or press `U` in the terminal
 interface to read recent release notes. The browser application also has a
 release-notes viewer in its header.
+
+### Upgrading to 0.77.0
+
+Check these items before updating from 0.76.x or earlier:
+
+| If you use... | Upgrade action |
+| --- | --- |
+| Gemini reviews through `agy` | Upgrade `agy` to 1.1.8 or later (1.1.10 or later if you configure a model). Every review type on `agy` now uses `--json-schema`, and older versions fail with an upgrade error. See [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli). |
+| Review exports from a synced machine | Run one full export after upgrading so synced reviews with unknown origins omit `source_machine_id` instead of being credited to the exporting machine. Rows already stamped with the local ID by earlier releases keep that ID. See [Exporting Reviews](/docs/commands/#exporting-reviews). |
 
 ### Upgrading to 0.76.0
 

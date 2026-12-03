@@ -23,7 +23,7 @@ import (
 
 // waitForJob polls until a job completes and displays the review
 // Uses the provided serverAddr to ensure we poll the same daemon that received the job.
-func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet bool) error {
+func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -41,8 +41,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
 
 	for {
-		job, err := api.getJob(ctx, jobID)
+		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
+			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
+				return err
+			}
 			return fmt.Errorf("failed to check job status: %w", err)
 		}
 
@@ -52,7 +55,7 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 				cmd.Printf(" done!\n\n")
 			}
 			// Fetch and display the review
-			return showReview(cmd, ep, jobID, quiet)
+			return showReview(cmd, ep, jobID, quiet, all)
 
 		case storage.JobStatusFailed:
 			if !quiet {
@@ -76,7 +79,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		case storage.JobStatusQueued, storage.JobStatusRunning:
 			// Still in progress, continue polling
 			unknownStatusCount = 0 // Reset counter on known status
-			time.Sleep(pollInterval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
 			if pollInterval < maxInterval {
 				pollInterval = min(
 					// 1.5x backoff
@@ -93,7 +100,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 			if !quiet {
 				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
 			}
-			time.Sleep(pollInterval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
 			if pollInterval < maxInterval {
 				pollInterval = min(pollInterval*3/2, maxInterval)
 			}
@@ -106,24 +117,24 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 // On a FAIL verdict returns a bare *exitError (no cmd mutation) so the function
 // is safe to call from concurrent goroutines; the top-level caller is responsible
 // for silencing cobra after all concurrent waits complete.
-func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet bool) error {
+func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
-	review, err := api.getReview(ctx, jobID, "review")
+	review, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.getReview(ctx, jobID, "review") })
 	if errors.Is(err, errReviewNotFound) {
 		return fmt.Errorf("no review found for job %d", jobID)
 	}
 	if err != nil {
-		return err
+		return daemon.ReviewFetchError(err)
 	}
 
 	if !quiet {
 		cmd.Printf("Review (by %s)\n", review.Agent)
 		cmd.Println(strings.Repeat("-", 60))
-		cmd.Println(review.Output)
+		cmd.Println(reviewText(review, all, ep))
 		if review.Job != nil && review.Job.IsReadableReview() {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewViewed)
 		}
@@ -303,4 +314,23 @@ func daemonRequestError(action string, err error) error {
 		return fmt.Errorf("%s: %s", action, *problem.Detail)
 	}
 	return fmt.Errorf("%s: %w", action, err)
+}
+
+func reviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) string {
+	if all || fromSkill {
+		return review.Output
+	}
+	output, folded := review.FoldedOutput()
+	if folded {
+		command := "roborev"
+		if serverAddr != "" {
+			addr := ep.ConfigAddr()
+			if ep.IsRemote() {
+				addr = ep.BaseURL()
+			}
+			command += " --server " + daemon.ShellEscape(addr)
+		}
+		output = strings.TrimSuffix(output, "\n") + fmt.Sprintf(".\nTo list them:\n  %s job show --job %d --all", command, review.JobID)
+	}
+	return output
 }

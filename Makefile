@@ -46,7 +46,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew web-deps web-build web-dev web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci check-golangci-lint print-golangci-lint-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch docs-deploy-staging docs-deploy check-links check-links-live
+.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci check-golangci-lint print-golangci-lint-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch docs-deploy-staging docs-deploy check-links check-links-live
 
 build: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
@@ -69,6 +69,20 @@ web-build: web-deps
 
 web-dev:
 	cd web && bun run dev:full
+
+web-test: web-deps
+	cd web && bun run test $(WEB_TEST_FILES)
+
+web-check: web-typecheck web-lint web-format-check
+
+web-typecheck: web-deps
+	cd web && bun run typecheck
+
+web-lint: web-deps
+	cd web && bun run eslint --max-warnings 0 $(if $(WEB_CHECK_FILES),$(WEB_CHECK_FILES),.)
+
+web-format-check: web-deps
+	cd web && bun run prettier --check $(if $(WEB_CHECK_FILES),$(WEB_CHECK_FILES),.)
 
 web-test-e2e:
 	cd web && bun run test:e2e
@@ -361,11 +375,11 @@ $(CUSTOM_GCL): .custom-gcl.yml
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
 
 lint: check-golangci-lint $(CUSTOM_GCL)
-	"$(CUSTOM_GCL)" run --fix ./...
+	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
 # Lint Go code without fixing (for CI)
 lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
-	"$(CUSTOM_GCL)" run ./...
+	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 # Validate Renovate config.
 check-renovate-config:
@@ -407,17 +421,18 @@ install-hooks:
 
 # CI target: run postgres tests without managing docker (assumes postgres is running)
 TEST_POSTGRES_REPORT_DIR ?= gotestsum
+TEST_POSTGRES_RUN ?=
 test-postgres-ci:
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 		--jsonfile $(TEST_POSTGRES_REPORT_DIR)/postgres-storage.json \
 		--rerun-fails=2 --rerun-fails-report $(TEST_POSTGRES_REPORT_DIR)/postgres-storage-reruns.txt \
 		--packages "./internal/storage/..." \
-		-- -tags=postgres -v -run Integration
+		-- -tags=postgres -v -run '$(if $(TEST_POSTGRES_RUN),$(TEST_POSTGRES_RUN),Integration)'
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 		--jsonfile $(TEST_POSTGRES_REPORT_DIR)/postgres-daemon.json \
 		--rerun-fails=2 --rerun-fails-report $(TEST_POSTGRES_REPORT_DIR)/postgres-daemon-reruns.txt \
 		--packages "./internal/daemon/..." \
-		-- -tags=postgres -v -run '^TestIntegration'
+		-- -tags=postgres -v -run '$(if $(TEST_POSTGRES_RUN),$(TEST_POSTGRES_RUN),^TestIntegration)'
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires

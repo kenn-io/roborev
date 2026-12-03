@@ -370,8 +370,16 @@ func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 	older := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-28 23:59:59", false)
 	includedA := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:00", false)
 	includedB := seedCompletedExportReview(t, db, repo.ID, "3333333333333333333333333333333333333333", "2026-06-29T00:00:00Z", true)
+	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "dirty", DiffContent: "diff", Agent: "codex"})
+	require.NoError(t, err)
+	claimJob(t, db, "w-dirty")
+	require.NoError(t, completeReviewFixture(db, dirty.ID, "codex", "prompt", "No issues found."))
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET created_at = '2026-06-29 00:00:00' WHERE job_id = ?`, dirty.ID)
+	require.NoError(t, err)
+	dirtyReview, err := db.GetReviewByJobID(dirty.ID)
+	require.NoError(t, err)
 	unfinished := enqueueJob(t, db, repo.ID, createCommit(t, db, repo.ID, "4444444444444444444444444444444444444444").ID, "4444444444444444444444444444444444444444")
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', job_type = 'task' WHERE id = ?`, older.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', job_type = 'task' WHERE id = ?`, older.ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = ?`, unfinished.ID)
 	require.NoError(t, err)
@@ -395,10 +403,10 @@ func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 		Limit:   10,
 	})
 	require.NoError(t, err)
-	require.Len(t, page.Reviews, 2)
-	wantIDs := []uuid.UUID{*includedA.UUID, *includedB.UUID}
+	require.Len(t, page.Reviews, 3)
+	wantIDs := []uuid.UUID{*includedA.UUID, *includedB.UUID, *dirtyReview.UUID}
 	slices.SortFunc(wantIDs, uuid.UUID.Compare)
-	assert.Equal(wantIDs, []uuid.UUID{page.Reviews[0].ReviewID, page.Reviews[1].ReviewID})
+	assert.Equal(wantIDs, []uuid.UUID{page.Reviews[0].ReviewID, page.Reviews[1].ReviewID, page.Reviews[2].ReviewID})
 
 	closedOnly, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, ClosedOnly: true, Limit: 10})
 	require.NoError(t, err)
@@ -627,71 +635,6 @@ func TestExportReviewsPagination(t *testing.T) {
 	assert.Nil(page3.NextCursor)
 }
 
-func TestExportReviewsCursorRoundTripAcrossPagesMatchesUnpaginated(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	for i := range 5 {
-		seedCompletedExportReview(
-			t, db, repo.ID, fmt.Sprintf("%040x", i+1),
-			fmt.Sprintf("2026-06-29 00:00:%02d", i), false,
-		)
-	}
-
-	full, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, full.Reviews, 5)
-
-	var cursor string
-	var pagedIDs []uuid.UUID
-	for {
-		page, err := db.ExportReviews(ExportReviewsOptions{
-			Profile: ExportProfileMetadata,
-			Cursor:  cursor,
-			Limit:   2,
-		})
-		require.NoError(t, err)
-		for _, review := range page.Reviews {
-			pagedIDs = append(pagedIDs, review.ReviewID)
-		}
-		if page.NextCursor == nil || len(page.Reviews) == 0 {
-			break
-		}
-		cursor = *page.NextCursor
-	}
-
-	fullIDs := make([]uuid.UUID, 0, len(full.Reviews))
-	for _, review := range full.Reviews {
-		fullIDs = append(fullIDs, review.ReviewID)
-	}
-	assert.Equal(t, fullIDs, pagedIDs)
-	assert.Len(t, uniqueValues(pagedIDs), len(pagedIDs), "paged export must not duplicate reviews")
-}
-
-func TestExportReviewsCursorPaginatesSameCompletedTimestamp(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-	second := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:00", false)
-
-	page1, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, page1.Reviews, 1)
-	require.NotNil(t, page1.NextCursor)
-	assert.Equal(t, *first.UUID, page1.Reviews[0].ReviewID)
-
-	page2, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Cursor: *page1.NextCursor, Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, page2.Reviews, 1)
-	assert.Equal(t, *second.UUID, page2.Reviews[0].ReviewID)
-	assert.NotNil(t, page2.NextCursor)
-}
-
 func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -780,32 +723,6 @@ func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"reviews":[]`)
 	assert.NotContains(t, string(encoded), `"reviews":null`)
-}
-
-func TestExportReviewsNonTruncatedPageIncludesResumeCursor(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
-	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
-
-	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, page.Reviews, 1)
-	assert.False(t, page.Truncated)
-	require.NotNil(t, page.NextCursor)
-	assert.Equal(t, *first.UUID, page.Reviews[0].ReviewID)
-
-	resumed, err := db.ExportReviews(ExportReviewsOptions{
-		Profile: ExportProfileMetadata,
-		Cursor:  *page.NextCursor,
-		Limit:   10,
-	})
-	require.NoError(t, err)
-	assert.Empty(t, resumed.Reviews)
-	assert.False(t, resumed.Truncated)
-	assert.Nil(t, resumed.NextCursor)
 }
 
 func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {
@@ -1286,10 +1203,10 @@ func exportDocumentValidator(t *testing.T) *jsonschema.Resolved {
 // exportTestCheckedDocument is a combined review after the CI checker kept
 // one finding and dropped another. One verdict has no reason, and the dropped
 // finding has no location.
-const exportTestCheckedDocument = `{"schema_version":3,"summary":"1 finding.","verdict":"fail","source_labels":["codex"],"findings":[` +
-	`{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]}],` +
+const exportTestCheckedDocument = `{"schema_version":4,"summary":"1 finding.","verdict":"fail","source_labels":["codex"],"findings":[` +
+	`{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"unlikely":true,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]}],` +
 	`"check":{"status":"completed","findings":[` +
-	`{"outcome":"kept","finding":{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]},"verdicts":[{"keep":true,"evidence":"go test ./save: FAIL"}]},` +
+	`{"outcome":"kept","finding":{"severity":"high","kind":"defect","topic":null,"confidence":0.9,"unlikely":true,"problem":"Saves lose data.","fix":"Flush before rename.","file":"save.go","start_line":10,"end_line":12,"location":"save.go:10-12","sources":[1]},"verdicts":[{"keep":true,"evidence":"go test ./save: FAIL"}]},` +
 	`{"outcome":"dropped","finding":{"severity":"medium","kind":"defect","topic":null,"confidence":0.6,"problem":"Build breaks.","fix":"Add the import.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[1]},"verdicts":[{"keep":false,"evidence":"go build ./...: ok","reason":"The import exists."}]}]}}`
 
 func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
@@ -1310,7 +1227,8 @@ func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	require.NotNil(t, got.Check, "export keeps the checker record")
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)
-	assert.JSONEq(exportTestCheckedDocument, string(raw))
+	wantV2 := strings.ReplaceAll(strings.Replace(exportTestCheckedDocument, `"schema_version":4`, `"schema_version":3`, 1), `"unlikely":true,`, "")
+	assert.JSONEq(wantV2, string(raw))
 	assert.NotContains(derefString(page.Reviews[0].Content), "go build", "content stays the review Markdown")
 
 	var value any

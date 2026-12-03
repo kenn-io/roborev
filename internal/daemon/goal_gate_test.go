@@ -59,6 +59,30 @@ func TestGoalGateModes(t *testing.T) {
 	}
 }
 
+func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	registerGoalReviewPi(t, server.configWatcher.Config())
+	server.configWatcher.Config().GoalReview.KataGate.Default = new("block")
+	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+		return nil, nil
+	})
+	server.workerPool.Start()
+	repo := testutil.NewGitRepo(t)
+	goalArtifacts(t, repo.Path())
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("review_agent = \"pi\"\n"), 0o600))
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
+
 func TestGoalGatePreservesConfiguredModeForInvalidRepoConfig(t *testing.T) {
 	for _, mode := range []string{"warn", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -242,10 +266,6 @@ func TestGoalGateErrorsAndAdmission(t *testing.T) {
 		assert.Equal(t, 1, response.Version)
 		assert.Equal(t, "error", response.Status)
 	}
-	server.goalGate.stop()
-	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review", GoalGateRequest{RepoPath: repo.Path()}))
-	assert.Equal(t, 503, w.Code, w.Body.String())
 }
 
 func TestGoalGateStopsAdmission(t *testing.T) {

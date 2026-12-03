@@ -6,5 +6,6 @@ export interface RepoWithCount {
   count: number;
   identity?: string;
   name: string;
+  review_count?: number;
   root_path: string;
 }

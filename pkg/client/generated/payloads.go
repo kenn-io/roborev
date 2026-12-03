@@ -66,9 +66,17 @@ type MigrateReviewBody = MigrateReviewInputBody
 
 type BackfillTokensBody = BackfillTokensRequest
 
+type AddWebRepositoryBody = WebRepositoryAddInputBody
+
+type SetWebRepositoryPausedBody = WebRepositoryPausedInputBody
+
+type RemoveWebRepositoryBody = WebRepositoryRemoveInputBody
+
 type BootstrapWebSessionBody = WebBootstrapInputBody
 
 type LoginWebSessionBody = WebLoginRequest
+
+type PutWebSettingsBody = WebSettingsUpdate
 
 type PrepareUpdateBody = UpdateDrainRequestBody
 

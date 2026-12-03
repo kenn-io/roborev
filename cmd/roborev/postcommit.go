@@ -160,6 +160,7 @@ func postCommitCmd() *cobra.Command {
 				hookLog(root, "skip", "batch flush disabled")
 				return nil
 			}
+			upgradeDeferred := false
 			if batch.Enabled && !batch.Ready && (!flush || batch.Pending == 0) {
 				hookLog(root, "skip", fmt.Sprintf(
 					"batch pending branch=%s commits=%d threshold=%d",
@@ -171,9 +172,12 @@ func postCommitCmd() *cobra.Command {
 				if err := schedulePostCommitBatch(ctx, root, batch); err == nil {
 					return nil
 				} else {
+					upgradeDeferred = errors.Is(err, errUpgradeDeferred)
 					// If the timer cannot be registered, enqueue the accumulated range
 					// now. The checkpoint still advances only after a successful enqueue.
-					hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					if !upgradeDeferred {
+						hookLog(root, "fail", fmt.Sprintf("schedule quiet flush: %v", err))
+					}
 				}
 			}
 
@@ -242,9 +246,11 @@ func postCommitCmd() *cobra.Command {
 				return nil
 			}
 
-			if err := ensureDaemon(); err != nil {
-				reason := fmt.Sprintf("daemon unavailable: %v", err)
-				return failed(reason, reason, !batch.Enabled)
+			if !upgradeDeferred {
+				if err := ensureDaemonForHook(); err != nil {
+					reason := fmt.Sprintf("daemon unavailable: %v", err)
+					return failed(reason, reason, !batch.Enabled)
+				}
 			}
 
 			gitRef := "HEAD"
@@ -275,7 +281,6 @@ func postCommitCmd() *cobra.Command {
 			// A retry of a failed branch review drains the recorded range
 			// through tryBranchReviewForRef, so it keeps the branch scope.
 			singleCommit := !batch.Enabled
-
 			reqBody, _ := json.Marshal(daemon.EnqueueRequest{
 				RepoPath: root,
 				GitRef:   gitRef,
@@ -309,9 +314,16 @@ func postCommitCmd() *cobra.Command {
 			}
 
 			checkpointErr := advancePostCommitBatch(ctx, root, batch)
+			var skipped daemon.EnqueueSkippedResponse
+			_ = json.Unmarshal(body, &skipped)
 			message := fmt.Sprintf(
 				"enqueued ref=%s branch=%s", gitRef, branchName,
 			)
+			outcome := "ok"
+			if skipped.Skipped {
+				outcome = "skip"
+				message = fmt.Sprintf("skipped ref=%s branch=%s reason=%s", gitRef, branchName, skipped.Reason)
+			}
 			if batch.Enabled {
 				message += fmt.Sprintf(" batch_commits=%d", batch.Pending)
 			}
@@ -321,7 +333,7 @@ func postCommitCmd() *cobra.Command {
 			if checkpointErr != nil {
 				message += " checkpoint_error=" + checkpointErr.Error()
 			}
-			hookLog(root, "ok", message)
+			hookLog(root, outcome, message)
 			return nil
 		},
 	}
@@ -509,7 +521,7 @@ func truncateBytes(b []byte, max int) string {
 }
 
 func schedulePostCommitBatch(ctx context.Context, root string, batch postCommitBatchDecision) error {
-	if err := ensureDaemon(); err != nil {
+	if err := ensureDaemonWith(true); err != nil {
 		return err
 	}
 	body, err := json.Marshal(daemon.PostCommitScheduleRequest{RepoPath: root, Branch: batch.Branch, Head: batch.Head})

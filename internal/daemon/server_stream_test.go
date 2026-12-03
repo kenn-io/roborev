@@ -323,40 +323,6 @@ func TestHandleStreamEvents(t *testing.T) {
 		})
 	})
 
-	t.Run("omitempty fields are excluded when empty", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			server, _, _ := newTestServer(t)
-			cancel, w, done := startStreamHandler(t, server, "/api/stream/events")
-
-			// Event with no optional fields set
-			server.broadcaster.Broadcast(Event{
-				Type:     "review.started",
-				JobID:    1,
-				Repo:     "/test/repo",
-				RepoName: "repo",
-				SHA:      "abc",
-				// Agent, Verdict, Error all empty
-			})
-
-			require.True(t, waitForEvents(w, 1), "Timed out waiting for events")
-			cancel()
-			<-done
-
-			body := w.bodyString()
-			// Check that empty fields are not in the JSON output
-			if bytes.Contains([]byte(body), []byte(`"verdict"`)) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected 'verdict' to be omitted when empty")
-			}
-			if bytes.Contains([]byte(body), []byte(`"error"`)) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected 'error' to be omitted when empty")
-			}
-		})
-	})
-
 	t.Run("repo filter only sends matching events", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server, _, _ := newTestServer(t)

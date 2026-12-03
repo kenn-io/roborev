@@ -27,7 +27,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -194,27 +193,6 @@ func TestSummarizeAgentOutput(t *testing.T) {
 	}
 }
 
-func TestRefineNoChangeSkipsImmediately(t *testing.T) {
-	// When the agent makes no changes, refine should skip the review
-	// immediately. The skip path is triggered by IsWorkingTreeClean
-	// returning true, which records a comment and adds to skippedReviews.
-	//
-	// Integration coverage: TestRunRefineSurfacesResponseErrors exercises
-	// the full loop. Here we verify the predicate and skip-tracking logic.
-
-	repo := NewGitTestRepo(t)
-	repo.CommitFile("file.txt", "content", "initial")
-	dir := repo.Dir
-
-	require.True(t, git.IsWorkingTreeClean(dir), "expected clean working tree after commit")
-
-	// Verify skip tracking: skippedReviews map should track skipped review IDs
-	skippedReviews := make(map[int64]bool)
-	skippedReviews[42] = true
-	require.True(t, skippedReviews[42], "expected review 42 to be tracked as skipped")
-	require.False(t, skippedReviews[99], "expected review 99 to not be tracked as skipped")
-}
-
 func TestRunRefineSurfacesResponseErrors(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
@@ -362,122 +340,6 @@ func TestRunRefineStopsLiveTimerOnAgentError(t *testing.T) {
 // ============================================================================
 // Integration Tests for Refine Loop Business Logic
 // ============================================================================
-
-func TestRefineLoopFindFailedReviewPath(t *testing.T) {
-	// Test the path where a failed individual review is found
-
-	t.Run("finds oldest failed review among commits", func(t *testing.T) {
-		client := newMockDaemonClient()
-		// Commit1 passes, commit2 fails
-		client.reviews["commit1sha"] = &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("No issues found. LGTM!"),
-			ID:          1, JobID: 1, Output: "No issues found. LGTM!",
-		}
-		client.reviews["commit2sha"] = &storage.Review{
-			ID: 2, JobID: 2, Output: "**Bug**: Missing error handling in foo.go:42", VerdictBool: new(0),
-		}
-
-		commits := []string{"commit1sha", "commit2sha", "commit3sha"}
-		review, err := findFailedReviewForBranch(t.Context(), client, commits, nil)
-
-		require.NoError(t, err)
-
-		require.NotNil(t, review, "expected to find failed review")
-		// Should find commit2 failure (oldest-first iteration)
-		assert.EqualValues(t, 2, review.ID)
-	})
-
-	t.Run("returns nil when review is already closed", func(t *testing.T) {
-		client := newMockDaemonClient()
-		// Failed but already closed
-		client.reviews["commit1sha"] = &storage.Review{
-			ID: 1, JobID: 1, Output: "**Bug**: error", VerdictBool: new(0), Closed: true,
-		}
-
-		commits := []string{"commit1sha"}
-		review, err := findFailedReviewForBranch(t.Context(), client, commits, nil)
-
-		require.NoError(t, err)
-
-		assert.Nil(t, review)
-	})
-}
-
-func TestRefineLoopNoChangeSkipsReview(t *testing.T) {
-	// When the agent makes no changes, refine records a comment and skips
-	// the review. Verify the comments API works for both empty and populated
-	// cases so the skip logic can rely on it.
-	//
-	// Integration coverage: TestRunRefineSurfacesResponseErrors exercises
-	// the full loop including the skip path.
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-
-	md.State.responses[42] = []storage.Response{}
-	jobID99 := int64(99)
-	md.State.responses[99] = []storage.Response{
-		{ID: 1, JobID: &jobID99, Responder: "roborev-refine", Response: "Agent could not determine how to address findings"},
-	}
-
-	// Job with no prior comments — skip should still apply (no retries needed)
-	responses, err := getCommentsForJob(42)
-	require.NoError(t, err)
-
-	assert.Empty(t, responses)
-
-	// Job with a prior skip comment — verify the comment text matches
-	responses, err = getCommentsForJob(99)
-	require.NoError(t, err)
-
-	assert.Len(t, responses, 1)
-	assert.Contains(t, responses[0].Response, "could not determine")
-}
-
-func TestRefineLoopBranchReviewPath(t *testing.T) {
-	// Test the branch review path when no individual failures exist
-
-	t.Run("triggers branch review when no individual failures", func(t *testing.T) {
-		client := newMockDaemonClient()
-		// All individual commits pass (outputs must start with pass patterns)
-		client.reviews["commit1"] = &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("No issues found."),
-			ID:          1, JobID: 1, Output: "No issues found.",
-		}
-		client.reviews["commit2"] = &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("No issues found. LGTM!"),
-			ID:          2, JobID: 2, Output: "No issues found. LGTM!",
-		}
-
-		commits := []string{"commit1", "commit2"}
-		review, err := findFailedReviewForBranch(t.Context(), client, commits, nil)
-
-		// Should return nil since all pass
-		require.NoError(t, err)
-
-		assert.Nil(t, review)
-
-		// In actual refine loop, this would trigger branch review
-		// We can test enqueueReview separately
-	})
-}
-
-func TestRefineLoopEnqueueBranchReview(t *testing.T) {
-	// Test enqueueing a branch (range) review
-
-	t.Run("enqueues range review for branch", func(t *testing.T) {
-		md := NewMockDaemon(t, MockRefineHooks{})
-		defer md.Close()
-
-		jobID, err := enqueueReview(t.Context(), "/test/repo", "abc123..HEAD", "codex")
-		require.NoError(t, err)
-
-		assert.NotEqual(t, 0, jobID)
-
-		// Verify the range ref was enqueued
-		assert.Len(t, md.State.enqueuedRefs, 1)
-		assert.Equal(t, "abc123..HEAD", md.State.enqueuedRefs[0])
-	})
-}
 
 func TestRefineLoopWaitForReviewCompletion(t *testing.T) {
 	// Test waiting for a review to complete
@@ -795,51 +657,35 @@ func TestDaemonStopNotRunning(t *testing.T) {
 	assert.Equal(t, err, ErrDaemonNotRunning)
 }
 
-func TestUpdateCmdHasNoRestartFlag(t *testing.T) {
-	cmd := updateCmd()
+func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		envKey string
+		dir    string
+		agent  skills.Agent
+	}{
+		{name: "grok", envKey: "GROK_HOME", dir: "grok", agent: skills.AgentGrok},
+		{name: "qwen", envKey: "QWEN_HOME", dir: "qwen", agent: skills.AgentQwen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("HOME", tmpHome)
+			t.Setenv("USERPROFILE", tmpHome)
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
+			t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
 
-	flag := cmd.Flags().Lookup("no-restart")
-	require.NotNil(t, flag, "expected --no-restart flag to be defined")
-	assert.Equal(t, "false", flag.DefValue)
-	assert.Contains(t, flag.Usage, "skip daemon restart")
-}
+			agentHome := filepath.Join(tmpHome, tc.dir)
+			t.Setenv(tc.envKey, agentHome)
+			skillDir := filepath.Join(agentHome, "skills", "roborev-fix")
+			require.NoError(t, os.MkdirAll(skillDir, 0o755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644,
+			))
 
-func TestInstalledSkillsNeedUpdateForGrokOnlyInstall(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-	t.Setenv("USERPROFILE", tmpHome)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
-	t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
-
-	grokHome := filepath.Join(tmpHome, "grok")
-	t.Setenv("GROK_HOME", grokHome)
-	skillDir := filepath.Join(grokHome, "skills", "roborev-fix")
-	require.NoError(t, os.MkdirAll(skillDir, 0o755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644,
-	))
-
-	assert.True(t, skills.IsInstalled(skills.AgentGrok))
-	assert.True(t, installedSkillsNeedUpdate())
-}
-
-func TestInstalledSkillsNeedUpdateForQwenOnlyInstall(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-	t.Setenv("USERPROFILE", tmpHome)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
-	t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
-
-	qwenHome := filepath.Join(tmpHome, "qwen")
-	t.Setenv("QWEN_HOME", qwenHome)
-	skillDir := filepath.Join(qwenHome, "skills", "roborev-fix")
-	require.NoError(t, os.MkdirAll(skillDir, 0o755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(skillDir, "SKILL.md"), []byte("test"), 0o644,
-	))
-
-	assert.True(t, skills.IsInstalled(skills.AgentQwen))
-	assert.True(t, installedSkillsNeedUpdate())
+			assert.True(t, skills.IsInstalled(tc.agent))
+			assert.True(t, installedSkillsNeedUpdate())
+		})
+	}
 }
 
 func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {

@@ -25,6 +25,15 @@ description: Get up and running with roborev in minutes
     powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"
     ```
 
+=== "Python (PyPI)"
+
+    ```bash
+    uv tool install roborev   # or: pip install roborev
+    ```
+
+    Prebuilt wheels on [PyPI](https://pypi.org/project/roborev/) for macOS, Linux,
+    and Windows (Python 3.9+).
+
 === "Go"
 
     ```bash

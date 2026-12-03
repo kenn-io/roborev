@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
@@ -89,12 +90,19 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 
 func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		probeErr     error
-		accessDenied bool
-		managed      bool
+		name          string
+		probeErr      error
+		accessDenied  bool
+		managed       bool
+		hook          bool
+		statusTimeout bool
+		running       int64
+		wantStarts    int
 	}{
-		{name: "live version mismatch"},
+		{name: "ordinary command", running: 1, wantStarts: 1},
+		{name: "busy hook", hook: true, running: 1},
+		{name: "idle hook", hook: true, wantStarts: 1},
+		{name: "hook, status unreadable", hook: true, statusTimeout: true},
 		{name: "probe access denied", probeErr: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EPERM}, accessDenied: true},
 		{name: "live unresponsive managed daemon", probeErr: errors.New("probe timed out"), managed: true},
 	} {
@@ -106,8 +114,12 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				stubServiceRecovery(t)
 				service = ownedDaemonService(t)
 			}
-			oldDiscovery := getAnyRunningDaemonForStart
-			t.Cleanup(func() { getAnyRunningDaemonForStart = oldDiscovery })
+			oldDiscovery, oldStatus, oldOut := getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut
+			t.Cleanup(func() {
+				getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut = oldDiscovery, oldStatus, oldOut
+			})
+			var out bytes.Buffer
+			lifecycleOut = &out
 			current := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
 			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
@@ -123,7 +135,27 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				return service, nil
 			}
 			startDaemonForEnsure = func() error { starts++; return nil }
-			err := ensureDaemon()
+			reads := 0
+			fetchStatusForEnsure = func(ctx context.Context, _ daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+				reads++
+				if tc.statusTimeout {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return &generated.DaemonStatus{RunningJobs: tc.running}, nil
+			}
+			var err error
+			if tc.statusTimeout {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					err = ensureDaemonForHook()
+					assert.Equal(t, 2*time.Second, time.Since(start))
+				})
+			} else if tc.hook {
+				err = ensureDaemonForHook()
+			} else {
+				err = ensureDaemon()
+			}
 			if tc.managed {
 				var managed *managedRecoveryError
 				require.ErrorAs(t, err, &managed)
@@ -138,7 +170,17 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				assert.Zero(t, starts)
 			} else {
 				require.NoError(t, err)
-				assert.Equal(t, 1, starts)
+				assert.Equal(t, tc.wantStarts, starts)
+				if tc.hook {
+					assert.Equal(t, 1, reads)
+				} else {
+					assert.Zero(t, reads)
+				}
+				if tc.hook && tc.running > 0 {
+					assert.Equal(t, "Daemon upgrade deferred; reviews are running. Run roborev daemon restart to upgrade now.\n", out.String())
+				} else {
+					assert.NotContains(t, out.String(), "Daemon upgrade deferred")
+				}
 			}
 		})
 	}
@@ -342,10 +384,9 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 
 func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 	tests := []struct {
-		name       string
-		configure  func(*config.Config)
-		wantError  string
-		notInError string
+		name      string
+		configure func(*config.Config)
+		wantError string
 	}{
 		{
 			name: "partial config",
@@ -385,9 +426,6 @@ func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 			_, err = newDaemonSearch(t.Context(), db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			if tc.notInError != "" {
-				assert.NotContains(t, err.Error(), tc.notInError)
-			}
 			assert.Equal(t, 1, closeCalls)
 		})
 	}
@@ -739,4 +777,104 @@ func TestStartDaemonTakeoverAfterTransientReady(t *testing.T) {
 		require.NoError(t, startDaemon())
 		assert.Equal(t, 3, probes)
 	})
+}
+
+func TestDaemonSearchLegacyAPIKeyEnvMissingCredentialStartsLexical(t *testing.T) {
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(401)
+	}))
+	defer provider.Close()
+	t.Setenv("ROBOREV_TEST_LEGACY_EMBEDDING_KEY", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
+base_url = %q
+model = "test"
+dims = 2
+api_key_env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY"
+trust_private_network = true
+`, provider.URL), 0o600))
+
+	cfg, err := config.LoadGlobalFrom(cfgPath)
+	require.NoError(t, err)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, search.Close()) })
+
+	health := search.reconciler.Health()
+	assert.Equal(t, "missing", health.Credential)
+	assert.Equal(t, "env:ROBOREV_TEST_LEGACY_EMBEDDING_KEY", health.CredentialSource)
+	assert.Contains(t, health.CredentialReason, `api_key = { env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY" }`)
+	assert.Zero(t, requests.Load())
+}
+
+func TestDaemonSearchEmptyLegacyAPIKeyEnvReportsMissing(t *testing.T) {
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(401)
+	}))
+	defer provider.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
+base_url = %q
+model = "test"
+dims = 2
+api_key_env = ""
+trust_private_network = true
+`, provider.URL), 0o600))
+
+	cfg, err := config.LoadGlobalFrom(cfgPath)
+	require.NoError(t, err)
+
+	dbPath := filepath.Join(t.TempDir(), "reviews.db")
+	db, err := storage.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, search.Close()) })
+
+	health := search.reconciler.Health()
+	assert.Equal(t, "missing", health.Credential)
+	assert.Contains(t, health.CredentialReason, `api_key = { env = "NAME" }`)
+	assert.Zero(t, requests.Load())
+}
+
+func TestLogGlobalConfigDiagnosticsLogsDeprecationsAndUnknownKeys(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`
+defualt_agent = "codex"
+
+[search.embeddings]
+base_url = "https://api.voyageai.com/v1"
+model = "voyage-3-lite"
+dims = 512
+api_key_env = "VOYAGE_API_KEY"
+`), 0o600))
+
+	cfg, err := config.LoadGlobalFrom(cfgPath)
+	require.NoError(t, err)
+
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(original) })
+
+	logGlobalConfigDiagnostics(cfgPath, cfg)
+	out := logs.String()
+	assert.Contains(t, out, `search.embeddings.api_key_env is deprecated; use api_key = { env = "VOYAGE_API_KEY" }`)
+	assert.Contains(t, out, "unknown key(s)")
+	assert.Contains(t, out, "defualt_agent")
+	assert.NotContains(t, out, "unknown key(s) in "+cfgPath+" are ignored: defualt_agent, search.embeddings.api_key_env")
 }

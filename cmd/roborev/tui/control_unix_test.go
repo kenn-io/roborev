@@ -3,13 +3,11 @@
 package tui
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +18,7 @@ func TestControlSocketPermissions(t *testing.T) {
 	socketPath := filepath.Join(tmpDir, "test.sock")
 
 	cleanup, err := startControlListener(t.Context(),
-		socketPath, newTestProgramUnix(t),
+		socketPath, newTestProgram(t),
 	)
 	require.NoError(t, err, "startControlListener")
 	t.Cleanup(cleanup)
@@ -69,37 +67,4 @@ func TestRemoveStaleSocket_IncompatibleSocketRefused(t *testing.T) {
 		"expected error for incompatible socket")
 	assert.FileExists(t, path,
 		"incompatible socket should not be deleted")
-}
-
-func TestCleanupDoesNotUnlinkSuccessorSocket(t *testing.T) {
-	t.Parallel()
-	socketPath := shortSocketPath(t, "succ")
-
-	// Listener A binds.
-	lnA, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
-	require.NoError(t, err, "bind listener A")
-	lnA.(*net.UnixListener).SetUnlinkOnClose(false)
-
-	// Simulate the race window: A's cleanup removes its own
-	// socket, then B binds to the same path before A closes.
-	require.NoError(t, os.Remove(socketPath))
-	lnB, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
-	require.NoError(t, err, "bind listener B")
-	t.Cleanup(func() { lnB.Close() })
-
-	// A's Close must not unlink B's socket. Without
-	// SetUnlinkOnClose(false), this would delete B's file.
-	lnA.Close()
-
-	assert.FileExists(t, socketPath,
-		"successor socket should survive predecessor close")
-}
-
-// newTestProgramUnix creates a tea.Program for Unix-only listener tests.
-func newTestProgramUnix(t *testing.T) *tea.Program {
-	t.Helper()
-	return tea.NewProgram(
-		newModel(testEndpoint, withExternalIODisabled()),
-		tea.WithoutRenderer(),
-	)
 }

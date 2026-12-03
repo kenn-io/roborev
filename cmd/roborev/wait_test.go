@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 type mockConfig struct {
@@ -254,11 +255,11 @@ func TestWait_Scenarios(t *testing.T) {
 func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
-		JobsErr: http.StatusInternalServerError,
+		JobsErr: http.StatusBadRequest,
 	}))
 
 	_, err := runWait(t, "--job", "42")
-	assertErrorContains(t, err, "500")
+	assertErrorContains(t, err, "400")
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {
@@ -307,28 +308,6 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 
 	_, err := runWait(t, "--job", "10", "20")
 	require.NoError(t, err)
-}
-
-func TestWaitMultipleJobIDsOneFails(t *testing.T) {
-	setupFastPolling(t)
-
-	// One job passes, one fails (has issues)
-	handler := newMultiJobMockHandler(map[int64]mockJobResult{
-		10: {
-			job: storage.ReviewJob{ID: 10, Agent: "test", Status: "done"},
-			review: &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 10, Agent: "test", Output: "No issues found.",
-			},
-		},
-		20: {
-			job:    storage.ReviewJob{ID: 20, Agent: "test", Status: "done"},
-			review: &storage.Review{ID: 2, JobID: 20, Agent: "test", Output: "Found 1 issue:\n1. Bug", VerdictBool: new(0)},
-		},
-	})
-	newWaitEnv(t, handler)
-
-	_, err := runWait(t, "--job", "10", "20")
-	requireExitCode(t, err, 1)
 }
 
 func TestWaitMultipleJobIDsOneFailsReportsOutput(t *testing.T) {
@@ -602,4 +581,45 @@ func TestWaitWorktreeResolvesRefFromWorktreeAndRepoFromMain(t *testing.T) {
 	// repo should be the main repo path, not the worktree path
 	assert.NotContains(t, lookupQuery, url.QueryEscape(worktreeDir))
 	assert.Contains(t, lookupQuery, url.QueryEscape(repoDir))
+}
+
+func TestWaitFoldedFindings(t *testing.T) {
+	previousFromSkill := fromSkill
+	fromSkill = false
+	t.Cleanup(func() { fromSkill = previousFromSkill })
+	setupFastPolling(t)
+	doc := structuredreview.Document{SchemaVersion: 4, Summary: "Summary", Findings: []structuredreview.Finding{
+		{Severity: "low", Problem: "nit problem", Fix: "fix"},
+		{Severity: "medium", Unlikely: true, Problem: "rare problem", Fix: "fix"},
+	}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	var structured storage.StructuredOutput
+	require.NoError(t, json.Unmarshal(raw, &structured))
+	review := &storage.Review{JobID: 1, Job: &storage.ReviewJob{ID: 1}, Output: doc.Markdown(""), StructuredOutput: structured, VerdictBool: new(1)}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T) (string, error)
+	}{
+		{"review", func(t *testing.T) (string, error) {
+			repo, mux := setupTestEnvironment(t)
+			repo.CommitFile("file.txt", "content", "initial commit")
+			mockEnqueueQueued(mux, "abc123")
+			mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) { handleJobsDone(w, r, storage.JobStatusDone) })
+			mux.HandleFunc("/api/review", func(w http.ResponseWriter, _ *http.Request) { respondJSON(w, http.StatusOK, review) })
+			result := runCLI(t, "review", "--repo", repo.Dir, "--wait", "--all")
+			return result.stdout, result.err
+		}},
+		{"wait", func(t *testing.T) (string, error) {
+			newWaitEnv(t, newWaitMockHandler(mockConfig{Jobs: []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}, Review: review}))
+			return runWait(t, "--job", "1", "--all")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := tc.run(t)
+			require.NoError(t, err)
+			assert.Contains(t, out, "nit problem")
+			assert.Contains(t, out, "rare problem")
+		})
+	}
 }

@@ -63,13 +63,6 @@ func (r *testRepo) configure() {
 	require.NoError(r.t, os.WriteFile(configPath, []byte(text), 0o644), "write git config")
 }
 
-func TestNewTestRepoDisablesGitAutoMaintenance(t *testing.T) {
-	r := newTestRepo(t)
-
-	assert.Equal(t, "0", r.git("config", "--get", "gc.auto"))
-	assert.Equal(t, "false", r.git("config", "--get", "maintenance.auto"))
-}
-
 func (r *testRepo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.CommandContext(r.t.Context(), "git", args...)
@@ -152,53 +145,6 @@ func setupTestRepo(t *testing.T) (string, []string) {
 	}
 
 	return r.dir, commits
-}
-
-func commitWithRepoConfig(t *testing.T, repoDir, messageFile string) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", "commit", "-F", messageFile)
-	cmd.Dir = repoDir
-	var env []string
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GIT_AUTHOR_") || strings.HasPrefix(kv, "GIT_COMMITTER_") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git commit with repo config failed\n%s", out)
-}
-
-func setConfiguredUserName(t *testing.T, repoDir, authorName string) {
-	t.Helper()
-	configPath := filepath.Join(repoDir, ".git", "config")
-	configBytes, err := os.ReadFile(configPath)
-	require.NoError(t, err, "read git config: %v", err)
-
-	updated := strings.Replace(string(configBytes), "name = "+testGitUser, "name = "+authorName, 1)
-	require.NotEqual(t, string(configBytes), updated, "expected to replace the configured git user name")
-	require.NoError(t, os.WriteFile(configPath, []byte(updated), 0o644), "write git config: %v", err)
-}
-
-func setupLargeCommitAuthorRepo(t *testing.T, authorLen int) (string, string) {
-	t.Helper()
-	r := newTestRepo(t)
-
-	r.fastCommitFile("base.txt", "base\n", "initial")
-
-	require.NoError(t, os.WriteFile(
-		filepath.Join(r.dir, "base.txt"),
-		[]byte("base\nnext\n"), 0o644,
-	))
-	r.git("add", "base.txt")
-
-	msgPath := filepath.Join(r.dir, "commit-message.txt")
-	require.NoError(t, os.WriteFile(msgPath, []byte("large change\n"), 0o644))
-	setConfiguredUserName(t, r.dir, strings.Repeat("a", authorLen))
-	commitWithRepoConfig(t, r.dir, msgPath)
-
-	return r.dir, r.git("rev-parse", "HEAD")
 }
 
 func setupDBWithCommits(t *testing.T, repoPath string, commits []string) (*storage.DB, int64) {

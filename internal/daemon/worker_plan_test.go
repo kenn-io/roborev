@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -486,28 +487,21 @@ func TestWorkerPlanTimeoutMessageUsesPerJobTimeout(t *testing.T) {
 	name := "worker-plan-timeout-message"
 	calls := 0
 	assertions := assert.New(t)
-	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _ string, _ string, _ string, _ io.Writer) (string, error) {
 		calls++
-		return "", context.DeadlineExceeded
+		<-ctx.Done()
+		return "", nil
 	}})
 	t.Cleanup(func() { agent.Unregister(name) })
 	job := enqueuePlanTestJob(t, tc, name, prompt.EncodeFixPlan("Analyze cancellation", "Fix cancellation"))
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
-			claimed, err := tc.DB.ClaimJob(testWorkerID)
-			require.NoError(t, err)
-			require.NotNil(t, claimed)
-			job = claimed
-		}
-		tc.Pool.processJob(testWorkerID, job)
-	}
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
 
 	updated, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assertions.Equal(storage.JobStatusFailed, updated.Status)
 	assertions.Equal("agent timeout after 1m0s", updated.Error)
-	assertions.Equal(maxRetries+1, calls)
+	assertions.Equal(1, calls)
 }
 
 func TestWorkerPlanRetryPreservesEnvelope(t *testing.T) {

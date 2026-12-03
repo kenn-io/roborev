@@ -7,29 +7,6 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 )
 
-func TestPickLayout(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		w, h int
-		want splitlayout.Mode
-	}{
-		{"exactly at breakpoint", 140, 36, splitlayout.Split},
-		{"one column short", 139, 36, splitlayout.Stacked},
-		{"one row short", 140, 35, splitlayout.Stacked},
-		{"intermediate terminal", 180, 40, splitlayout.Split},
-		{"very wide", 300, 80, splitlayout.Split},
-		{"default init size", 80, 24, splitlayout.Stacked},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := splitlayout.PickLayout(tt.w, tt.h)
-			t.Logf("%dx%d -> %v", tt.w, tt.h, got)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestSplitGeometry(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

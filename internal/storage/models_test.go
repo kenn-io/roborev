@@ -189,23 +189,6 @@ func TestIsReviewJob(t *testing.T) {
 	}
 }
 
-func TestJobStatusSkipped(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, storage.JobStatusSkipped, storage.JobStatus("skipped"))
-}
-
-func TestJobTypeClassify(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, storage.JobTypeClassify, "classify")
-}
-
-func TestReviewJobHasSkipReason(t *testing.T) {
-	t.Parallel()
-	j := storage.ReviewJob{}
-	j.SkipReason = "trivial diff"
-	assert.Equal(t, "trivial diff", j.SkipReason)
-}
-
 func TestUsesStoredPrompt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"net/http/httptest"
 	neturl "net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,9 +28,140 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// quote wraps a string in platform-appropriate shell quoting (matches ShellEscape output).
-func quote(s string) string {
-	return ShellEscape(s)
+func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	for _, tc := range []struct {
+		name, suffix   string
+		exitsNaturally bool
+	}{
+		{"shell running", " wait", false},
+		{"child holds output", " exit 7", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shellFile := filepath.Join(t.TempDir(), "shell")
+			childFile := filepath.Join(t.TempDir(), "child")
+			command := fmt.Sprintf("echo $$ > %s; echo $((20+22)); sleep 5 & echo $! > %s;%s", ShellEscape(shellFile), ShellEscape(childFile), tc.suffix)
+			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+			var logs bytes.Buffer
+			b := NewBroadcaster()
+			hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+			hr.shutdownGrace = 200 * time.Millisecond
+			b.Broadcast(Event{Type: "review.completed"})
+			require.Eventually(t, func() bool { _, err := os.Stat(shellFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool { _, err := os.Stat(childFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
+			childPID, err := os.ReadFile(childFile)
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(childPID)))
+			require.NoError(t, err)
+			child, err := os.FindProcess(pid)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
+			shellPID, err := os.ReadFile(shellFile)
+			require.NoError(t, err)
+			shellAlive := func() bool {
+				return exec.CommandContext(t.Context(), "sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
+			}
+			if tc.exitsNaturally {
+				require.Eventually(t, func() bool { return !shellAlive() }, 3*time.Second, 10*time.Millisecond)
+			}
+			done := make(chan struct{})
+			go func() { hr.Shutdown(); close(done) }()
+			require.Eventually(t, func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}, 3*time.Second, 10*time.Millisecond)
+			if tc.exitsNaturally {
+				assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
+				assert.Contains(t, logs.String(), "Hook error")
+			} else {
+				assert.Contains(t, logs.String(), "Hook stopped at shutdown")
+				assert.Contains(t, logs.String(), "shell killed; child processes may continue")
+				assert.False(t, shellAlive())
+			}
+			assert.Contains(t, logs.String(), "\n42\n")
+			assert.Contains(t, logs.String(), fmt.Sprintf("cmd=%q", command))
+		})
+	}
+}
+
+func TestHookRunnerShutdownLetsFastHookFinish(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	marker := filepath.Join(t.TempDir(), "finished")
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: "sleep 0.05; touch " + ShellEscape(marker)}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	hr.shutdownGrace = 2 * time.Second
+	b.Broadcast(Event{Type: "review.completed"})
+	hr.Shutdown()
+	require.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
+	assert.FileExists(t, marker)
+	assert.NotContains(t, logs.String(), "Hook stopped at shutdown")
+}
+
+func TestHookRunnerWaitsForBackgroundOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	marker := filepath.Join(t.TempDir(), "finished")
+	command := fmt.Sprintf("(sleep 2; echo late-output; touch %s) &", ShellEscape(marker))
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	b.Broadcast(Event{Type: "review.completed"})
+	hr.WaitUntilIdle()
+	hr.Stop()
+	assert.FileExists(t, marker)
+	assert.Contains(t, logs.String(), "): late-output\n")
+}
+
+func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires PowerShell on Windows")
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	script := filepath.Join(t.TempDir(), "child.ps1")
+	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 5"
+	require.NoError(t, os.WriteFile(script, []byte(childScript), 0o600))
+	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
+	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
+	var logs bytes.Buffer
+	b := NewBroadcaster()
+	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
+	hr.shutdownGrace = 200 * time.Millisecond
+	b.Broadcast(Event{Type: "review.completed"})
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	child, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
+	done := make(chan struct{})
+	started := time.Now()
+	go func() { hr.Shutdown(); close(done) }()
+	require.Eventually(t, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.GreaterOrEqual(t, time.Since(started), hookOutputWaitDelay)
+	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
+	assert.Contains(t, logs.String(), "shell killed; child processes may continue")
+	assert.Contains(t, logs.String(), "child-ready")
 }
 
 // setupRunner initializes a HookRunner and Broadcaster for testing.
@@ -56,6 +190,48 @@ func touchCmd(path string) string {
 		return "New-Item -ItemType File -Force -Path '" + filepath.ToSlash(path) + "'"
 	}
 	return "touch " + path
+}
+
+type gatedHookConfig struct {
+	cfg     *config.Config
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedHookConfig) Config() *config.Config {
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	return g.cfg
+}
+
+func TestHookRunnerFiresEveryEventInBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const eventCount = 60
+		dir := t.TempDir()
+		g := &gatedHookConfig{
+			cfg:     &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: touchCmd(filepath.Join(dir, "job-{job_id}"))}}},
+			entered: make(chan struct{}), release: make(chan struct{}),
+		}
+		b := NewBroadcaster()
+		hr := NewHookRunner(g, b, log.Default())
+		t.Cleanup(hr.Stop)
+		release := sync.OnceFunc(func() { close(g.release) })
+		t.Cleanup(release)
+		b.Broadcast(Event{Type: "review.completed", JobID: 0})
+		<-g.entered
+		for i := 1; i < eventCount; i++ {
+			b.Broadcast(Event{Type: "review.completed", JobID: int64(i)})
+		}
+		release()
+		hr.WaitUntilIdle()
+		for i := range eventCount {
+			_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("job-%d", i)))
+			assert.NoError(t, err)
+		}
+	})
 }
 
 // pwdCmd returns a platform-appropriate shell command to write the cwd to a file.
@@ -136,19 +312,23 @@ func TestInterpolate(t *testing.T) {
 	}{
 		{
 			"echo {job_id} {sha}",
-			"echo 42 " + quote("abc123def456"),
+			"echo 42 'abc123def456'",
 		},
 		{
 			"notify --repo {repo_name} --verdict {verdict}",
-			"notify --repo " + quote("myrepo") + " --verdict " + quote("F"),
+			"notify --repo 'myrepo' --verdict 'F'",
 		},
 		{
 			"log {error}",
-			"log " + quote("agent timeout"),
+			"log 'agent timeout'",
+		},
+		{
+			`echo "{error}"`,
+			`echo "'agent timeout'"`,
 		},
 		{
 			"process {findings}",
-			"process " + quote("High — missing input validation in handler"),
+			"process 'High — missing input validation in handler'",
 		},
 		{
 			"",
@@ -158,12 +338,11 @@ func TestInterpolate(t *testing.T) {
 
 	for _, tt := range tests {
 		got := interpolate(tt.cmd, event)
-		if got != tt.want {
-			assert.Condition(t, func() bool {
-				return false
-			}, "interpolate(%q) = %q, want %q", tt.cmd, got, tt.want)
-		}
+		assert.Equal(t, tt.want, got, "interpolate(%q)", tt.cmd)
 	}
+
+	event.Verdict = ""
+	assert.Equal(t, "echo ''", interpolate("echo {verdict}", event))
 }
 
 func TestInterpolateShellInjection(t *testing.T) {
@@ -205,44 +384,6 @@ func TestInterpolateShellInjection(t *testing.T) {
 				}, "payload %q: escaped value doesn't contain expected substring %q: %q", payload, substr, val)
 			}
 		}
-	}
-}
-
-func TestInterpolateQuotedPlaceholders(t *testing.T) {
-	// Placeholders are auto-escaped with single quotes, so users should NOT
-	// wrap them in additional quotes. This test documents the behavior:
-	// double-quoting a placeholder produces nested quotes which is valid shell
-	// but includes the literal single quotes inside the double-quoted string.
-	event := Event{
-		JobID:    1,
-		Repo:     "/repo",
-		RepoName: "myrepo",
-		Error:    "simple error",
-	}
-
-	// Unquoted placeholder (recommended) -- clean output
-	got := interpolate("echo {error}", event)
-	if want := "echo " + quote("simple error"); got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "unquoted placeholder: got %q, want %q", got, want)
-	}
-
-	// Double-quoted placeholder -- works but includes literal quotes around the value
-	got = interpolate(`echo "{error}"`, event)
-	if want := `echo "` + quote("simple error") + `"`; got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "double-quoted placeholder: got %q, want %q", got, want)
-	}
-
-	// Empty value produces empty quoted string
-	event.Verdict = ""
-	got = interpolate("echo {verdict}", event)
-	if want := "echo " + quote(""); got != want {
-		assert.Condition(t, func() bool {
-			return false
-		}, "empty value: got %q, want %q", got, want)
 	}
 }
 
@@ -1017,6 +1158,7 @@ func TestHookRunnerStopUnsubscribes(t *testing.T) {
 		assert.Equal(t, before+1, afterSub, "subscriber count after NewHookRunner")
 
 		hr.Stop()
+		require.ErrorIs(t, hr.shellCtx.Err(), context.Canceled)
 		synctest.Wait()
 
 		afterStop := broadcaster.SubscriberCount()
@@ -1045,7 +1187,8 @@ func TestHandleEventLogsWhenHooksFired(t *testing.T) {
 		},
 	}
 
-	hr := &HookRunner{cfgGetter: NewStaticConfig(cfg), logger: logger}
+	hr := NewHookRunner(NewStaticConfig(cfg), NewBroadcaster(), logger)
+	t.Cleanup(hr.Shutdown)
 	hr.handleEvent(Event{
 		Type:    "review.completed",
 		JobID:   42,

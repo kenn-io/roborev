@@ -3,23 +3,23 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>roborev: local, continuous code review for the agentic loop</title>
-    <meta name="description" content="Find bugs faster and ship better quality code. roborev is a local code review daemon for teams shipping with coding agents: a git hook reviews every commit in the background with the agents you already run, keeps findings open until they are fixed, and hands the fix back to the agent while context is fresh.">
+    <title>roborev: continuous local code review for coding agents</title>
+    <meta name="description" content="Catch bugs as you commit, before they reach a pull request. roborev runs on your machine, reviews every commit in the background with the coding agents you already use, and sends findings back while context is fresh.">
     <link rel="canonical" href="https://roborev.io/">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="alternate" type="text/markdown" href="https://roborev.io/index.md">
     <link rel="stylesheet" href="/styles/site.css">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Local, continuous code review for the agentic loop.">
-    <meta property="og:description" content="Find bugs faster and ship better quality code. roborev reviews every commit in the background on your machine, with the agents you already have, and feeds fixes back into the session.">
+    <meta property="og:title" content="Continuous local code review for coding agents.">
+    <meta property="og:description" content="Catch bugs as you commit. roborev reviews every commit in the background on your machine with the agents you already run and feeds findings back into the session.">
     <meta property="og:url" content="https://roborev.io/">
     <meta property="og:site_name" content="roborev">
     <meta property="og:image" content="https://roborev.io/docs/assets/static/og-image.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Local, continuous code review for the agentic loop.">
-    <meta name="twitter:description" content="Find bugs faster and ship better quality code. roborev reviews every commit in the background on your machine, with the agents you already have, and feeds fixes back into the session.">
+    <meta name="twitter:title" content="Continuous local code review for coding agents.">
+    <meta name="twitter:description" content="Catch bugs as you commit. roborev reviews every commit in the background on your machine with the agents you already run and feeds findings back into the session.">
     <meta name="twitter:image" content="https://roborev.io/docs/assets/static/og-image.png">
   </head>
   <body>
@@ -61,7 +61,7 @@
                   <path d="M8 .25a.75.75 0 0 1 .67.42l1.88 3.8 4.2.62a.75.75 0 0 1 .42
                     1.28l-3.04 2.97.72 4.18a.75.75 0 0 1-1.09.8L8 12.35l-3.76
                     1.97a.75.75 0 0 1-1.09-.79l.72-4.19L.83 6.37a.75.75 0 0 1
-                    .42-1.28l4.2-.61L7.33.67A.75.75 0 0 1 8 .25Z"/>
+                    .42-1.28l4.2-.61L7.33.67A7.5 7.5 0 0 1 8 .25Z"/>
                 </svg>
                 <span data-fact-text></span>
               </span>
@@ -84,13 +84,13 @@
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
         <p class="hero-brand"><img src="/docs/assets/static/logo.svg" alt="">roborev</p>
-        <h1 id="hero-title">Local, continuous code review for the agentic loop.</h1>
-        <p class="lede"><strong>Find bugs faster and ship better quality code.</strong> roborev is a review daemon on your machine. A git hook reviews each commit in the background with the agents you already run, while you keep working.</p>
+        <h1 id="hero-title">Continuous local code review for coding agents.</h1>
+        <p class="lede"><strong>Catch bugs as you commit, before they reach a pull request.</strong> roborev runs on your machine, reviews every commit in the background with the coding agents you already use, and sends findings back while the context is fresh.</p>
         <div class="actions">
           <a class="button primary" href="/guide/">Take the tour</a>
           <a class="button" href="/docs/">Read the docs</a>
         </div>
-        <p class="install-hint">One Go binary, no runtime dependencies, MIT licensed. <a href="#start">Install in one command</a>.</p>
+        <p class="install-hint">Single binary, MIT licensed. Available via Homebrew, install scripts, DEB/RPM, and <a href="https://pypi.org/project/roborev/">PyPI</a>. <a href="#start">Install in one command</a>.</p>
         <figure class="term">
           <figcaption class="term-title"><span>the review loop</span><span>local daemon · your agents</span></figcaption>
           <pre><code><span class="ps1">$</span> <span class="cmd">roborev init</span>
@@ -114,14 +114,14 @@
             <p class="section-index">01 / The gap</p>
             <h2 id="gap-title">Agents commit faster than anyone reads.</h2>
           </div>
-          <p>A coding agent can land dozens of commits in an hour. Review still arrives at the pull request: once, late, after the agent has moved on and the reasoning that produced the bug is gone from its context. By then every finding is a context switch for a human. roborev moves review to the commit, runs it in the background on your own machine, and gives the result back to the thing that can fix it fastest.</p>
+          <p>A coding agent can make dozens of commits in an hour. Traditional review waits until you open a pull request, long after the agent has moved on and lost the context behind the change. By then, every bug is a manual interruption for you. roborev reviews each commit in the background on your machine and hands findings back to the agent while the code is still in front of it.</p>
         </div>
         <ol class="ledger">
-          <li><strong>Trigger</strong><span class="stat">commit</span><span>A git post-commit hook queues the review and returns. No CI job, no bot install, nothing waits on the result.</span></li>
-          <li><strong>Agents</strong><span class="stat">13</span><span>Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Kilo, Droid, Pi, Grok Build, Muse Code, and omp, auto-detected.</span></li>
-          <li><strong>Hosted services</strong><span class="stat">0</span><span>Reviews run through the agent CLIs already on your machine, on the subscriptions and keys you already pay for.</span></li>
-          <li><strong>Binary</strong><span class="stat">1</span><span>A single Go binary: daemon, CLI, terminal UI, and browser UI. SQLite underneath.</span></li>
-          <li><strong>Findings closed by</strong><span class="stat">you</span><span>Reviews are a ledger. A finding stays open until a person or an agent addresses it and closes it.</span></li>
+          <li><strong>Trigger</strong><span class="stat">commit</span><span>A git post-commit hook queues the review and exits right away. Nothing blocks your terminal or waits for CI.</span></li>
+          <li><strong>Agents</strong><span class="stat">13</span><span>Works with Codex, Claude Code, Gemini, Copilot, OpenCode, Cursor, Kiro, Kilo, Droid, Pi, Grok Build, Muse Code, and omp, detected automatically.</span></li>
+          <li><strong>Hosted services</strong><span class="stat">0</span><span>Runs through the agent CLIs already installed on your machine, using the subscriptions and API keys you already have.</span></li>
+          <li><strong>Binary</strong><span class="stat">1</span><span>One binary includes the background daemon, CLI, terminal UI, and browser UI, backed by a local SQLite database.</span></li>
+          <li><strong>Closed by</strong><span class="stat">you</span><span>Every review stays open in your queue until you or an agent fixes it or records why it does not apply.</span></li>
         </ol>
       </section>
 
@@ -129,57 +129,57 @@
         <div class="section-heading">
           <div>
             <p class="section-index">02 / The loop</p>
-            <h2 id="loop-title">The loop runs while you work.</h2>
+            <h2 id="loop-title">Reviews run while you work.</h2>
           </div>
-          <p>Two automation layers close the loop. The post-commit hook reviews every commit with any agent or editor. The agent hook watches supported coding-agent sessions and, once review work piles up, delivers the exact review IDs to the <code>roborev-fix</code> skill before the session goes cold. Neither layer touches your working tree on its own.</p>
+          <p>Start with post-commit reviews, then add session hooks when you want agents to fix their own bugs. The git hook reviews every commit from any editor or agent. The agent hook watches active coding sessions and passes open review IDs to <code>/roborev-fix</code> once findings accumulate. Neither hook edits your files on its own.</p>
         </div>
         <figure class="diagram pipeline">
-          <img src="/docs/assets/static/how-it-works.svg" alt="The roborev loop: a coding agent commits, the post-commit hook queues a background review through the daemon, findings land in the review ledger, and the agent hook feeds open findings back into the agent session to fix">
+          <img src="/docs/assets/static/how-it-works.svg" alt="The roborev loop: a coding agent commits, the post-commit hook queues a background review through the daemon, findings land in the review queue, and the agent hook feeds open findings back into the agent session to fix">
         </figure>
         <div class="proof-grid">
           <article class="proof">
-            <p class="proof-tag">Layer 1 · post-commit</p>
-            <h3>Every commit, any agent.</h3>
-            <p><code>roborev init</code> installs the hook, starts the daemon, and registers the repo. Each commit gets a verdict and, when it fails, findings with severities and file locations. Set <code>post_commit_batch_size</code> or <code>post_commit_quiet_period</code> to review a run of small commits as one range.</p>
+            <p class="proof-tag">Step 1 · post-commit</p>
+            <h3>Review every commit automatically.</h3>
+            <p><code>roborev init</code> installs the git hook, starts the background daemon, and registers the repo. Each commit gets a pass or fail verdict with severity levels and file locations. Use <code>post_commit_batch_size</code> or <code>post_commit_quiet_period</code> to combine rapid commits into one review.</p>
           </article>
           <article class="proof">
-            <p class="proof-tag">Layer 2 · agent hook</p>
-            <h3>The fix comes back to the session.</h3>
-            <p><code>roborev agent hook install</code> wires Claude Code, Codex, Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes, and Qwen. After a configurable number of turns, commits, or failed reviews, the agent is told which reviews to fix, by ID, and told to verify and close them.</p>
+            <p class="proof-tag">Step 2 · agent hook</p>
+            <h3>Send findings back to the active session.</h3>
+            <p><code>roborev agent setup</code> wires Claude Code and Codex in one command, and <code>roborev agent hook install</code> adds Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, Qwen, and ZCode. Once turns, commits, or failed reviews hit your threshold, the daemon hands open review IDs back to the session to fix and close.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Skills</p>
-            <h3>Fix in one pass. Refine until it passes.</h3>
-            <p><code>/roborev-fix</code> pulls every open failing review for the branch, fixes the valid findings, documents the invalid ones, and closes them. <code>/roborev-refine</code> reviews, fixes, commits, and re-reviews the whole branch until every review passes, before the PR exists.</p>
+            <h3>Fix once, or refine until everything passes.</h3>
+            <p>Run <code>/roborev-fix</code> inside your agent to pull every open failing review on the branch, fix valid issues, explain false positives, and close each review. Run <code>/roborev-refine</code> to review, fix, commit, and re-review the whole branch until every check passes.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Headless</p>
-            <h3>Or run the loop with no session at all.</h3>
-            <p><code>roborev fix</code> hands open findings to an agent that applies changes and commits. <code>roborev refine</code> runs the same iterate-until-green loop in an isolated worktree, with <code>--max-iterations</code> and <code>--min-severity</code> as the guardrails.</p>
+            <h3>Run fixes without an open chat session.</h3>
+            <p><code>roborev fix</code> hands open findings to an agent that edits the code and commits the fix. <code>roborev refine</code> repeats that fix-and-re-review cycle in an isolated git worktree, bounded by <code>--max-iterations</code> and <code>--min-severity</code>.</p>
           </article>
         </div>
       </section>
 
-      <section class="site-section" aria-labelledby="ledger-title">
+      <section class="site-section" aria-labelledby="queue-title">
         <div class="section-heading">
           <div>
-            <p class="section-index">03 / The ledger</p>
-            <h2 id="ledger-title">Nothing closes itself.</h2>
+            <p class="section-index">03 / The queue</p>
+            <h2 id="queue-title">Open findings stay tracked.</h2>
           </div>
-          <p>A review that scrolls past in a chat window is a review nobody is accountable for. roborev keeps every review in a persistent queue with a verdict, findings, the exact prompt, and the agent log. Open findings stay visible in the terminal UI and the browser UI until someone closes them, with a response on record if they disagree.</p>
+          <p>Chat-window reviews scroll away and get forgotten. roborev stores every review in a local SQLite database along with its verdict, findings, exact prompt, and agent log. Nits and unlikely findings fold out of the way by default while real issues stay open in the terminal and browser UIs until someone fixes them or leaves a comment explaining why not.</p>
         </div>
         <div class="capture-pair">
           <figure class="capture">
             <a href="/docs/assets/generated/tui-hero.svg" data-lightbox>
               <img src="/docs/assets/generated/tui-hero.svg" alt="roborev terminal UI in split-screen layout with the review queue on the left and a rendered review on the right">
             </a>
-            <figcaption class="caption"><code>roborev tui</code>: the queue and the selected review, side by side, with vim keys.</figcaption>
+            <figcaption class="caption"><code>roborev tui</code>: review queue and detail view side by side, with vim navigation.</figcaption>
           </figure>
           <figure class="capture">
             <a href="/docs/assets/generated/web-ui.png" data-lightbox>
               <img src="/docs/assets/generated/web-ui.png" alt="roborev browser application showing the live review queue and an open review with its rendered findings">
             </a>
-            <figcaption class="caption"><code>roborev ui</code>: the browser workspace, served by the same daemon over the same SQLite history.</figcaption>
+            <figcaption class="caption"><code>roborev ui</code>: browser workspace for reviews, logs, and analytics, served by the local daemon.</figcaption>
           </figure>
         </div>
       </section>
@@ -188,9 +188,9 @@
         <div class="section-heading">
           <div>
             <p class="section-index">04 / Agents</p>
-            <h2 id="agents-title">Bring the agents you already have.</h2>
+            <h2 id="agents-title">Use the coding agents you already have.</h2>
           </div>
-          <p>roborev orchestrates the agent CLIs already installed on the machine, so the reviewer can be a different vendor than the writer, a cheaper model than the writer, or a local model behind a proxy. Pick per repo, per workflow, and per reasoning level, and name a backup for when a quota runs out.</p>
+          <p>roborev runs the agent CLIs already installed on your machine. Use a different vendor to review than the one writing code, pick a faster model for routine commits, or point at a local model behind a proxy. Configure agents per repo and per workflow, and set a backup for quota limits.</p>
         </div>
         <ul class="agent-strip" aria-label="Supported coding agents">
           <li><img src="/docs/assets/static/agents/codex.svg" alt="Codex" data-agent="codex"></li>
@@ -211,23 +211,23 @@
         <div class="proof-grid">
           <article class="proof">
             <p class="proof-tag">Routing</p>
-            <h3>Different agent, different job.</h3>
-            <p>Config keys like <code>review_agent_fast</code>, <code>fix_model_thorough</code>, and <code>security_backup_agent</code> route each workflow (review, fix, refine, security, design) to its own agent, model, and reasoning level.</p>
+            <h3>Match the model to the task.</h3>
+            <p>Settings like <code>review_agent_fast</code>, <code>fix_model_thorough</code>, and <code>security_backup_agent</code> let you pick a specific agent, model, and reasoning level for reviews, fixes, security checks, and design checks.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Failover</p>
-            <h3>Quota errors fail over on their own.</h3>
-            <p>Transient failures retry. Exhausted retries or a quota error fail over to the backup agent. Rate-limited agents sit in a cooldown parsed from the provider's own reset message.</p>
+            <h3>Recover from rate limits automatically.</h3>
+            <p>Transient errors retry automatically. If retries run out or a provider hits a quota limit, roborev switches to your backup agent and pauses the rate-limited agent until its reset window passes.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Guidelines</p>
-            <h3>Your rules, in the prompt.</h3>
-            <p>Per-repo <code>review_guidelines</code> in <code>.roborev.toml</code> (or a <code>REVIEW.md</code>) ride along on every review, with global guidelines layered underneath. Bound to a kata project? The task context comes too.</p>
+            <h3>Put your team's rules in every prompt.</h3>
+            <p>Add <code>review_guidelines</code> to <code>.roborev.toml</code> or drop a <code>REVIEW.md</code> in the repo root. Global rules layer underneath, and repos using kata automatically pull task context into the prompt.</p>
           </article>
           <article class="proof">
-            <p class="proof-tag">Anywhere</p>
-            <h3>Local models, proxies, and ACP agents.</h3>
-            <p>Point Claude Code at Ollama or LiteLLM with a <code>model@base_url</code> spec, or add any Agent Client Protocol adapter as a named agent. Reviews never require a hosted roborev service.</p>
+            <p class="proof-tag">Local and custom</p>
+            <h3>Run local models, proxies, and ACP agents.</h3>
+            <p>Route Claude Code through Ollama or LiteLLM using a <code>model@base_url</code> spec, or register any Agent Client Protocol (ACP) adapter as a named agent. Nothing requires a hosted roborev service.</p>
           </article>
         </div>
       </section>
@@ -235,31 +235,31 @@
       <section class="site-section" aria-labelledby="depth-title">
         <div class="section-heading">
           <div>
-            <p class="section-index">05 / Depth</p>
-            <h2 id="depth-title">Several reviewers, one verdict.</h2>
+            <p class="section-index">05 / Deeper checks</p>
+            <h2 id="depth-title">Combine multiple reviewers into one verdict.</h2>
           </div>
-          <p>Risky changes deserve more than one opinion. A review panel fans one target out to named subagents, each with its own agent, review type, instructions, and timeout, then a synthesis agent merges them into one review. The same machinery runs security, design, and look-ahead-bias reviews, your own template-driven review types, and whole-codebase analysis.</p>
+          <p>Important changes benefit from more than one perspective. A review panel sends the same change to several specialized reviewers, each with its own agent, rubric, and timeout, then merges their findings into a single review. You can also run targeted security or design checks, define custom review types, and analyze existing code.</p>
         </div>
         <div class="proof-grid">
           <article class="proof">
             <p class="proof-tag">Panels</p>
-            <h3>Named reviewers, one verdict.</h3>
-            <p>Define <code>[review.subagents.security]</code> and friends once, group them into <code>[review.panels.branch_final]</code>, and run <code>roborev review --branch --panel branch_final</code>. Optional members can flake without blocking the panel.</p>
+            <h3>Multiple reviewers, one summary.</h3>
+            <p>Define reusable reviewers under <code>[review.subagents.*]</code>, group them into a panel such as <code>[review.panels.branch_final]</code>, and run <code>roborev review --branch --panel branch_final</code>. Mark members optional so a flaky provider does not block the verdict.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Review types</p>
-            <h3>Built-in lenses and your own.</h3>
-            <p><code>--type security</code>, <code>--type design</code>, <code>--type lookahead</code>, and <code>--type test-value</code> swap the system prompt. Custom types wrap a Go template rubric in the same schema, severity filtering, and pass/fail verdict.</p>
+            <h3>Built-in checks and custom rubrics.</h3>
+            <p>Switch focus with <code>--type security</code>, <code>design</code>, <code>lookahead</code>, or <code>test-value</code>. For domain-specific checks or document reviews, write a custom review type backed by a Go template with the same structured findings and verdict.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Analysis</p>
-            <h3>Look at the code you already have.</h3>
-            <p><code>roborev analyze duplication ./...</code>, plus <code>complexity</code>, <code>dead-code</code>, <code>refactor</code>, <code>api-design</code>, <code>architecture</code>, <code>security</code>, and <code>test-fixtures</code>. Findings land in the same queue; <code>--fix</code> applies them.</p>
+            <h3>Audit existing code on demand or on a schedule.</h3>
+            <p>Run <code>roborev analyze</code> on existing files for <code>duplication</code>, <code>complexity</code>, <code>dead-code</code>, <code>refactor</code>, <code>api-design</code>, <code>architecture</code>, <code>security</code>, or <code>test-fixtures</code>, or enable <code>[schedule]</code> to scan tracked files automatically. Findings land in the same queue, and <code>--fix</code> applies them.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Verification</p>
-            <h3>False positives get dropped before anyone reads them.</h3>
-            <p><code>roborev job compact</code> re-checks open findings against the current code, drops the ones that no longer hold, and consolidates the rest into a single review before anyone spends time on them.</p>
+            <h3>Drop stale findings before you read them.</h3>
+            <p><code>roborev job compact</code> re-checks open findings against the current code, drops issues that have already been fixed or no longer apply, and combines the rest into one review.</p>
           </article>
         </div>
       </section>
@@ -268,30 +268,30 @@
         <div class="section-heading">
           <div>
             <p class="section-index">06 / Pull requests</p>
-            <h2 id="ci-title">The same panel on every pull request.</h2>
+            <h2 id="ci-title">Run the same panel on every pull request.</h2>
           </div>
-          <p>The daemon polls GitHub for open pull requests, runs one panel per PR head against the frozen merge-base range, and posts a single synthesized comment with the member reviewers, runtimes, and costs in the footer. GitLab merge requests get a multi-agent review from a GitLab CI job instead. Human discussion from trusted collaborators goes into the prompt; a fork's branch name never gets to pick which rules apply.</p>
+          <p>The daemon watches GitHub for open pull requests, runs your review panel on each new head commit, and posts one combined comment with nits and unlikely findings folded out of the way. It can also review commits as they land on your default branch. For GitLab merge requests, run <code>roborev ci review</code> inside a GitLab CI job.</p>
         </div>
         <div class="proof-grid">
           <article class="proof">
             <p class="proof-tag">GitHub</p>
-            <h3>A bot with scoped permissions.</h3>
-            <p>Install as a GitHub App so comments and checks appear as <code>your-app[bot]</code> with repository-scoped permissions, or use your <code>gh</code> login for a personal project. Each reviewed head gets a check.</p>
+            <h3>Scoped bot permissions or personal auth.</h3>
+            <p>Connect a GitHub App so comments and commit checks come from a dedicated bot with repository-scoped permissions, or use your <code>gh</code> CLI login for personal repos.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">GitLab</p>
             <h3>Merge request notes from GitLab CI.</h3>
-            <p>Run <code>roborev ci review</code> in a GitLab CI job and the synthesized review lands as an MR note, with quick-action escaping so an agent's output cannot drive the MR. The daemon poller does not watch GitLab yet; see the <a href="/docs/integrations/gitlab/">GitLab integration</a>.</p>
+            <p>Run <code>roborev ci review</code> in a GitLab CI job to post a combined review as a merge request note, with quick-action escaping built in. The daemon poller does not watch GitLab yet; see the <a href="/docs/integrations/gitlab/">GitLab integration</a>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Control</p>
-            <h3>Skip what should not be reviewed.</h3>
-            <p><code>[ci].skip_labels</code> exempts drafts and generated updates and reports a skipped check. Per-repo <code>.roborev.toml</code> overrides the panel, agents, and reasoning for one project without touching the rest.</p>
+            <h3>Skip drafts and customize per repo.</h3>
+            <p>Use <code>[ci].skip_labels</code> to skip drafts or dependency bumps with a clean skipped check. A repository's <code>.roborev.toml</code> can override the panel, agents, and reasoning level for that repo alone.</p>
           </article>
           <article class="proof">
-            <p class="proof-tag">Runs anywhere</p>
-            <h3>Runs on a box you own.</h3>
-            <p>The CI poller is the same roborev daemon under systemd or launchd on a box you own. It reviews on the interval you set, at the concurrency you set, with no per-seat pricing and no code leaving your network.</p>
+            <p class="proof-tag">Self-hosted</p>
+            <h3>Run the CI poller on hardware you own.</h3>
+            <p>The CI poller is the same roborev daemon running under systemd or launchd on your own machine. No per-seat pricing, and your code stays on your own infrastructure.</p>
           </article>
         </div>
       </section>
@@ -300,30 +300,36 @@
         <div class="section-heading">
           <div>
             <p class="section-index">07 / Visibility</p>
-            <h2 id="visibility-title">Know what review costs and what it catches.</h2>
+            <h2 id="visibility-title">Track review cost, speed, and catch rate.</h2>
           </div>
-          <p>Every job records its agent, model, runtime, token usage, estimated cost, and outcome. The browser UI turns that into an analytics workspace; the exports turn it into your own dashboards; the experiments turn it into decisions about which configuration your team should actually run.</p>
+          <p>Every review records its agent, model, runtime, token usage, estimated cost, and verdict. Inspect those numbers in the browser Analytics view, export them as JSON for your own dashboards, or run A/B experiments to compare two review setups on real branches.</p>
         </div>
+        <figure class="capture">
+          <a href="/docs/assets/generated/web-analytics.png" data-lightbox>
+            <img src="/docs/assets/generated/web-analytics.png" alt="roborev Analytics workspace showing review volume, failure rate, median review latency, and estimated cost">
+          </a>
+          <figcaption class="caption">Browser Analytics: review volume, failure rate, latency percentiles, and estimated cost from your local SQLite history.</figcaption>
+        </figure>
         <div class="proof-grid">
           <article class="proof">
             <p class="proof-tag">Analytics</p>
-            <h3>Cost, latency, reliability, outcomes.</h3>
-            <p>Filter by project, source, agent, model, or time range, with the filters encoded in the URL so a view can be shared. <code>roborev report cost</code>, <code>roborev report summary</code>, and <code>roborev report insights</code> give the same numbers on the command line.</p>
+            <h3>Cost, latency, reliability, and verdicts.</h3>
+            <p>Filter by project, source, agent, model, or time range in the browser UI, with filters saved in the URL so views are easy to share. Get the same breakdown from the terminal with <code>roborev report cost</code>, <code>summary</code>, and <code>insights</code>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Exports</p>
-            <h3>JSON with cursors, built for pipelines.</h3>
-            <p><code>roborev export reviews</code>, <code>ci-metrics</code>, and <code>ci-costs</code> emit stable, resumable JSON for review turnaround, CI outcomes, and job-level spend. A metadata profile keeps review text out when you only need the numbers.</p>
+            <h3>Resumable JSON for scripts and pipelines.</h3>
+            <p><code>roborev export reviews</code>, <code>ci-metrics</code>, and <code>ci-costs</code> output cursor-paginated JSON with pinned schema versions for turnaround times, CI outcomes, and job-level spend. Use <code>--profile metadata</code> to omit review text when you only need metrics.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Experiments</p>
-            <h3>Compare two review configurations.</h3>
-            <p>Assign branches to a default or experimental group and roborev keeps each branch in its group across local and CI reviews. <code>roborev config validate</code> checks an experiment before it runs a single review.</p>
+            <h3>Compare review configurations on real work.</h3>
+            <p>Split branches between a default and experimental setup so roborev keeps each branch consistent across local and CI reviews. Run <code>roborev config validate</code> to verify the setup before starting.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Events</p>
-            <h3>Route outcomes where the team looks.</h3>
-            <p><code>[[hooks]]</code> run shell commands on review events: desktop notifications, Slack, webhooks. Built-in kata and beads hooks file findings as tracked issues, scoped to the branches you name.</p>
+            <h3>Send alerts where your team works.</h3>
+            <p>Configure <code>[[hooks]]</code> to run shell commands, desktop notifications, or Slack webhooks when reviews finish. Built-in kata and beads hooks file failing reviews directly as tracked issues.</p>
           </article>
         </div>
       </section>
@@ -332,14 +338,15 @@
         <div class="interface-layout">
           <div>
             <p class="section-index">08 / Ownership</p>
-            <h2 id="own-title">Local by construction. Shared when you choose.</h2>
-            <p class="lede">The daemon runs on your machine, reads your repo, and writes to a SQLite database under <code>~/.roborev</code>. Turn on PostgreSQL sync and every machine keeps its local database while the team's review history converges in one place, deduplicated by UUID.</p>
+            <h2 id="own-title">Local by default. Shared when your team needs it.</h2>
+            <p class="lede">The daemon runs locally, reads your repositories, and stores history in SQLite under <code>~/.roborev</code>. Enable PostgreSQL sync to merge review history across machines while every laptop keeps its own fast local database.</p>
             <ul class="interface-list">
-              <li><strong>CLI</strong><span><code>review</code>, <code>show</code>, <code>fix</code>, <code>refine</code>, <code>analyze</code>, <code>list</code>, and <code>--json</code> where scripts need it.</span></li>
-              <li><strong>TUI</strong><span>The live queue in the terminal, split-screen on wide windows.</span></li>
-              <li><strong>Browser UI</strong><span>Reviews and analytics served by the daemon, loopback by default.</span></li>
-              <li><strong>HTTP API</strong><span>Enqueue, query, and stream job output over server-sent events.</span></li>
-              <li><strong>Skills</strong><span>Bundled review, fix, refine, and respond skills for Claude Code, Codex, Droid, and Grok Build.</span></li>
+              <li><strong>CLI</strong><span><code>review</code>, <code>job show</code>, <code>fix</code>, <code>refine</code>, <code>analyze</code>, <code>job search</code>, and <code>--json</code> for scripts.</span></li>
+              <li><strong>TUI</strong><span>Live review queue in the terminal, with split-screen review reading.</span></li>
+              <li><strong>Browser UI</strong><span>Review queue, logs, and analytics served on loopback by the daemon.</span></li>
+              <li><strong>HTTP API</strong><span>Queue jobs, query history, and stream live agent output over SSE.</span></li>
+              <li><strong>Skills</strong><span>Bundled fix, refine, review, and setup skills for Claude Code, Codex, Droid, and Grok Build.</span></li>
+              <li><strong>MCP</strong><span>Built-in MCP server so coding agents can read reviews, comment, and close findings directly.</span></li>
             </ul>
             <div class="actions">
               <a class="button" href="/docs/advanced/postgres-sync/">PostgreSQL sync</a>
@@ -356,25 +363,25 @@
         <div class="section-heading">
           <div>
             <p class="section-index">09 / Boundary</p>
-            <h2 id="boundary-title">The layer before the pull request.</h2>
+            <h2 id="boundary-title">Catch issues before the pull request.</h2>
           </div>
-          <p>Hosted review bots read your code from someone else's cloud, once, when the pull request opens. Human review is still the gate, and it should be. roborev is the layer in between: continuous, local, running on the agents you already pay for, so what reaches the PR has already been reviewed and fixed several times over.</p>
+          <p>Hosted PR bots read your code in someone else's cloud, once, after you open a pull request. Human review remains the final decision. roborev works before that point on every local commit, using the agents you already pay for, so bugs get fixed before a teammate ever opens the diff.</p>
         </div>
         <div class="boundary-grid">
           <article class="boundary">
             <p class="choice-label">Hosted PR bot</p>
-            <h3>Review as a service.</h3>
-            <p>Arrives at the pull request. Another vendor with read access to your repositories, another per-seat bill, and findings that land after the agent's context is gone.</p>
+            <h3>Late and external.</h3>
+            <p>Runs only after a PR opens. Adds another vendor with repository read access, another per-seat bill, and comments that arrive after your agent's context is gone.</p>
           </article>
           <article class="boundary">
             <p class="choice-label">Human review</p>
-            <h3>The gate.</h3>
-            <p>The most expensive attention on the team, spent once per PR. Save it for design and intent. The retry loop that re-sends a POST should never reach it.</p>
+            <h3>Best spent on design.</h3>
+            <p>Your team's scarcest attention. Save it for architecture, intent, and tradeoffs so bugs like a missing idempotency key never reach a teammate's inbox.</p>
           </article>
           <article class="boundary highlight">
             <p class="choice-label">roborev</p>
-            <h3>The loop before the gate.</h3>
-            <p>Per commit, on your machine, with your agents. Findings go back to the agent that can fix them now, and the ledger says what is still open when a human finally looks.</p>
+            <h3>Continuous and local.</h3>
+            <p>Reviews every commit on your machine with your own agents. Findings go straight back to the coding session, and open issues stay tracked until they are resolved.</p>
           </article>
         </div>
       </section>
@@ -383,10 +390,10 @@
         <div class="section-heading">
           <div>
             <p class="section-index">10 / Start</p>
-            <h2 id="start-title">Install once. Every commit after that gets read.</h2>
+            <h2 id="start-title">Install once. Review every commit after.</h2>
           </div>
           <div>
-            <p>The guide walks the loop from <code>roborev init</code> to CI panels and team-wide history. The docs carry every command, configuration key, and integration. <code>roborev quickstart</code> prints the setup guide for your coding agent to finish itself.</p>
+            <p>Follow the ten-step guide to go from <code>roborev init</code> to CI panels and team sync, or browse the full reference docs. Point your coding agent at <code>roborev quickstart</code> to let it inspect your repo and finish setup.</p>
             <div class="install-matrix">
               <div class="install-row" data-install-command data-command="brew install roborev">
                 <span class="install-label">macOS</span>
@@ -403,8 +410,13 @@
                 <code class="ps">powershell -ExecutionPolicy ByPass -c "irm https://roborev.io/install.ps1 | iex"</code>
                 <button class="button install-copy" type="button" data-install-copy>Copy</button>
               </div>
+              <div class="install-row" data-install-command data-command="uv tool install roborev">
+                <span class="install-label">PyPI</span>
+                <code>uv tool install roborev</code>
+                <button class="button install-copy" type="button" data-install-copy>Copy</button>
+              </div>
             </div>
-            <p class="install-hint">See <a href="/docs/installation/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
+            <p class="install-hint">Or <code>pip install roborev</code> from <a href="https://pypi.org/project/roborev/">PyPI</a>. See <a href="/docs/installation/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
             <div class="actions">
               <a class="button primary" href="/guide/">Take the tour</a>
               <a class="button" href="/docs/quickstart/">Start in five minutes</a>

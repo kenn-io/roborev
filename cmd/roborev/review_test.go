@@ -960,35 +960,30 @@ func TestTryBranchReview(t *testing.T) {
 }
 
 func TestReviewIgnoresBranchConfig(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
+	for _, tc := range []struct {
+		name      string
+		extraArgs []string
+	}{
+		{name: "default"},
+		{name: "quiet", extraArgs: []string{"--quiet"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueue(t, mux)
 
-	repo.CommitFile("file.txt", "content", "initial")
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
+			repo.CommitFile("file.txt", "content", "initial")
+			repo.CheckoutNewBranch("feature")
+			repo.CommitFile("feature.txt", "feature", "feature commit")
+			writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
-	_, _, err := executeReviewCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+			args := append([]string{"--repo", repo.Dir}, tc.extraArgs...)
+			_, _, err := executeReviewCmd(args...)
+			require.NoError(t, err)
 
-	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
-}
-
-func TestReviewQuietIgnoresBranchConfig(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueue(t, mux)
-
-	repo.CommitFile("file.txt", "content", "initial")
-	repo.CheckoutNewBranch("feature")
-	repo.CommitFile("feature.txt", "feature", "feature commit")
-	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
-
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--quiet")
-	require.NoError(t, err)
-
-	req := <-reqCh
-	assert.Equal(t, "HEAD", req.GitRef)
+			req := <-reqCh
+			assert.Equal(t, "HEAD", req.GitRef)
+		})
+	}
 }
 
 func TestFindChildGitRepos(t *testing.T) {
@@ -1029,6 +1024,7 @@ func TestFindChildGitRepos(t *testing.T) {
 
 func TestFindChildGitReposHintPaths(t *testing.T) {
 	parent := t.TempDir()
+	testutil.NonGitDir(t, parent)
 
 	repoDir := filepath.Join(parent, "my-repo")
 	os.Mkdir(repoDir, 0o755)

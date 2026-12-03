@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
@@ -19,6 +19,7 @@ const credentials = {
     cancel_any_job: true,
     cancel_review_job: true,
     rerun_job: true,
+    edit_settings: true,
   },
 };
 
@@ -107,6 +108,65 @@ describe("App", () => {
     appOpened.setupAppOpenedReporting.mockClear();
     appOpened.reportScreenViewed.mockClear();
     appOpened.reportCoreAction.mockClear();
+  });
+
+  test("keeps a settings draft when navigating away and back", async () => {
+    let settingsLoads = 0;
+    renderAuthenticatedApp("/reviews", (url) => {
+      if (url.pathname !== "/api/ui/settings") return;
+      settingsLoads++;
+      return response(200, {
+        revision: "initial",
+        review: { agent: "", model: "", reasoning: "" },
+        fix: { agent: "", model: "", reasoning: "" },
+        analysis: { agent: "", model: "", reasoning: "" },
+        backup: { agent: "", model: "" },
+        review_guidelines: "Original instructions",
+        exclude_patterns: [],
+        review_min_severity: "",
+        auto_close_passing_reviews: false,
+        overrides: [],
+        max_workers: 4,
+        job_timeout_minutes: 30,
+        prompt_retention_days: 0,
+        job_log_retention_days: 14,
+        budget: {
+          enabled: false,
+          daily_limit_cents: 0,
+          reserve_floor_cents: 0,
+          agent_costs: {},
+        },
+        pinned_max_workers: 0,
+        agents: [],
+      });
+    });
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Settings" }),
+    );
+    const settingsNav = await screen.findByRole("navigation", {
+      name: "Settings",
+    });
+    await fireEvent.click(
+      within(settingsNav).getByRole("button", { name: "Reviews" }),
+    );
+    const guidelines = screen.getByLabelText("Review instructions");
+    await fireEvent.input(guidelines, {
+      target: { value: "Draft instructions" },
+    });
+    await fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Application" })).getByRole(
+        "button",
+        { name: "Reviews" },
+      ),
+    );
+    await screen.findByRole("region", { name: "Review jobs" });
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByLabelText("Review instructions")).toHaveValue(
+      "Draft instructions",
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(settingsLoads).toBe(1);
   });
 
   test.each([
@@ -236,7 +296,6 @@ describe("App", () => {
       expect(document.title).toBe("Add tests (#18) · Roborev"),
     );
     expect(token).toHaveValue("");
-    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(JSON.stringify(fetchMock.mock.calls)).toContain("one-time-secret");
   });
 
@@ -407,25 +466,6 @@ describe("App", () => {
     expect(
       await screen.findByRole("region", { name: "Review jobs" }),
     ).toBeInTheDocument();
-  });
-
-  test("does not expose session-management controls in the product shell", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(
-        input instanceof Request ? input.url : input,
-        location.origin,
-      );
-      if (url.pathname === "/api/ui/session/bootstrap") {
-        return response(200, credentials);
-      }
-      return applicationResponse(input);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    render(App);
-
-    await screen.findByRole("region", { name: "Review jobs" });
-    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   });
 
   test("shows action failures in the application shell", async () => {

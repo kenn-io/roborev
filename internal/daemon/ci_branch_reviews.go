@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/procutil"
+	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -380,7 +381,15 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 	case refused:
 		log.Printf("CI poller: default-branch status for %s will not be published: %v", target, sendErr)
 	case sendErr != nil:
-		log.Printf("CI poller: failed to set default-branch status for %s: %v", target, sendErr)
+		finished, err := p.db.CIBranchReviewFinishedAt(context.WithoutCancel(ctx), review)
+		if err != nil {
+			log.Printf("CI poller: error reading default-branch review finish time for %s: %v", target, err)
+		} else if reviewpkg.DefaultRetrySchedule.TransientExhausted(p.nowFn().Sub(finished)) {
+			refused = true
+			log.Printf("CI poller: giving up on default-branch status for %s after %s: %v", target, reviewpkg.DefaultRetrySchedule.TransientWall, sendErr)
+		} else {
+			log.Printf("CI poller: failed to set default-branch status for %s: %v", target, sendErr)
+		}
 	}
 	// The send already happened. Record its outcome even when the poller is
 	// stopping, so a restart does not publish the status again.
@@ -390,15 +399,12 @@ func (p *CIPoller) deliverBranchStatus(ctx context.Context, review storage.CIBra
 }
 
 // errBranchStatusNoToken means the daemon has no GitHub credentials. Reviews
-// still run and are stored; only their commit statuses are skipped.
+// still run and are stored; their commit statuses wait for credentials.
 var errBranchStatusNoToken = errors.New("GitHub token required to publish commit status")
 
 // branchStatusRefused reports whether GitHub will never accept a commit status
 // from this daemon, so sending it again cannot succeed.
 func branchStatusRefused(err error) bool {
-	if errors.Is(err, errBranchStatusNoToken) || isPermanentGitHubAccessError(err) {
-		return true
-	}
 	// GitHub answers 422 for a commit it no longer has, such as one removed by
 	// a force push, and for a commit that already holds its maximum number of
 	// statuses for one context.
@@ -425,10 +431,8 @@ func (p *CIPoller) callSetBranchStatus(ctx context.Context, ghRepo, sha, state, 
 	}
 	err = client.SetNamedCommitStatus(ctx, ghRepo, sha, ciBranchStatusContext, state, description)
 	if err != nil && appErr != nil {
-		// The fallback token stood in for a GitHub App token that could not be
-		// fetched. Its rejection says nothing about what the App may do, so the
-		// GitHub error is not wrapped and the status stays retryable.
-		return fmt.Errorf("get GitHub App token: %w; fallback token: %s", appErr, err.Error())
+		// Preserve the fallback response so a missing commit stops retries.
+		return fmt.Errorf("get GitHub App token: %w; fallback token: %w", appErr, err)
 	}
 	return err
 }
@@ -442,6 +446,9 @@ func (p *CIPoller) callSetBranchStatus(ctx context.Context, ghRepo, sha, state, 
 // GitHub would never be followed. Pull request reviews read their repository
 // configuration through origin/HEAD too, so they follow the change as well.
 func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath string) (string, error) {
+	if err := ciFetchStalled(ctx); err != nil {
+		return "", err
+	}
 	env := p.gitEnvForRepo(ghRepo)
 	out, err := runGitEnv(ctx, repoPath, env, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
@@ -451,18 +458,22 @@ func (p *CIPoller) remoteDefaultBranch(ctx context.Context, ghRepo, repoPath str
 	if !ok {
 		return "", errors.New("the remote does not report a default branch")
 	}
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	// A checkout that fetches only some branches has no current copy of a
-	// branch that became the default after it was cloned.
-	tracking := "refs/remotes/origin/" + branch
-	if local, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", tracking+"^{commit}"); err != nil || local != head {
-		if _, err := runGitEnv(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
-			return "", fmt.Errorf("fetch origin/%s: %w", branch, err)
+	err = ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		// A checkout that fetches only some branches has no current copy of a
+		// branch that became the default after it was cloned.
+		tracking := "refs/remotes/origin/" + branch
+		if local, err := gitText(ctx, repoPath, "rev-parse", "--verify", "--quiet", tracking+"^{commit}"); err != nil || local != head {
+			if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":"+tracking).CombinedOutput(); err != nil {
+				return fmt.Errorf("fetch origin/%s: %w: %s", branch, err, strings.TrimSpace(string(out)))
+			}
 		}
-	}
-	if _, err := runGitEnv(ctx, repoPath, env, "remote", "set-head", "origin", branch); err != nil {
-		return "", fmt.Errorf("update origin/HEAD: %w", err)
+		if _, err := runGitEnv(ctx, repoPath, env, "remote", "set-head", "origin", branch); err != nil {
+			return fmt.Errorf("update origin/HEAD: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return branch, nil
 }

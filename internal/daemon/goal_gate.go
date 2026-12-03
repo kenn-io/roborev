@@ -161,9 +161,7 @@ func (s *Server) humaGoalGate(ctx context.Context, input *goalGateInput) (*goalG
 		}
 	}
 	response.SnapshotID = snapshot.ID()
-	output, err := s.enqueueGoalReviewWithConfig(runCtx, EnqueueRequest{
-		RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate",
-	}, root, &snapshot)
+	output, err := s.enqueueGoalGateReview(runCtx, root, &snapshot)
 	if err != nil {
 		return completedError(err)
 	}

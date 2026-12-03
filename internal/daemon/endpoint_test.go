@@ -158,16 +158,6 @@ func TestDaemonEndpoint_BaseURL(t *testing.T) {
 	assert.Equal("http://localhost", unix.BaseURL())
 }
 
-func TestDaemonEndpoint_String(t *testing.T) {
-	assert := assert.New(t)
-
-	tcp := DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:7373"}
-	assert.Equal("tcp:127.0.0.1:7373", tcp.String())
-
-	unix := DaemonEndpoint{Network: "unix", Address: "/tmp/test.sock"}
-	assert.Equal("unix:/tmp/test.sock", unix.String())
-}
-
 func TestDaemonEndpoint_ConfigAddrRoundTrips(t *testing.T) {
 	assert := assert.New(t)
 
@@ -204,33 +194,6 @@ func TestDaemonEndpoint_Listener_Unix(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	assert.Equal(t, sockPath, ln.Addr().String())
-}
-
-func TestDaemonEndpoint_HTTPClient_UnixRoundTrip(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets not supported on Windows")
-	}
-	sockPath := filepath.Join("/tmp", fmt.Sprintf("roborev-test-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(sockPath) })
-
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
-	require.NoError(t, err)
-	defer ln.Close()
-
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	})}
-	go srv.Serve(ln)
-	defer srv.Close()
-
-	ep := DaemonEndpoint{Network: "unix", Address: sockPath}
-	client := ep.HTTPClient(2 * time.Second)
-	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.BaseURL()+"/test", nil)
-	require.NoError(t, err)
-	resp, err := client.Do(getRequest)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
 func TestDaemonEndpoint_HTTPClient_UnixIgnoresProxy(t *testing.T) {

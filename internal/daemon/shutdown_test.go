@@ -1,9 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +21,36 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 )
+
+func TestStopReturnsWithHungShellHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	server := setupTestServer(t)
+	var logs bytes.Buffer
+	server.hookRunner.logger = log.New(&logs, "", 0)
+	server.hookRunner.shutdownGrace = 200 * time.Millisecond
+	marker := filepath.Join(t.TempDir(), "started")
+	command := fmt.Sprintf("echo started > %s; sleep 5 & wait", ShellEscape(marker))
+	server.hookRunner.cfgGetter = NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{
+		Event: "review.completed", Command: command,
+	}}})
+	server.broadcaster.Broadcast(Event{Type: "review.completed"})
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 3*time.Second, 10*time.Millisecond)
+	done := make(chan error, 1)
+	go func() { done <- server.Stop() }()
+	var stopErr error
+	require.Eventually(t, func() bool {
+		select {
+		case stopErr = <-done:
+			return true
+		default:
+			return false
+		}
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, stopErr)
+	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
+}
 
 func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 	assert := assert.New(t)

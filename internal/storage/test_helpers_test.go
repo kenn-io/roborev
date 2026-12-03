@@ -221,7 +221,6 @@ type TestReviewOpts struct {
 	JobUUID            uuid.UUID
 	Agent              string
 	Prompt             string
-	Output             string
 	Closed             bool
 	CreatedAt          time.Time
 	UpdatedAt          time.Time

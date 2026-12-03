@@ -320,6 +320,16 @@ func (db *DB) ListCIBranchReviewsAwaitingResult(ctx context.Context, githubRepo 
 		ORDER BY b.id`, githubRepo)
 }
 
+// CIBranchReviewFinishedAt returns when the result became ready for delivery.
+func (db *DB) CIBranchReviewFinishedAt(ctx context.Context, review CIBranchReview) (time.Time, error) {
+	var finished string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(j.finished_at, b.created_at) FROM ci_branch_reviews b LEFT JOIN review_jobs j ON j.id = b.synthesis_job_id WHERE b.id = ?`, review.ID).Scan(&finished)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseSQLiteTime(finished), nil
+}
+
 // ListCIBranchReviewStatuses returns recorded results whose publication is
 // still open: neither published nor given up on.
 func (db *DB) ListCIBranchReviewStatuses(ctx context.Context, githubRepo string) ([]CIBranchReview, error) {

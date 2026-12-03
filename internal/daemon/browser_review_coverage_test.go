@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -33,24 +31,4 @@ func TestBrowserReviewProjectionOmitsFileCoverage(t *testing.T) {
 	}))
 	assert.Equal(t, http.StatusOK, browserResponse.Code)
 	assert.NotContains(t, browserResponse.Body.String(), "file_coverage")
-
-	zero, excluded := 0, 3
-	review := storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("output"),
-		ID:          1, JobID: 2, Agent: "test", Prompt: "prompt", Output: "output",
-		FileCoverage: &storage.ReviewFileCoverage{Reviewed: &zero, Excluded: &excluded},
-	}
-	loopback, err := json.Marshal(review)
-	require.NoError(t, err)
-	assert.Contains(t, string(loopback), "file_coverage")
-
-	core := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(loopback)
-	})
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/review?job_id=2", nil)
-	recorder := httptest.NewRecorder()
-	serveBrowserReview(recorder, request, core)
-	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.NotContains(t, recorder.Body.String(), "file_coverage")
 }

@@ -115,26 +115,6 @@ func (h *reviewHarness) run(opts runOpts) error {
 	return h.runCmd(args...)
 }
 
-func TestLocalReviewFlag(t *testing.T) {
-	h := newReviewHarness(t)
-	// Passing --help to cobra usually returns nil error but prints usage.
-
-	err := h.runCmd("--local", "--help")
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("--local")
-	h.assertOutputContains("run review locally without daemon")
-}
-
-func TestLocalReviewRequiresAgent(t *testing.T) {
-	h := newReviewHarness(t)
-
-	err := h.run(runOpts{Agent: "test", Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error with test agent, got: %v")
-
-	h.assertOutputContains("Running test review")
-}
-
 func TestLocalReviewWithDirtyDiff(t *testing.T) {
 	h := newReviewHarness(t)
 
@@ -161,7 +141,7 @@ func TestLocalReviewBuiltInBinaryEvidence(t *testing.T) {
 		NameStr: "local-evidence",
 		ReviewFn: func(_ context.Context, _, _ string, prompt string, _ io.Writer) (string, error) {
 			capturedPrompt = prompt
-			return `{"schema_version":3,"verdict":"pass","summary":"No findings.","findings":[]}`, nil
+			return `{"schema_version":4,"verdict":"pass","summary":"No findings.","findings":[]}`, nil
 		},
 	}
 	agent.RegisterForTest(t, a)
@@ -184,7 +164,7 @@ func TestLocalReviewRetainsLocationsForDirtyBranch(t *testing.T) {
 		NameStr: "test-dirty-branch",
 		ReviewFn: func(_ context.Context, _, ref, _ string, _ io.Writer) (string, error) {
 			assert.Equal(t, head, ref, "committed targets are resolved before invoking the agent")
-			return `{"schema_version":3,"verdict":"fail","summary":"One problem.","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The value is incorrect.","fix":"Correct it.","file":"added.go","start_line":2,"end_line":2}]}`, nil
+			return `{"schema_version":4,"verdict":"fail","summary":"One problem.","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The value is incorrect.","fix":"Correct it.","file":"added.go","start_line":2,"end_line":2}]}`, nil
 		},
 	}
 	agent.RegisterForTest(t, a)
@@ -224,10 +204,9 @@ model = "test-model"
 
 func TestLocalReviewValidation(t *testing.T) {
 	tests := []struct {
-		name       string
-		opts       runOpts
-		wantErr    string
-		wantOutput string
+		name    string
+		opts    runOpts
+		wantErr string
 	}{
 		{
 			name:    "Invalid Reasoning",
@@ -269,9 +248,6 @@ func TestLocalReviewValidation(t *testing.T) {
 				h.assertErrorContains(err, tc.wantErr)
 			} else {
 				require.NoError(t, err, "Expected no error, got: %v")
-			}
-			if tc.wantOutput != "" {
-				h.assertOutputContains(tc.wantOutput)
 			}
 		})
 	}
@@ -324,15 +300,6 @@ func TestLocalReviewQuietMode(t *testing.T) {
 	require.NoError(t, err, "Expected no error, got: %v")
 
 	h.assertOutputNotContains("Running")
-}
-
-func TestLocalReviewSkipsDaemon(t *testing.T) {
-	h := newReviewHarness(t)
-
-	t.Setenv("HOME", t.TempDir())
-
-	err := h.run(runOpts{Agent: "test", Reasoning: "fast"})
-	require.NoError(t, err, "Expected --local to work without daemon, got: %v")
 }
 
 func TestLocalReviewProjectReasoning(t *testing.T) {

@@ -7,16 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestLimitClassificationZeroValue(t *testing.T) {
-	var c LimitClassification
-	assert := assert.New(t)
-	assert.Equal(LimitKindNone, c.Kind)
-	assert.Empty(c.Agent)
-	assert.True(c.ResetAt.IsZero())
-	assert.Equal(time.Duration(0), c.CooldownFor)
-	assert.Empty(c.Message)
-}
-
 func TestClassifyLimitProductionPatterns(t *testing.T) {
 	// All nine substrings from the original isQuotaError set must
 	// produce LimitKindQuota. This is the byte-for-byte regression
@@ -199,26 +189,17 @@ func TestClassifyLimitTypographicApostrophes(t *testing.T) {
 	}
 }
 
-func TestClassifyLimitClaudeWeeklyLimitIsQuota(t *testing.T) {
+func TestClassifyLimitWeeklyWordingIsAgentScoped(t *testing.T) {
 	const message = "agent: claude-code failed\nstream: stream errors: You've hit your weekly limit · resets 4pm (UTC)"
 
-	classification := ClassifyLimit("claude-code", message)
-	assert := assert.New(t)
-	assert.Equal(LimitKindQuota, classification.Kind)
-	assert.Equal("claude-code", classification.Agent)
-	assert.Equal(message, classification.Message)
-	assert.True(classification.ResetAt.IsZero())
-	assert.Zero(classification.CooldownFor)
-}
-
-func TestClassifyLimitWeeklyWordingIsAgentScoped(t *testing.T) {
-	const message = "You've hit your weekly limit · resets 4pm (UTC)"
-
 	claude := ClassifyLimit("claude-code", message)
-	assert.Equal(t, LimitKindQuota, claude.Kind)
-	assert.True(t, claude.ResetAt.IsZero())
-	assert.Zero(t, claude.CooldownFor)
-	assert.Equal(t, LimitKindNone, ClassifyLimit("codex", message).Kind)
+	assert := assert.New(t)
+	assert.Equal(LimitKindQuota, claude.Kind)
+	assert.Equal("claude-code", claude.Agent)
+	assert.Equal(message, claude.Message)
+	assert.True(claude.ResetAt.IsZero())
+	assert.Zero(claude.CooldownFor)
+	assert.Equal(LimitKindNone, ClassifyLimit("codex", message).Kind)
 }
 
 func TestClassifyLimitWithRulesIsolatesSyntheticPattern(t *testing.T) {

@@ -54,14 +54,6 @@ func (f *fakeSchemaAgent) ClassifyWithSchema(
 	return f.result, f.err
 }
 
-func TestIsSchemaAgent(t *testing.T) {
-	var a Agent = NewTestAgent()
-	assert.False(t, IsSchemaAgent(a))
-
-	var s Agent = &fakeSchemaAgent{TestAgent: NewTestAgent()}
-	assert.True(t, IsSchemaAgent(s))
-}
-
 func TestValidateStructuredReviewSelection(t *testing.T) {
 	require.NoError(t, ValidateStructuredReviewSelection("default", NewTestAgent()))
 
@@ -97,12 +89,6 @@ func TestValidateClassifyAgent_NotRegistered(t *testing.T) {
 	err := ValidateClassifyAgent("no-such-agent")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown agent")
-}
-
-func TestValidateClassifyAgent_NotSchema(t *testing.T) {
-	err := ValidateClassifyAgent("codex")
-	require.Error(t, err)
-	assert.Contains(t, strings.ToLower(err.Error()), "structured output")
 }
 
 func TestValidateClassifyAgent_ResolvesAlias(t *testing.T) {

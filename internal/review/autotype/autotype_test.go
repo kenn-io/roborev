@@ -7,22 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecisionZeroValue(t *testing.T) {
-	var d Decision
-	assert.False(t, d.Run)
-	assert.Empty(t, d.Reason)
-	assert.Empty(t, d.Method)
-}
-
-func TestInputZeroValue(t *testing.T) {
-	var in Input
-	assert.Empty(t, in.RepoPath)
-	assert.Empty(t, in.GitRef)
-	assert.Empty(t, in.Diff)
-	assert.Empty(t, in.Message)
-	assert.Nil(t, in.ChangedFiles)
-}
-
 func TestAnyMatch(t *testing.T) {
 	cases := []struct {
 		name     string

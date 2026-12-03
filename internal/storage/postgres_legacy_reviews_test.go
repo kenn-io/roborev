@@ -257,7 +257,7 @@ func TestIntegrationLegacyReviewAutomaticConversion(t *testing.T) { //nolint:par
 		require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT count(*) FROM reviews WHERE uuid = $1`, id).Scan(&count))
 		return count
 	}
-	wantDocument := `{"schema_version":3,"summary":"The change adds a save routine.","findings":[
+	wantDocument := `{"schema_version":4,"summary":"The change adds a save routine.","findings":[
 		{"severity":"high","kind":null,"topic":null,"confidence":null,"problem":"The write is not atomic.","fix":"Write to a temporary file and rename it.","file":null,"start_line":null,"end_line":null,"location":"store/save.go:88"},
 		{"severity":"low","kind":null,"topic":null,"confidence":null,"problem":"The comment is stale.","fix":"Update the comment.","file":null,"start_line":null,"end_line":null,"location":"store/save.go:12"}]}`
 
@@ -619,49 +619,71 @@ func TestIntegrationLegacyScanBeforeStructuredUpload(t *testing.T) { //nolint:pa
 }
 
 func TestIntegrationSyncLoopRestoresLegacyReviews(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
-	env := newIntegrationEnv(t)
-	pool, ctx := env.Pool, t.Context()
-	repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
-	commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
-	id := insertLegacyScanReview(t, pool, repoID, commitID, uuid.New(), "0 seconds", false)
-	_, err := pool.Pool().Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
-	require.NoError(t, err)
-	_, err = pool.Pool().Exec(ctx, `DELETE FROM reviews WHERE uuid = $1`, id)
-	require.NoError(t, err)
-	tx, err := pool.Pool().Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
-	_, err = tx.Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, updated_by_machine_id) SELECT $1, (record->>'job_uuid')::uuid, 'test', 'prompt', '', $2 FROM legacy_reviews WHERE uuid = $1`, id, defaultTestMachineID)
-	require.NoError(t, err)
-	db := env.openDB("sync-loop.db")
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "git@example.com:test/sync-loop.git")
-	require.NoError(t, err)
-	createCompletedReview(t, db, repo.ID, "abc123", "author", "subject", "prompt", "review")
-	worker := NewSyncWorker(db, config.SyncConfig{MachineName: "sync-loop"})
-	worker.pgPool = pool
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		worker.syncLoop(ctx, stop, 100*time.Millisecond, false)
-	}()
-	t.Cleanup(func() { close(stop); <-done })
-	waitCondition(t, 10*time.Second, "restoration waiting for review", func() (bool, error) {
-		var waiting bool
-		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%jsonb_populate_record(NULL::reviews%')`).Scan(&waiting)
-		return waiting, err
-	})
-	waitCondition(t, 10*time.Second, "periodic sync uploads repository while restoration waits", func() (bool, error) {
-		var uploaded bool
-		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repos WHERE identity = $1)`, "git@example.com:test/sync-loop.git").Scan(&uploaded)
-		return uploaded, err
-	})
-	require.NoError(t, tx.Rollback(ctx))
-	waitCondition(t, 10*time.Second, "maintenance restores archived review", func() (bool, error) {
-		var restored bool
-		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reviews WHERE uuid = $1)`, id).Scan(&restored)
-		return restored, err
-	})
+	for _, initial := range []bool{false, true} {
+		name := "periodic push during maintenance"
+		if initial {
+			name = "maintenance during initial push"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			pool, ctx := env.Pool, t.Context()
+			repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
+			commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
+			id := insertLegacyScanReview(t, pool, repoID, commitID, uuid.New(), "0 seconds", false)
+			_, err := pool.Pool().Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
+			require.NoError(t, err)
+			_, err = pool.Pool().Exec(ctx, `DELETE FROM reviews WHERE uuid = $1`, id)
+			require.NoError(t, err)
+			db := env.openDB("sync-loop.db")
+			repo, err := db.GetOrCreateRepo(env.TmpDir, "https://example.com/sync-loop.git")
+			require.NoError(t, err)
+			createCompletedReview(t, db, repo.ID, "abc123", "author", "subject", "prompt", "review")
+			tx, err := pool.Pool().Begin(ctx)
+			require.NoError(t, err)
+			if initial {
+				_, err = tx.Exec(ctx, `LOCK TABLE repos IN ACCESS EXCLUSIVE MODE`)
+			} else {
+				_, err = tx.Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, updated_by_machine_id) SELECT $1, (record->>'job_uuid')::uuid, 'test', 'prompt', '', $2 FROM legacy_reviews WHERE uuid = $1`, id, defaultTestMachineID)
+			}
+			require.NoError(t, err)
+			worker := NewSyncWorker(db, config.SyncConfig{MachineName: "sync-loop"})
+			worker.pgPool = pool
+			stop, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				worker.syncLoop(ctx, stop, 100*time.Millisecond, initial)
+			}()
+			t.Cleanup(func() {
+				_ = tx.Rollback(context.WithoutCancel(ctx))
+				close(stop)
+				<-done
+			})
+			if initial {
+				waitCondition(t, 10*time.Second, "initial push waiting for repository lock", func() (bool, error) {
+					var waiting bool
+					err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO repos (identity)%')`).Scan(&waiting)
+					return waiting, err
+				})
+			} else {
+				waitCondition(t, 10*time.Second, "restoration waiting for review", func() (bool, error) {
+					var waiting bool
+					err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%jsonb_populate_record(NULL::reviews%')`).Scan(&waiting)
+					return waiting, err
+				})
+				waitCondition(t, 10*time.Second, "periodic sync uploads repository while restoration waits", func() (bool, error) {
+					var uploaded bool
+					err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repos WHERE identity = $1)`, "https://example.com/sync-loop.git").Scan(&uploaded)
+					return uploaded, err
+				})
+				require.NoError(t, tx.Rollback(ctx))
+			}
+			waitCondition(t, 10*time.Second, "maintenance restores archived review", func() (bool, error) {
+				var restored bool
+				err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reviews WHERE uuid = $1)`, id).Scan(&restored)
+				return restored, err
+			})
+		})
+	}
 }
 
 func TestIntegrationMirrorArchivesOriginalBeforeSyncWrite(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema

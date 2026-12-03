@@ -126,48 +126,34 @@ func TestOpenBaselinesDatabaseFromBeforeNumberedMigrations(t *testing.T) {
 	assert.Equal(t, "repo", name)
 }
 
-func TestOpenWidensAutoDesignDedupIndexAfterDuplicatesAreRemoved(t *testing.T) {
+func TestAutoDesignIndexUpgrade(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := Open(path)
+	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
+	db := &DB{DB: raw}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
 	repoID := createRepo(t, db, "/synthetic/repo").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
-	insertAutoDesign := func(db *DB, commitID any) error {
-		_, err := db.ExecContext(t.Context(), `
-			INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source)
-			VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')
-		`, repoID, commitID)
-		return err
-	}
-	// Reproduce a database that reached the baseline with a commitless and a
-	// commit-backed auto-design job for one git_ref, so only the narrow index fit.
-	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref`)
+	// A version 21 database could retain the narrow index after an earlier upgrade.
+	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref;
+		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id, git_ref, review_type) WHERE source = 'auto_design' AND commit_id IS NULL`)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `
-		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
-		ON review_jobs(repo_id, git_ref, review_type)
-		WHERE source = 'auto_design' AND commit_id IS NULL
-	`)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, review_type, source) VALUES (?, 'beef', 'queued', 'design', 'auto_design')`, repoID)
 	require.NoError(t, err)
-	require.NoError(t, insertAutoDesign(db, nil))
-	require.NoError(t, insertAutoDesign(db, commitID))
-	require.NoError(t, db.Close())
-
-	db, err = Open(path)
-	require.NoError(t, err, "duplicates must not block startup")
-	var jobs int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))
-	assert.Equal(t, 2, jobs)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE commit_id IS NOT NULL`)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source) VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')`, repoID, commitID)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
-
 	db, err = Open(path)
 	require.NoError(t, err)
 	defer db.Close()
-	require.Error(t, insertAutoDesign(db, commitID),
-		"a commit-backed job must collide with the commitless job for its git_ref")
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ?`, repoID).Scan(&count))
+	assert.Equal(t, 2, count)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source) VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')`, repoID, commitID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, review_type, source) VALUES (?, 'beef', 'queued', 'design', 'auto_design')`, repoID)
+	require.NoError(t, err)
 }
 
 func TestCIPanelRetireReasonMigration(t *testing.T) {

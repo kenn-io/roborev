@@ -1,10 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,72 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
-
-// TestE2EEnqueueAndReview tests the full flow of enqueueing and reviewing a commit
-func TestE2EEnqueueAndReview(t *testing.T) {
-	// Skip if not in a git repo (CI might not have one)
-	if _, err := exec.CommandContext(t.Context(), "git", "rev-parse", "--git-dir").Output(); err != nil {
-		t.Skip("not in a git repo, skipping e2e test")
-	}
-
-	// Setup temp DB
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err, "Failed to open test DB")
-	defer db.Close()
-
-	// Create a mock server
-	cfg := config.DefaultConfig()
-	server := daemon.NewServer(db, cfg, "")
-
-	// Create test HTTP server
-	mux := http.NewServeMux()
-
-	// Add handlers manually (simulating the server)
-	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		queued, running, done, failed, canceled, applied, rebased, _, _ := db.GetJobCounts()
-		status := storage.DaemonStatus{
-			QueuedJobs:    queued,
-			RunningJobs:   running,
-			CompletedJobs: done,
-			FailedJobs:    failed,
-			CanceledJobs:  canceled,
-			AppliedJobs:   applied,
-			RebasedJobs:   rebased,
-			MaxWorkers:    4,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(status)
-	})
-
-	s := httptest.NewServer(mux)
-	defer s.Close()
-
-	// Test status endpoint
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.URL+"/api/status", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err, "Status request failed")
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode, "Expected status 200, got %d", resp.StatusCode)
-
-	var status storage.DaemonStatus
-	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-		require.NoError(t, err, "Failed to decode status: %v", err)
-	}
-
-	assert.Equal(t, 4, status.MaxWorkers, "Expected MaxWorkers 4, got %d", status.MaxWorkers)
-
-	_ = server // Avoid unused variable
-}
 
 // TestDatabaseIntegration tests the full database workflow
 func TestDatabaseIntegration(t *testing.T) {

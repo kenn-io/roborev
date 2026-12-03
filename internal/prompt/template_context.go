@@ -60,6 +60,7 @@ const (
 type ReviewOptionalContext struct {
 	ProjectGuidelines     *MarkdownSection
 	KataContext           *MarkdownSection
+	SessionContext        *MarkdownSection
 	AdditionalContext     string
 	DependencyMetadata    string
 	Toolchain             string
@@ -79,6 +80,10 @@ func (o ReviewOptionalContext) Clone() ReviewOptionalContext {
 		section := *o.KataContext
 		cloned.KataContext = &section
 	}
+	if o.SessionContext != nil {
+		section := *o.SessionContext
+		cloned.SessionContext = &section
+	}
 	cloned.PreviousReviews = slices.Clone(o.PreviousReviews)
 	for i := range cloned.PreviousReviews {
 		cloned.PreviousReviews[i].Comments = slices.Clone(cloned.PreviousReviews[i].Comments)
@@ -97,6 +102,7 @@ func (o ReviewOptionalContext) Clone() ReviewOptionalContext {
 func (o ReviewOptionalContext) IsEmpty() bool {
 	return o.ProjectGuidelines == nil &&
 		o.KataContext == nil &&
+		o.SessionContext == nil &&
 		o.AdditionalContext == "" &&
 		o.DependencyMetadata == "" &&
 		o.Toolchain == "" &&

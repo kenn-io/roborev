@@ -350,7 +350,7 @@ func TestDoctorFailedJobs(t *testing.T) {
 }
 
 func TestDoctorEnqueueFailures(t *testing.T) {
-	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().Truncate(time.Second)
 	ts := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
 	entry := func(ago time.Duration, repo, outcome, msg string) string {
 		data, err := json.Marshal(postCommitLogEntry{TS: ts(ago), Repo: repo, Outcome: outcome, Message: msg})
@@ -359,15 +359,17 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		log        string
-		wantStatus doctorStatus
-		wantDetail string
+		name            string
+		log             string
+		wantStatus      doctorStatus
+		wantDetail      string
+		wantExtraDetail string
+		wantSummary     string
 	}{
 		{
 			name: "latest commit in this repo was not queued",
 			log: entry(10*24*time.Hour, "/repo", "fail", "old failure") +
-				entry(2*time.Hour, "/repo", "ok", "enqueued job 1") +
+				entry(2*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
 				"not json\n" +
 				entry(time.Hour, "/repo", "fail", "daemon not running"),
 			wantStatus: doctorWarn,
@@ -376,14 +378,67 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 		{
 			name: "one failure elsewhere is informational",
 			log: entry(time.Hour, "/other", "fail", "daemon not running") +
-				entry(time.Minute, "/repo", "ok", "enqueued job 2"),
+				entry(time.Minute, "/repo", "ok", "enqueued ref=abc branch=main"),
 			wantStatus: doctorInfo,
 			wantDetail: "most common (1x): daemon not running",
 		},
 		{
-			name:       "no recent failures",
-			log:        entry(time.Hour, "/repo", "ok", "enqueued job 3"),
-			wantStatus: doctorOK,
+			name: "failure and skip without queued reviews",
+			log: entry(2*time.Hour, "/repo", "fail", "daemon not running") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:      doctorInfo,
+			wantDetail:      "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+			wantExtraDetail: "most common (1x): daemon not running",
+			wantSummary:     "post-commit hook failed to queue 1 review in the last 7 days",
+		},
+		{
+			name: "skips without recent queued reviews",
+			log: entry(10*24*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(time.Hour, "/repo", "skip", "batch pending branch=main commits=3 threshold=5"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: batch pending branch=main commits=3 threshold=5",
+		},
+		{
+			name: "skip timestamps out of order",
+			log: entry(time.Hour, "/repo", "skip", "most recent skip") +
+				entry(2*time.Hour, "/repo", "skip", "older skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: most recent skip",
+		},
+		{
+			name: "skip timestamps tied",
+			log: entry(time.Hour, "/repo", "skip", "first skip") +
+				entry(time.Hour, "/repo", "skip", "last skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: last skip",
+		},
+		{
+			name: "worktree selection is not an enqueue",
+			log: entry(2*time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+		},
+		{
+			name:        "worktree selection without a skip",
+			log:         entry(time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main"),
+			wantStatus:  doctorOK,
+			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
+		},
+		{
+			name: "queued review and skip",
+			log: entry(2*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:  doctorOK,
+			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
+		},
+		{
+			name: "future enqueue does not hide a recent skip",
+			log: entry(time.Hour, "/repo", "skip", "rebase in progress") +
+				entry(-time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(-time.Hour, "/repo", "skip", "future skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
 		},
 	}
 	for _, tt := range tests {
@@ -393,8 +448,14 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			env := &doctorEnv{now: now, repoPath: "/repo", postCommitLog: path}
 			got := findDoctorCheck(t, checkDoctorEnqueueFailures(env), "jobs.enqueue_failures")
 			assert.Equal(t, tt.wantStatus, got.Status)
+			if tt.wantSummary != "" {
+				assert.Equal(t, tt.wantSummary, got.Summary)
+			}
 			if tt.wantDetail != "" {
 				assert.Contains(t, got.Details, tt.wantDetail)
+			}
+			if tt.wantExtraDetail != "" {
+				assert.Contains(t, got.Details, tt.wantExtraDetail)
 			}
 		})
 	}

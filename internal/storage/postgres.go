@@ -24,6 +24,12 @@ import (
 // PostgreSQL schema version - increment when schema changes
 const pgSchemaVersion = 25
 
+type pgSchemaTooNewError struct{ current int }
+
+func (e *pgSchemaTooNewError) Error() string {
+	return fmt.Sprintf("database schema version %d is newer than supported version %d; upgrade RoboRev", e.current, pgSchemaVersion)
+}
+
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
@@ -200,7 +206,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return fmt.Errorf("create panel index: %w", err)
 		}
 	} else if currentVersion > pgSchemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", currentVersion, pgSchemaVersion)
+		return &pgSchemaTooNewError{current: currentVersion}
 	} else if currentVersion < 23 {
 		// Run migrations
 		if currentVersion < 2 {
@@ -785,19 +791,70 @@ func (p *PgPool) GetOrCreateRepo(ctx context.Context, identity string) (int64, e
 	return id, nil
 }
 
+const getOrCreateCommitSQL = `INSERT INTO commits (repo_id, sha, author, subject, timestamp)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
+	RETURNING id`
+
 // GetOrCreateCommit finds or creates a commit, returns the PostgreSQL ID
 func (p *PgPool) GetOrCreateCommit(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
 	var id int64
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO commits (repo_id, sha, author, subject, timestamp)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (repo_id, sha) DO UPDATE SET sha = EXCLUDED.sha
-		RETURNING id
-	`, repoID, sha, author, subject, timestamp).Scan(&id)
+	err := p.pool.QueryRow(ctx, getOrCreateCommitSQL, repoID, sha, sanitizePostgresText(author), sanitizePostgresText(subject), timestamp).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("get or create commit: %w", err)
 	}
 	return id, nil
+}
+
+type commitLookup struct {
+	repoID               int64
+	sha, author, subject string
+	timestamp            time.Time
+}
+
+// GetOrCreateCommits resolves commits in one round trip, retrying individually
+// when a batch fails so one bad commit does not block the others.
+func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup) ([]int64, []bool, error) {
+	if len(commits) == 0 {
+		return nil, nil, nil
+	}
+	batch := &pgx.Batch{}
+	for _, c := range commits {
+		batch.Queue(getOrCreateCommitSQL, c.repoID, c.sha, sanitizePostgresText(c.author), sanitizePostgresText(c.subject), c.timestamp)
+	}
+	ids := make([]int64, len(commits))
+	success := make([]bool, len(commits))
+	br := p.pool.SendBatch(ctx, batch)
+	var firstErr error
+	for i := range commits {
+		if err := br.QueryRow().Scan(&ids[i]); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if err := br.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if firstErr == nil {
+		for i := range success {
+			success[i] = true
+		}
+		return ids, success, nil
+	}
+	if len(commits) == 1 {
+		return ids, success, firstErr
+	}
+	firstErr = nil
+	for i, c := range commits {
+		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
+		if err != nil {
+			if firstErr == nil || !syncDataError(err) {
+				firstErr = err
+			}
+			continue
+		}
+		ids[i], success[i] = id, true
+	}
+	return ids, success, firstErr
 }
 
 // Tx runs a function within a transaction
@@ -1722,7 +1779,6 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 	}
 
 	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
 
 	success := make([]bool, len(responses))
 	var firstErr error
@@ -1736,7 +1792,34 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		}
 		success[i] = true
 	}
+	if err := br.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if firstErr != nil {
+		return p.insertResponsesIndividually(ctx, responses)
+	}
 
+	return success, firstErr
+}
+
+func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
+	success := make([]bool, len(responses))
+	var firstErr error
+	for i, r := range responses {
+		_, err := p.pool.Exec(ctx, `
+			INSERT INTO responses (
+				uuid, job_uuid, responder, response, source, source_machine_id, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (uuid) DO NOTHING
+		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		success[i] = true
+	}
 	return success, firstErr
 }
 

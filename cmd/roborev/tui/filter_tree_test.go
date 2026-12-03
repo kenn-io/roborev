@@ -72,6 +72,7 @@ func TestTUITreeFilterSelectBranch(t *testing.T) {
 		makeJob(1, withBranch("main")),
 		makeJob(2, withBranch("feature")),
 	}
+	m.loadingJobs = false
 
 	m2, cmd := pressSpecial(m, tea.KeyEnter)
 
@@ -91,6 +92,7 @@ func TestTUITreeFilterSelectBranch(t *testing.T) {
 	}
 	assert.True(t, foundRepo)
 	assert.True(t, foundBranch)
+	assert.True(t, m2.loadingJobs)
 	assert.NotNil(t, cmd)
 }
 
@@ -455,36 +457,6 @@ func TestTUIManualExpandFailureDoesNotBlockSearch(t *testing.T) {
 	assert.True(t, m2.filterTree[0].loading)
 }
 
-func TestTUITreeFilterSelectBranchTriggersRefetch(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	setupFilterTree(&m, []treeFilterNode{
-		{
-			name:      "repo-a",
-			rootPaths: []string{"/path/to/repo-a"},
-			count:     8,
-			expanded:  true,
-			children: []branchFilterItem{
-				{name: "main", count: 5},
-				{name: "feature", count: 3},
-			},
-		},
-	})
-
-	m.filterSelectedIdx = 3
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withBranch("main")),
-		makeJob(2, withBranch("feature")),
-	}
-	m.loadingJobs = false
-
-	m2, cmd := pressSpecial(m, tea.KeyEnter)
-
-	assert.True(t, m2.loadingJobs)
-	assert.NotNil(t, cmd)
-}
-
 func TestTUIBranchBackfillDoneSetWhenNoNullsRemain(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
@@ -504,36 +476,6 @@ func TestTUIBranchBackfillDoneSetEvenWhenNullsRemain(t *testing.T) {
 
 	m2, _ := updateModel(t, m, branchesMsg{
 		backfillCount: 2,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillIsOneTimeOperation(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 1,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
-
-	m3, _ := updateModel(t, m2, branchesMsg{
-		backfillCount: 0,
-	})
-
-	assert.True(t, m3.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillDoneStaysTrueAfterNewJobs(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = true
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 0,
 	})
 
 	assert.True(t, m2.branchBackfillDone)

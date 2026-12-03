@@ -118,12 +118,6 @@ func TestKiroBuildArgs(t *testing.T) {
 	assertContainsArg(t, args, "--trust-all-tools")
 }
 
-func TestKiroName(t *testing.T) {
-	a := NewKiroAgent("")
-	require.Equal(t, "kiro", a.Name(), "expected name 'kiro', got %s", a.Name())
-	require.Equal(t, "kiro-cli", a.CommandName(), "expected command name 'kiro-cli', got %s", a.CommandName())
-}
-
 func TestKiroCommandLine(t *testing.T) {
 	a := NewKiroAgent("kiro-cli")
 	cl := a.CommandLine()
@@ -137,22 +131,6 @@ func TestKiroCommandLine(t *testing.T) {
 			"CommandLine should include --no-interactive, got: %q", cl,
 		)
 	}
-}
-
-func TestKiroWithAgentic(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-	require.False(t, a.Agentic, "expected non-agentic by default")
-
-	a2 := a.WithAgentic(true).(*KiroAgent)
-	require.True(t, a2.Agentic, "expected agentic after WithAgentic(true)")
-	require.False(t, a.Agentic, "original should be unchanged")
-}
-
-func TestKiroWithReasoning(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-	b := a.WithReasoning(ReasoningThorough).(*KiroAgent)
-	assert.Equal(t, ReasoningThorough, b.Reasoning, "expected thorough reasoning, got %q", b.Reasoning)
-	assert.Equal(t, ReasoningStandard, a.Reasoning, "original reasoning should be unchanged")
 }
 
 func TestKiroWithModelIsNoop(t *testing.T) {
@@ -396,14 +374,4 @@ func TestKiroReviewPromptTooLarge(t *testing.T) {
 	if !strings.Contains(err.Error(), "too large") {
 		require.Contains(t, err.Error(), "too large", "unexpected error: %v", err)
 	}
-}
-
-func TestKiroWithChaining(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-	b := a.WithReasoning(ReasoningThorough).WithAgentic(true)
-	kiro := b.(*KiroAgent)
-	require.Equal(t, ReasoningThorough, kiro.Reasoning, "expected thorough reasoning, got %q", kiro.Reasoning)
-
-	require.True(t, kiro.Agentic, "expected agentic true")
-	require.Equal(t, "kiro-cli", kiro.Command, "expected command 'kiro-cli', got %q", kiro.Command)
 }

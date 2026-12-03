@@ -348,6 +348,9 @@ type ListReposQuery struct {
 
 	// Prefix Filter repos by path prefix
 	Prefix *string `json:"prefix,omitempty"`
+
+	// ReviewCounts Include completed review counts
+	ReviewCounts *bool `json:"review_counts,omitempty"`
 }
 
 type GetRepoQuery struct {

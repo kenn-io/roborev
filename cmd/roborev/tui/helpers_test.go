@@ -21,12 +21,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-var testANSIRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-func stripTestANSI(s string) string {
-	return testANSIRegex.ReplaceAllString(s, "")
-}
-
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)
@@ -34,7 +28,7 @@ func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 
 	found := 0
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(stripTestANSI(line))
+		trimmed := strings.TrimSpace(stripANSI(line))
 		if trimmed == "Line 1" || trimmed == "Line 2" || trimmed == "Line 3" {
 			found++
 		}
@@ -93,7 +87,7 @@ func TestMarkdownCacheBehavior(t *testing.T) {
 			if tt.expectedMatch != "" {
 				var combined strings.Builder
 				for _, line := range lines2 {
-					combined.WriteString(stripTestANSI(line))
+					combined.WriteString(stripANSI(line))
 				}
 				assert.Contains(t, combined.String(), tt.expectedMatch)
 			}
@@ -324,7 +318,7 @@ func TestRenderMarkdownLinesPreservesLongProse(t *testing.T) {
 
 	var combined strings.Builder
 	for _, line := range lines {
-		combined.WriteString(stripTestANSI(line))
+		combined.WriteString(stripANSI(line))
 		combined.WriteByte(' ')
 	}
 	for _, word := range []string{"important", "word-wrapped", "truncated", "information", "rendered"} {
@@ -445,7 +439,7 @@ func TestRenderMarkdownLinesNoOverflow(t *testing.T) {
 	lines := renderMarkdownLines(text, width, width, styles.DarkStyleConfig, 2, termenv.TrueColor)
 
 	for i, line := range lines {
-		stripped := stripTestANSI(line)
+		stripped := stripANSI(line)
 		if len(stripped) > width+10 { // small tolerance for trailing spaces
 			assert.LessOrEqual(t, len(stripped), width+10, "line %d exceeds width %d: len=%d %q", i, width, len(stripped), stripped)
 		}
@@ -573,7 +567,7 @@ func TestHelpOutputParity(t *testing.T) { //nolint:paralleltest // t.Setenv of N
 					}
 					got := helprender.RenderHelpTable(convertAndReflowHelpRows(tc.rows, tc.width), helpTableStyles)
 					assert.Equal(t, want, got)
-					assert.Equal(t, tc.wantVisible, stripTestANSI(got))
+					assert.Equal(t, tc.wantVisible, stripANSI(got))
 				})
 			}
 		})
@@ -711,7 +705,7 @@ func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 
 				// No rendered line should exceed the target width.
 				for _, line := range lines {
-					visible := stripTestANSI(line)
+					visible := stripANSI(line)
 					visW := runewidth.StringWidth(visible)
 					assert.LessOrEqual(t, visW, width)
 				}
@@ -765,13 +759,13 @@ func TestQueueHelpRowsDistinguishesRerunActions(t *testing.T) {
 func TestHelpLinesShowDisabledTasksShortcuts(t *testing.T) {
 	t.Parallel()
 	disabled := strings.Join(helpLines(false, false), "\n")
-	assert.Contains(t, stripTestANSI(disabled), "Trigger fix for selected review (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "Trigger fix (opens inline panel) (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "Open Tasks view (disabled)")
-	assert.Contains(t, stripTestANSI(disabled), "advanced.tasks_enabled = false")
+	assert.Contains(t, stripANSI(disabled), "Trigger fix for selected review (disabled)")
+	assert.Contains(t, stripANSI(disabled), "Trigger fix (opens inline panel) (disabled)")
+	assert.Contains(t, stripANSI(disabled), "Open Tasks view (disabled)")
+	assert.Contains(t, stripANSI(disabled), "advanced.tasks_enabled = false")
 
 	enabled := strings.Join(helpLines(true, false), "\n")
-	assert.NotContains(t, stripTestANSI(enabled), "(disabled)")
+	assert.NotContains(t, stripANSI(enabled), "(disabled)")
 }
 
 func TestSanitizeForDisplay(t *testing.T) {

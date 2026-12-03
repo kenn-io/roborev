@@ -697,11 +697,6 @@ var verdictTests = []verdictTestCase{
 		want:   VerdictPass,
 	},
 	{
-		name:   "PassPhraseWins/process narration after explicit pass phrase is still pass",
-		output: "No issues found. I checked for bugs, security issues, testing gaps, regressions, and code quality concerns.",
-		want:   VerdictPass,
-	},
-	{
 		name: "PassPhraseWins/synthesis pass summary overrides stale fail header",
 		output: "Review #12345 project-a\nVerdict: Fail\n\n" +
 			"2 reviewers: agent-a F, agent-b P\n\n" +

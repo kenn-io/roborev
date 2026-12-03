@@ -1086,26 +1086,6 @@ func TestTUIRespondBackspaceMultiByte(t *testing.T) {
 	assert.Equal(t, "Hello ", m.commentText, "Expected commentText='Hello ' after second backspace, got %q", m.commentText)
 }
 
-func isValidUTF8(s string) bool {
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			return false
-		}
-		i += size
-	}
-	return true
-}
-
-func containsRune(s string, r rune) bool {
-	for _, c := range s {
-		if c == r {
-			return true
-		}
-	}
-	return false
-}
-
 func TestTUIRespondViewTruncationMultiByte(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
@@ -1117,12 +1097,8 @@ func TestTUIRespondViewTruncationMultiByte(t *testing.T) {
 	m.commentText = "あいうえおかきくけこさしすせそ"
 
 	output := m.renderRespondView()
-	assert.
-		True(t, isValidUTF8(output),
-			"rendered output should remain valid UTF-8")
-	assert.
-		True(t, containsRune(output, 'あ'),
-			"rendered output should include original response text")
+	assert.True(t, utf8.ValidString(output), "rendered output should remain valid UTF-8")
+	assert.True(t, strings.ContainsRune(output, 'あ'), "rendered output should include original response text")
 
 	lines := strings.Split(stripANSI(output), "\n")
 	var expectedWidth int
@@ -1272,7 +1248,7 @@ func expectJSONPost[Req any, Res any](t *testing.T, path string, expected Req, r
 
 		var req Req
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			assert.Error(t, err, "Failed to decode request body: %v", err)
+			assert.NoError(t, err, "Failed to decode request body: %v", err)
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -1288,9 +1264,7 @@ func expectJSONPost[Req any, Res any](t *testing.T, path string, expected Req, r
 func assertMsgType[T any](t *testing.T, msg tea.Msg) T {
 	t.Helper()
 	result, ok := msg.(T)
-	if !ok {
-		require.False(t, ok, "Expected %T, got %T: %v", new(T), msg, msg)
-	}
+	require.True(t, ok, "Expected %T, got %T: %v", new(T), msg, msg)
 	return result
 }
 

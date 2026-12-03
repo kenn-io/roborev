@@ -161,10 +161,10 @@ func TestConfigReloadAppliesWorkerCountsInOrder(t *testing.T) {
 
 	writeTestFile(t, path, "max_workers = 0\n")
 	var reloads sync.WaitGroup
-	reloads.Go(watcher.reloadConfig)
+	reloads.Go(func() { _ = watcher.reloadConfig() })
 	<-entered
 	writeTestFile(t, path, "max_workers = 3\n")
-	reloads.Go(watcher.reloadConfig)
+	reloads.Go(func() { _ = watcher.reloadConfig() })
 	// Reloads perform filesystem I/O and contend on a mutex; synctest
 	// cannot treat either operation as durably blocked.
 	assert.Never(t, func() bool { return watcher.ReloadCounter() > 1 }, 100*time.Millisecond, time.Millisecond)

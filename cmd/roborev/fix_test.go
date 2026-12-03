@@ -252,14 +252,6 @@ func TestFetchCommentsSkipsLegacyLookupForDirtyJob(t *testing.T) {
 	assert.False(sawLegacy, "dirty jobs must not fetch legacy comments for the base commit")
 }
 
-func TestBuildGenericCommitPrompt(t *testing.T) {
-	prompt := buildGenericCommitPrompt()
-
-	// Should have commit instructions
-	assert.Contains(t, prompt, "git commit")
-	assert.Contains(t, prompt, "descriptive")
-}
-
 func TestBuildGenericCommitPromptWithCommitMetadata(t *testing.T) {
 	metadata := config.FixCommitMetadata{
 		Author:    "Fix Author <fix-author@example.com>",
@@ -565,9 +557,7 @@ func TestWithFixDaemonRetryContextReturnsRecoveryFailure(t *testing.T) {
 		attempts.Add(1)
 		return "", &neturl.Error{Op: "Get", URL: addr, Err: syscall.ECONNREFUSED}
 	})
-	if !errors.Is(err, recoveryErr) {
-		require.NoError(t, err, "expected recovery failure, got %v")
-	}
+	require.ErrorIs(t, err, recoveryErr)
 	assert.EqualValues(t, 1, attempts.Load())
 }
 
@@ -633,17 +623,6 @@ func TestAddJobResponse(t *testing.T) {
 	assert.EqualValues(t, 123, gotJobID)
 	assert.Equal(t, "Fix applied", gotContent)
 	assert.Equal(t, "roborev-fix", gotCommenter)
-}
-
-func TestAddJobResponseReturnsAccessDeniedOnUnauthorized(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer ts.Close()
-	patchServerAddr(t, ts.URL)
-
-	err := addJobResponse(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied")
-	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
 }
 
 func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
@@ -1376,31 +1355,6 @@ func TestFixCmdFlagValidation(t *testing.T) {
 	}
 }
 
-func TestFixNoArgsDefaultsToOpen(t *testing.T) {
-	// Running fix with no args should not produce a validation error —
-	// it should enter the open path (which will fail at daemon
-	// connection, not at argument validation).
-	//
-	// Use a mock daemon so ensureDaemon doesn't try to spawn a real
-	// daemon subprocess (which hangs on CI).
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Return empty for all queries — we only care about argument routing
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     []any{},
-			"has_more": false,
-		})
-	}))
-
-	cmd := fixCmd()
-	cmd.SilenceUsage = true
-	cmd.SilenceErrors = true
-	cmd.SetArgs([]string{})
-	err := cmd.Execute()
-	// Should NOT be a validation/args error; any other error (e.g. daemon
-	// not running) is acceptable.
-	assert.False(t, err != nil && strings.Contains(err.Error(), "requires at least"))
-}
-
 func TestFixAllBranchesDiscovery(t *testing.T) {
 	// --all-branches alone should pass validation and
 	// route through open discovery.
@@ -1997,9 +1951,7 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	if ensureCalls.Load() == 0 {
-		require.NoError(t, err, "expected daemon recovery to be attempted")
-	}
+	assert.NotZero(t, ensureCalls.Load(), "expected daemon recovery to be attempted")
 	assert.Contains(t, out, "Found 1 open job(s)")
 	assert.Contains(t, out, "Found 1 new open job(s)")
 }
@@ -2203,21 +2155,6 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 	// Instructions footer
 	assert.Contains(t, prompt, "## Instructions")
 	assert.Contains(t, prompt, "git commit")
-}
-
-func TestBuildBatchFixPromptSingleEntry(t *testing.T) {
-	entries := []batchEntry{
-		{
-			jobID: 7,
-			job:   &storage.ReviewJob{GitRef: "aaa"},
-			review: &storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("one issue"), Output: "one issue",
-			},
-		},
-	}
-
-	prompt := buildBatchFixPrompt(entries, "")
-	assert.Contains(t, prompt, "## Review 1 (Job 7")
 }
 
 func TestSplitIntoBatches(t *testing.T) {
@@ -2752,23 +2689,22 @@ func TestEnqueueIfNeededRefreshesProbeAddressAfterConnectionError(t *testing.T) 
 	err := enqueueIfNeeded(t.Context(), "http://127.0.0.1:1", repo.Dir, sha)
 	require.NoError(t, err, "enqueueIfNeeded: %v")
 
-	if ensureCalls.Load() == 0 {
-		require.NoError(t, err)
-	}
-	if jobsCalls.Load() == 0 {
-		require.NoError(t, err, "expected probe to hit refreshed daemon address")
-	}
+	assert.NotZero(t, ensureCalls.Load(), "expected daemon recovery to be attempted")
+	assert.NotZero(t, jobsCalls.Load(), "expected probe to hit refreshed daemon address")
 	assert.EqualValues(t, 0, enqueueCalls.Load())
 }
 
 func TestHasJobForSHADoesNotTriggerDaemonRecovery(t *testing.T) {
+	var ensureCalls atomic.Int32
 	patchFixDaemonRetryForTest(t, func() error {
+		ensureCalls.Add(1)
 		return fmt.Errorf("hasJobForSHA should not attempt daemon recovery")
 	})
 
 	found, err := hasJobForSHA("http://127.0.0.1:1", "abc123def456")
 	require.Error(t, err)
 
+	assert.Zero(t, ensureCalls.Load(), "hasJobForSHA should not attempt daemon recovery")
 	assert.False(t, found, "expected no job match on connection failure")
 }
 

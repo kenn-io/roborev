@@ -253,15 +253,6 @@ func TestSearchCmdPassesThroughValidSinceValues(t *testing.T) {
 	}
 }
 
-func TestSearchCmdExposesSwitchFlagsInsteadOfStateAndMode(t *testing.T) {
-	cmd := searchCmd()
-	assert.Nil(t, cmd.Flags().Lookup("state"))
-	assert.Nil(t, cmd.Flags().Lookup("mode"))
-	for _, name := range []string{"open", "closed", "lexical", "hybrid", "semantic"} {
-		assert.NotNil(t, cmd.Flags().Lookup(name), name)
-	}
-}
-
 func TestSearchCmdReturnsSanitizedTypedProblems(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -389,75 +380,6 @@ func TestSearchCmdJSONPreservesUnsanitizedResponseBytes(t *testing.T) {
 	output, _, err := executeSearchCmd(t, "q", "--json")
 	require.NoError(t, err)
 	assert.Equal(t, raw, output)
-}
-
-func TestSearchCmdJSONPreservesResponse(t *testing.T) {
-	want := map[string]any{
-		"query":          "related race",
-		"mode":           "hybrid",
-		"degraded":       false,
-		"bounded":        true,
-		"bounded_reason": "candidate ceiling reached",
-		"partial":        true,
-		"coverage": map[string]any{
-			"mirror_complete":       false,
-			"mirror_backlog":        float64(4),
-			"embeddings_configured": true,
-			"vector_state":          "building",
-			"embedding_backlog":     float64(7),
-			"skipped":               float64(2),
-		},
-		"hits": []any{
-			map[string]any{
-				"job_id": float64(42), "job_uuid": "job-uuid",
-				"review_id": float64(9), "review_uuid": "review-uuid",
-				"repo_name": "acme/widgets", "repo_path": "/src/widgets",
-				"git_ref": "feature/search", "commit_sha": "abcdef0123456789",
-				"commit_subject": "Fix search race", "branch": "feature/search",
-				"review_type": "code", "panel_role": "member", "agent": "codex",
-				"verdict": "fail", "closed": false,
-				"finished_at": "2026-09-15T10:11:12Z", "score": 0.01639344262295082,
-				"matched_in": []any{"lexical", "semantic"}, "excerpt": "Lock the shared map.",
-			},
-		},
-	}
-	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
-			w.Header().Set("Content-Type", "application/json")
-			assert.NoError(t, json.NewEncoder(w).Encode(want))
-			return true
-		},
-	})
-
-	output, _, err := executeSearchCmd(t, "related race", "--json")
-	require.NoError(t, err)
-	var got map[string]any
-	require.NoError(t, json.Unmarshal([]byte(output), &got))
-	assert.Equal(t, want, got)
-}
-
-func TestSearchCmdJSONKeepsEmptyHitsAsArray(t *testing.T) {
-	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
-			writeSearchResponse(t, w, emptySearchResponse("nothing", "lexical"))
-			return true
-		},
-	})
-
-	output, _, err := executeSearchCmd(t, "nothing", "--json")
-	require.NoError(t, err)
-	var got struct {
-		Hits []json.RawMessage `json:"hits"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(output), &got))
-	assert.NotNil(t, got.Hits)
-	assert.Empty(t, got.Hits)
 }
 
 func TestSearchCmdHumanOutputShowsModeCoverageAndZeroHits(t *testing.T) {

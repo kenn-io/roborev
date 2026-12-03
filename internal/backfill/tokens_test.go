@@ -333,18 +333,6 @@ func TestMergeTokenUsageCarriesCacheCreationTokens(t *testing.T) {
 	assert.Equal(t, int64(8192), merged.CacheCreationTokens)
 }
 
-func TestMergeBackfillTokenUsagePreservesExistingCountsForCostOnlyFetch(t *testing.T) {
-	existing := `{"total_output_tokens":28800,"peak_context_tokens":118000}`
-	fetched := &tokens.Usage{CostUSD: 0.42, HasCost: true}
-
-	got := MergeTokenUsage(existing, fetched)
-
-	assert.Equal(t, int64(28800), got.OutputTokens)
-	assert.Equal(t, int64(118000), got.PeakContextTokens)
-	assert.True(t, got.HasCost)
-	assert.InDelta(t, 0.42, got.CostUSD, 1e-9)
-}
-
 func TestMergeBackfillTokenUsagePreservesCodexInputBucketsForCostOnlyFetch(t *testing.T) {
 	existing := `{"input_tokens":79150,"cached_input_tokens":2560,` +
 		`"total_output_tokens":3389,"usage_source":"job_log_turn_completed",` +

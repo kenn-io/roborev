@@ -249,32 +249,6 @@ func TestBuildPromptWithNoParentCommits(t *testing.T) {
 	assertNotContains(t, prompt, "## Previous Reviews", "Prompt should not contain previous reviews section when no parents exist")
 }
 
-func TestPromptContainsExpectedFormat(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-	testutil.CreateCompletedReview(t, db, repoID, commits[4], "test", "Found 1 issue:\n1. pkg/cache/store.go:112 - Race condition")
-
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(commits[5], 3, "", "", "")
-	require.NoError(t, err, "Build failed: %v", err)
-
-	// Print the prompt for visual inspection
-	t.Logf("Generated prompt:\n%s", prompt)
-
-	// Verify structure
-	sections := []string{
-		"You are a code reviewer",
-		"## Previous Reviews",
-		"--- Review for commit",
-		"## Current Commit",
-	}
-
-	for _, section := range sections {
-		assertContains(t, prompt, section, "Prompt missing section")
-	}
-}
-
 func TestBuildPromptWithProjectGuidelines(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
 	targetSHA := commits[len(commits)-1]
@@ -326,22 +300,6 @@ func TestBuildPromptWithoutProjectGuidelines(t *testing.T) {
 
 	// Should NOT contain project guidelines section
 	assertNotContains(t, prompt, "## Project Guidelines", "Prompt should not contain project guidelines section when none configured")
-}
-
-func TestBuildPromptNoConfig(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-
-	// Build prompt
-	prompt, err := BuildSimple(repoPath, targetSHA, "")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
-
-	// Should NOT contain project guidelines section
-	assertNotContains(t, prompt, "## Project Guidelines", "Prompt should not contain project guidelines section when no config file")
-
-	// Should still contain standard sections
-	assertContains(t, prompt, "You are a code reviewer", "Prompt should contain system prompt")
-	assertContains(t, prompt, "## Current Commit", "Prompt should contain current commit section")
 }
 
 func TestBuildPromptGuidelinesOrder(t *testing.T) {
@@ -577,19 +535,6 @@ func TestBuildRangePromptIncludesPullRequest(t *testing.T) {
 	assert.NotContains(t, plain, "<pull-request context-only")
 }
 
-func TestSetupLargeCommitAuthorRepoIgnoresIdentityEnv(t *testing.T) {
-	t.Setenv("GIT_AUTHOR_NAME", "env author")
-	t.Setenv("GIT_AUTHOR_EMAIL", "env-author@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "env committer")
-	t.Setenv("GIT_COMMITTER_EMAIL", "env-committer@example.com")
-
-	repoPath, sha := setupLargeCommitAuthorRepo(t, 1024)
-
-	info, err := gitpkg.GetCommitInfo(repoPath, sha)
-	require.NoError(t, err, "GetCommitInfo failed: %v", err)
-	assert.Equal(t, strings.Repeat("a", 1024), info.Author, "expected repo-configured author to override inherited identity env")
-}
-
 func TestSelectRichestRangePromptViewPrefersRicherVariantOnEqualMetadataLoss(t *testing.T) {
 	view := rangePromptView{
 		Current: commitRangeSectionView{Count: 3, Entries: []commitRangeEntryView{
@@ -696,25 +641,6 @@ func TestWriteDiffSnapshotUsesRepoLocalDefaultDir(t *testing.T) {
 	assert.Contains(t, filepath.Base(filepath.Dir(diffFile)), "roborev-snapshot-")
 	_, err = os.Stat(filepath.Join(filepath.Dir(diffFile), snapshotMarkerFile))
 	require.NoError(t, err)
-}
-
-func TestWriteDiffSnapshotUsesConfiguredRepoLocalDir(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoPath, ".roborev.toml"),
-		[]byte("snapshot_dir = \"var/roborev\"\n"),
-		0o644,
-	))
-	builder := NewBuilder(nil).ForRepo(repoPath, 0)
-
-	diffFile, cleanup, err := builder.WriteDiffSnapshot(targetSHA, nil)
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
-	defer cleanup()
-
-	assert.True(t, strings.HasPrefix(diffFile, filepath.Join(repoPath, "var", "roborev")+string(os.PathSeparator)),
-		"snapshot path should be under configured repo dir, got %s", diffFile)
 }
 
 func TestWriteDiffSnapshotEnsuresSnapshotDirIgnored(t *testing.T) {

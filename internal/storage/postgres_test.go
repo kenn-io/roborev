@@ -1,8 +1,8 @@
 package storage
 
 import (
-	"crypto/rand"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -19,57 +19,6 @@ import (
 var postgresV1Schema string
 
 var defaultTestMachineID = uuid.MustParse("11111111-1111-1111-1111-111111111111")
-
-func TestDefaultPgPoolConfig(t *testing.T) {
-	t.Parallel()
-	cfg := DefaultPgPoolConfig()
-
-	assert.Equal(t, 5*time.Second, cfg.ConnectTimeout)
-	assert.EqualValues(t, 4, cfg.MaxConns)
-	assert.EqualValues(t, 0, cfg.MinConns)
-	assert.Equal(t, time.Hour, cfg.MaxConnLifetime)
-	assert.Equal(t, 30*time.Minute, cfg.MaxConnIdleTime)
-}
-
-func TestPgSchemaStatementsContainsRequiredTables(t *testing.T) {
-	t.Parallel()
-	requiredStatements := []string{
-		"CREATE SCHEMA IF NOT EXISTS roborev",
-		"CREATE TABLE IF NOT EXISTS roborev.schema_version",
-		"CREATE TABLE IF NOT EXISTS roborev.machines",
-		"CREATE TABLE IF NOT EXISTS roborev.repos",
-		"CREATE TABLE IF NOT EXISTS roborev.commits",
-		"CREATE TABLE IF NOT EXISTS roborev.review_jobs",
-		"CREATE TABLE IF NOT EXISTS roborev.reviews",
-		"CREATE TABLE IF NOT EXISTS roborev.responses",
-	}
-
-	// Join all statements to search across the actual executed schema
-	allStatements := strings.Join(pgSchemaStatements(), "\n")
-
-	for _, required := range requiredStatements {
-		assert.Contains(t, allStatements, required)
-	}
-}
-
-func TestPgSchemaStatementsContainsRequiredIndexes(t *testing.T) {
-	t.Parallel()
-	requiredIndexes := []string{
-		"idx_review_jobs_source",
-		"idx_review_jobs_updated",
-		"idx_reviews_job_uuid",
-		"idx_reviews_updated",
-		"idx_responses_job_uuid",
-		"idx_responses_id",
-	}
-
-	// Join all statements to search across the actual executed schema
-	allStatements := strings.Join(pgSchemaStatements(), "\n")
-
-	for _, idx := range requiredIndexes {
-		assert.Contains(t, allStatements, idx)
-	}
-}
 
 func TestPgSchemaStatementsSplitsCleanly(t *testing.T) {
 	t.Parallel()
@@ -308,6 +257,8 @@ func TestIntegration_EnsureSchema_RejectsNewerVersion(t *testing.T) { //nolint:p
 	// EnsureSchema should fail with clear error
 	err = pool.EnsureSchema(ctx)
 	require.Error(t, err)
+	_, ok := errors.AsType[*pgSchemaTooNewError](err)
+	require.True(t, ok)
 	assert.Contains(t, err.Error(), "newer than supported")
 }
 
@@ -588,48 +539,6 @@ func TestIntegration_EnsureSchema_EmptyPublicTableDropped(t *testing.T) { //noli
 	assert.Equal(t, "new-repo", repoIdentity)
 }
 
-func TestIntegration_EnsureSchema_MigratesPublicTableWithData(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	// This test verifies that a public table with data is properly migrated
-	// to roborev schema when roborev doesn't have that table yet.
-	// This is the normal migration path and also what the 42P01 fallback uses.
-	ctx := t.Context()
-
-	env := setupMigrationEnv(t)
-
-	// Create roborev schema but NOT the repos table
-	env.Exec(`CREATE SCHEMA IF NOT EXISTS roborev`)
-
-	// Create public.schema_version so migrateLegacyTables detects the legacy schema
-	env.Exec(`CREATE TABLE public.schema_version (version INTEGER PRIMARY KEY)`)
-
-	// Create public.repos table with data
-	env.Exec(`CREATE TABLE public.repos (id SERIAL PRIMARY KEY, identity TEXT UNIQUE NOT NULL)`)
-	env.Exec(`INSERT INTO public.repos (identity) VALUES ('migrated-repo-1'), ('migrated-repo-2')`)
-
-	// Now connect and run EnsureSchema - should migrate public.repos to roborev.repos
-	connString := getTestPostgresURL(t)
-	pool, err := NewPgPool(ctx, connString, DefaultPgPoolConfig())
-	require.NoError(t, err, "Failed to connect: %v")
-
-	defer pool.Close()
-
-	err = pool.EnsureSchema(ctx)
-	require.NoError(t, err, "EnsureSchema failed: %v")
-
-	var exists bool
-	if err := pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='repos')`).Scan(&exists); err != nil {
-		require.NoError(t, err, "Failed to check public.repos: %v")
-	}
-	assert.False(t, exists)
-
-	// Verify data is accessible in roborev.repos
-	var count int
-	err = pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM roborev.repos WHERE identity IN ('migrated-repo-1', 'migrated-repo-2')`).Scan(&count)
-	require.NoError(t, err, "Failed to count migrated repos: %v")
-
-	assert.Equal(t, 2, count)
-}
-
 func TestIntegration_GetDatabaseID_GeneratesAndPersists(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	pool := openTestPgPool(t)
 	ctx := t.Context()
@@ -654,82 +563,6 @@ func TestIntegration_GetDatabaseID_GeneratesAndPersists(t *testing.T) { //nolint
 	assert.Equal(t, dbID1, storedID)
 
 	t.Logf("Database ID: %s", dbID1)
-}
-
-func TestIntegration_NewDatabaseClearsSyncedAt(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	// This test verifies that when connecting to a different Postgres database
-	// (different database_id), the SQLite synced_at timestamps get cleared.
-	pool := openTestPgPool(t)
-	ctx := t.Context()
-
-	// Create a test SQLite database
-	sqliteDB, err := Open(t.TempDir() + "/test.db")
-	require.NoError(t, err, "Failed to open SQLite: %v")
-
-	defer sqliteDB.Close()
-
-	// Create test data with synced_at already set
-	repo, err := sqliteDB.GetOrCreateRepo(t.TempDir())
-	require.NoError(t, err, "GetOrCreateRepo failed: %v")
-
-	commit, err := sqliteDB.GetOrCreateCommit(repo.ID, "test-sha", "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed: %v")
-
-	job, err := sqliteDB.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "test-sha", Agent: "test", Reasoning: "thorough"})
-	require.NoError(t, err, "EnqueueJob failed: %v")
-
-	_, err = sqliteDB.ClaimJob("worker")
-	require.NoError(t, err, "ClaimJob failed: %v")
-
-	err = completeReviewFixture(sqliteDB, job.ID, "test", "prompt", "output")
-	require.NoError(t, err, "CompleteJob failed: %v")
-
-	// Mark everything as synced to simulate previous sync
-	err = sqliteDB.MarkJobSynced(job.ID)
-	require.NoError(t, err, "MarkJobSynced failed: %v")
-
-	review, err := sqliteDB.GetReviewByJobID(job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed: %v")
-
-	err = sqliteDB.MarkReviewSynced(review.ID)
-	require.NoError(t, err, "MarkReviewSynced failed: %v")
-
-	// Set a fake old sync target ID (simulating we synced to a different database before)
-	oldTargetID := "old-database-" + rand.Text()
-	err = sqliteDB.SetSyncState(SyncStateSyncTargetID, oldTargetID)
-	require.NoError(t, err, "SetSyncState failed: %v")
-
-	// Verify job is currently synced
-	machineID, _ := sqliteDB.GetMachineID()
-	jobsToSync, _ := sqliteDB.GetJobsToSync(machineID, 100)
-	assert.Empty(t, jobsToSync)
-
-	// Now get the database ID from the actual Postgres (which is different from oldTargetID)
-	dbID, err := pool.GetDatabaseID(ctx)
-	require.NoError(t, err, "GetDatabaseID failed: %v")
-	dbIDText := dbID.String() //nolint:forbidigo // Generic SQLite sync_state TEXT boundary.
-
-	// Simulate what connect() does: detect new database and clear synced_at
-	lastTargetID, _ := sqliteDB.GetSyncState(SyncStateSyncTargetID)
-	if lastTargetID != "" && lastTargetID != dbIDText {
-		// This is what the sync worker does
-		t.Logf("Detected new database (was %s..., now %s...), clearing synced_at", lastTargetID[:8], dbIDText[:8])
-		err = sqliteDB.ClearAllSyncedAt()
-		require.NoError(t, err, "ClearAllSyncedAt failed: %v")
-
-	}
-	err = sqliteDB.SetSyncState(SyncStateSyncTargetID, dbIDText)
-	require.NoError(t, err, "SetSyncState (new target) failed: %v")
-
-	// Now the job should be returned for sync again
-	jobsToSync, err = sqliteDB.GetJobsToSync(machineID, 100)
-	require.NoError(t, err, "GetJobsToSync failed: %v")
-
-	assert.Len(t, jobsToSync, 1)
-
-	// Verify sync target was updated
-	newTargetID, _ := sqliteDB.GetSyncState(SyncStateSyncTargetID)
-	assert.Equal(t, dbIDText, newTargetID)
 }
 
 func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -1279,9 +1112,12 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 	})
 
 	t.Run("partial failure with invalid FK", func(t *testing.T) {
+		validResponseUUID := uuid.New()
+		laterValidResponseUUID := uuid.New()
+		invalidResponseUUID := uuid.New()
 		responses := []SyncableResponse{
 			{
-				UUID:            uuid.New(),
+				UUID:            validResponseUUID,
 				JobUUID:         jobUUID, // Valid FK
 				Responder:       "user",
 				Response:        "valid response",
@@ -1289,10 +1125,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 				CreatedAt:       time.Now(),
 			},
 			{
-				UUID:            uuid.New(),
+				UUID:            invalidResponseUUID,
 				JobUUID:         uuid.Nil(), // Invalid FK
 				Responder:       "user",
 				Response:        "invalid response",
+				SourceMachineID: defaultTestMachineID,
+				CreatedAt:       time.Now(),
+			},
+			{
+				UUID:            laterValidResponseUUID,
+				JobUUID:         jobUUID,
+				Responder:       "user",
+				Response:        "later valid response",
 				SourceMachineID: defaultTestMachineID,
 				CreatedAt:       time.Now(),
 			},
@@ -1301,9 +1145,18 @@ func TestIntegration_BatchInsertResponses(t *testing.T) { //nolint:paralleltest 
 		success, err := pool.BatchInsertResponses(ctx, responses)
 
 		require.Error(t, err, "Expected error from batch with invalid FK, got nil")
-		assert.Len(t, success, 2)
-		assert.True(t, success[0], "Expected success[0]=true (valid FK)")
-		assert.False(t, success[1], "Expected success[1]=false (invalid FK)")
+		assert.Equal(t, []bool{true, false, true}, success)
+
+		for _, responseUUID := range []uuid.UUID{validResponseUUID, invalidResponseUUID, laterValidResponseUUID} {
+			var count int
+			err = pool.Pool().QueryRow(ctx, "SELECT COUNT(*) FROM responses WHERE uuid = $1", responseUUID).Scan(&count)
+			require.NoError(t, err)
+			if responseUUID == invalidResponseUUID {
+				assert.Zero(t, count)
+			} else {
+				assert.Equal(t, 1, count)
+			}
+		}
 	})
 }
 

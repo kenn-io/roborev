@@ -279,10 +279,6 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	if err := wrapped.widenAutoDesignDedupRefIndex(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("widen auto-design dedup index: %w", err)
-	}
 	if _, err := wrapped.GetDatabaseID(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize database ID: %w", err)
@@ -2579,21 +2575,6 @@ func (db *DB) migrateReviewJobsConstraintsForAutoDesign() error {
 		return err
 	}
 
-	return tx.Commit()
-}
-
-// widenAutoDesignDedupRefIndex runs on every start. The baseline migration
-// keeps the narrow dedup_ref index while duplicates exist and never runs
-// again, so this step installs the wider index once they are gone.
-func (db *DB) widenAutoDesignDedupRefIndex() error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := ensureAutoDesignDedupRefIndex(tx); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 

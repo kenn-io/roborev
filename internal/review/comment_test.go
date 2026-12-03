@@ -54,44 +54,42 @@ func TestProseCommentKeepsFindingCodeAndUnlabelledText(t *testing.T) {
 	assert.Equal("Unlabelled review text.", FormatComment(PrepareComment(CommentConfig{MinSeverity: "high"}, ReviewResult{Output: "Unlabelled review text.", MinSeverity: "high"})))
 }
 
-func TestProseCommentTimestampedSeparatorEndsFinding(t *testing.T) {
-	result := ReviewResult{
-		Output:      "### Low\nMinor naming issue.\n\n[2026-10-08 07:53am]   ---\n\nAn unlabelled concern.",
-		MinSeverity: "high",
+func TestProseCommentSectionBoundaries(t *testing.T) {
+	tests := []struct {
+		name        string
+		output      string
+		minSeverity string
+	}{
+		{
+			name:        "timestamped hyphen separator ends finding",
+			output:      "### Low\nMinor naming issue.\n\n[2026-10-08 07:53am]   ---\n\nAn unlabelled concern.",
+			minSeverity: "high",
+		},
+		{
+			name:        "timestamped asterisk separator ends finding",
+			output:      "### Low\nMinor naming issue.\n\n[2026-10-08 07:53am] ***\n\nAn unlabelled concern.",
+			minSeverity: "high",
+		},
+		{
+			name:        "timestamped heading ends finding",
+			output:      "[2026-10-08 07:53am] ### Low\nMinor naming issue.\n\n[2026-10-08 07:53am] ### Additional concerns\nAn unlabelled concern.",
+			minSeverity: "high",
+		},
+		{
+			name:        "keeps unlabelled prefix",
+			output:      "An unlabelled concern.\n\n### Low\nMinor naming issue.",
+			minSeverity: "medium",
+		},
 	}
-	comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
-	assert.Contains(t, comment, "An unlabelled concern.")
-	assert.NotContains(t, comment, "Minor naming issue.")
-}
 
-func TestProseCommentTimestampedAsteriskSeparatorEndsFinding(t *testing.T) {
-	result := ReviewResult{
-		Output:      "### Low\nMinor naming issue.\n\n[2026-10-08 07:53am] ***\n\nAn unlabelled concern.",
-		MinSeverity: "high",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ReviewResult{Output: tt.output, MinSeverity: tt.minSeverity}
+			comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
+			assert.Contains(t, comment, "An unlabelled concern.")
+			assert.NotContains(t, comment, "Minor naming issue.")
+		})
 	}
-	comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
-	assert.Contains(t, comment, "An unlabelled concern.")
-	assert.NotContains(t, comment, "Minor naming issue.")
-}
-
-func TestProseCommentTimestampedHeadingEndsFinding(t *testing.T) {
-	result := ReviewResult{
-		Output:      "[2026-10-08 07:53am] ### Low\nMinor naming issue.\n\n[2026-10-08 07:53am] ### Additional concerns\nAn unlabelled concern.",
-		MinSeverity: "high",
-	}
-	comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
-	assert.Contains(t, comment, "An unlabelled concern.")
-	assert.NotContains(t, comment, "Minor naming issue.")
-}
-
-func TestProseCommentKeepsUnlabelledPrefix(t *testing.T) {
-	result := ReviewResult{
-		Output:      "An unlabelled concern.\n\n### Low\nMinor naming issue.",
-		MinSeverity: "medium",
-	}
-	comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
-	assert.Contains(t, comment, "An unlabelled concern.")
-	assert.NotContains(t, comment, "Minor naming issue.")
 }
 
 func TestLegacyCommentPreservesMarkdownAndDisplayFilter(t *testing.T) {

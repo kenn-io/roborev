@@ -403,12 +403,6 @@ func TestListTrustedRepoCollaborators_FiltersToMaintainAndAdmin(t *testing.T) {
 	assert.NotContains(t, trusted, "eve")
 }
 
-func TestCloneURL(t *testing.T) {
-	plain, err := CloneURL("owner/repo")
-	require.NoError(t, err)
-	assert.Equal(t, "https://github.com/owner/repo.git", plain)
-}
-
 // Silent cleanup must never create, including after an update loses its target.
 func TestUpdateExistingPRComment(t *testing.T) {
 	for _, tc := range []struct {

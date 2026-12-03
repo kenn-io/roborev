@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,19 +19,33 @@ import (
 // pointing at a stale binary; repairing at daemon startup self-heals them
 // because the post-upgrade daemon always runs the new binary.
 func repairRegisteredHooks(ctx context.Context, repos []storage.Repo) {
-	// A daemon run from `go run` or a test binary would bake an ephemeral
-	// path into hooks; leave hooks alone in that case.
-	if exe, err := os.Executable(); err != nil || kitdaemon.IsEphemeralExecutable(exe) {
+	binary, err := daemonHookBinary()
+	if errors.Is(err, errEphemeralDaemon) {
 		return
 	}
-	resolution, err := githook.ResolveRoborevPath("")
 	if err != nil {
 		log.Printf("Warning: hook repair skipped: %v", err)
 		return
 	}
 	for _, repo := range repos {
-		repairRepoHooksAtStartup(ctx, repo.RootPath, resolution.Path)
+		repairRepoHooksAtStartup(ctx, repo.RootPath, binary)
 	}
+}
+
+var errEphemeralDaemon = errors.New("this daemon runs from a temporary build, so it can't write Git hooks")
+
+// daemonHookBinary returns the roborev path the daemon bakes into hooks. A
+// daemon run from `go run` or a test binary would bake an ephemeral path, so
+// it returns errEphemeralDaemon instead.
+func daemonHookBinary() (string, error) {
+	if exe, err := os.Executable(); err != nil || kitdaemon.IsEphemeralExecutable(exe) {
+		return "", errEphemeralDaemon
+	}
+	resolution, err := githook.ResolveRoborevPath("")
+	if err != nil {
+		return "", err
+	}
+	return resolution.Path, nil
 }
 
 func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {

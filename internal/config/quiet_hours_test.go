@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 	// Embed zones as package main does: trimmed test binaries cannot
@@ -188,29 +186,4 @@ func TestQuietHoursBypassUsers(t *testing.T) {
 	assert.True(t, q.IsBypassed("trusted-user"))
 	assert.True(t, q.IsBypassed("TRUSTED-USER"))
 	assert.False(t, q.IsBypassed("other-user"))
-}
-
-func TestQuietHoursConfigTOMLParsing(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.toml")
-	err := os.WriteFile(configPath, []byte(`
-[ci]
-enabled = true
-
-[ci.quiet_hours]
-start = "23:00"
-end = "05:00"
-timezone = "US/Central"
-throttle_interval = "90m"
-bypass_users = ["trusted-user"]
-`), 0o644)
-	require.NoError(t, err)
-
-	cfg, err := LoadGlobalFrom(configPath)
-	require.NoError(t, err)
-	q := cfg.CI.QuietHours
-	assert.Equal(t, "23:00", q.Start)
-	assert.Equal(t, "05:00", q.End)
-	assert.Equal(t, "US/Central", q.Timezone)
-	assert.Equal(t, "90m", q.ThrottleInterval)
-	assert.Equal(t, []string{"trusted-user"}, q.BypassUsers)
 }

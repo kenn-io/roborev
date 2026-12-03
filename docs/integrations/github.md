@@ -565,11 +565,12 @@ the pull request's `roborev` status, which can be on the same commit after a
 fast-forward merge. It is informational: as with the pull request status, its
 state reports whether the review ran, and its description reports the result.
 
-A status that GitHub does not accept right away is sent again on the next poll.
-The poller stops trying when GitHub will never accept it: the daemon has no
-GitHub credentials, the token cannot write commit statuses, or GitHub no longer
-has the commit. When the GitHub App token request fails, the status is retried,
-even if the fallback token was refused. The review itself is still stored.
+A status that GitHub does not accept is sent again on each poll, including when
+credentials are missing or cannot write statuses. Once the review finished more
+than 72 hours ago, the next refused send stops retries and the daemon log names
+the commit. A 422 response, such as for a commit removed by a force push, stops
+retries immediately. Results given up on before this change stay settled. The
+review itself is still stored.
 
 | State | Description | When |
 |-------|-------------|------|
@@ -860,12 +861,13 @@ matrix has no synthesis instructions setting; use a named panel for that.
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
-nothing survives the display filters. Defaults preserve existing behavior:
+nothing survives the display filters. The defaults are:
 
 ```toml
 [ci]
 comment_max_findings = 0   # Unlimited structured findings
 comment_when_clean = true # Create comments even when no findings survive
+comment_show_all = false # Fold eligible nits and unlikely findings
 # comment_min_confidence = 0.8 # Optional; unset disables confidence filtering
 ```
 
@@ -889,23 +891,34 @@ saving, or reloading configuration. If confidence removes a finding that passed
 the severity filter and no findings remain, the comment says "No findings match
 the comment filters." Confidence does not filter prose.
 
-Set `comment_when_clean = false` to avoid creating a comment when structured
-synthesis has no findings after filtering, even if the stored review has
-findings. Severity-parsed prose is also silent when no labelled findings or
-unlabelled blocks survive. Verbatim prose and legacy Markdown remain
-publishable, even if their text says the review is clean. Roborev does not infer
-cleanliness from text or the stored verdict. With `upsert_comments = true`,
-silent reviews update an existing marker comment to the no-findings line.
-Missing or deleted comments are successful no-ops; cleanup never creates a
-replacement. Permission and transient delivery errors keep the normal error and
-retry behavior.
+By default, structured CI comments apply the severity and confidence floors and
+finding cap, then fold nits and unlikely findings into a collapsible section.
+High, Critical, and security findings remain in the main list. Set
+`comment_show_all = true` globally or per repository to show every structured
+finding inline, ignoring the comment severity and confidence floors and finding
+cap. The setting also applies to structured GitHub comments from
+`roborev ci review`, including structured raw fallback comments. Text-only and
+legacy comments keep their existing filters. Stored reviews retain every
+finding. Comments show the review verdict and counts of inline and folded
+findings.
 
-All three settings accept per-repo `[ci]` overrides in `.roborev.toml`. An
+Set `comment_when_clean = false` to avoid creating a comment when structured
+synthesis has no inline findings after the display filters, even if the stored
+review has findings. Folded findings alone do not create a comment.
+Severity-parsed prose is also silent when no labelled findings or unlabelled
+blocks survive. Verbatim prose and legacy Markdown remain publishable, even if
+their text says the review is clean. Roborev does not infer cleanliness from
+text or the stored verdict. With `upsert_comments = true`, silent reviews update
+an existing marker comment to the no-findings line. Missing or deleted comments
+are successful no-ops; cleanup never creates a replacement. Permission and
+transient delivery errors keep the normal error and retry behavior.
+
+All four settings accept per-repo `[ci]` overrides in `.roborev.toml`. An
 explicit repo cap of `0` restores unlimited findings; a confidence floor of `0`
-disables a global floor; an explicit `true` restores clean comments. These
-settings apply only to synthesized GitHub daemon comments. Raw member fallback
-diagnostics, daemon-free `roborev ci`, and GitLab keep existing behavior.
-Complete stored reviews, verdicts, prompts, and execution statuses are
+disables a global floor; an explicit `true` restores clean comments. The other
+display settings apply only to synthesized GitHub daemon comments. Raw member
+fallback diagnostics, daemon-free `roborev ci`, and GitLab keep their existing
+behavior. Complete stored reviews, verdicts, prompts, and execution statuses are
 unchanged. Unlike these display settings, `ci.min_severity` also controls the
 synthesis verdict.
 
@@ -1145,6 +1158,11 @@ outcome:
 PR comments require usable review output. Failed attempts keep their agent
 errors and command output in local logs and state for diagnosis.
 
+If GitHub refuses a review comment with HTTP 422, roborev stops retrying it,
+records the run as `abandoned`, and sets the commit status to `error` with
+"Review failed to post". The daemon log includes GitHub's response. A 422 saying
+comments were submitted too quickly or flagged as spam keeps retrying.
+
 If panel members produced review output but the synthesis agent hits quota or a
 transient provider failure, roborev now retries the panel instead of posting the
 degraded raw-member fallback. Genuine synthesis failures still fall back to the
@@ -1203,6 +1221,7 @@ set, it takes priority over the matrix fields for that repo.
 | `min_severity` | string | `"low"` | Lowest severity that fails the review: `low`, `medium`, `high`, or `critical`. Lower findings remain in stored reviews but are hidden in PR comments |
 | `comment_min_confidence` | float | global `comment_min_confidence` | Minimum recorded synthesis confidence in GitHub daemon comments. Finite `0`–`1`. Zero disables filtering. |
 | `comment_max_findings` | int | global `comment_max_findings` | Maximum structured findings in synthesized GitHub daemon comments; `0` restores unlimited |
+| `comment_show_all` | bool | global `comment_show_all` | Show all findings inline in CI comments |
 | `comment_when_clean` | bool | global `comment_when_clean` | Create synthesized GitHub daemon comments when no findings survive display filters |
 | `upsert_comments` | bool | global `upsert_comments` | Override global comment upsert setting for this repo |
 | `include_costs` | bool | global `include_costs` | Include token cost estimates in PR comment footers for this repo |
@@ -1247,6 +1266,7 @@ set, it takes priority over the matrix fields for that repo.
 | `check_reasoning` | string | `"standard"` | Reasoning level for the checker. Global only |
 | `comment_min_confidence` | float | unset | Minimum recorded synthesis confidence in GitHub daemon comments. Finite `0`–`1`. Unset disables filtering. |
 | `comment_max_findings` | int | `0` | Maximum structured findings in synthesized GitHub daemon comments; `0` is unlimited |
+| `comment_show_all` | bool | `false` | Show all findings inline in CI comments |
 | `comment_when_clean` | bool | `true` | Create synthesized GitHub daemon comments when no findings survive display filters |
 | `upsert_comments` | bool | `false` | Update existing PR comments instead of creating new ones |
 | `include_costs` | bool | `false` | Include token cost estimates in PR comment footers |
@@ -1255,7 +1275,8 @@ set, it takes priority over the matrix fields for that repo.
 
 Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
 uses `job-<id>` as the default label. Session logs are in the `sessions/`
-directory there. Label components may not begin with the reserved
+directory there, and `roborev.json` records the label as `{"label":"team/case"}`
+for AgentsView to read. Label components may not begin with the reserved
 `.codex-run-v1-` prefix. Roborev does not prune these files.
 
 When `agents` is empty, the poller auto-detects the first available agent from:

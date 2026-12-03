@@ -577,8 +577,93 @@ func TestPanelRepoIdentityMismatchPostsNothing(t *testing.T) {
 	assert.Nil(attempt, "repo mismatch deletes its attempt row")
 }
 
-// TestPanelPermanentPostErrorAbandons covers the permanent-GitHub-error path: an
-// inaccessible repo/PR sets an error status and finalizes the row (never retry).
+func TestPanelRefusedCommentAbandons(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/example-org/example-repo.git")
+	statuses := h.CaptureCommitStatuses()
+	captureStatus := h.Poller.setCommitStatusFn
+	sends := map[int]int{}
+	h.Poller.postPRCommentFn = func(_ string, pr int, _ string) error {
+		sends[pr]++
+		if pr == 20 {
+			return fmt.Errorf("posting comment: %w", &googlegithub.ErrorResponse{
+				Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}},
+				Message:  "Validation Failed", Errors: []googlegithub.Error{{Message: "body is too long"}},
+			})
+		}
+		return nil
+	}
+	var refusedPanel *storage.CIPanel
+	for _, pr := range []int{20, 21} {
+		head := fmt.Sprintf("head-%d", pr)
+		panel, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", pr, head, "base.."+head,
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
+		if pr == 20 {
+			refusedPanel = panel
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
+	}
+	_, err := h.DB.ExecContext(t.Context(), `CREATE TRIGGER fail_refusal BEFORE UPDATE OF posted_at ON ci_pr_panels
+		WHEN NEW.pr_number = 20 AND NEW.posted_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'temporary failure'); END`)
+	require.NoError(t, err)
+	fallbackCalled := false
+	h.Poller.setCommitStatusFn = func(repo, sha, state, desc string) error {
+		if sha == "head-20" {
+			fallbackCalled = true
+			won, err := h.DB.ClaimPanelForPosting(refusedPanel.ID, panelPostingStaleWindow)
+			require.NoError(t, err)
+			assert.False(t, won, "fallback status holds the posting claim")
+		}
+		return captureStatus(repo, sha, state, desc)
+	}
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	require.True(t, fallbackCalled)
+	assert.Contains(t, *statuses, capturedStatus{Repo: "example-org/example-repo", SHA: "head-20", State: "error", Desc: "Review failed to post"})
+	won, err := h.DB.ClaimPanelForPosting(refusedPanel.ID, panelPostingStaleWindow)
+	require.NoError(t, err)
+	require.True(t, won, "fallback status releases the posting claim")
+	require.NoError(t, h.DB.ReleasePanelPostClaim(refusedPanel.ID))
+	_, err = h.DB.ExecContext(t.Context(), "DROP TRIGGER fail_refusal")
+	require.NoError(t, err)
+	h.Poller.setCommitStatusFn = captureStatus
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+	assert.Equal(t, map[int]int{20: 1, 21: 1}, sends)
+	panel, err := h.DB.GetCIPanelByPRSHA("example-org/example-repo", 21, "head-21")
+	require.NoError(t, err)
+	require.NotNil(t, panel.Outcome)
+	assert.Equal(t, storage.PanelOutcomeReviewPosted, *panel.Outcome)
+	panel, err = h.DB.GetCIPanelByPRSHA("example-org/example-repo", 20, "head-20")
+	require.NoError(t, err)
+	require.NotNil(t, panel.Outcome)
+	assert.Equal(t, storage.PanelOutcomeAbandoned, *panel.Outcome)
+}
+
+func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
+	for name, postErr := range map[string]error{
+		"timeout":      context.DeadlineExceeded,
+		"spam":         &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}}, Errors: []googlegithub.Error{{Message: "was submitted too quickly"}}},
+		"spam message": &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodPost}}, Message: "was submitted too quickly"},
+		"lookup":       &googlegithub.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: &http.Request{Method: http.MethodGet}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/example-org/example-repo.git")
+			h.CaptureCommitStatuses()
+			h.Poller.postPRCommentFn = func(string, int, string) error { return postErr }
+			panel, synth, _ := h.seedCIPanelRun(t, "example-org/example-repo", 20, "head-20", "base..head-20",
+				[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
+			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
+			h.Poller.reconcilePanelPosting(t.Context(), "example-org/example-repo")
+			got, err := h.DB.GetCIPanelByPRSHA("example-org/example-repo", 20, "head-20")
+			require.NoError(t, err)
+			assert.Nil(t, got.Outcome)
+			won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
+			require.NoError(t, err)
+			assert.True(t, won)
+		})
+	}
+}
+
+// TestPanelPermanentPostErrorAbandons covers inaccessible repos and PRs.
 func TestPanelPermanentPostErrorAbandons(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")

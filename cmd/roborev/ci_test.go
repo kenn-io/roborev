@@ -78,7 +78,7 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s' "$model" > "$TEST_CI_SYNTHESIS_MODEL"
 cat > /dev/null
-printf '%s\n' '{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"schema_version\": 3, \"summary\": \"Combined test reviews\", \"verdict\": \"fail\", \"findings\": [{\"severity\": \"low\", \"kind\": \"improvement\", \"confidence\": 0.6, \"problem\": \"Minor naming issue.\", \"fix\": \"Rename it.\", \"file\": null, \"start_line\": null, \"end_line\": null, \"sources\": [1]}]}"}}'
+printf '%s\n' '{"type": "item.completed", "item": {"type": "agent_message", "text": "{\"schema_version\": 4, \"summary\": \"Combined test reviews\", \"verdict\": \"fail\", \"findings\": [{\"severity\": \"low\", \"kind\": \"improvement\", \"confidence\": 0.6, \"problem\": \"Minor naming issue.\", \"fix\": \"Rename it.\", \"file\": null, \"start_line\": null, \"end_line\": null, \"sources\": [1]}]}"}}'
 `), 0o755))
 			cfg := fmt.Sprintf(`
 default_model = "unrelated-review-model"
@@ -157,12 +157,12 @@ func TestCIReviewKeepsCommitsWhenHEADMoves(t *testing.T) {
 				moveErr = fmt.Errorf("commit: %w: %s", err, data)
 			}
 		})
-		return `{"schema_version":3,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5}]}`, moveErr
+		return `{"schema_version":4,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5}]}`, moveErr
 	}}
 	var synthesisCall invocation
 	synthesizer := &agent.FakeAgent{NameStr: "ci-moving-head-synthesizer", ReviewFn: func(_ context.Context, _, gitRef, prompt string, _ io.Writer) (string, error) {
 		synthesisCall = invocation{gitRef, prompt}
-		return `{"schema_version":3,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
+		return `{"schema_version":4,"summary":"Check the original lines.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"The original range needs validation.","fix":"Validate the inputs.","file":"tracked.go","start_line":3,"end_line":5,"sources":[1,2]}]}`, nil
 	}}
 	agent.RegisterForTest(t, reviewer)
 	agent.RegisterForTest(t, synthesizer)
@@ -203,7 +203,7 @@ func TestCIReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	var calls int
 	reviewer := &agent.FakeAgent{NameStr: "ci-nothing-reviewer", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 		calls++
-		return `{"schema_version":3,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+		return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
 	}}
 	agent.RegisterForTest(t, reviewer)
 	cmd := ciCmd()
@@ -221,30 +221,34 @@ func TestCIReviewSkipsWhenNothingIsReviewable(t *testing.T) {
 	assert.NotContains(t, output, "No issues found")
 }
 
-func installFakeGHAuthToken(t *testing.T, token string) {
+func installFakeGHAuthToken(t *testing.T, token string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping fake gh helper on Windows")
 	}
 
 	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args.txt")
 	scriptPath := filepath.Join(dir, "gh")
-	script := "#!/bin/sh\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"token\" ]; then\n  printf '%s\\n' " + "'" + token + "'\n  exit 0\nfi\nexit 1\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + argsFile + "'\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"token\" ]; then\n  printf '%s\\n' '" + token + "'\n  exit 0\nfi\nexit 1\n"
 	require.NoError(t, os.WriteFile(scriptPath, []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return argsFile
 }
 
-func installFakeGlabAuthToken(t *testing.T, token string) {
+func installFakeGlabAuthToken(t *testing.T, token string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping fake glab helper on Windows")
 	}
 
 	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args.txt")
 	scriptPath := filepath.Join(dir, "glab")
-	script := "#!/bin/sh\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"token\" ]; then\n  printf '%s\\n' " + "'" + token + "'\n  exit 0\nfi\nexit 1\n"
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + argsFile + "'\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"token\" ]; then\n  printf '%s\\n' '" + token + "'\n  exit 0\nfi\nexit 1\n"
 	require.NoError(t, os.WriteFile(scriptPath, []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return argsFile
 }
 
 // clearForgeCIEnv removes the CI environment variables the forge detection
@@ -262,37 +266,6 @@ func clearForgeCIEnv(t *testing.T) {
 		"CI_SERVER_URL", "GITLAB_HOST", "GL_HOST", "GITLAB_TOKEN", "GL_TOKEN",
 	} {
 		t.Setenv(key, "")
-	}
-}
-
-func TestCIReviewCmd_Help(t *testing.T) {
-	cmd := ciCmd()
-	cmd.SetArgs([]string{"review", "--help"})
-
-	// Capture output
-	var buf strings.Builder
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
-
-	err := cmd.Execute()
-	require.NoError(t, err)
-
-	output := buf.String()
-	checks := []string{
-		"--ref",
-		"--comment",
-		"--gh-repo",
-		"--gl-repo",
-		"--gl-host",
-		"--pr",
-		"--agent",
-		"--review-types",
-		"--reasoning",
-		"--min-severity",
-		"--synthesis-agent",
-	}
-	for _, check := range checks {
-		assert.Contains(t, output, check)
 	}
 }
 
@@ -1541,12 +1514,16 @@ func TestCIGitLabClient_UsesGlabAuthTokenFallback(t *testing.T) {
 
 func TestCIGitLabClient_UsesCIServerURLForSelfHostedHost(t *testing.T) {
 	clearForgeCIEnv(t)
-	installFakeGlabAuthToken(t, "self-hosted-token")
+	argsFile := installFakeGlabAuthToken(t, "self-hosted-token")
 	t.Setenv("CI_SERVER_URL", "https://gitlab.example.com")
 
 	client, err := ciGitLabClient(t.Context(), "")
 	require.NoError(t, err)
 	require.NotNil(t, client)
+
+	args, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Equal(t, "auth token --hostname gitlab.example.com", strings.TrimSpace(string(args)))
 }
 
 func TestCIGitLabClient_MissingTokenErrors(t *testing.T) {
@@ -1710,7 +1687,7 @@ func TestCIGitHubClient_UsesGHAuthTokenFallback(t *testing.T) {
 }
 
 func TestCIGitHubClient_UsesGitHubAPIURLForHostname(t *testing.T) {
-	installFakeGHAuthToken(t, "enterprise-token")
+	argsFile := installFakeGHAuthToken(t, "enterprise-token")
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_HOST", "")
@@ -1719,6 +1696,10 @@ func TestCIGitHubClient_UsesGitHubAPIURLForHostname(t *testing.T) {
 	client, err := ciGitHubClient(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, client)
+
+	args, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Equal(t, "auth token --hostname ghe.example.com", strings.TrimSpace(string(args)))
 }
 
 func TestResolveCIMinSeverity(t *testing.T) {

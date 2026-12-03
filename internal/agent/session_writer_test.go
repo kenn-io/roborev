@@ -6,35 +6,26 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestSessionCaptureWriter_LongLineChunkingCost(t *testing.T) {
-	require := require.New(t)
-	payload := bytes.Repeat([]byte("x"), 16<<20)
-	var elapsed [2]time.Duration
-	for i, chunkSize := range []int{4096, 65536} {
-		w := NewSessionCaptureWriter(io.Discard, nil, nil)
-		w.buf.Grow(len(payload))
-		result := testing.Benchmark(func(b *testing.B) {
-			for b.Loop() {
-				w.buf.Reset()
-				for offset := 0; offset < len(payload); offset += chunkSize {
-					_, _ = w.Write(payload[offset : offset+chunkSize])
-				}
-			}
-		})
-		elapsed[i] = time.Duration(result.NsPerOp())
-		require.Equal(payload, w.buf.Bytes())
+	const chunkSize, chunks = 4096, 16
+	payload := bytes.Repeat([]byte("x"), chunkSize*chunks)
+	w := NewSessionCaptureWriter(io.Discard, nil, nil)
+	scanned := 0
+	w.indexNewline = func(b []byte) int {
+		scanned += len(b)
+		return bytes.IndexByte(b, '\n')
 	}
-	// Both cases copy the same bytes. Rescanning the unfinished line costs
-	// about 16 times as much with 16 times as many chunks. Allow an eightfold
-	// difference for lock overhead and timing noise. Calibrated benchmarks
-	// avoid individual samples rounding to zero on Windows. Preallocation
-	// isolates scanning.
-	require.Less(elapsed[0], 8*elapsed[1], "4KiB and 64KiB chunks: %v", elapsed)
+	for offset := 0; offset < len(payload); offset += chunkSize {
+		_, _ = w.Write(payload[offset : offset+chunkSize])
+	}
+	require.Equal(t, payload, w.buf.Bytes())
+	// Each byte is scanned once. Rescanning the unfinished line on every
+	// chunk would scan about chunks/2 times as many.
+	require.Equal(t, len(payload), scanned)
 }
 
 func TestSessionCaptureWriter_Chunking(t *testing.T) {

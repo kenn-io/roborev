@@ -3589,6 +3589,8 @@ components:
           type: integer
         repo:
           $ref: "#/components/schemas/Repo"
+        review_counts:
+          type: boolean
         running_jobs:
           format: int64
           type: integer
@@ -3644,6 +3646,9 @@ components:
           type: string
         name:
           type: string
+        review_count:
+          format: int64
+          type: integer
         root_path:
           type: string
       required:
@@ -5248,6 +5253,17 @@ components:
         - pass_rate
         - resolution_rate
       type: object
+    WebBackupSettings:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        model:
+          type: string
+      required:
+        - agent
+        - model
+      type: object
     WebBootstrapInputBody:
       additionalProperties: false
       properties:
@@ -5258,6 +5274,28 @@ components:
           format: uri
           readOnly: true
           type: string
+      type: object
+    WebBudgetSettings:
+      additionalProperties: false
+      properties:
+        agent_costs:
+          additionalProperties:
+            format: int64
+            type: integer
+          type: object
+        daily_limit_cents:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        reserve_floor_cents:
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - daily_limit_cents
+        - reserve_floor_cents
+        - agent_costs
       type: object
     WebLoginRequest:
       additionalProperties: false
@@ -5275,6 +5313,85 @@ components:
       required:
         - token
       type: object
+    WebRepositories:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositories.json
+          format: uri
+          readOnly: true
+          type: string
+        repositories:
+          items:
+            $ref: "#/components/schemas/WebRepository"
+          type: array
+      required:
+        - repositories
+      type: object
+    WebRepository:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        paused:
+          type: boolean
+        root_path:
+          type: string
+      required:
+        - name
+        - root_path
+        - paused
+      type: object
+    WebRepositoryAddInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryAddInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        path:
+          type: string
+      required:
+        - path
+      type: object
+    WebRepositoryPausedInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryPausedInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        paused:
+          type: boolean
+        root_path:
+          type: string
+      required:
+        - root_path
+        - paused
+      type: object
+    WebRepositoryRemoveInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryRemoveInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        root_path:
+          type: string
+      required:
+        - root_path
+      type: object
     WebSessionCapabilities:
       additionalProperties: false
       properties:
@@ -5282,12 +5399,15 @@ components:
           type: boolean
         cancel_review_job:
           type: boolean
+        edit_settings:
+          type: boolean
         rerun_job:
           type: boolean
       required:
         - cancel_any_job
         - cancel_review_job
         - rerun_job
+        - edit_settings
       type: object
     WebSessionCredentials:
       additionalProperties: false
@@ -5355,6 +5475,192 @@ components:
       required:
         - authentication
         - authenticated
+      type: object
+    WebSettings:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebSettings.json
+          format: uri
+          readOnly: true
+          type: string
+        agents:
+          items:
+            $ref: "#/components/schemas/WebSettingsAgent"
+          type: array
+        analysis:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        auto_close_passing_reviews:
+          type: boolean
+        backup:
+          $ref: "#/components/schemas/WebBackupSettings"
+        budget:
+          $ref: "#/components/schemas/WebBudgetSettings"
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        fix:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        job_log_retention_days:
+          description: Days to keep job logs; zero keeps them forever.
+          format: int64
+          type: integer
+        job_timeout_minutes:
+          description: Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+          format: int64
+          type: integer
+        max_workers:
+          description: Changed values must be at least 1.
+          format: int64
+          type: integer
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
+        pinned_max_workers:
+          format: int64
+          type: integer
+        prompt_retention_days:
+          description: Days to keep prompts; zero keeps them forever.
+          format: int64
+          type: integer
+        review:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        review_guidelines:
+          type: string
+        review_min_severity:
+          type: string
+        revision:
+          type: string
+      required:
+        - agents
+        - pinned_max_workers
+        - max_workers
+        - job_timeout_minutes
+        - prompt_retention_days
+        - job_log_retention_days
+        - budget
+        - revision
+        - overrides
+        - review
+        - fix
+        - analysis
+        - backup
+        - review_guidelines
+        - exclude_patterns
+        - review_min_severity
+        - auto_close_passing_reviews
+      type: object
+    WebSettingsAgent:
+      additionalProperties: false
+      properties:
+        available:
+          type: boolean
+        name:
+          type: string
+      required:
+        - name
+        - available
+      type: object
+    WebSettingsOverride:
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: string
+      required:
+        - key
+        - label
+        - value
+      type: object
+    WebSettingsUpdate:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebSettingsUpdate.json
+          format: uri
+          readOnly: true
+          type: string
+        analysis:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        auto_close_passing_reviews:
+          type: boolean
+        backup:
+          $ref: "#/components/schemas/WebBackupSettings"
+        budget:
+          $ref: "#/components/schemas/WebBudgetSettings"
+        exclude_patterns:
+          items:
+            type: string
+          type: array
+        fix:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        job_log_retention_days:
+          description: Days to keep job logs; zero keeps them forever.
+          format: int64
+          type: integer
+        job_timeout_minutes:
+          description: Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+          format: int64
+          type: integer
+        max_workers:
+          description: Changed values must be at least 1.
+          format: int64
+          type: integer
+        overrides:
+          items:
+            $ref: "#/components/schemas/WebSettingsOverride"
+          type: array
+        prompt_retention_days:
+          description: Days to keep prompts; zero keeps them forever.
+          format: int64
+          type: integer
+        review:
+          $ref: "#/components/schemas/WebWorkflowSettings"
+        review_guidelines:
+          type: string
+        review_min_severity:
+          type: string
+        revision:
+          type: string
+      required:
+        - max_workers
+        - job_timeout_minutes
+        - prompt_retention_days
+        - job_log_retention_days
+        - budget
+        - revision
+        - overrides
+        - review
+        - fix
+        - analysis
+        - backup
+        - review_guidelines
+        - exclude_patterns
+        - review_min_severity
+        - auto_close_passing_reviews
+      type: object
+    WebWorkflowSettings:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        model:
+          type: string
+        reasoning:
+          type: string
+      required:
+        - agent
+        - model
+        - reasoning
       type: object
 info:
   title: roborev
@@ -7051,6 +7357,13 @@ paths:
           schema:
             description: Filter repos by path prefix
             type: string
+        - description: Include completed review counts
+          explode: false
+          in: query
+          name: review_counts
+          schema:
+            description: Include completed review counts
+            type: boolean
       responses:
         "200":
           content:
@@ -7844,6 +8157,99 @@ paths:
       summary: Get a coherent SQLite analytics snapshot
       tags:
         - web-ui
+  /api/ui/repositories:
+    get:
+      operationId: get-web-repositories
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: List repositories and whether their automatic reviews are paused
+      tags:
+        - web-ui
+    post:
+      operationId: add-web-repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryAddInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Install hooks in a checkout and add it for automatic reviews
+      tags:
+        - web-ui
+  /api/ui/repositories/paused:
+    post:
+      operationId: set-web-repository-paused
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryPausedInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Pause or resume automatic reviews for a repository
+      tags:
+        - web-ui
+  /api/ui/repositories/remove:
+    post:
+      operationId: remove-web-repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryRemoveInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRepositories"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Stop automatic reviews for a repository and hide it, keeping its reviews
+      tags:
+        - web-ui
   /api/ui/review-projection:
     get:
       operationId: get-review-projection
@@ -8024,6 +8430,49 @@ paths:
       summary: Exchange a daemon token for a browser session
       tags:
         - web-session
+  /api/ui/settings:
+    get:
+      operationId: get-web-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Get global review settings
+      tags:
+        - web-ui
+    put:
+      operationId: put-web-settings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebSettingsUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebSettings"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Save global review settings
+      tags:
+        - web-ui
   /api/update/prepare:
     post:
       operationId: prepare-update

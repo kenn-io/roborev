@@ -3,8 +3,6 @@
 package daemon
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,24 +14,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
-
-func TestStreamEventsMethodNotAllowed(t *testing.T) {
-	db := testutil.OpenTestDB(t)
-
-	cfg := config.DefaultConfig()
-	server := NewServer(db, cfg, "")
-
-	req := httptest.NewRequestWithContext(t.Context(), "POST", "/api/stream/events", nil)
-	rec := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 405, got %d", rec.Code)
-	}
-}
 
 func setupBroadcaster(t *testing.T) (Broadcaster, <-chan Event) {
 	t.Helper()

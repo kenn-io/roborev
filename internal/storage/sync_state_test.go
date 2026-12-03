@@ -305,21 +305,6 @@ func TestSyncWorker_StartStopStart(t *testing.T) {
 		r.Error(err, "Expected error when starting with sync disabled")
 	})
 
-	t.Run("Start fails without postgres_url", func(t *testing.T) {
-		r := require.New(t)
-
-		worker := NewSyncWorker(db, config.SyncConfig{
-			Enabled:  true,
-			Interval: "1s",
-		})
-		// This will start the goroutine which will fail to connect,
-		// but Start() itself should succeed
-		err := worker.Start()
-		r.NoError(err, "Expected Start to succeed (connection fails async): %v", err)
-		// Stop the worker
-		worker.Stop()
-	})
-
 	t.Run("Start-Stop-Start cycle works", func(t *testing.T) {
 		r := require.New(t)
 

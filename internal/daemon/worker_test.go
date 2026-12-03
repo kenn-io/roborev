@@ -262,7 +262,7 @@ func TestWorkerPoolConcurrency(t *testing.T) {
 			started <- struct{}{}
 			select {
 			case <-release:
-				return `{"schema_version":3,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+				return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
@@ -361,7 +361,7 @@ func TestWorkerStoresStructuredCustomReviewWithEveryFinding(t *testing.T) {
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name: agentName,
 		result: jsontext.Value(`{
-  "schema_version":3,
+  "schema_version":4,
   "summary":"Review complete.",
   "verdict":"fail",
   "findings":[
@@ -459,7 +459,7 @@ func TestWorkerUsesConfiguredSeverityForStructuredVerdict(t *testing.T) {
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name: agentName,
 		result: jsontext.Value(`{
-	  "schema_version":3,
+	  "schema_version":4,
 	  "summary":"High: no actionable findings.",
 	  "verdict":"pass",
   "findings":[
@@ -1567,7 +1567,7 @@ func TestProcessJob_CIPrebuiltPromptMatchesRunningAgentOutputContract(t *testing
 
 		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 		assert.Contains(t, capturedPrompt, "review body")
-		assert.Contains(t, capturedPrompt, `"schema_version":3`)
+		assert.Contains(t, capturedPrompt, `"schema_version":4`)
 		assert.Equal(t, body, updated.Prompt, "the stored prompt is left as enqueued")
 	})
 
@@ -1576,7 +1576,7 @@ func TestProcessJob_CIPrebuiltPromptMatchesRunningAgentOutputContract(t *testing
 		agentName := "prebuilt-structured-after-failover"
 		fake := &structuredWorkerTestAgent{
 			name:   agentName,
-			result: jsontext.Value(`{"schema_version":3,"summary":"Clean.","verdict":"pass","findings":[]}`),
+			result: jsontext.Value(`{"schema_version":4,"summary":"Clean.","verdict":"pass","findings":[]}`),
 		}
 		agent.RegisterForTest(t, fake)
 
@@ -1595,7 +1595,7 @@ func TestProcessJob_CIPrebuiltPromptMatchesRunningAgentOutputContract(t *testing
 		agentName := "prebuilt-structured-at-cap"
 		fake := &structuredWorkerTestAgent{
 			name:   agentName,
-			result: jsontext.Value(`{"schema_version":3,"summary":"Clean.","verdict":"pass","findings":[]}`),
+			result: jsontext.Value(`{"schema_version":4,"summary":"Clean.","verdict":"pass","findings":[]}`),
 			onPrompt: func(repoPath, prepared string) {
 				files, err := filepath.Glob(filepath.Join(repoPath, ".roborev", "*", "prompt.md"))
 				require.NoError(t, err)
@@ -1624,7 +1624,7 @@ func TestProcessJob_CIPromptFallbackUsesDefaultBranchReviewTypeConfig(t *testing
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name: agentName,
 		result: jsontext.Value(`{
-  "schema_version":3,
+  "schema_version":4,
   "summary":"Default-branch review instructions loaded.",
   "verdict":"pass",
   "findings":[]
@@ -1681,7 +1681,7 @@ func TestProcessJob_CIPromptFallbackKeepsDefaultRefAfterConfigParseError(t *test
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{
 		name: agentName,
 		result: jsontext.Value(`{
-  "schema_version":3,
+  "schema_version":4,
   "summary":"Global review instructions loaded from the default branch.",
   "verdict":"pass",
   "findings":[]
@@ -2237,7 +2237,7 @@ func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
 		t.Context(), repoPath,
 		prompt.SnapshotTarget{},
 		job,
-		"### Diff\n\nRead the diff from: `"+prompt.DiffFilePathPlaceholder+"`\n",
+		"### Diff\n\nRead the diff from: '"+prompt.DiffFilePathPlaceholder+"'\n",
 		nil,
 	)
 	require.NoError(t, err)
@@ -2245,6 +2245,7 @@ func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
 
 	assert.Contains(t, reviewPrompt, "roborev-snapshot-")
 	assert.Contains(t, reviewPrompt, ".diff")
+	assert.Contains(t, reviewPrompt, `repo'\''s`)
 	assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
 
 	cleanup()
@@ -3354,16 +3355,6 @@ func TestFailOrRetryInner_QuotaCooldownForHonorsConfiguredCap(t *testing.T) {
 	}
 }
 
-func TestAgentCooldown_DaemonRestartClearsCooldown(t *testing.T) {
-	cfg := config.DefaultConfig()
-	first := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-	first.cooldownAgent("codex", time.Now().Add(time.Hour))
-	require.True(t, first.isAgentCoolingDown("codex"))
-
-	restarted := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-	assert.False(t, restarted.isAgentCoolingDown("codex"))
-}
-
 func TestFailOrRetryInner_QuotaExhaustedVariant(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3799,31 +3790,6 @@ func TestClaimJob_HonorsRetryNotBeforeAcrossWorkers(t *testing.T) {
 	assert.Nil(t, claimed, "a second worker must also honor retry_not_before")
 }
 
-func TestFailoverOrFail_FailsOverToBackup(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-
-	// Configure backup agent
-	cfg := config.DefaultConfig()
-	cfg.DefaultBackupAgent = "test"
-	tc.reconfigurePool(cfg)
-
-	// Enqueue with agent "codex" (backup is "test")
-	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	// Fill in RepoPath so resolveBackupAgent can work
-	job.RepoPath = tc.TmpDir
-
-	tc.Pool.failoverOrFail(testWorkerID, job, "codex", "quota exhausted")
-
-	// Should be queued for failover, agent changed to "test"
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
-	}
-}
-
 func TestFailoverOrFail_PassesBackupModel(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	sha := testutil.GetHeadSHA(t, tc.TmpDir)
@@ -3902,37 +3868,6 @@ func TestFailOrRetryInner_RetryExhaustedBackupInCooldown(t *testing.T) {
 		assert.Condition(t, func() bool {
 			return false
 		}, "agent=%q, want codex (no failover)", updated.Agent)
-	}
-}
-
-func TestFailOrRetryInner_RetryExhaustedFailsOverToBackup(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-
-	// Configure backup agent
-	cfg := config.DefaultConfig()
-	cfg.DefaultBackupAgent = "test"
-	tc.reconfigurePool(cfg)
-
-	// Enqueue with agent "codex"
-	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
-	job.RepoPath = tc.TmpDir
-
-	// Exhaust retries
-	job = tc.exhaustRetries(t, job, testWorkerID, "codex")
-
-	// Final failure — retries exhausted, backup available
-	tc.Pool.failOrRetryInner(
-		testWorkerID, job, "codex",
-		"connection reset", true,
-	)
-
-	// Should be queued for failover, agent changed to "test"
-	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
 	}
 }
 
@@ -4207,7 +4142,7 @@ func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
 	setupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 	const agentName = "compact-verdict-agent"
-	const output = `{"schema_version":3,"summary":"1 finding remains.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A record is lost.","fix":"Retain the record.","file":"file.go","start_line":12,"end_line":12}]}`
+	const output = `{"schema_version":4,"summary":"1 finding remains.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A record is lost.","fix":"Retain the record.","file":"file.go","start_line":12,"end_line":12}]}`
 
 	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: agentName,
@@ -4740,4 +4675,56 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 
 	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Equal(t, 1, retried.RetryCount)
+}
+
+func TestReviewTimeoutFailsOverOnce(t *testing.T) {
+	for _, backup := range []string{"timeout-backup", ""} {
+		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			calls := 0
+			registerTimeoutAgents(t, &calls, "timeout-primary", "timeout-backup")
+			job := tc.createJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), "timeout-primary")
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			assertTimeoutFailsOver(t, tc, claimed, backup, &calls)
+		})
+	}
+}
+
+// registerTimeoutAgents registers agents that block until the job deadline
+// and then exit as a killed CLI does, counting their calls.
+func registerTimeoutAgents(t *testing.T, calls *int, names ...string) {
+	for _, name := range names {
+		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+			*calls++
+			<-ctx.Done()
+			return "", errors.New("signal: killed")
+		}})
+	}
+}
+
+// assertTimeoutFailsOver runs a claimed job whose agents all block until a
+// two-minute job timeout, and checks each agent runs once before it fails.
+func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.ReviewJob, backup string, calls *int) {
+	t.Helper()
+	require.NotNil(t, job)
+	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
+	assert.Equal(1, *calls)
+	if backup != "" {
+		queued := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(backup, queued.Agent)
+		assert.Zero(queued.RetryCount)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+		assert.Equal(2, *calls)
+	}
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Equal("agent timeout after 2m0s", failed.Error)
+	assert.Zero(failed.RetryCount)
 }

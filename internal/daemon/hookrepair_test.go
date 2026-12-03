@@ -136,6 +136,7 @@ func TestRepairRepoHooksAtStartup(t *testing.T) {
 		t.Parallel()
 		gone := filepath.Join(t.TempDir(), "gone")
 		repairRepoHooksAtStartup(t.Context(), gone, writeFakeBinary(t, "roborev"))
+		assert.NoDirExists(t, gone)
 	})
 }
 

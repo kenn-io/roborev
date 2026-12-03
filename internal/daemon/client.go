@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +18,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/roborev/internal/github"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -59,7 +64,86 @@ type Client interface {
 
 // DefaultPollInterval is the default polling interval for WaitForReview.
 // Tests can override this to speed up polling-based tests.
-var DefaultPollInterval = 2 * time.Second
+var (
+	DefaultPollInterval = 2 * time.Second
+	WaitOutageLimit     = 10 * time.Minute
+)
+
+type StatusError struct {
+	Code    int
+	Message string
+}
+
+func (e *StatusError) Error() string { return e.Message }
+
+type DaemonUnreachableError struct {
+	JobID          int64
+	Err            error
+	ReviewComplete bool
+}
+
+func (e *DaemonUnreachableError) Error() string {
+	if e.ReviewComplete {
+		return fmt.Sprintf("cannot reach the roborev daemon to fetch the review for job %d: %v", e.JobID, e.Err)
+	}
+	return fmt.Sprintf("cannot reach the roborev daemon; job %d may still be running: %v", e.JobID, e.Err)
+}
+
+func (e *DaemonUnreachableError) Unwrap() error { return e.Err }
+
+// ReviewFetchError records that a job completed before its review became unreachable.
+func ReviewFetchError(err error) error {
+	if unreachable, ok := errors.AsType[*DaemonUnreachableError](err); ok {
+		return &DaemonUnreachableError{JobID: unreachable.JobID, Err: unreachable.Err, ReviewComplete: true}
+	}
+	return err
+}
+
+// RetryWaitPoll retries transient failures for one continuous outage.
+func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, error)) (T, error) {
+	policy := backoff.NewExponentialBackOff()
+	policy.MaxInterval = 5 * time.Second
+	value, err := backoff.Retry(ctx, func() (T, error) {
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, backoff.Permanent(err)
+		}
+		value, err := poll()
+		if err == nil {
+			return value, nil
+		}
+		if ctx.Err() != nil {
+			return value, backoff.Permanent(ctx.Err())
+		}
+		status, isStatus := errors.AsType[*StatusError](err)
+		_, isURL := errors.AsType[*url.Error](err)
+		netErr, isNetErr := errors.AsType[net.Error](err)
+		// A complete but truncated JSON value and an empty body are malformed
+		// responses; the decoder reports both using EOF errors.
+		_, isSyntax := errors.AsType[*jsontext.SyntacticError](err)
+		if !IsDaemonAccessError(err) && ((isStatus && github.RetryableHTTPStatus(status.Code)) || isURL || (isNetErr && netErr.Timeout()) || (!isSyntax && !errors.Is(err, io.EOF) && github.IsConnectionInterruption(err))) {
+			return value, err
+		}
+		return value, backoff.Permanent(err)
+	}, backoff.WithBackOff(policy), backoff.WithMaxElapsedTime(WaitOutageLimit))
+	if err == nil {
+		return value, nil
+	}
+	if ctx.Err() != nil {
+		return value, ctx.Err()
+	}
+	retryErr := backoff.AsRetryError(err)
+	if retryErr.LastErr != nil {
+		if errors.Is(err, backoff.ErrPermanent) {
+			return value, retryErr.LastErr
+		}
+		if status, ok := errors.AsType[*StatusError](retryErr.LastErr); ok && status.Code == http.StatusInternalServerError {
+			return value, retryErr.LastErr
+		}
+		return value, &DaemonUnreachableError{JobID: jobID, Err: retryErr.LastErr}
+	}
+	return value, err
+}
 
 // HTTPClient is the default HTTP-based implementation of Client
 type HTTPClient struct {
@@ -109,7 +193,7 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server returned %s", resp.Status)
+		return nil, &StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("server returned %s", resp.Status)}
 	}
 
 	var review storage.Review
@@ -202,7 +286,7 @@ func (c *HTTPClient) getJobByID(ctx context.Context, jobID int64) (*storage.Revi
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("polling job %d: server returned %s", jobID, resp.Status)
+		return nil, &StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("polling job %d: server returned %s", jobID, resp.Status)}
 	}
 
 	var result struct {
@@ -231,15 +315,15 @@ func (e *ReviewSkippedError) Error() string {
 func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.Review, error) {
 	missingReviewAttempts := 0
 	for {
-		job, err := c.getJobByID(ctx, jobID)
+		job, err := RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return c.getJobByID(ctx, jobID) })
 		if err != nil {
 			return nil, err
 		}
 		switch job.Status {
 		case storage.JobStatusDone:
-			review, err := c.GetReviewByJobID(ctx, jobID)
+			review, err := RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return c.GetReviewByJobID(ctx, jobID) })
 			if err != nil {
-				return nil, err
+				return nil, ReviewFetchError(err)
 			}
 			if review != nil {
 				return review, nil

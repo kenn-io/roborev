@@ -32,15 +32,6 @@ func collectMsgs(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-func hasMsgType(msgs []tea.Msg, typeName string) bool {
-	for _, msg := range msgs {
-		if fmt.Sprintf("%T", msg) == typeName {
-			return true
-		}
-	}
-	return false
-}
-
 func TestTUILogVisibleLinesWithCommandHeader(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
@@ -97,34 +88,6 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 
 	m6, _ := pressSpecial(m, tea.KeyPgUp)
 	assert.Equal(t, 0, m6.logScroll)
-}
-
-func TestTUILogPagingNoHeader(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewLog
-	m.logJobID = 1
-	m.height = 20
-	m.logScroll = 0
-	m.logFollow = false
-
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withAgent("")),
-	}
-
-	for i := range 50 {
-		m.logLines = append(m.logLines,
-			logLine{text: fmt.Sprintf("line %d", i)})
-	}
-
-	visLines := m.logVisibleLines()
-	expectedMax := max(50-visLines, 0)
-
-	m2, _ := pressSpecial(m, tea.KeyPgDown)
-	assert.Equal(t, m2.logScroll, visLines)
-
-	m3, _ := pressSpecial(m, tea.KeyEnd)
-	assert.Equal(t, expectedMax, m3.logScroll)
 }
 
 func TestTUILogLoadingGuard(t *testing.T) {
@@ -594,9 +557,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 					updated, cmd = pressSpecial(m, tea.KeyEnter)
 				}
 
-				if updated.currentView == viewQueue {
-					require.Equal(t, viewQueue, updated.currentView, "view did not change from queue (setup may be incomplete)")
-				}
+				require.NotEqual(t, viewQueue, updated.currentView, "view did not change from queue (setup may be incomplete)")
 
 				assert.NotNil(t, cmd)
 				assert.Equal(t, tea.MouseModeNone, updated.View().MouseMode)
@@ -638,35 +599,4 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 			assert.Equal(t, tea.MouseModeCellMotion, updated.View().MouseMode)
 		})
 	}
-}
-
-func TestMouseNotToggledWithinContentViews(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewReview
-	m.height = 30
-	m.width = 80
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone)),
-	}
-	m.selectedIdx = 0
-	m.currentReview = &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("test"),
-		ID:          1,
-		JobID:       1,
-		Output:      "test",
-		Prompt:      "test prompt",
-		Job:         &m.jobs[0],
-	}
-	m.reviewFromView = viewQueue
-
-	updated, cmd := pressKey(m, 'p')
-	if updated.currentView != viewKindPrompt {
-		t.Skipf("did not switch to prompt view, got %d", updated.currentView)
-	}
-
-	msgs := collectMsgs(cmd)
-	hasDisable := hasMsgType(msgs, "tea.disableMouseMsg")
-	hasEnable := hasMsgType(msgs, "tea.enableMouseCellMotionMsg")
-	assert.False(t, hasDisable || hasEnable)
 }

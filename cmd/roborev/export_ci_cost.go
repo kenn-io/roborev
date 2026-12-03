@@ -44,8 +44,11 @@ Rows are ordered by finished_at and job_id for stable pagination. A fresh
 export over an overlapping window returns current pricing, allowing an
 idempotent consumer to pick up late prices. Use --cursor with the next_cursor
 value from a previous export. The cursor retains the original time bounds and
-cannot be used with --since or --until. A cursor from a different database is
-rejected with exit code 3.
+cannot be used with --since or --until.
+
+A cursor that can no longer resume exits with code 3: it is from another
+database, or its job was rerun or removed. Discard it and backfill with
+--since. Other cursor errors exit 1.
 
 Use --legacy to export eligible jobs from the frozen pre-panel CI era. The
 same structural grouping used by ci-metrics identifies historical CI units.
@@ -61,10 +64,7 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 
 			doc, err := fetchAllExportCICosts(getDaemonEndpoint(), opts, limitSet)
 			if err != nil {
-				if errors.Is(err, errExportCursorDatabaseReset) {
-					return &exitError{code: exportReviewsCursorResetExitCode, cause: err}
-				}
-				return err
+				return exportCommandError(err)
 			}
 			enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
 			return json.MarshalEncode(enc, doc)
@@ -106,7 +106,7 @@ func fetchAllExportCICosts(
 		}
 		page, err := fetchExportCICostPage(ep, opts, cursor, pageLimit)
 		if err != nil {
-			return nil, err
+			return nil, exportPageError(err, out != nil)
 		}
 		if out == nil {
 			copy := page
@@ -172,9 +172,8 @@ func fetchExportCICostPage(
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusConflict {
-			return daemon.ExportCICostDocument{}, fmt.Errorf("%w: daemon returned %s: %s",
-				errExportCursorDatabaseReset, resp.Status, strings.TrimSpace(string(body)))
+		if err := exportCursorResponseError(resp.StatusCode, resp.Status, strings.TrimSpace(string(body))); err != nil {
+			return daemon.ExportCICostDocument{}, err
 		}
 		return daemon.ExportCICostDocument{}, fmt.Errorf("daemon returned %s: %s",
 			resp.Status, strings.TrimSpace(string(body)))

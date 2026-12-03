@@ -381,7 +381,25 @@ func TestSearchEndpointPreservesResponseAndEmptyHits(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var got SearchResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
-	assert.Equal(t, searchResponseFromResult(want), got)
+	expectedBacklog := int64(3)
+	assert.Equal(t, SearchResponse{
+		Query: "needle", Mode: "hybrid",
+		Degraded: true, DegradedReason: searchindex.ReasonSemanticCeiling,
+		Bounded: true, BoundedReason: searchindex.ReasonSemanticCeiling, Partial: true,
+		Coverage: SearchCoverage{
+			MirrorComplete: true, MirrorBacklog: &expectedBacklog, EmbeddingsConfigured: true,
+			VectorState: searchindex.VectorReplacing, EmbeddingBacklog: 9, Skipped: 2,
+		},
+		Hits: []SearchHit{{
+			JobID: 11, JobUUID: "job-uuid", ReviewID: 12, ReviewUUID: "review-uuid",
+			RepoName: "repo", RepoPath: "/src/repo", GitRef: "abc123", CommitSHA: "abc123",
+			CommitSubject: "fix search", Branch: "main", ReviewType: "security",
+			PanelRole: "member", Agent: "test", Verdict: "fail", Closed: true,
+			FinishedAt: finished, Score: 0.75,
+			MatchedIn: []string{searchindex.MatchLexical, searchindex.MatchSemantic},
+			Excerpt:   "matching excerpt",
+		}},
+	}, got)
 
 	searcher.result = searchindex.SearchResult{Query: "absent", Mode: searchindex.ModeLexical}
 	response = executeSearch(t.Context(), server, url.Values{"q": {"absent"}})

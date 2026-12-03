@@ -414,6 +414,22 @@ type GetWebAnalyticsResponse = AnalyticsSnapshot
 
 type GetWebAnalyticsErrorResponse = ErrorModel
 
+type GetWebRepositoriesResponse = WebRepositories
+
+type GetWebRepositoriesErrorResponse = ErrorModel
+
+type AddWebRepositoryResponse = WebRepositories
+
+type AddWebRepositoryErrorResponse = ErrorModel
+
+type SetWebRepositoryPausedResponse = WebRepositories
+
+type SetWebRepositoryPausedErrorResponse = ErrorModel
+
+type RemoveWebRepositoryResponse = WebRepositories
+
+type RemoveWebRepositoryErrorResponse = ErrorModel
+
 type GetReviewProjectionResponse = ReviewProjection
 
 type GetReviewProjectionErrorResponse = ErrorModel
@@ -449,6 +465,14 @@ type LoginWebSessionErrorResponseJSON403 = WebSessionError
 type LoginWebSessionErrorResponseJSON415 = WebSessionError
 
 type LoginWebSessionErrorResponseJSON429 = WebSessionError
+
+type GetWebSettingsResponse = WebSettings
+
+type GetWebSettingsErrorResponse = ErrorModel
+
+type PutWebSettingsResponse = WebSettings
+
+type PutWebSettingsErrorResponse = ErrorModel
 
 type PrepareUpdateResponse = UpdateDrainStatus
 
@@ -1017,6 +1041,38 @@ type GetWebAnalyticsResp struct {
 	ApplicationProblemPlusJSONDefault *GetWebAnalyticsErrorResponse
 }
 
+type GetWebRepositoriesResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebRepositoriesResponse
+	ApplicationProblemPlusJSONDefault *GetWebRepositoriesErrorResponse
+}
+
+type AddWebRepositoryResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *AddWebRepositoryResponse
+	ApplicationProblemPlusJSONDefault *AddWebRepositoryErrorResponse
+}
+
+type SetWebRepositoryPausedResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *SetWebRepositoryPausedResponse
+	ApplicationProblemPlusJSONDefault *SetWebRepositoryPausedErrorResponse
+}
+
+type RemoveWebRepositoryResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *RemoveWebRepositoryResponse
+	ApplicationProblemPlusJSONDefault *RemoveWebRepositoryErrorResponse
+}
+
 type GetReviewProjectionResp struct {
 	HTTPResponse                      *http.Response
 	Body                              []byte
@@ -1063,6 +1119,22 @@ type LoginWebSessionResp struct {
 	JSON403      *LoginWebSessionErrorResponseJSON403
 	JSON415      *LoginWebSessionErrorResponseJSON415
 	JSON429      *LoginWebSessionErrorResponseJSON429
+}
+
+type GetWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *GetWebSettingsErrorResponse
+}
+
+type PutWebSettingsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *PutWebSettingsResponse
+	ApplicationProblemPlusJSONDefault *PutWebSettingsErrorResponse
 }
 
 type PrepareUpdateResp struct {
@@ -2074,6 +2146,66 @@ func (c *RawClient) GetWebAnalyticsRaw(ctx context.Context, options *GetWebAnaly
 	return c.doer.Do(ctx, req)
 }
 
+func (c *RawClient) GetWebRepositoriesRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) AddWebRepositoryRaw(ctx context.Context, options *AddWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &AddWebRepositoryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SetWebRepositoryPausedRaw(ctx context.Context, options *SetWebRepositoryPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SetWebRepositoryPausedRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/paused",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RemoveWebRepositoryRaw(ctx context.Context, options *RemoveWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &RemoveWebRepositoryRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/remove",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
 func (c *RawClient) GetReviewProjectionRaw(ctx context.Context, options *GetReviewProjectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
 	if options == nil {
 		options = &GetReviewProjectionRequestOptions{}
@@ -2136,6 +2268,34 @@ func (c *RawClient) LoginWebSessionRaw(ctx context.Context, options *LoginWebSes
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/session/login",
 		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetWebSettingsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:     "GET",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PutWebSettingsRaw(ctx context.Context, options *PutWebSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &PutWebSettingsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/settings",
+		Method:      "PUT",
 		Options:     options,
 		ContentType: "application/json",
 	}, reqEditors...)

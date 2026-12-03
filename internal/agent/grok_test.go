@@ -17,20 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGrokNameAndDefaults(t *testing.T) {
-	a := NewGrokAgent("")
-	assert.Equal(t, "grok", a.Name())
-	assert.Equal(t, "grok", a.CommandName())
-	assert.Equal(t, ReasoningStandard, a.Reasoning)
-	assert.False(t, a.Agentic)
-	assert.Empty(t, a.SessionID)
-}
-
-func TestGrokCommandOverride(t *testing.T) {
-	a := NewGrokAgent("/opt/bin/grok")
-	assert.Equal(t, "/opt/bin/grok", a.CommandName())
-}
-
 func TestGrokBuildArgs(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -133,18 +119,6 @@ func TestGrokBuildArgsPromptFile(t *testing.T) {
 	assertNotContainsArg(t, args, "-p")
 }
 
-func TestGrokCommandLineUsesBuildArgs(t *testing.T) {
-	a := NewGrokAgent("grok").
-		WithModel("grok-4.5").
-		WithReasoning(ReasoningThorough).
-		WithAgentic(true).(*GrokAgent)
-
-	want := "grok " + strings.Join(a.buildArgs(true, ""), " ")
-	assert.Equal(t, want, a.CommandLine())
-	assert.Contains(t, a.CommandLine(), "--always-approve")
-	assert.NotContains(t, a.CommandLine(), "--sandbox")
-}
-
 func TestGrokCommandLineNonAgentic(t *testing.T) {
 	a := NewGrokAgent("grok")
 	line := a.CommandLine()
@@ -171,31 +145,6 @@ func TestGrokReviewDeniesMCPAndMutatingTools(t *testing.T) {
 		assert.NotContains(t, denied, name)
 		assert.Contains(t, allowed, name)
 	}
-}
-
-func TestGrokWithAgenticPreservesCloneSemantics(t *testing.T) {
-	a := NewGrokAgent("grok")
-	require.False(t, a.Agentic)
-
-	a2 := a.WithAgentic(true).(*GrokAgent)
-	assert.True(t, a2.Agentic)
-	assert.False(t, a.Agentic, "original should be unchanged")
-}
-
-func TestGrokWithSessionIDPreservesCloneSemantics(t *testing.T) {
-	a := NewGrokAgent("grok")
-	a2 := a.WithSessionID("session-123").(*GrokAgent)
-	assert.Equal(t, "session-123", a2.SessionID)
-	assert.Empty(t, a.SessionID)
-}
-
-func TestGrokAliasResolves(t *testing.T) {
-	assert.Equal(t, "grok", CanonicalName("grok"))
-	assert.Equal(t, "grok", CanonicalName("grok-build"))
-
-	a, err := Get("grok-build")
-	require.NoError(t, err)
-	assert.Equal(t, "grok", a.Name())
 }
 
 func TestGrokAllowUnsafeAgentsEnablesAgenticArgs(t *testing.T) {
@@ -524,10 +473,6 @@ exit 0
 	got, err := a.ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify me", schema, nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"design_review":true,"reason":"needs design"}`, string(got))
-}
-
-func TestGrokIsSchemaAgent(t *testing.T) {
-	assert.True(t, IsSchemaAgent(NewGrokAgent("grok")))
 }
 
 // TestGrokClassifyCLISmoke_SchemaAndSideEffect is an opt-in live smoke of

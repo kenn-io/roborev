@@ -2018,11 +2018,6 @@ func reviewedRefForFix(job *storage.ReviewJob) string {
 	return strings.TrimSpace(job.GitRef)
 }
 
-// buildGenericCommitPrompt creates a prompt to commit uncommitted changes
-func buildGenericCommitPrompt() string {
-	return buildGenericCommitPromptWithMetadata(config.FixCommitMetadata{}, "")
-}
-
 func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fixGuidelines string) string {
 	var sb strings.Builder
 	sb.WriteString("# Commit Request\n\n")

@@ -28,30 +28,28 @@ func TestSSEReadLoopReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	assert.False(t, connected)
 }
 
-func TestSSEAccessDeniedDoesNotRetry(t *testing.T) {
+func TestSSEPermanentErrorsDoNotRetry(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		attempts := 0
-		_, err := backoff.Retry(t.Context(), func() (struct{}, error) {
-			attempts++
-			return struct{}{}, permanentSSEError(daemon.ErrDaemonAccessDenied)
-		}, backoff.WithBackOff(backoff.NewExponentialBackOff()), backoff.WithMaxTries(2), backoff.WithMaxElapsedTime(0))
-		require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-		assert.Equal(t, 1, attempts)
-	})
-}
-
-func TestSSEClientConfigErrorDoesNotRetry(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		attempts := 0
-		_, err := backoff.Retry(t.Context(), func() (struct{}, error) {
-			attempts++
-			return struct{}{}, permanentSSEError(daemon.ErrClientConfig)
-		}, backoff.WithBackOff(backoff.NewExponentialBackOff()), backoff.WithMaxTries(2), backoff.WithMaxElapsedTime(0))
-		require.ErrorIs(t, err, daemon.ErrClientConfig)
-		assert.Equal(t, 1, attempts)
-	})
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "access denied", err: daemon.ErrDaemonAccessDenied},
+		{name: "client config", err: daemon.ErrClientConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				_, err := backoff.Retry(t.Context(), func() (struct{}, error) {
+					attempts++
+					return struct{}{}, permanentSSEError(tc.err)
+				}, backoff.WithBackOff(backoff.NewExponentialBackOff()), backoff.WithMaxTries(2), backoff.WithMaxElapsedTime(0))
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, 1, attempts)
+			})
+		})
+	}
 }
 
 func TestSSESubscription_ReceivesEvents(t *testing.T) {

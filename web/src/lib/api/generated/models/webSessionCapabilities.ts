@@ -5,5 +5,6 @@
 export interface WebSessionCapabilities {
   cancel_any_job: boolean;
   cancel_review_job: boolean;
+  edit_settings: boolean;
   rerun_job: boolean;
 }

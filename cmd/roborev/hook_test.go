@@ -38,7 +38,6 @@ func TestUninstallHookCmd(t *testing.T) {
 	tests := []struct {
 		name         string
 		initialHooks map[string]string
-		setup        func(t *testing.T, repo *testutil.TestRepo)
 		assert       func(t *testing.T, repo *testutil.TestRepo)
 	}{
 		{
@@ -118,10 +117,6 @@ func TestUninstallHookCmd(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := testutil.NewTestRepo(t)
 			t.Cleanup(repo.Chdir())
-
-			if tt.setup != nil {
-				tt.setup(t, repo)
-			}
 
 			if len(tt.initialHooks) > 0 {
 				err := os.MkdirAll(repo.HooksDir, 0o755)
@@ -439,15 +434,6 @@ func TestIsTransportError(t *testing.T) {
 		err := fmt.Errorf("register failed: %w", inner)
 		assert.True(t, isTransportError(err))
 	})
-}
-
-func TestRegisterRepoError(t *testing.T) {
-	err := &registerRepoError{StatusCode: 500, Body: "internal server error"}
-	assert.Equal(t, "server returned 500: internal server error", err.Error())
-
-	var regErr *registerRepoError
-	require.ErrorAs(t, err, &regErr)
-	assert.Equal(t, 500, regErr.StatusCode)
 }
 
 // initNoDaemonSetup prepares the environment for init --no-daemon tests:

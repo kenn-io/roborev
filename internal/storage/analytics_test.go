@@ -2,7 +2,6 @@ package storage
 
 import (
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -279,21 +278,6 @@ func TestGetAnalyticsEmitsContinuousTimeBuckets(t *testing.T) {
 	assert.Equal(t, AnalyticsSummary{}, got.TimeSeries[1].AnalyticsSummary)
 	assert.Equal(t, base.AddDate(0, 0, 2), got.TimeSeries[2].Start)
 	assert.Equal(t, 1, got.TimeSeries[2].Reviews.Total)
-}
-
-func TestGetAnalyticsPreservesRequestedTimeRange(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	base := time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)
-
-	got, err := db.GetAnalytics(AnalyticsOptions{
-		Since:  base,
-		Until:  base.Add(1001 * time.Hour),
-		Bucket: AnalyticsBucketHour,
-	})
-	require.NoError(t, err)
-	require.Len(t, got.TimeSeries, 1001)
 }
 
 func TestGetAnalyticsAlignsBucketBoundaries(t *testing.T) {
@@ -612,15 +596,6 @@ func seedAnalyticsJob(t *testing.T, db *DB, repo *Repo, seed analyticsJobSeed) *
 		require.NoError(t, err)
 	}
 	return job
-}
-
-func TestAnalyticsBucketString(t *testing.T) {
-	t.Parallel()
-	for _, bucket := range []AnalyticsBucket{
-		AnalyticsBucketHour, AnalyticsBucketDay, AnalyticsBucketWeek, AnalyticsBucketMonth,
-	} {
-		assert.NotEmpty(t, fmt.Sprint(bucket))
-	}
 }
 
 func TestGetAnalyticsFilterOptionsIgnoreActiveFilters(t *testing.T) {

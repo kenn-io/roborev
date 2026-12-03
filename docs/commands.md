@@ -163,7 +163,7 @@ output.
 | 0 | Success, including displaying a completed FAIL review with `show`. |
 | 1 | Runtime failure, failed diagnosis, or a completed FAIL verdict from a waiting review command. |
 | 2 | Invocation error, such as unknown flags, missing arguments, or incompatible flags. |
-| 3 | Export cursor belongs to another database; discard the cursor and backfill. |
+| 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
 ### Environment
@@ -267,6 +267,7 @@ roborev review --branch --panel none          # Force single-agent review
 
 | Flag | Description |
 |------|-------------|
+| `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
 | `--wait` | Block until review completes (intended for CI, scripting, and orchestrators; not recommended in interactive agent sessions) |
 | `--quiet` | Only show progress/elapsed time |
 | `--branch [name]` | Review all commits on branch since base (optionally specify branch name) |
@@ -284,6 +285,10 @@ roborev review --branch --panel none          # Force single-agent review
 | `--repo <path>` | Specify repository path |
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
+
+Daemon-backed `review --wait` folds low-severity and unlikely findings unless
+you pass `--all`. The verdict and exit code include the hidden findings.
+`review --local` streams the full review without folding.
 
 A commit or range review is skipped when its diff is empty after
 [file exclusions](/docs/configuration/#exclude-patterns), for example an empty
@@ -316,14 +321,22 @@ roborev job wait --quiet             # Suppress output (for hooks/agents)
 
 | Flag | Description |
 |------|-------------|
+| `--all` | Show low-severity and unlikely findings |
 | `--sha <ref>` | Git ref to find the most recent job for |
 | `--job` | Force argument to be treated as job ID |
 | `-q, --quiet` | Suppress output (exit code only) |
 
 Unlike `roborev review --wait`, this does not enqueue a new review. It waits for
 an already-running job, making it useful when a post-commit hook has already
-triggered the review. For most interactive workflows, use `roborev tui` to
-browse completed reviews instead of blocking.
+triggered the review. A single job shows its review, folding low-severity and
+unlikely findings by default. Use `--all` to show every finding. Multiple jobs
+report status only. For interactive workflows, use `roborev tui` to browse
+completed reviews.
+
+`job wait`, `review --wait`, and `review --type goal --wait` keep waiting when a
+status check temporarily fails or the daemon restarts on the same address. If
+the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
+job may still be running.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
@@ -353,6 +366,7 @@ roborev job log 42             # View job log
 | Flag | Description |
 |------|-------------|
 | `--job` | Force interpretation as job ID |
+| `--all` | Show low-severity and unlikely findings |
 | `--prompt` | Show the prompt sent to the agent instead of the review output |
 | `--json` | Output as JSON for machine-readable workflows |
 | `--analysis-type <name>` | Filter by the recorded `roborev analyze` type |
@@ -634,15 +648,15 @@ stable `database_id` for the local review database. `database_id` did not bump
 
 Within a `schema_version`, export evolution is strictly additive: existing
 fields are never removed, renamed, or changed in type or nullability, and
-existing CLI flag semantics and exit code `3` (cursor database reset) stay
+existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
 subagents, and nested objects (including `document` and its findings). Export
 `schema_version: 2` emits structured `document` objects in document version `3`
-(and version `0` for historical unstructured Markdown reviews); any breaking
-wire change to the envelope, reviews, subagents, or nested `document` introduces
-a new export `schema_version` while prior supported versions remain selectable
-via `--schema-version` (CLI) or `schema_version` (HTTP
-`GET /api/export/reviews`).
+without `unlikely` or `nit` (and version `0` for historical unstructured
+Markdown reviews); any breaking wire change to the envelope, reviews, subagents,
+or nested `document` introduces a new export `schema_version` while prior
+supported versions remain selectable via `--schema-version` (CLI) or
+`schema_version` (HTTP `GET /api/export/reviews`).
 
 Omitting `--schema-version` or `schema_version` uses the connected daemon's
 current default version (`2`). Consumers that require wire stability across
@@ -665,12 +679,16 @@ resolvable or reject them clearly. Every non-empty export includes a
 matching rows are available immediately. `--cursor <opaque>` resumes strictly
 after the cursor position, cannot be combined with `--since`, and still honors
 `--until`, `--limit`, `--profile`, `--closed-only`, `--updated-since`, `--repo`,
-and `--project`. A malformed, corrupt, stale, or no-longer-resolvable cursor
-fails instead of silently producing a full or empty export. Consumers should
-treat any cursor rejection as a signal to discard the cursor and retry with a
-completed-at window backfill. A cursor from a different `database_id` is
-rejected distinctly as a database reset, and the CLI exits with code `3` for
-that case so shell callers can branch without parsing stderr.
+and `--project`. A rejected cursor fails instead of silently producing a full or
+empty export.
+
+- **Exit code `3`:** the cursor cannot resume. It belongs to a different
+    `database_id`, or its review was rerun or removed. Discard it and backfill
+    with `--since`. A `database_id` change between pages of one export also
+    exits `3`.
+- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
+    cursor rejected on a later page was created by this export, so it also exits
+    `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -747,10 +765,11 @@ remains exportable with outcome `unknown` and unavailable fields set to `null`.
 Export documents use `schema_version: 1` and the same stable `database_id`
 contract as review exports. Rows are ordered by `(posted_at, panel_id)`
 ascending. Every non-empty export includes an opaque `next_cursor`; pass it to
-`--cursor` to resume strictly after the last panel. A cursor from a recreated
-database is rejected with exit code `3`, so callers can discard it and backfill
-from a time window. Other cursor rejections also require discarding the cursor.
-Date-only `--until` bounds include the full named UTC day.
+`--cursor` to resume strictly after the last panel. A cursor from a different
+database, or one whose panel was removed or changed, exits with code `3`;
+discard it and backfill with `--since`. Other cursor rejections exit with code
+`1`, as in review exports. Date-only `--until` bounds include the full named UTC
+day.
 
 `--legacy` exports the frozen pre-panel CI era as `legacy_review` pseudopanels,
 grouped from related completed review jobs before the database's first panel
@@ -792,10 +811,11 @@ Rows are ordered by `(finished_at, job_id)` ascending for stable pagination. A
 fresh export over an overlapping window returns current pricing for every
 matching job, so an idempotent consumer can pick up prices stored or backfilled
 after an earlier export. Documents use the same stable `database_id`, opaque
-cursor, and exit-code `3` database-reset behavior as the other exports. Without
-`--limit`, the CLI follows cursors and emits all matching rows in one document.
-With `--limit`, it stops after the requested number and preserves the daemon's
-`truncated` and `next_cursor` fields for resumption.
+cursor, and cursor exit codes as the other exports; exit code `3` also covers a
+cursor whose job was rerun or removed. Without `--limit`, the CLI follows
+cursors and emits all matching rows in one document. With `--limit`, it stops
+after the requested number and preserves the daemon's `truncated` and
+`next_cursor` fields for resumption.
 
 `--legacy` exports structurally identified CI review jobs from the frozen
 pre-panel era. It is intended for a one-time historical backfill. Legacy and
@@ -935,6 +955,10 @@ original branch is restored. The flag has no effect with `--list` or
 `--plan-only`. See
 [Repeated finding files](/docs/guides/auto-fixing/#repeated-finding-files) for
 location matching and independent streak resets.
+
+Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
+If the daemon stays unreachable for 10 minutes, refine stops, including with
+`--all-branches`, and restores the original branch.
 
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
@@ -1692,7 +1716,7 @@ and daemon. Doctor reports the daemon's state before and after those checks.
 | Configuration | Global and repo config load and validate; unknown (usually misspelled) keys; `.roborev.toml` on the default branch parses |
 | Daemon | Running, same version as the CLI, queue not paused, healthy components, recent daemon errors |
 | Agents | Agents the daemon can run; agents found in your shell but not on the daemon's `PATH`; what runs post-commit and manual reviews (the selected review panel's members and synthesis agent, planned by the same code that queues a review, including a review experiment's experimental arm, or the single review agent and its backup); every agent named in config or an experiment's experimental arm. The daemon resolves each agent itself |
-| Recent failures | Failed jobs queued in the last 7 days, grouped by agent; post-commit hook runs that failed to queue a review |
+| Recent failures | Failed jobs queued in the last 7 days, grouped by agent; post-commit hook runs that failed to queue a review. If the hook log records skips but no queued reviews, doctor reports the most recent skip as information |
 | Repository | Registered with the daemon; git hooks installed and current; `snapshot_dir` usable |
 | Review guidelines | `review_guidelines` or `REVIEW.md` exist; when security reviews are enabled, the guidelines describe security or a threat model |
 | Integrations | `[[hooks]]` entries that can never fire or whose `kata` or `bd` CLI is missing from the daemon's `PATH`, `[sync]` problems, and CI poller settings and per-PR CI run bursts |

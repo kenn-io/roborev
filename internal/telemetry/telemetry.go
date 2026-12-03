@@ -163,7 +163,7 @@ func allowedEventOptions() []posthog.Option {
 		posthog.WithAllowedEvent(EventDaemonActive, daemonProperties...),
 		posthog.WithAllowedEvent(EventScreenViewed,
 			posthog.RequireProperty(PropertyScreen, posthog.AllowStringValues(
-				"reviews", "analytics", "queue", "review", "prompt", "filter", "comment", "commit-msg", "help", "log", "tasks", "worktree-confirm", "patch", "column-options", "release-notes", "rerun-agent")),
+				"reviews", "analytics", "settings", "queue", "review", "prompt", "filter", "comment", "commit-msg", "help", "log", "tasks", "worktree-confirm", "patch", "column-options", "release-notes", "rerun-agent")),
 			posthog.AllowProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI))),
 		posthog.WithAllowedEvent(EventAppOpened,
 			posthog.AllowProperty(PropertySurface, posthog.AllowStringValues(SurfaceWeb, SurfaceTUI, SurfaceCLI))),

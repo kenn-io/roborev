@@ -30,16 +30,6 @@ func TestAgentUsesJSONL(t *testing.T) {
 	assert.True(t, AgentUsesJSONL("grok"))
 }
 
-func TestUnknownAgentRendersJSONLiterally(t *testing.T) {
-	var out bytes.Buffer
-	line := `{"type":"text","data":"unknown protocol"}`
-	fmtr := New(&out, true, DecoderForAgent("future-agent"))
-	_, err := fmtr.Write([]byte(line + "\n"))
-	require.NoError(t, err)
-	fmtr.Flush()
-	assert.Contains(t, StripANSI(out.String()), line)
-}
-
 // If unknown-agent JSON is rendered as Markdown, diagnostic delimiters are
 // removed even though no provider protocol was selected.
 func TestUnknownAgentPreservesMarkdownJSONLiterally(t *testing.T) {

@@ -249,7 +249,7 @@ describe("renderMarkdown code highlighting", () => {
     expect(html).toContain("<span>forged</span>");
     expect(html).not.toContain("--shiki-light:#000000");
     expect(html).not.toContain("--shiki-dark:#000000");
-    expect(html).not.toContain("data-kenn-forge-shiki");
+    expect(html).not.toContain("data-roborev-shiki");
     expect(html).toContain("--shiki-light:");
     expect(html).toContain("--shiki-dark:");
   });

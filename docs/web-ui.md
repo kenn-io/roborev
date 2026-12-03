@@ -33,12 +33,14 @@ This opens `/reviews/42`, or the same route below `web.base_path` when a path
 prefix is configured. Job IDs belong to one daemon's SQLite database, so a
 numeric review URL is not portable between machines.
 
-The application has two workspaces:
+The application has three workspaces:
 
 - **Reviews** provides the live queue, filters, logs, prompts, rendered review
     output, comments, and review actions.
 - **Analytics** summarizes cost, latency, failures, outcomes, and agent attempts
     from the daemon's SQLite history.
+- **Settings** chooses agents and review instructions for every repository, and
+    adds, pauses, or removes the repositories roborev reviews.
 
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
@@ -165,6 +167,10 @@ Open **Analytics** in the application shell, or navigate directly to
 URL, so a time range and project, source, agent, model, bucket, or breakdown
 selection can be bookmarked and shared with another user of the same daemon.
 
+<figure class="screenshot" data-lightbox>
+  <img src="/docs/assets/generated/web-analytics.png" alt="Roborev Analytics workspace showing review volume, failure rate, latency, and estimated cost" loading="lazy">
+</figure>
+
 Use **Break down by** to compare review volume, cost, failure rate, and latency
 by agent, model, project, or source. Volume and cost become stacked bars, and
 failure rate and latency show one line per value. The first eight values have
@@ -228,6 +234,63 @@ connection failures when loading jobs, reviews, branches, or analytics. If a
 refresh for the current filters fails, the page labels the existing snapshot as
 stale and offers a retry. It never displays results from old filters under a new
 filter selection.
+
+## Settings
+
+Open **Settings** in the application shell, or navigate directly to `/settings`
+(below `web.base_path` when configured). The page edits the global configuration
+file (`~/.roborev/config.toml`, or the file passed to
+`roborev daemon run --config`):
+
+- **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
+    analysis, and one backup agent used when the main agent fails or runs out of
+    quota. Choosing **Default** clears that setting. Review and fix agents or
+    models set for one reasoning level, and review and fix backup agents or
+    models, are listed under **Overrides**, where **Clear** removes one.
+- **Reviews** sets the review instructions, the files to skip, the lowest
+    severity that fails a review, and whether passing reviews close by
+    themselves.
+- **Limits** sets concurrent reviews, job timeout, daily spend routing, and how
+    long prompts and job logs are kept. Retention runs hourly.
+
+**Save** writes the file and the daemon applies it before answering, so the next
+review uses the new values. A repository's `.roborev.toml` still wins for the
+single-value settings it sets; its skip patterns are added to the global ones.
+Its review instructions are also added unless it sets
+`review_guidelines_supersede_global`. A value the daemon rejects, such as an
+unknown reasoning level, leaves the file unchanged and shows the daemon's
+message.
+
+Only a session on the daemon's own computer can save. Token and proxy sessions
+from another machine see the page read-only, because agent settings can grant
+tools to the agents that run reviews.
+
+### Repositories
+
+**Settings > Repositories** lists the repositories roborev tracks. Paste a
+checkout path and press **Add repository** to install the Git hooks and review
+each new commit. Adding a checkout that is already listed reinstalls any missing
+hooks. If setup fails, fix the reported problem and press **Add repository**
+again.
+
+- **Pause reviews** skips automatic reviews of new commits. If
+    `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
+    waiting in a batch when you resume are reviewed with that batch.
+    `roborev review` still works. The switch shows the saved choice; it doesn't
+    check that the hooks are installed.
+- **Remove** hides the repository and stops future automatic reviews of new
+    commits, scheduled analysis, and goal reviews. Queued work may still finish.
+    Manual reviews and CI polling remain available. Past reviews stay in
+    **Reviews**, and your files and commits don't change. Adding the repository
+    again brings it back.
+
+Pause and Remove are available only in Settings.
+
+The window can't add a checkout whose Git hooks folder is outside its `.git`
+folder, such as one set by a hook manager or shared by several checkouts, or one
+with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
+script. Run `roborev init` in those checkouts instead. As with the other
+settings, only a session on the daemon's own computer can make these changes.
 
 ## Private Network Access
 

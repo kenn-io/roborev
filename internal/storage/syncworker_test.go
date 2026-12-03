@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +20,149 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+func TestSyncHealthCheckConnectionError(t *testing.T) {
+	t.Parallel()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	worker := NewSyncWorker(nil, config.SyncConfig{PostgresURL: "postgres://" + address + "/test"})
+	worker.running = true
+	_, err = worker.connect(time.Second)
+	require.Error(t, err)
+	healthy, message := worker.HealthCheck()
+	assert.False(t, healthy)
+	assert.Equal(t, "not connected: "+syncConnectMessage(err), message)
+}
+
+func TestSyncConnectMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("refused")}, "PostgreSQL is unreachable"},
+		{"timeout", context.DeadlineExceeded, "PostgreSQL connection timed out"},
+		{"authentication", &pgconn.PgError{Code: "28P01", Message: "user-a password-a database-a host-a.example"}, "PostgreSQL authentication or permission denied"},
+		{"schema too new", &pgSchemaTooNewError{current: pgSchemaVersion + 1}, fmt.Sprintf("database schema version %d is newer than supported version %d; upgrade RoboRev", pgSchemaVersion+1, pgSchemaVersion)},
+		{"server refused TLS", errors.New("failed to connect to `user=user-a database=database-a`: host-a.example:5432 (host-a.example): server refused TLS connection"), "PostgreSQL server does not support TLS; enable it or relax sslmode"},
+		{"local state", errors.New("get sync target ID: disk I/O error"), "sync connection failed; see daemon log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := syncConnectMessage(fmt.Errorf("connect: %w", tc.err))
+			assert.Equal(t, tc.want, message)
+			if tc.name == "authentication" || tc.name == "server refused TLS" {
+				for _, detail := range []string{"user-a", "password-a", "database-a", "host-a.example"} {
+					assert.NotContains(t, message, detail)
+				}
+			}
+		})
+	}
+}
+
+func TestInitialSyncStopsOnOtherErrorsOrCancellation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		probe := func() error { t.Fatal("unexpected probe"); return nil }
+		initialSync(t.Context(), &pushCursor{}, func() error {
+			attempts++
+			return context.DeadlineExceeded
+		}, probe)
+		assert.Equal(t, 1, attempts)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts = 0
+		initialSync(ctx, &pushCursor{}, func() error {
+			attempts++
+			cancel()
+			return errSyncPassDeadline
+		}, probe)
+		assert.Equal(t, 1, attempts)
+		initialSync(ctx, &pushCursor{}, func() error {
+			t.Fatal("started a pass after cancellation")
+			return nil
+		}, probe)
+
+		ctx, cancel = context.WithCancel(t.Context())
+		connected := initialSync(ctx, &pushCursor{}, func() error {
+			return errSyncPassDeadline
+		}, func() error {
+			cancel()
+			return nil
+		})
+		assert.False(t, connected)
+
+		attempts, probes := 0, 0
+		connected = initialSync(t.Context(), &pushCursor{}, func() error {
+			attempts++
+			return errSyncPassDeadline
+		}, func() error {
+			probes++
+			return errors.New("disconnected")
+		})
+		assert.False(t, connected)
+		assert.Equal(t, 1, attempts)
+		assert.Equal(t, 1, probes)
+	})
+}
+
+func TestInitialSyncProgressAndStalledPasses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		finishAt int
+		advance  func(*pushCursor, int)
+	}{
+		{"job progress", 6, func(cur *pushCursor, attempt int) {
+			if attempt <= 5 {
+				cur.job++
+			}
+		}},
+		{"review progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.reviewJob++
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cur := &pushCursor{}
+				attempts := 0
+				connected := initialSync(t.Context(), cur, func() error {
+					attempts++
+					tc.advance(cur, attempts)
+					if attempts == tc.finishAt {
+						return nil
+					}
+					return errSyncPassDeadline
+				}, func() error { return nil })
+				assert.True(t, connected)
+				assert.Equal(t, 6, attempts)
+			})
+		})
+	}
+}
+
+func TestSyncPassDeadlineClassification(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), syncPassTimeout)
+		defer cancel()
+		remoteTimeout := fmt.Errorf("push: %w", context.DeadlineExceeded)
+		require.NotErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		time.Sleep(syncPassTimeout)
+		synctest.Wait()
+		require.ErrorIs(t, classifySyncDeadline(ctx, remoteTimeout), errSyncPassDeadline)
+		localErr := errors.New("local database failure")
+		require.NotErrorIs(t, classifySyncDeadline(ctx, localErr), errSyncPassDeadline)
+		assert.NoError(t, classifySyncDeadline(ctx, nil))
+	})
+}
 
 // newSyncHealthPool stalls connections and queries while reachable is false.
 func newSyncHealthPool(t *testing.T, reachable *atomic.Bool) (*PgPool, *atomic.Int64, func()) {

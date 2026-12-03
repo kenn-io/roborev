@@ -38,7 +38,7 @@ func (a daemonReviewAPI) getJob(ctx context.Context, jobID int64) (*storage.Revi
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fetch job (%d): %s", resp.StatusCode, body)
+		return nil, &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("fetch job (%d): %s", resp.StatusCode, body)}
 	}
 
 	var result struct {
@@ -69,7 +69,7 @@ func (a daemonReviewAPI) getReview(ctx context.Context, jobID int64, label strin
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fetch %s (%d): %s", label, resp.StatusCode, body)
+		return nil, &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("fetch %s (%d): %s", label, resp.StatusCode, body)}
 	}
 
 	var review storage.Review

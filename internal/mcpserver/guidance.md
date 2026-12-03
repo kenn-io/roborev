@@ -11,8 +11,8 @@ the review IDs or fix-session UUID.
 
 ## Bundled guides
 
-Call `roborev.skills {}` to list the bundled guide names, titles, and summaries.
-Read one with `roborev.skills {"name":"roborev-fix"}`. Each guide reuses the
+Call `roborev_skills {}` to list the bundled guide names, titles, and summaries.
+Read one with `roborev_skills {"name":"roborev-fix"}`. Each guide reuses the
 shipped skill with its MCP instructions. Reading it does not invoke a skill,
 authorize its commands, or widen the review IDs supplied by an Agent Hook.
 Named guides explain the explicit invocation spellings used by different

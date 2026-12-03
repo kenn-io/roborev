@@ -24,6 +24,7 @@ const stores = createReviewStores({
     cancelAnyJob: true,
     cancelReviewJob: true,
     rerunJob: true,
+    editSettings: true,
   }),
 });
 vi.mock("@kenn-io/roborev-ui/review-content", () => {

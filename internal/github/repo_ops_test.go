@@ -333,12 +333,6 @@ func TestEnsureSkippedCheckRunCreatesSkippedConclusionOnce(t *testing.T) {
 	assert.Equal(t, "Review skipped: label do-not-review", created[0].Output.GetSummary())
 }
 
-func TestNewClient_DefaultHTTPTimeout(t *testing.T) {
-	client, err := NewClient("")
-	require.NoError(t, err)
-	assert.Equal(t, defaultHTTPTimeout, client.api.Client().Timeout)
-}
-
 func TestNewClient_UsesCustomHTTPClient(t *testing.T) {
 	customHTTPClient := &http.Client{Timeout: 5 * time.Second}
 

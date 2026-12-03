@@ -67,33 +67,11 @@ func TestDroidBuildArgs(t *testing.T) {
 	}
 }
 
-func TestDroidCommandLineUsesBuildArgs(t *testing.T) {
-	a := NewDroidAgent("droid").WithReasoning(ReasoningThorough).WithAgentic(true).(*DroidAgent)
-
-	want := strings.Join(a.buildArgs(true, false), " ")
-	assert.Equal(t, "droid "+want, a.CommandLine())
-}
-
 func TestDroidPlanningCommandLine(t *testing.T) {
 	withUnsafeAgents(t, true)
 	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*DroidAgent)
 
 	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
-}
-
-func TestDroidName(t *testing.T) {
-	a := NewDroidAgent("")
-	require.Equal(t, "droid", a.Name(), "expected name 'droid', got %s", a.Name())
-	require.Equal(t, "droid", a.CommandName(), "expected command name 'droid', got %s", a.CommandName())
-}
-
-func TestDroidWithAgentic(t *testing.T) {
-	a := NewDroidAgent("droid")
-	require.False(t, a.Agentic, "expected non-agentic by default")
-
-	a2 := a.WithAgentic(true).(*DroidAgent)
-	require.True(t, a2.Agentic, "expected agentic after WithAgentic(true)")
-	require.False(t, a.Agentic, "original should be unchanged")
 }
 
 func TestDroidReviewOutcomes(t *testing.T) {

@@ -158,10 +158,16 @@ func retryableRead(err error, resp *googlegithub.Response) bool {
 		return hasDelay
 	}
 	if resp != nil {
-		switch resp.StatusCode {
-		case 408, 429, 500, 502, 503, 504:
-			return true
-		}
+		return RetryableHTTPStatus(resp.StatusCode)
+	}
+	return false
+}
+
+// RetryableHTTPStatus reports whether an HTTP response may succeed on retry.
+func RetryableHTTPStatus(code int) bool {
+	switch code {
+	case 408, 429, 500, 502, 503, 504:
+		return true
 	}
 	return false
 }

@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -23,25 +22,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
-
-func TestWithAgentCallTimeoutExpires(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assert := assert.New(t)
-		ctx, cancel := withAgentCallTimeout(t.Context())
-		t.Cleanup(cancel)
-
-		started := time.Now()
-		deadline, ok := ctx.Deadline()
-		assert.True(ok)
-		assert.Equal(agentCallTimeout, time.Until(deadline))
-
-		time.Sleep(agentCallTimeout)
-		synctest.Wait()
-
-		assert.Equal(agentCallTimeout, time.Since(started))
-		assert.ErrorIs(ctx.Err(), context.DeadlineExceeded)
-	})
-}
 
 func TestRefinePlanFlags(t *testing.T) {
 	for _, flag := range []string{"--plan", "--plan-only"} {

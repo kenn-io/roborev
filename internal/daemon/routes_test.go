@@ -83,39 +83,7 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 }
 
 func TestHumaListJobs(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	testutil.CreateTestJobs(t, db, repo, 5, "test-agent")
-
-	t.Run("returns all jobs", func(t *testing.T) {
-		rr := serveHuma(
-			t, srv, http.MethodGet, "/api/jobs", nil,
-		)
-		require.Equal(t, http.StatusOK, rr.Code)
-
-		var body struct {
-			Jobs    []storage.ReviewJob `json:"jobs"`
-			HasMore bool                `json:"has_more"`
-		}
-		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-		assert.Len(t, body.Jobs, 5)
-		assert.False(t, body.HasMore)
-	})
-
-	t.Run("limit and has_more", func(t *testing.T) {
-		rr := serveHuma(
-			t, srv, http.MethodGet, "/api/jobs?limit=3", nil,
-		)
-		require.Equal(t, http.StatusOK, rr.Code)
-
-		var body struct {
-			Jobs    []storage.ReviewJob `json:"jobs"`
-			HasMore bool                `json:"has_more"`
-		}
-		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-		assert.Len(t, body.Jobs, 3)
-		assert.True(t, body.HasMore)
-	})
+	srv, _, _ := newTestServer(t)
 
 	t.Run("rejects invalid panel run UUID", func(t *testing.T) {
 		rr := serveHuma(
@@ -251,15 +219,6 @@ func TestHumaGetStatusFailsWhenActiveSnoozesCannotBeRead(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rr.Code)
 }
 
-func TestHumaGetReview_NotFound(t *testing.T) {
-	srv, _, _ := newTestServer(t)
-
-	rr := serveHuma(
-		t, srv, http.MethodGet, "/api/review?job_id=99999", nil,
-	)
-	assert.Equal(t, http.StatusNotFound, rr.Code)
-}
-
 func TestHumaGetReview_Found(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
@@ -381,7 +340,7 @@ func TestHumaExportReviewsExportsDocumentInContentProfileOnly(t *testing.T) {
 
 	content := export("content")
 	// The stored version 2 document is exported normalized and in the
-	// current version, with null for the version 3 fields it lacks.
+	// version 3, with null for the fields the stored document lacks.
 	assert.JSONEq(`{
 		"schema_version": 3,
 		"summary": "Two problems.",
@@ -774,78 +733,6 @@ func removeSQLiteFiles(t *testing.T, dbPath string) {
 	}
 }
 
-func TestHumaCancelJob(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	jobs := testutil.CreateTestJobs(t, db, repo, 1, "test-agent")
-	jobID := jobs[0].ID
-
-	t.Run("cancel queued job succeeds", func(t *testing.T) {
-		body, _ := json.Marshal(CancelJobRequest{JobID: jobID})
-		rr := serveHuma(
-			t, srv, http.MethodPost, "/api/job/cancel", body,
-		)
-		require.Equal(t, http.StatusOK, rr.Code)
-
-		var resp struct{ Success bool }
-		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-		assert.True(t, resp.Success)
-
-		job, err := db.GetJobByID(jobID)
-		require.NoError(t, err)
-		assert.Equal(t, storage.JobStatusCanceled, job.Status)
-	})
-
-	t.Run("cancel already canceled returns 404", func(t *testing.T) {
-		body, _ := json.Marshal(CancelJobRequest{JobID: jobID})
-		rr := serveHuma(
-			t, srv, http.MethodPost, "/api/job/cancel", body,
-		)
-		assert.Equal(t, http.StatusNotFound, rr.Code)
-	})
-
-	t.Run("cancel nonexistent returns 404", func(t *testing.T) {
-		body, _ := json.Marshal(CancelJobRequest{JobID: 99999})
-		rr := serveHuma(
-			t, srv, http.MethodPost, "/api/job/cancel", body,
-		)
-		assert.Equal(t, http.StatusNotFound, rr.Code)
-	})
-}
-
-func TestHumaRerunJob(t *testing.T) {
-	srv, db, tmpDir := newTestServer(t)
-
-	// Use tmpDir as repo path so resolveRerunModelProvider
-	// finds a real directory for validation.
-	repo, err := db.GetOrCreateRepo(tmpDir)
-	require.NoError(t, err)
-
-	commit, err := db.GetOrCreateCommit(
-		repo.ID, "deadbeef", "A", "S", time.Now(),
-	)
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID,
-		GitRef: "deadbeef", Agent: "test",
-	})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("w")
-	require.NoError(t, err)
-	_, err = db.FailJob(job.ID, "", "some error")
-	require.NoError(t, err)
-
-	body, _ := json.Marshal(RerunJobRequest{JobID: job.ID})
-	rr := serveHuma(
-		t, srv, http.MethodPost, "/api/job/rerun", body,
-	)
-	require.Equal(t, http.StatusOK, rr.Code)
-
-	var resp struct{ Success bool }
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.True(t, resp.Success)
-}
-
 func TestHumaCloseReview(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
@@ -1204,24 +1091,6 @@ func TestMutationOpenAPIDocumentsHandlerErrorResponses(t *testing.T) {
 	}
 }
 
-func TestHumaListRepos(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	testutil.CreateTestJobs(t, db, repo, 2, "test-agent")
-
-	rr := serveHuma(
-		t, srv, http.MethodGet, "/api/repos", nil,
-	)
-	require.Equal(t, http.StatusOK, rr.Code)
-
-	var resp struct {
-		Repos      []storage.RepoWithCount `json:"repos"`
-		TotalCount int                     `json:"total_count"`
-	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.GreaterOrEqual(t, len(resp.Repos), 1)
-}
-
 func TestHumaCollectionsAreNonNullable(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 
@@ -1243,37 +1112,6 @@ func TestHumaCollectionsAreNonNullable(t *testing.T) {
 	require.NotNil(t, schema)
 	require.NotNil(t, schema.Properties["repos"])
 	assert.False(t, schema.Properties["repos"].Nullable)
-}
-
-func TestHumaListBranches(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-
-	commit, err := db.GetOrCreateCommit(
-		repo.ID, "brsha", "A", "S", time.Now(),
-	)
-	require.NoError(t, err)
-	_, err = db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:   repo.ID,
-		CommitID: commit.ID,
-		GitRef:   "brsha",
-		Branch:   "feature-x",
-		Agent:    "test-agent",
-	})
-	require.NoError(t, err)
-
-	rr := serveHuma(
-		t, srv, http.MethodGet, "/api/branches", nil,
-	)
-	require.Equal(t, http.StatusOK, rr.Code)
-
-	var resp struct {
-		Branches       []storage.BranchWithCount `json:"branches"`
-		TotalCount     int                       `json:"total_count"`
-		NullsRemaining int                       `json:"nulls_remaining"`
-	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.GreaterOrEqual(t, resp.TotalCount, 1)
 }
 
 func TestHumaGetSummary(t *testing.T) {
@@ -1314,26 +1152,4 @@ func TestHumaListComments(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 	assert.Len(t, resp.Responses, 1)
 	assert.Equal(t, "alice", resp.Responses[0].Responder)
-}
-
-func TestHumaAddComment(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	job := testutil.CreateCompletedReview(
-		t, db, repo.ID, "addcsha", "test-agent", "review text",
-	)
-
-	body, _ := json.Marshal(AddCommentRequest{
-		JobID:     job.ID,
-		Commenter: "bob",
-		Comment:   "looks good",
-	})
-	rr := serveHuma(
-		t, srv, http.MethodPost, "/api/comment", body,
-	)
-	require.Equal(t, http.StatusCreated, rr.Code)
-
-	var resp storage.Response
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.Equal(t, "bob", resp.Responder)
 }

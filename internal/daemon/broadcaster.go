@@ -67,14 +67,53 @@ type Subscriber struct {
 	ID       int
 	RepoPath string // Filter: only send events for this repo (empty = all)
 	Ch       chan Event
+	Queue    *EventQueue
+}
+
+// EventQueue retains events until its subscriber takes them.
+type EventQueue struct {
+	mu     sync.Mutex
+	events []Event
+	ready  chan struct{}
+}
+
+func (q *EventQueue) push(event Event) {
+	q.mu.Lock()
+	q.events = append(q.events, event)
+	q.mu.Unlock()
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+func (q *EventQueue) Ready() <-chan struct{} { return q.ready }
+
+func (q *EventQueue) Take() []Event {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	events := q.events
+	q.events = nil
+	return events
 }
 
 // Broadcaster interface manages event subscriptions and broadcasting
 type Broadcaster interface {
 	Subscribe(repoPath string) (int, <-chan Event)
+	SubscribeQueue(repoPath string) (int, *EventQueue)
 	Unsubscribe(id int)
 	Broadcast(event Event)
 	SubscriberCount() int
+}
+
+func (b *EventBroadcaster) SubscribeQueue(repoPath string) (int, *EventQueue) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id := b.nextID
+	b.nextID++
+	q := &EventQueue{ready: make(chan struct{}, 1)}
+	b.subscribers[id] = &Subscriber{ID: id, RepoPath: repoPath, Queue: q}
+	return id, q
 }
 
 // EventBroadcaster implements the Broadcaster interface
@@ -118,13 +157,15 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 	defer b.mu.Unlock()
 
 	if sub, ok := b.subscribers[id]; ok {
-		close(sub.Ch)
+		if sub.Ch != nil {
+			close(sub.Ch)
+		}
 		delete(b.subscribers, id)
 	}
 }
 
-// Broadcast sends an event to all matching subscribers
-// Non-blocking: if a subscriber's channel is full, the event is dropped for that subscriber
+// Broadcast sends an event to all matching subscribers. Channel subscribers
+// drop events when full; queue subscribers retain them.
 func (b *EventBroadcaster) Broadcast(event Event) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -132,6 +173,10 @@ func (b *EventBroadcaster) Broadcast(event Event) {
 	for _, sub := range b.subscribers {
 		// Apply repo filter if set
 		if sub.RepoPath != "" && sub.RepoPath != event.Repo {
+			continue
+		}
+		if sub.Queue != nil {
+			sub.Queue.push(event)
 			continue
 		}
 

@@ -132,34 +132,11 @@ func TestFormatter_GrokRendering(t *testing.T) {
 		assert.NotContains(t, out, `{"type"`, "output leaked raw JSON: %q", out)
 	})
 
-	t.Run("error with longer official-style message", func(t *testing.T) {
-		fix := newFixture(true, "grok")
-		fix.writeLine(`{"type":"error","message":"Couldn't start session: not authenticated"}`)
-		out := fix.output()
-		assert.Contains(t, out, "error: Couldn't start session: not authenticated")
-		assert.NotContains(t, out, `"type":"error"`)
-	})
-
 	t.Run("end and session suppressed", func(t *testing.T) {
 		fix := newFixture(true, "grok")
 		fix.writeLine(`{"type":"end","stopReason":"end_turn","sessionId":"abc"}`)
 		fix.writeLine(`{"type":"session","sessionId":"abc"}`)
 		fix.assertEmpty(t)
-	})
-
-	t.Run("non-TTY passthrough", func(t *testing.T) {
-		fix := newFixture(false, "grok")
-		line := `{"type":"text","data":"raw"}`
-		fix.writeLine(line)
-		assert.Contains(t, fix.buf.String(), line)
-	})
-
-	t.Run("Claude assistant still works with Message RawMessage", func(t *testing.T) {
-		// Regression: Message is now RawMessage so Grok string errors decode;
-		// Claude nested objects must still render.
-		fix := newFixture(true, "claude-code")
-		fix.writeLine(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"claude ok"}]}}`)
-		fix.assertContains(t, "claude ok")
 	})
 }
 

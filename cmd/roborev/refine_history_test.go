@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -46,6 +47,7 @@ type refineHistoryDaemon struct {
 	postCommitRangeMatches            int
 	enqueues                          int
 	failReview                        int64
+	unreachableReview                 bool
 	allowBranchReview                 bool
 }
 
@@ -81,6 +83,10 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			if id > 0 {
+				if d.unreachableReview {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				if id == d.failReview {
 					d.failReview = 0
 					job := jobs[id]
@@ -254,6 +260,61 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 	return d
 }
 
+func TestRefineWaitStopsAfterOutage(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	d.unreachableReview = true
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	calls := 0
+	err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
+		NameStr: "refine-wait-test",
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			calls++
+			require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
+			return "Fixed", nil
+		},
+	})
+	var unreachable *daemon.DaemonUnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.EqualValues(t, 8, unreachable.JobID)
+	assert.Equal(t, 1, calls)
+	assert.Zero(t, d.enqueues)
+}
+
+func TestRefineBranchWaitStopsAfterOutage(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	d.allowBranchReview = true
+	d.onReview = func(r *storage.Review) {
+		switch r.JobID {
+		case 8:
+			r.VerdictBool = new(1)
+		case 9:
+			d.unreachableReview = true
+		}
+	}
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	err := runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
+		NameStr: "refine-branch-wait-test",
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
+			return "Fixed", nil
+		},
+	})
+	var unreachable *daemon.DaemonUnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.EqualValues(t, 10, unreachable.JobID)
+	assert.NotContains(t, err.Error(), "branch review failed")
+}
+
 func runRefineHistoryTest(t *testing.T, repo *TestGitRepo, base string, rounds int, review agent.Agent) error {
 	t.Helper()
 	originalUnsafe := agent.AllowUnsafeAgents()
@@ -410,4 +471,26 @@ func TestRefineHistoryDiscardsStaleReviewContext(t *testing.T) {
 			assert.Contains(t, prompts[1], "High: cancellation still races")
 		})
 	}
+}
+
+type pendingReviewClient struct {
+	*mockDaemonClient
+	waitedJobID int64
+}
+
+func (c *pendingReviewClient) WaitForReview(_ context.Context, jobID int64) (*storage.Review, error) {
+	c.waitedJobID = jobID
+	return &storage.Review{JobID: jobID, Output: "Review complete"}, nil
+}
+
+func TestResolvePendingDoneReviewRetries(t *testing.T) {
+	client := &pendingReviewClient{mockDaemonClient: newMockDaemonClient().WithJob(7, "abc123", storage.JobStatusDone)}
+	client.jobs[7].JobType = storage.JobTypeReview
+	review, job, err := resolvePendingReviewRef(t.Context(), client, t.TempDir(), "abc123")
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	require.NotNil(t, job)
+	assert.Equal(t, "Review complete", review.Output)
+	assert.EqualValues(t, 7, job.ID)
+	assert.EqualValues(t, 7, client.waitedJobID)
 }

@@ -9,6 +9,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestExportReviewsCmdFollowsCursors(t *testing.T) {
@@ -790,4 +795,118 @@ func exportTestReviews(n, offset int) []map[string]any {
 		}
 	}
 	return reviews
+}
+
+func TestExportCmdsExitCodeForStaleCursor(t *testing.T) {
+	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		t.Run(name, func(t *testing.T) {
+			db := testutil.OpenTestDB(t)
+			repo, err := db.GetOrCreateRepo(t.TempDir())
+			require.NoError(t, err)
+			server := daemon.NewServer(db, config.DefaultConfig(), "")
+			t.Cleanup(func() { require.NoError(t, server.Close()) })
+			daemonFromHandler(t, server.Handler())
+
+			opts := storage.EnqueueOpts{RepoID: repo.ID, GitRef: name, Agent: "test"}
+			if name != "ci-metrics" {
+				opts.Source = storage.JobSourceCI
+			}
+			job, err := db.EnqueueJob(opts)
+			require.NoError(t, err)
+			_, err = db.ClaimJob("test")
+			require.NoError(t, err)
+			require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "No issues found."))
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET agent_invoked = 1 WHERE id = ?`, job.ID)
+			require.NoError(t, err)
+			args := []string{name, "--limit", "1"}
+			if name == "ci-metrics" {
+				_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET enqueued_at = '2026-01-01 00:00:00', started_at = '2026-01-01 00:00:00', finished_at = '2026-01-01 00:05:00' WHERE id = ?`, job.ID)
+				require.NoError(t, err)
+				second, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: name, Agent: "test"})
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', enqueued_at = '2026-01-01 00:00:00', started_at = '2026-01-01 00:00:00', finished_at = '2026-01-01 00:05:00' WHERE id = ?`, second.ID)
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, created_at) VALUES ('owner/project', 1, 'head', ?, '2026-06-01 00:00:00')`, testUUID("panel"))
+				require.NoError(t, err)
+				args = append(args, "--legacy")
+			}
+			output := runExportCmd(t, args...)
+			var page struct {
+				NextCursor *string `json:"next_cursor"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(output), &page))
+			require.NotNil(t, page.NextCursor)
+			require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+			for _, tc := range []struct {
+				cursor string
+				code   int
+				detail string
+			}{
+				{*page.NextCursor, 3, "no longer resolvable"},
+				{"malformed", 1, "cursor"},
+			} {
+				cmd := exportCmd()
+				args := []string{name, "--cursor", tc.cursor}
+				if name == "ci-metrics" {
+					args = append(args, "--legacy")
+				}
+				cmd.SetArgs(args)
+				cmd.SetOut(&bytes.Buffer{})
+				cmd.SetErr(&bytes.Buffer{})
+				err := cmd.Execute()
+				require.Error(t, err)
+				assert.Equal(t, tc.code, commandExitCode(err))
+				assert.Contains(t, err.Error(), tc.detail)
+				if tc.code == 3 {
+					assert.Contains(t, err.Error(), "export cursor reset")
+					assert.NotContains(t, err.Error(), "database reset")
+				}
+			}
+		})
+	}
+}
+
+func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
+	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+				if r.URL.Path != "/api/export/"+name {
+					return false
+				}
+				calls++
+				if calls == 2 {
+					if name == "reviews" {
+						http.Error(w, "database reset", http.StatusConflict)
+					} else {
+						http.Error(w, "cursor no longer resolvable", http.StatusGone)
+					}
+					return true
+				}
+				switch name {
+				case "reviews":
+					writeExportTestPage(t, w, "", true, new("next"), []map[string]any{{"review_id": testUUID("review")}})
+				case "ci-metrics":
+					writeCIMetricsTestPage(t, w, true, new("next"), []map[string]any{{}})
+				case "ci-costs":
+					writeCICostTestPage(t, w, true, new("next"), []map[string]any{{}})
+				}
+				return true
+			}})
+			cmd := exportCmd()
+			cmd.SetArgs([]string{name, "--cursor", "original"})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			err := cmd.Execute()
+			require.Error(t, err)
+			if name == "reviews" {
+				assert.Equal(t, 3, commandExitCode(err))
+				assert.Contains(t, err.Error(), "database reset")
+			} else {
+				assert.Equal(t, 1, commandExitCode(err))
+				assert.Contains(t, err.Error(), "retry the export")
+			}
+			assert.Equal(t, 2, calls)
+		})
+	}
 }

@@ -21,13 +21,15 @@ type SessionCaptureWriter struct {
 	mu        sync.Mutex
 	buf       bytes.Buffer
 	sessionID string
+	// indexNewline finds the next line break; tests swap it to count scanned bytes.
+	indexNewline func([]byte) int
 }
 
 // NewSessionCaptureWriter wraps dst and reports the first captured
 // session ID via onCapture (if non-nil). Bytes pass through to dst
 // unchanged.
 func NewSessionCaptureWriter(dst io.Writer, onCapture func(string), onReset func() error) *SessionCaptureWriter {
-	return &SessionCaptureWriter{dst: dst, onCapture: onCapture, onReset: onReset}
+	return &SessionCaptureWriter{dst: dst, onCapture: onCapture, onReset: onReset, indexNewline: func(b []byte) int { return bytes.IndexByte(b, '\n') }}
 }
 
 func (w *SessionCaptureWriter) Write(p []byte) (int, error) {
@@ -94,7 +96,7 @@ func (w *SessionCaptureWriter) capture(p []byte) {
 		return
 	}
 	for len(p) > 0 && w.sessionID == "" {
-		idx := bytes.IndexByte(p, '\n')
+		idx := w.indexNewline(p)
 		if idx < 0 {
 			_, _ = w.buf.Write(p)
 			break

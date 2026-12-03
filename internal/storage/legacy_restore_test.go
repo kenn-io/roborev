@@ -1,12 +1,18 @@
 package storage
 
 import (
+	"database/sql"
 	"encoding/json/jsontext"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestRestoreLegacyHistoryAndImport(t *testing.T) {
@@ -138,7 +144,74 @@ func TestRestoreSynthesisKeepsExistingFindings(t *testing.T) {
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE job_id = ?`, jobID).Scan(&stored))
 	// Adding source labels rewrites the document, so it is stored in the
 	// current version; the finding itself is unchanged.
-	assert.JSONEq(t, `{"schema_version":3,"summary":"Existing assessment.","verdict":"fail","findings":[{"severity":"high","kind":null,"topic":null,"confidence":null,"problem":"The write loses data.","fix":"Keep the old file.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[2]}],"source_labels":["test (security)","test (design)"]}`, stored)
+	assert.JSONEq(t, `{"schema_version":4,"summary":"Existing assessment.","verdict":"fail","findings":[{"severity":"high","kind":null,"topic":null,"confidence":null,"problem":"The write loses data.","fix":"Keep the old file.","file":null,"start_line":null,"end_line":null,"location":null,"sources":[2]}],"source_labels":["test (security)","test (design)"]}`, stored)
 	assert.Equal(t, "Existing assessment.", review.StructuredOutput["summary"])
 	assert.Equal(t, VerdictFail, review.Verdict())
+}
+
+func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, t.TempDir(), "restore-rollback")
+	first := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "first", "Historical prose.", nil, false)
+	second := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "second", "Other historical prose.", nil, false)
+	require.NoError(t, env.db.migrateLegacyReviews())
+	_, err := env.db.ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE INSERT ON reviews WHEN NEW.job_id = `+fmt.Sprint(second.jobID)+` BEGIN SELECT RAISE(ABORT, 'restore failed'); END`)
+	require.NoError(t, err)
+	require.ErrorContains(t, env.db.restoreLegacyReviews(), "restore failed")
+	var count int
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews WHERE job_id IN (?, ?)`, first.jobID, second.jobID).Scan(&count))
+	assert.Zero(t, count)
+	_, err = env.db.ExecContext(t.Context(), `DROP TRIGGER fail_restore`)
+	require.NoError(t, err)
+	require.NoError(t, env.db.restoreLegacyReviews())
+	for _, jobID := range []int64{first.jobID, second.jobID} {
+		_, err := env.db.GetReviewByJobID(jobID)
+		require.NoError(t, err)
+	}
+}
+
+func TestRestoreLegacyDirectUpgrade(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	schema, err := os.ReadFile("testdata/v0.56.0-schema.sql")
+	require.NoError(t, err)
+	setupOldSchemaDB(t, path, string(schema), `INSERT INTO repos (id, root_path, name) VALUES (1, '/example/repo', 'repo')`)
+	rawDB, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	tx, err := rawDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	const count = 205
+	for i := 1; i <= count; i++ {
+		output := fmt.Sprintf("Historical prose for review %d.", i)
+		if i%2 == 0 {
+			output = legacyFindingsMarkdown
+		}
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO review_jobs (id, repo_id, git_ref, status, uuid) VALUES (?, 1, ?, 'done', ?)`, i, fmt.Sprintf("ref-%d", i), testUUID(fmt.Sprintf("job-%d", i)))
+		require.NoError(t, err)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO reviews (id, job_id, agent, prompt, output, closed, verdict_bool, uuid) VALUES (?, ?, 'test', '', ?, ?, 0, ?)`, i, i, output, i%2 == 1, testUUID(fmt.Sprintf("review-%d", i)))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+	require.NoError(t, rawDB.Close())
+
+	db, err := Open(path)
+	require.NoError(t, err)
+	defer db.Close()
+	for i := 1; i <= count; i++ {
+		review, err := db.GetReviewByJobID(int64(i))
+		require.NoError(t, err)
+		assert.Equal(t, i%2 == 1, review.Closed)
+		assert.Equal(t, VerdictFail, review.Verdict())
+		var raw string
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE job_id = ?`, i).Scan(&raw))
+		doc, err := structuredreview.Decode(jsontext.Value(raw))
+		require.NoError(t, err)
+		if i%2 == 1 {
+			require.NotNil(t, doc.Legacy)
+			assert.Equal(t, fmt.Sprintf("Historical prose for review %d.", i), doc.Legacy.Markdown)
+		} else {
+			assert.Nil(t, doc.Legacy)
+			assert.Contains(t, review.Output, "The write is not atomic.")
+		}
+	}
 }

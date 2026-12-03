@@ -201,7 +201,9 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
 				debounceTimer.Stop()
 			}
 			debounceTimer = time.AfterFunc(debounceDelay, func() {
-				cw.reloadConfig()
+				if err := cw.reloadConfig(); err != nil {
+					log.Printf("Failed to reload config: %v", err)
+				}
 			})
 
 		case err, ok := <-cw.watcher.Errors:
@@ -213,14 +215,13 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string) {
 	}
 }
 
-func (cw *ConfigWatcher) reloadConfig() {
+func (cw *ConfigWatcher) reloadConfig() error {
 	cw.reloadMu.Lock()
 	defer cw.reloadMu.Unlock()
 
 	newCfg, err := config.LoadGlobalFrom(cw.configPath)
 	if err != nil {
-		log.Printf("Failed to reload config: %v", err)
-		return
+		return err
 	}
 
 	cw.cfgMu.Lock()
@@ -280,6 +281,7 @@ func (cw *ConfigWatcher) reloadConfig() {
 	}
 
 	log.Printf("Config reloaded successfully")
+	return nil
 }
 
 func logConfigChanges(old, new *config.Config) {

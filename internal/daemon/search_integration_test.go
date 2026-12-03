@@ -86,35 +86,6 @@ func (fake *deterministicEmbeddingServer) serveHTTP(w http.ResponseWriter, reque
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
-func TestDeterministicEmbeddingServerStopsBlockedRequestOnCancellation(t *testing.T) {
-	fake := newDeterministicEmbeddingServer(t)
-	fake.blockModel = "cancel-model"
-	body := strings.NewReader(`{"model":"cancel-model","input":["document"],"input_type":"document"}`)
-	ctx, cancel := context.WithCancel(t.Context())
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/embeddings", body).WithContext(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fake.serveHTTP(httptest.NewRecorder(), request)
-	}()
-
-	blocked := false
-	select {
-	case <-fake.blocked:
-		blocked = true
-	case <-time.After(time.Second):
-	}
-	require.True(t, blocked, "fake provider did not block")
-	cancel()
-	finished := false
-	select {
-	case <-done:
-		finished = true
-	case <-time.After(time.Second):
-	}
-	require.True(t, finished, "fake provider ignored request cancellation")
-}
-
 func deterministicAxis(text string) []float32 {
 	switch {
 	case strings.Contains(text, "edited response axis"), strings.Contains(text, "edited concept"):

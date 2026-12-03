@@ -70,7 +70,7 @@ func TestAuthBrowserRequiresLoginAndAllowsAuthenticatedAPI(t *testing.T) {
 			require.Equal(t, http.StatusOK, login.StatusCode)
 			var credentials WebSessionCredentials
 			require.NoError(t, json.UnmarshalRead(login.Body, &credentials))
-			a.Equal(WebSessionCapabilities{CancelAnyJob: tc.local, CancelReviewJob: true, RerunJob: tc.local}, credentials.Capabilities)
+			a.Equal(WebSessionCapabilities{CancelAnyJob: tc.local, CancelReviewJob: true, RerunJob: tc.local, EditSettings: tc.local}, credentials.Capabilities)
 			for _, path := range []string{"/api/status", "/api/ping"} {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
 				require.NoError(t, err)

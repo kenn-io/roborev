@@ -36,6 +36,12 @@ const (
 // Other results without a verdict keep their existing export exclusion.
 const exportReviewHasVerdictExpr = "(rv.verdict_bool IS NOT NULL OR json_extract(rv.structured_output, '$.schema_version') = 0)"
 
+// exportableReviewExpr defines the review rows included in exports and counts.
+const exportableReviewExpr = `j.status = 'done'
+ AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
+ AND COALESCE(j.panel_role, '') != 'member'
+ AND ` + exportReviewHasVerdictExpr
+
 // exportReviewUpdatedAtExpr is the review's update time with the created_at
 // fallback for rows that predate updated_at or carry an empty value.
 const exportReviewUpdatedAtExpr = "COALESCE(NULLIF(TRIM(rv.updated_at), ''), rv.created_at)"
@@ -110,14 +116,13 @@ type ExportSubagent struct {
 
 // ExportDocument is a stored structured review document as the export emits
 // it. It always holds a document that passed structuredreview.Decode, and it
-// encodes as that document's canonical JSON in the current version rather
-// than the stored bytes.
+// encodes it in the document version used by export schema 2.
 type ExportDocument struct {
 	structuredreview.Document
 }
 
 func (d ExportDocument) MarshalJSON() ([]byte, error) {
-	return json.Marshal(d.Document)
+	return d.MarshalVersion3()
 }
 
 // UnmarshalJSON decodes and validates an exported document. The embedded
@@ -390,10 +395,7 @@ func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (str
 	// Unary + keeps status and closed indexes from displacing the completion
 	// index, which supplies export order without sorting before LIMIT.
 	conditions = append(conditions,
-		"+j.status = 'done'",
-		"COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')",
-		"COALESCE(j.panel_role, '') != 'member'",
-		exportReviewHasVerdictExpr,
+		"+"+exportableReviewExpr,
 	)
 	if !opts.Since.IsZero() {
 		conditions = append(conditions, completedExpr+" >= datetime(?)")
@@ -857,10 +859,7 @@ func (db *DB) exportCursorReviewExists(cursor *exportCursor) (bool, error) {
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE rv.uuid = ?
 		  AND `+completedExpr+` = datetime(?)
-		  AND j.status = 'done'
-		  AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
-		  AND COALESCE(j.panel_role, '') != 'member'
-		  AND `+exportReviewHasVerdictExpr+`
+		  AND `+exportableReviewExpr+`
 	`, cursor.ReviewID, cursor.CompletedAt).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("validate export cursor: %w", err)

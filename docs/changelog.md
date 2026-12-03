@@ -7,6 +7,11 @@ All notable changes to roborev, grouped by minor release.
 
 ## Unreleased
 
+**Upgrade notes**
+
+- When using `--server`, `repo show` requires a daemon from this release or
+    later. `repo list` also requires one when repositories are present.
+
 **New features**
 
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
@@ -14,12 +19,144 @@ All notable changes to roborev, grouped by minor release.
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. See [omp](/docs/agents/#omp).
 
+## 0.77.0
+
+<small>2026-12-01</small>
+
+Local reviews and pull request comments fold nits and unlikely findings by
+default, Gemini reviews on `agy` support custom review types, and prebuilt
+wheels are now published on [PyPI](https://pypi.org/project/roborev/).
+
+**Upgrade notes**
+
+- Upgrade `agy` to 1.1.8 or later if you run Gemini reviews through Antigravity
+    (1.1.10 or later when configuring a model). Every review type on `agy` now
+    uses `--json-schema`, so older `agy` versions fail with an upgrade message.
+    See
+    [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli).
+- Run one full review export after upgrading synced machines. Exports now omit
+    `source_machine_id` for synced reviews whose origin is unknown instead of
+    crediting them to the exporting machine. Rows stamped with the local ID by
+    older releases keep that ID. See
+    [Upgrading to 0.77.0](/docs/installation/#upgrading-to-0770).
+
+**New features**
+
+- Prebuilt release binaries are now available on
+    [PyPI](https://pypi.org/project/roborev/) for macOS, Linux, and Windows via
+    `uv tool install roborev` or `pip install roborev`. See
+    [Python (PyPI)](/docs/installation/#python-pypi).
+- Synthesized pull request comments fold findings marked `nit` or `unlikely`
+    into a collapsible section. High, Critical, and security findings stay
+    inline. Review documents advance to version 4 with `nit` and `unlikely`
+    fields, while export schema 2 keeps document version 3. See
+    [Comment display policy](/docs/integrations/github/#comment-display-policy).
+- `roborev job show`, `review --wait`, `job wait`, and the TUI fold nits and
+    unlikely findings into a hidden count. Expand them with `--all` in the CLI
+    or `e` in the TUI. Unmarked Low findings stay visible, High, Critical, and
+    security findings stay inline, and stored reviews keep every finding.
+    `review --local` and `--from-skill` keep full output. See
+    [Viewing Reviews](/docs/commands/#viewing-reviews) and
+    [Review View](/docs/integrations/tui/#review-view).
+- The TUI review view and split pane show when a review was queued, when it
+    finished, and how long it took. A running job shows `Started:` instead of
+    `Finished:`. See
+    [Review Screen Layout](/docs/integrations/tui/#review-screen-layout).
+- Run custom review types on Gemini through `agy`. The Gemini agent passes
+    `--model` (`agy` 1.1.10 or later) and `--json-schema` (`agy` 1.1.8 or
+    later). `roborev config validate` rejects a custom type when any assigned
+    agent cannot run it, including panel members, `[ci.reviews]` entries,
+    backups, and experiment overrides. See
+    [Custom Review Types](/docs/advanced/custom-review-types/#structured-results-and-compatible-agents).
+- Pin the review export format with `--schema-version` (or the optional
+    `schema_version` HTTP parameter), which defaults to `2`. Version 2 keeps
+    structured review documents at v3 and legacy Markdown at v0. The CLI checks
+    the pinned version across pages. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- Retained Codex runs record the project label assigned when they started, so
+    AgentsView keeps them under that label after scan folders change. roborev
+    rejects labels with leading or trailing whitespace.
+
+**Improvements**
+
+- First sync to PostgreSQL batches repository and commit lookups. Pushing
+    100,000 reviews with distinct commits across 2 repos took 205 s instead of
+    507 s through a proxy adding 1 ms one-way delay. See
+    [PostgreSQL Sync](/docs/advanced/postgres-sync/).
+- The review prompt asks agents to rate nits as Low, keeping more nits out of CI
+    comments.
+- roborev sets `CLAUDE_CODE_ENTRYPOINT=roborev` on Claude Code runs, replacing
+    any inherited value, so transcript viewers such as AgentsView can identify
+    roborev reviews.
+- Scrollable areas in the web UI use overlay scrollbars that take no layout
+    width, removing the blank right-edge gutter while keeping wheel, trackpad,
+    touch, and keyboard scrolling. See [Browser UI](/docs/web-ui/).
+
 **Bug fixes**
 
-- Scheduled analysis defaults to 20 files per run when `max_files` is omitted.
-    It considers code files, skips binary and oversized files, and retries
-    failed analysis types at the next check. See
+- On a new machine, first sync keeps running after a pass hits its five-minute
+    limit instead of waiting for the next hourly pass. After three timed-out
+    passes with no progress, sync returns to its configured schedule.
+- Scheduled analysis loads when `max_files` is omitted and defaults to 20 files
+    per run. Runs skip binary files and files over `max_prompt_size`, and
+    skipped files do not count toward `max_files`. Failed analyses and enqueues
+    lost to a restart retry at the next check. See
     [Scheduled analysis](/docs/configuration/#scheduled-analysis).
+- A silently dropped HTTP/2 connection to GitHub no longer stalls CI polling or
+    GitHub App token refreshes for about 14 minutes. roborev closes the dead
+    connection within 20 seconds, and a token exchange redials once after a lost
+    connection without retrying timeouts.
+- When `api_key` is unset, roborev reads a non-empty removed
+    `search.embeddings.api_key_env` setting as `api_key = { env = "NAME" }` and
+    records a deprecation notice instead of calling the embedding provider
+    without credentials. When the value is empty or invalid,
+    `roborev daemon status` reports the missing credential and explains the
+    replacement, and the daemon logs deprecation warnings and unknown global
+    config keys at startup. See
+    [Embedding credentials](/docs/search/#embedding-credentials).
+- Exports omit `source_machine_id` for synced reviews whose origin is unknown
+    instead of crediting them to the exporting machine.
+- The CI checker asks for a regression test showing a security control's safe
+    behavior when verifying security findings, avoiding prompt refusals during
+    security checks.
+
+**Dependency updates**
+
+- Update `go.kenn.io/kit` to `v0.60.0` and Mermaid in the web UI to `12.2.0`.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Rod Boev](https://github.com/rodboev) added finding folding for PR comments
+    and local reviews, Codex label recording, faster PostgreSQL initial sync,
+    scheduled analysis bounds, and CI security-check fixes in
+    [roborev#1856](https://github.com/kenn-io/roborev/pull/1856),
+    [roborev#1858](https://github.com/kenn-io/roborev/pull/1858),
+    [roborev#1865](https://github.com/kenn-io/roborev/pull/1865),
+    [roborev#1871](https://github.com/kenn-io/roborev/pull/1871),
+    [roborev#1873](https://github.com/kenn-io/roborev/pull/1873),
+    [roborev#1852](https://github.com/kenn-io/roborev/pull/1852), and
+    [roborev#1851](https://github.com/kenn-io/roborev/pull/1851).
+- [Phillip Cloud](https://github.com/cpcloud) added custom review types on
+    Gemini via `agy`, Claude Code entrypoint tagging, and overlay scrollbars in
+    the web UI in [roborev#1847](https://github.com/kenn-io/roborev/pull/1847),
+    [roborev#1862](https://github.com/kenn-io/roborev/pull/1862), and
+    [roborev#1870](https://github.com/kenn-io/roborev/pull/1870).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) added `schema_version`
+    negotiation for review exports in
+    [roborev#1849](https://github.com/kenn-io/roborev/pull/1849).
+- [Wes McKinney](https://github.com/wesm) added HTTP/2 dead-connection eviction
+    and bounded token-exchange retries for GitHub calls in
+    [roborev#1853](https://github.com/kenn-io/roborev/pull/1853) and
+    [roborev#1861](https://github.com/kenn-io/roborev/pull/1861).
+- [AnomalRoil](https://github.com/AnomalRoil) added queued, finished, and
+    elapsed timestamps to TUI review details in
+    [roborev#1864](https://github.com/kenn-io/roborev/pull/1864).
+- [Aloneangel20](https://github.com/aloneangel45) handled deprecated
+    `search.embeddings.api_key_env` configs and added startup logging for
+    deprecations and unknown global keys in
+    [roborev#1868](https://github.com/kenn-io/roborev/pull/1868).
 
 ## 0.76.0
 

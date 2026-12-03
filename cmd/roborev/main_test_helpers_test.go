@@ -447,20 +447,6 @@ func (state *mockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// createMockRefineHandler creates an HTTP handler that simulates daemon behavior
-func createMockRefineHandler(state *mockRefineState) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/ping", state.handlePing)
-	mux.HandleFunc("/api/status", state.handleStatus)
-	mux.HandleFunc("/api/review", state.handleReview)
-	mux.HandleFunc("/api/comments", state.handleComments)
-	mux.HandleFunc("/api/comment", state.handleComment)
-	mux.HandleFunc("/api/review/close", state.handleReviewClose)
-	mux.HandleFunc("/api/enqueue", state.handleEnqueue)
-	mux.HandleFunc("/api/jobs", state.handleJobs)
-	return mux
-}
-
 // daemonFromHandler wraps a legacy http.Handler in a MockDaemon.
 func daemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 	t.Helper()
