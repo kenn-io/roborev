@@ -479,7 +479,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{}
+	cur := pushCursor{unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
 	for batchNum < maxPushBatches {
 		prevJob, prevReview, prevRefused := cur.job, cur.reviewJob, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
@@ -985,7 +985,9 @@ type pgCommitKey struct {
 type pushCursor struct {
 	job, reviewJob  int64
 	refusedComments map[int64]struct{}
-	repoIDs         map[string]int64 // 0 marks a repository PostgreSQL rejected
+	unsentJobs      map[int64]JobSyncMark // populated for manual syncs
+	unsentReviews   map[int64]string      // populated for manual syncs
+	repoIDs         map[string]int64      // 0 marks a repository PostgreSQL rejected
 	commitIDs       map[pgCommitKey]int64
 }
 
@@ -1028,6 +1030,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if cur.refusedComments == nil {
 		cur.refusedComments = make(map[int64]struct{})
 	}
+	if cur.unsentJobs != nil {
+		for _, job := range jobs {
+			cur.unsentJobs[job.ID] = NewJobSyncMark(job)
+		}
+	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
 		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
@@ -1049,6 +1056,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			var syncedMarks []JobSyncMark
 			for i, ok := range success {
 				if ok {
+					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
 					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
 					stats.Jobs++
 				}
@@ -1088,6 +1096,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	cur.advanceReviews(reviews, throughJobID)
+	if cur.unsentReviews != nil {
+		for _, review := range reviews {
+			cur.unsentReviews[review.ID] = review.UpdatedAtRaw
+		}
+	}
 	if len(reviews) > 0 {
 		success, err := pool.BatchUpsertReviews(ctx, reviews)
 		if err != nil {
@@ -1099,6 +1112,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
+				delete(cur.unsentReviews, reviews[i].ID)
 				syncedReviews = append(syncedReviews, reviews[i])
 				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
 				stats.Reviews++
@@ -1165,13 +1179,23 @@ func uploadFailureMessage(err error) string {
 }
 
 func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (bool, error) {
-	jobs, err := w.db.jobsToSync(machineID, cur.job, 1)
-	if err != nil || len(jobs) > 0 {
-		return len(jobs) > 0, err
+	jobs, err := w.db.jobsToSync(machineID, 0, len(cur.unsentJobs)+1)
+	if err != nil {
+		return false, err
 	}
-	reviews, err := w.db.reviewsToSync(machineID, cur.reviewJob, math.MaxInt64, 1)
-	if err != nil || len(reviews) > 0 {
-		return len(reviews) > 0, err
+	for _, job := range jobs {
+		if previous, found := cur.unsentJobs[job.ID]; !found || previous != NewJobSyncMark(job) {
+			return true, nil
+		}
+	}
+	reviews, err := w.db.reviewsToSync(machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
+	if err != nil {
+		return false, err
+	}
+	for _, review := range reviews {
+		if previous, found := cur.unsentReviews[review.ID]; !found || previous != review.UpdatedAtRaw {
+			return true, nil
+		}
 	}
 	comments, err := w.db.GetCommentsToSync(machineID, len(cur.refusedComments)+1)
 	if err != nil {

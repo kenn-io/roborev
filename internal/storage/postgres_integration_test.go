@@ -2363,6 +2363,11 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 		{"comments at limit", "comments", limit, false, false, false, false},
 		{"comments over limit", "comments", limit + 1, false, false, false, true},
 		{"refused job", "jobs", limit, true, false, false, false},
+		{"edited refused job", "jobs", limit, true, true, false, true},
+		{"edited uploaded job", "jobs", limit, false, true, false, true},
+		{"edited uploaded review", "reviews", limit, false, true, false, true},
+		{"refused review", "reviews", limit, true, false, false, false},
+		{"edited refused review", "reviews", limit, true, true, false, true},
 		{"refused comment", "comments", limit, true, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2420,8 +2425,10 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 					var reviewUUID string
 					err := node.DB.QueryRowContext(t.Context(), "SELECT id, uuid FROM reviews ORDER BY id LIMIT 1").Scan(&first, &reviewUUID)
 					require.NoError(t, err)
-					_, err = env.Pool.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION roborev.skip_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.uuid = '%s' THEN RETURN NULL; END IF; RETURN NEW; END $$; CREATE TRIGGER skip_review BEFORE INSERT ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.skip_review()`, reviewUUID))
-					require.NoError(t, err)
+					if tc.refused {
+						_, err = env.Pool.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION roborev.skip_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.uuid = '%s' THEN RETURN NULL; END IF; RETURN NEW; END $$; CREATE TRIGGER skip_review BEFORE INSERT ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.skip_review()`, reviewUUID))
+						require.NoError(t, err)
+					}
 				}
 			}
 			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
@@ -2438,7 +2445,7 @@ func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:parallel
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.remaining, stats.UploadsRemaining)
-			if !tc.refused && !tc.behind {
+			if !tc.refused && !tc.behind && tc.kind != "reviews" {
 				if tc.kind == "jobs" {
 					assert.Equal(t, limit, stats.PushedJobs)
 				} else {
