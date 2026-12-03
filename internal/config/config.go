@@ -2945,7 +2945,7 @@ func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remo
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath, "local"
+	return "local://" + absPath, ""
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.

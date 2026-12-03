@@ -91,7 +91,8 @@ The first argument can be the database name or the current (or stale) repository
 path. The second argument is the new path; `.` resolves to the current
 directory's git repository root.
 
-A move records the identity at the new path. For local-only repos, it changes to
+For repos with a git remote, the repository identity stays stable, so the move
+is transparent to PostgreSQL sync. For local-only repos, the identity changes to
 `local://<new-path>`. If the target path already belongs to another tracked
 repo, `repo move` refuses to overwrite it; use `repo merge` to combine the
 entries instead.
@@ -99,20 +100,6 @@ entries instead.
 When you `repo rename` a repository whose stored root path no longer exists on
 disk, roborev now hints you toward `repo move` so reviews do not silently desync
 from the new directory.
-
-### Changing a remote
-
-Agent reminders continue when a registered remote switches between HTTPS and
-`ssh://` or `git@host:path` addresses. Older registrations with an unknown
-identity source require an exact match until a review with the same identity
-records their source or you confirm the identity with `repo move`. Other
-identity changes stop reminders. A valid `.roborev-id` must match the registered
-identity exactly. Run `roborev doctor` to see the registered and current
-identities.
-
-If both addresses name the same repository, run `roborev repo move . .` from the
-main checkout to confirm the change. This moves the checkout's earlier reviews
-to the new identity on this machine. Do not run it for a different repository.
 
 ### Consolidate Duplicates
 

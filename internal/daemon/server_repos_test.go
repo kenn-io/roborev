@@ -886,3 +886,22 @@ func TestTrackedRegistrationAndMoveIdentitySource(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalRegistrationAndMoveIdentitySource(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	input := &RegisterRepoInput{}
+	input.Body.RepoPath = repo.Path()
+	_, err := server.humaRegisterRepo(t.Context(), input)
+	require.NoError(t, err)
+	stored, err := db.GetRepoByPath(repo.Path())
+	require.NoError(t, err)
+	assert.Empty(t, stored.IdentitySource)
+	move := &MoveRepoInput{}
+	move.Body.RepoID, move.Body.Path, move.Body.Identity = stored.ID, repo.Path(), config.ResolveRepoIdentity(repo.Path(), nil)
+	_, err = server.humaMoveRepo(t.Context(), move)
+	require.NoError(t, err)
+	stored, err = db.GetRepoByPath(repo.Path())
+	require.NoError(t, err)
+	assert.Empty(t, stored.IdentitySource)
+}
