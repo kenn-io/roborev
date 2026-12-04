@@ -37,6 +37,24 @@ type kataLatencyTransport struct {
 	started chan struct{}
 }
 
+type kataBlockingTransport struct {
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (tr kataBlockingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case tr.started <- struct{}{}:
+	default:
+	}
+	<-r.Context().Done()
+	select {
+	case tr.canceled <- struct{}{}:
+	default:
+	}
+	return nil, r.Context().Err()
+}
+
 func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
 	for _, size := range []string{"normal", "oversized"} {
 		t.Run(size, func(t *testing.T) {
@@ -536,6 +554,8 @@ func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {
 	assert.Equal(t, 2, posts)
 }
 
+// This test is nonparallel because it temporarily overrides the process-wide
+// default HTTP transport.
 func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -547,27 +567,24 @@ func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
-	started, canceled := make(chan struct{}), make(chan struct{})
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v1/health" {
-			return false
+	started, canceled := make(chan struct{}, 1), make(chan struct{}, 1)
+	previous := http.DefaultTransport
+	http.DefaultTransport = kataBlockingTransport{started: started, canceled: canceled}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	synctest.Test(t, func(t *testing.T) {
+		runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
+		runner.startKataRecovery()
+		<-started
+		runner.Stop()
+		synctest.Wait()
+		canceledObserved := false
+		select {
+		case <-canceled:
+			canceledObserved = true
+		default:
 		}
-		close(started)
-		<-r.Context().Done()
-		close(canceled)
-		return true
-	}
-	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
-	var stopOnce sync.Once
-	stop := func() { stopOnce.Do(runner.Stop) }
-	t.Cleanup(stop)
-	runner.startKataRecovery()
-	// The fake server uses an external socket, so the test waits on its barriers.
-	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-	done := make(chan struct{})
-	go func() { stop(); close(done) }()
-	testutil.ReceiveWithTimeout(t, done, 10*time.Second)
-	testutil.ReceiveWithTimeout(t, canceled, 10*time.Second)
+		assert.True(t, canceledObserved, "shutdown did not cancel the in-flight Kata request")
+	})
 }
 
 func TestKataCheckoutHonorsCancellation(t *testing.T) {
