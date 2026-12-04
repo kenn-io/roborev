@@ -116,9 +116,9 @@ func (r *Reconciler) queuePublish(reviewUUIDs ...string) bool {
 
 // publishPending publishes covered reviews discovered by sync, a scan, or a
 // change. Matching shared rows are skipped.
-func (r *Reconciler) publishPending(ctx context.Context, shared SharedVectors, space, generation string) error {
+func (r *Reconciler) publishPending(ctx context.Context, index *Index, shared SharedVectors, space, generation string) error {
 	for batch := range slices.Chunk(r.takePendingPublish(), sharedLookupPage) {
-		docs, err := r.index.coveredSharedDocuments(ctx, generation, batch)
+		docs, err := index.coveredSharedDocuments(ctx, generation, batch)
 		if err != nil {
 			return err
 		}

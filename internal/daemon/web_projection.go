@@ -108,6 +108,8 @@ func (s *Server) humaGetReviewProjection(
 			ID: review.ID, Output: review.Output,
 			CreatedAt: review.CreatedAt, Closed: review.Closed,
 		}
+	} else if errors.Is(err, storage.ErrHistoricalReviewRestorationPending) {
+		return nil, historicalReviewsPendingError()
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("get review: %v", err))
 	}

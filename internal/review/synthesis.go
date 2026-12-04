@@ -192,6 +192,10 @@ func synthesisReviewContent(r ReviewResult) string {
 		b.WriteString(
 			"(review skipped — provider unavailable)")
 	} else if r.Structured != nil {
+		if r.Structured.Legacy != nil {
+			b.WriteString(r.Structured.Markdown(""))
+			return b.String()
+		}
 		// The JSON document keeps each finding's kind, confidence, and line
 		// range, which the Markdown rendering drops or flattens. It carries
 		// no severity threshold, so the synthesis agent never learns which

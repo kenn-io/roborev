@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -48,29 +49,38 @@ func syncConnectMessage(err error) string {
 
 // SyncWorker handles background synchronization between SQLite and PostgreSQL
 type SyncWorker struct {
-	db              *DB
-	cfg             config.SyncConfig
-	pgPool          *PgPool
-	connectMessage  string
-	pgReachable     bool
-	healthCheckedAt time.Time
-	healthPinging   bool
-	healthCtx       context.Context //nolint:containedctx // owns probes for the current pool's lifetime
-	healthCancel    context.CancelFunc
-	stopCh          chan struct{}
-	doneCh          chan struct{}
-	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
-	syncMu          *semaphore.Weighted // queues sync operations in arrival order
-	connectMu       sync.Mutex          // serializes connect operations
-	running         bool
-	skipInitialSync bool  // when true, skip the immediate doSync on connect
-	working         bool  // protected by syncMu; requires a completed push and pull
-	passError       error // protected by syncMu; remote errors swallowed during push
-	onSyncFailed    func(string)
-	afterPullWrite  func()
-	afterPull       func()
-	pullWrote       bool // protected by syncMu
-	afterReviewPush func([]string)
+	db                        *DB
+	cfg                       config.SyncConfig
+	pgPool                    *PgPool
+	connectMessage            string
+	pgReachable               bool
+	healthCheckedAt           time.Time
+	healthPinging             bool
+	healthCtx                 context.Context //nolint:containedctx // owns probes for the current pool's lifetime
+	healthCancel              context.CancelFunc
+	stopCh                    chan struct{}
+	doneCh                    chan struct{}
+	readyCh                   <-chan struct{}
+	mu                        sync.Mutex          // protects running, pgPool, health state, and callbacks
+	syncMu                    *semaphore.Weighted // queues sync operations in arrival order
+	connectMu                 sync.Mutex          // serializes connect operations
+	backfillSem               *semaphore.Weighted // serializes background startup backfills with ctx cancellation
+	backfillStop              context.Context     //nolint:containedctx // startup backfill lifetime until shutdown drain; protected by mu and replaced by Start and ResumeStartupBackfills
+	backfillStopCancel        context.CancelFunc  // protected by mu; cancels backfillStop on shutdown drain
+	activeBackfills           atomic.Int32        // in-flight startup backfills
+	workerCtx                 context.Context     //nolint:containedctx // SyncWorker run lifetime; protected by mu and canceled on Stop
+	backfillResumeWG          sync.WaitGroup      // tracks resumed startup backfills; joined in run() before closing doneCh
+	sourceMachineIDBackfilled atomic.Bool
+	repoIdentitiesBackfilled  atomic.Bool
+	running                   bool
+	skipInitialSync           bool  // when true, skip the immediate doSync on connect
+	working                   bool  // protected by syncMu; requires a completed push and pull
+	passError                 error // protected by syncMu; remote errors swallowed during push
+	onSyncFailed              func(string)
+	afterPullWrite            func()
+	afterPull                 func()
+	pullWrote                 bool // protected by syncMu
+	afterReviewPush           func([]string)
 }
 
 // SetOnSyncFailed registers a callback for the first failure of each outage.
@@ -78,6 +88,76 @@ func (w *SyncWorker) SetOnSyncFailed(fn func(string)) {
 	w.mu.Lock()
 	w.onSyncFailed = fn
 	w.mu.Unlock()
+}
+
+// SetReadySignal delays background startup backfills and connections until ch
+// closes, preventing background SQLite writes from contending with synchronous
+// daemon startup writes before readiness.
+func (w *SyncWorker) SetReadySignal(ch <-chan struct{}) {
+	w.mu.Lock()
+	w.readyCh = ch
+	w.mu.Unlock()
+}
+
+// CancelStartupBackfills interrupts any in-flight background startup backfill
+// so shutdown drain writes do not wait behind a long SQLite update, while
+// leaving the sync worker and its PostgreSQL pool open for FinalPush.
+func (w *SyncWorker) CancelStartupBackfills() {
+	w.mu.Lock()
+	cancel := w.backfillStopCancel
+	w.mu.Unlock()
+	cancel()
+}
+
+// HasActiveStartupBackfills reports whether a background startup backfill is
+// currently in flight.
+func (w *SyncWorker) HasActiveStartupBackfills() bool {
+	return w.activeBackfills.Load() > 0
+}
+
+// ResumeStartupBackfills re-enables unfinished startup backfills when shutdown
+// preparation fails and the daemon continues serving.
+func (w *SyncWorker) ResumeStartupBackfills() {
+	w.mu.Lock()
+	w.resetBackfillStopLocked()
+	running := w.running
+	ctx := w.workerCtx
+	if running && ctx != nil && (!w.sourceMachineIDBackfilled.Load() || !w.repoIdentitiesBackfilled.Load()) {
+		w.backfillResumeWG.Go(func() {
+			w.ensureStartupBackfills(ctx)
+		})
+	}
+	w.mu.Unlock()
+}
+
+// resetBackfillStopLocked replaces a canceled backfill stop context so new
+// startup backfills can run again. The caller holds mu.
+func (w *SyncWorker) resetBackfillStopLocked() {
+	if w.backfillStop.Err() != nil {
+		w.backfillStop, w.backfillStopCancel = context.WithCancel(context.Background())
+	}
+}
+
+// withBackfillCancel derives a startup backfill context that
+// CancelStartupBackfills also cancels, and counts it as in flight until the
+// returned cleanup runs. After CancelStartupBackfills it returns a canceled
+// context until Start or ResumeStartupBackfills.
+func (w *SyncWorker) withBackfillCancel(ctx context.Context) (context.Context, func()) {
+	w.mu.Lock()
+	stop := w.backfillStop
+	w.mu.Unlock()
+	bfCtx, cancel := context.WithCancel(ctx)
+	if stop.Err() != nil {
+		cancel()
+		return bfCtx, func() {}
+	}
+	stopAfter := context.AfterFunc(stop, cancel)
+	w.activeBackfills.Add(1)
+	return bfCtx, func() {
+		stopAfter()
+		cancel()
+		w.activeBackfills.Add(-1)
+	}
 }
 
 // observeFailure records a pass that stopped before completing push and pull.
@@ -249,12 +329,18 @@ func (w *SyncWorker) PublishSearchVectors(
 
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
+	// Startup backfills have no caller context; Stop and shutdown drain end
+	// them through workerCtx and CancelStartupBackfills.
+	backfillStop, backfillStopCancel := context.WithCancel(context.Background())
 	return &SyncWorker{
-		db:     db,
-		cfg:    cfg,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		syncMu: semaphore.NewWeighted(1),
+		db:                 db,
+		cfg:                cfg,
+		stopCh:             make(chan struct{}),
+		doneCh:             make(chan struct{}),
+		syncMu:             semaphore.NewWeighted(1),
+		backfillSem:        semaphore.NewWeighted(1),
+		backfillStop:       backfillStop,
+		backfillStopCancel: backfillStopCancel,
 	}
 }
 
@@ -303,6 +389,7 @@ func (w *SyncWorker) Start() error {
 	w.doneCh = doneCh
 
 	w.running = true
+	w.resetBackfillStopLocked()
 	// Snapshot skipInitialSync under lock so the goroutine reads
 	// an immutable copy — no race with a hypothetical late setter.
 	skipSync := w.skipInitialSync
@@ -474,6 +561,13 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	w.passError = nil
 	stats := &SyncStats{}
 
+	// Backfill missing source_machine_id before pushing. Repo identities need
+	// git remote lookups that can stall, so only the periodic loop retries them.
+	w.ensureSourceMachineIDBackfill(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// Push local changes (limited batches to ensure pull still runs)
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
@@ -564,6 +658,9 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 	defer close(doneCh)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	w.mu.Lock()
+	w.workerCtx = ctx
+	w.mu.Unlock()
 	cancelDone := make(chan struct{})
 	go func() {
 		defer close(cancelDone)
@@ -576,7 +673,30 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 	defer func() {
 		cancel()
 		<-cancelDone
+		w.mu.Lock()
+		if w.workerCtx == ctx {
+			w.workerCtx = nil
+		}
+		w.mu.Unlock()
+		w.backfillResumeWG.Wait()
 	}()
+
+	w.mu.Lock()
+	readyCh := w.readyCh
+	w.mu.Unlock()
+	if readyCh != nil {
+		select {
+		case <-readyCh:
+		case <-ctx.Done():
+			return
+		}
+	}
+
+	w.ensureStartupBackfills(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+
 	for {
 		policy := backoff.NewExponentialBackOff()
 		policy.InitialInterval = time.Second
@@ -612,6 +732,70 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 		if pool != nil {
 			pool.Close()
 		}
+	}
+}
+
+// ensureStartupBackfills runs local sync backfills inside the background
+// worker so daemon startup never blocks on full-table updates or per-repo git
+// remote subprocesses. Repos skipped on timeout remain eligible for retry on
+// subsequent periodic sync cycles.
+func (w *SyncWorker) ensureStartupBackfills(ctx context.Context) {
+	if w.db == nil || ctx.Err() != nil {
+		return
+	}
+	if w.sourceMachineIDBackfilled.Load() && w.repoIdentitiesBackfilled.Load() {
+		return
+	}
+	bfCtx, cleanup := w.withBackfillCancel(ctx)
+	defer cleanup()
+	if err := w.backfillSem.Acquire(bfCtx, 1); err != nil {
+		return
+	}
+	defer w.backfillSem.Release(1)
+	w.runStartupBackfillsLocked(bfCtx)
+}
+
+func (w *SyncWorker) ensureSourceMachineIDBackfill(ctx context.Context) {
+	if w.db == nil || w.sourceMachineIDBackfilled.Load() || ctx.Err() != nil {
+		return
+	}
+	bfCtx, cleanup := w.withBackfillCancel(ctx)
+	defer cleanup()
+	w.backfillSourceMachineID(bfCtx)
+}
+
+// backfillSourceMachineID runs the source-machine backfill under a context
+// that withBackfillCancel already derived.
+func (w *SyncWorker) backfillSourceMachineID(bfCtx context.Context) {
+	if w.sourceMachineIDBackfilled.Load() || bfCtx.Err() != nil {
+		return
+	}
+	if err := w.db.BackfillSourceMachineIDContext(bfCtx); err != nil {
+		if bfCtx.Err() == nil {
+			log.Printf("Warning: failed to backfill source_machine_id: %v", err)
+		}
+		return
+	}
+	w.sourceMachineIDBackfilled.Store(true)
+}
+
+func (w *SyncWorker) runStartupBackfillsLocked(ctx context.Context) {
+	w.backfillSourceMachineID(ctx)
+	if ctx.Err() != nil || w.repoIdentitiesBackfilled.Load() {
+		return
+	}
+	count, skipped, err := w.db.backfillRepoIdentitiesContext(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("Warning: failed to backfill repo identities: %v", err)
+		}
+		return
+	}
+	if count > 0 {
+		log.Printf("Backfilled %d repo identities from git remotes", count)
+	}
+	if skipped == 0 && ctx.Err() == nil {
+		w.repoIdentitiesBackfilled.Store(true)
 	}
 }
 
@@ -806,6 +990,10 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 		case <-stopCh:
 			return
 		case <-ticker.C:
+			w.ensureStartupBackfills(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			if err := w.doSync(); err != nil {
 				log.Printf("Sync: error: %v", err)
 				// Check if connection is still alive - grab pool under lock

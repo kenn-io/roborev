@@ -120,6 +120,7 @@ type CIPoller struct {
 
 	// Test seams for mocking side effects (gh/git/LLM) in unit tests.
 	// Nil means use the real implementation.
+	startupRepairFn     func(context.Context)
 	listOpenPRsFn       func(context.Context, string) ([]ghPR, error)
 	listTrustedActorsFn func(context.Context, string) (map[string]struct{}, error)
 	listPRDiscussionFn  func(context.Context, string, int) ([]ghpkg.PRDiscussionComment, error)
@@ -154,25 +155,28 @@ type CIPoller struct {
 	// owned by the single poll goroutine.
 	quietHours *config.QuietHoursWindow
 
-	subID              int // broadcaster subscription ID for event listening
-	stopCh             chan struct{}
-	doneCh             chan struct{}
-	eventDoneCh        chan struct{}
-	cancelFunc         context.CancelFunc // cancels the context for external commands
-	mu                 sync.Mutex
-	running            bool
-	stopping           bool
-	pollStopping       bool
-	eventsStopping     bool
-	prCommentIDs       map[ciPRKey]int64                // guarded by mu
-	refusedPanelPosts  map[int64]bool                   // guarded by mu
-	skipPublished      map[ciSkipKey]string             // guarded by mu
-	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
-	monitoredRepos     []string                         // last successful discovery; guarded by mu
-	dispatchingRetries map[ciPollTarget]int             // live retry enqueue owners; guarded by mu
-	codeowners         map[ciCodeownersKey]ciCodeowners // CODEOWNERS reads per repo and base branch for the current poll; guarded by mu
-	trustedActors      map[string]map[string]struct{}   // collaborator reads per repo for the current poll; guarded by mu
-	initialPollPending bool                             // guarded by mu; startup has not established health yet
+	subID                 int // broadcaster subscription ID for event listening
+	stopCh                chan struct{}
+	doneCh                chan struct{}
+	eventDoneCh           chan struct{}
+	readyCh               <-chan struct{}
+	cancelFunc            context.CancelFunc // cancels the context for external commands
+	startupRepairCancel   context.CancelFunc // guarded by mu; cancels in-flight startup attempt repair on shutdown drain
+	startupRepairResumeCh chan struct{}      // guarded by mu; non-nil while shutdown preparation pauses startup repair and polling; closed by ResumeStartupRepair
+	mu                    sync.Mutex
+	running               bool
+	stopping              bool
+	pollStopping          bool
+	eventsStopping        bool
+	prCommentIDs          map[ciPRKey]int64                // guarded by mu
+	refusedPanelPosts     map[int64]bool                   // guarded by mu
+	skipPublished         map[ciSkipKey]string             // guarded by mu
+	pollErrors            map[ciPollTarget]ciPollFailure   // guarded by mu
+	monitoredRepos        []string                         // last successful discovery; guarded by mu
+	dispatchingRetries    map[ciPollTarget]int             // live retry enqueue owners; guarded by mu
+	codeowners            map[ciCodeownersKey]ciCodeowners // CODEOWNERS reads per repo and base branch for the current poll; guarded by mu
+	trustedActors         map[string]map[string]struct{}   // collaborator reads per repo for the current poll; guarded by mu
+	initialPollPending    bool                             // guarded by mu; startup has not established health yet
 }
 
 type ciPRKey struct {
@@ -325,6 +329,8 @@ func (p *CIPoller) Start() error {
 	p.doneCh = make(chan struct{})
 	p.eventDoneCh = make(chan struct{})
 	p.cancelFunc = cancel
+	p.startupRepairCancel = nil
+	p.startupRepairResumeCh = nil
 	p.running = true
 	p.initialPollPending = true
 	p.stopping = false
@@ -333,18 +339,6 @@ func (p *CIPoller) Start() error {
 
 	stopCh := p.stopCh
 	doneCh := p.doneCh
-
-	if rearmed, err := p.db.RearmFailedReviewAttempts(time.Now()); err != nil {
-		log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
-	} else if rearmed > 0 {
-		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
-	}
-
-	if woke, err := p.db.MakeTransientReviewAttemptsDue(time.Now()); err != nil {
-		log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
-	} else if woke > 0 {
-		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
-	}
 
 	// Subscribe to events before starting poll to avoid missing early completions
 	if p.broadcaster != nil {
@@ -423,16 +417,14 @@ func (p *CIPoller) HealthCheck() (bool, string) {
 }
 
 // ReadinessCheck reports whether CI can poll for work. Outstanding PR review
-// failures affect HealthCheck until delivery, but do not prevent startup.
+// failures affect HealthCheck until delivery, and the initial background poll
+// reports progress without blocking daemon readiness.
 func (p *CIPoller) ReadinessCheck() (bool, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if !p.running {
 		return false, "not running"
-	}
-	if p.initialPollPending {
-		return false, "waiting for initial poll"
 	}
 	messages := make([]string, 0, len(p.pollErrors))
 	for target, failure := range p.pollErrors {
@@ -444,6 +436,9 @@ func (p *CIPoller) ReadinessCheck() (bool, string) {
 	if len(messages) > 0 {
 		slices.Sort(messages)
 		return false, strings.Join(messages, "; ")
+	}
+	if p.initialPollPending {
+		return true, "initial poll in progress"
 	}
 	return true, "running"
 }
@@ -481,8 +476,82 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 	}
 }
 
+// SetReadySignal delays background startup attempt repair and initial polling
+// until ch closes so background SQLite writes do not contend with synchronous
+// daemon startup writes before readiness.
+func (p *CIPoller) SetReadySignal(ch <-chan struct{}) {
+	p.mu.Lock()
+	p.readyCh = ch
+	p.mu.Unlock()
+}
+
+// CancelStartupRepair interrupts in-flight CI startup attempt repair before
+// shutdown drain writes so a long SQLite update releases the write gate
+// promptly while keeping the event listener subscribed for completion draining.
+// Call ResumeStartupRepair if shutdown preparation fails and the daemon keeps serving.
+func (p *CIPoller) CancelStartupRepair() {
+	p.mu.Lock()
+	if p.startupRepairResumeCh == nil {
+		p.startupRepairResumeCh = make(chan struct{})
+	}
+	cancel := p.startupRepairCancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ResumeStartupRepair unpauses startup repair and lets the polling loop proceed
+// when shutdown preparation fails and the daemon continues serving.
+func (p *CIPoller) ResumeStartupRepair() {
+	p.mu.Lock()
+	resumeCh := p.startupRepairResumeCh
+	p.startupRepairResumeCh = nil
+	p.mu.Unlock()
+	if resumeCh != nil {
+		close(resumeCh)
+	}
+}
+
+func (p *CIPoller) startupRepairPausedCh() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.startupRepairResumeCh
+}
+
 func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interval time.Duration) {
 	defer close(doneCh)
+
+	p.mu.Lock()
+	readyCh := p.readyCh
+	p.mu.Unlock()
+	if readyCh != nil {
+		select {
+		case <-readyCh:
+		case <-ctx.Done():
+			return
+		}
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if resumeCh := p.startupRepairPausedCh(); resumeCh != nil {
+			select {
+			case <-resumeCh:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		if p.runStartupAttemptRepair(ctx) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Poll immediately on start
 	p.poll(ctx)
@@ -501,6 +570,49 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 		case <-ticker.C:
 			p.poll(ctx)
 		}
+	}
+}
+
+func (p *CIPoller) runStartupAttemptRepair(ctx context.Context) bool {
+	p.mu.Lock()
+	if p.startupRepairResumeCh != nil {
+		p.mu.Unlock()
+		return false
+	}
+	repairCtx, cancel := context.WithCancel(ctx)
+	p.startupRepairCancel = cancel
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.startupRepairCancel = nil
+		p.mu.Unlock()
+		cancel()
+	}()
+	if p.startupRepairFn != nil {
+		p.startupRepairFn(repairCtx)
+		return repairCtx.Err() == nil && p.startupRepairPausedCh() == nil
+	}
+	p.rearmAndWakeStartupAttempts(repairCtx)
+	return repairCtx.Err() == nil && p.startupRepairPausedCh() == nil
+}
+
+func (p *CIPoller) rearmAndWakeStartupAttempts(ctx context.Context) {
+	if rearmed, err := p.db.RearmFailedReviewAttemptsContext(ctx, time.Now()); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("CI poller: error rearming failed review attempts on startup: %v", err)
+		}
+	} else if rearmed > 0 {
+		log.Printf("CI poller: rearmed %d failed review attempt(s) on startup", rearmed)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if woke, err := p.db.MakeTransientReviewAttemptsDueContext(ctx, time.Now()); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("CI poller: error making transient review attempts due on startup: %v", err)
+		}
+	} else if woke > 0 {
+		log.Printf("CI poller: made %d transient review attempt(s) due on startup", woke)
 	}
 }
 

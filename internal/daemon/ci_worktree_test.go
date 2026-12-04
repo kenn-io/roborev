@@ -9,6 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// staleCIWorktreeDirs returns candidate CI worktree directory paths under
+// parentDir.
+func staleCIWorktreeDirs(parentDir string) ([]string, error) {
+	candidates, err := staleCIWorktreeCandidates(parentDir)
+	if err != nil {
+		return nil, err
+	}
+	dirs := make([]string, len(candidates))
+	for i, c := range candidates {
+		dirs[i] = c.path
+	}
+	return dirs, nil
+}
+
 func TestCIWorktreeRepoDir_NestsByRepoBasename(t *testing.T) {
 	got := ciWorktreeRepoDir("/srv/clones/acme/widget")
 	assert.Equal(t, "widget", filepath.Base(got))
@@ -76,4 +90,40 @@ func TestStaleCIWorktreeDirs_LinkedWorktreeNotRecursed(t *testing.T) {
 func TestStaleCIWorktreeDirs_MissingParentReturnsNotExist(t *testing.T) {
 	_, err := staleCIWorktreeDirs(filepath.Join(t.TempDir(), "does-not-exist"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestCleanupStaleCIWorktreeCandidatesPreservesNewlyPopulatedPrefixedRepoParent(t *testing.T) {
+	assert := assert.New(t)
+	parent := t.TempDir()
+
+	// Repo-named parent whose basename matches the CI worktree prefix and holds
+	// an unrelated file at startup (no initial checkout).
+	prefixedRepoParent := filepath.Join(parent, ciWorktreePrefix+"tools")
+	require.NoError(t, os.MkdirAll(prefixedRepoParent, 0o755))
+	unrelatedFile := filepath.Join(prefixedRepoParent, "unrelated.tmp")
+	require.NoError(t, os.WriteFile(unrelatedFile, []byte("junk"), 0o644))
+	// Another empty roborev-ci-* dir that stays empty and should be removed.
+	emptyOrphan := filepath.Join(parent, ciWorktreePrefix+"empty")
+	require.NoError(t, os.MkdirAll(emptyOrphan, 0o755))
+	// Non-empty orphaned flat dir without .git should still be removed completely.
+	nonEmptyOrphan := filepath.Join(parent, ciWorktreePrefix+"orphan")
+	require.NoError(t, os.MkdirAll(nonEmptyOrphan, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(nonEmptyOrphan, "leftover.txt"), []byte("stale"), 0o644))
+
+	candidates, err := staleCIWorktreeCandidates(parent)
+	require.NoError(t, err)
+	require.Len(t, candidates, 3)
+
+	// Simulate a worker populating prefixedRepoParent with a live checkout
+	// after startup took the snapshot and before background cleanup runs.
+	liveCheckout := filepath.Join(prefixedRepoParent, ciWorktreePrefix+"99-live")
+	require.NoError(t, os.MkdirAll(liveCheckout, 0o755))
+	liveFile := filepath.Join(liveCheckout, "main.go")
+	require.NoError(t, os.WriteFile(liveFile, []byte("package main\n"), 0o644))
+
+	require.NoError(t, cleanupStaleCIWorktreeCandidates(t.Context(), candidates))
+	assert.FileExists(liveFile, "live checkout created after startup snapshot must survive")
+	assert.NoFileExists(unrelatedFile, "startup-snapshotted file inside unlinked parent is removed")
+	assert.NoDirExists(emptyOrphan, "still-empty top-level dir must be removed")
+	assert.NoDirExists(nonEmptyOrphan, "non-empty orphaned flat dir must be removed")
 }

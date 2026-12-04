@@ -17,6 +17,7 @@ func (db *DB) migrateJobIDs() error {
 	if strings.Contains(strings.ToUpper(original), "AUTOINCREMENT") {
 		return nil
 	}
+	log.Printf("Database migration: preserving job IDs")
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {

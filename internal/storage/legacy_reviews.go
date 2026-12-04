@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -36,16 +37,8 @@ const legacyReviewColumns = `id, job_id, agent, output, created_at, closed,
 // It bounds retained review bodies and transaction size, not document size.
 const legacyReviewBatchSize = 100
 
-// migrateLegacyReviews retires prose records without inventing findings. A
-// Markdown review that roborev wrote in a format it can read back exactly is
-// converted in place. The original row is retained even when conversion is
-// exact.
-func (db *DB) migrateLegacyReviews() error {
-	machineID, err := db.GetMachineID()
-	if err != nil {
-		return err
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS legacy_reviews (
+func (db *DB) ensureLegacyReviewsTable(ctx context.Context) error {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS legacy_reviews (
  archive_id INTEGER PRIMARY KEY,
  id INTEGER, job_id INTEGER NOT NULL, agent TEXT NOT NULL,
  output TEXT NOT NULL, created_at TEXT NOT NULL, closed INTEGER NOT NULL,
@@ -57,45 +50,74 @@ func (db *DB) migrateLegacyReviews() error {
 	}
 	// Panel-source lookup joins unresolved archives by job ID. Without this
 	// forward index, each lookup scans the growing archive table between batches.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_legacy_reviews_unresolved_job ON legacy_reviews(job_id) WHERE resolved_at IS NULL`); err != nil {
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_legacy_reviews_unresolved_job ON legacy_reviews(job_id) WHERE resolved_at IS NULL`)
+	return err
+}
+
+// migrateLegacyReviews retires prose records without inventing findings. A
+// Markdown review that roborev wrote in a format it can read back exactly is
+// converted in place; any other review is kept in place as unstructured text.
+// The original row is archived in legacy_reviews either way.
+func (db *DB) migrateLegacyReviews() error {
+	return db.migrateLegacyReviewsContext(context.Background())
+}
+
+func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
+	machineID, err := db.GetMachineIDContext(ctx)
+	if err != nil {
+		return err
+	}
+	if err := db.ensureLegacyReviewsTable(ctx); err != nil {
 		return err
 	}
 	var after int64
-	total := 0
+	total, unstructured := 0, 0
 	for {
-		next, scanned, err := db.migrateLegacyReviewsBatch(after, machineID)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		next, scanned, wrapped, err := db.migrateLegacyReviewsBatch(ctx, after, machineID)
 		if err != nil {
 			return fmt.Errorf("archive legacy reviews after review %d: %w", after, err)
 		}
 		if scanned == 0 {
-			return nil
+			break
 		}
 		after = next
 		total += scanned
+		unstructured += wrapped
 		log.Printf("Legacy review migration: scanned %d reviews (through review %d)", total, after)
 	}
+	if unstructured > 0 {
+		log.Printf("Kept %d historical reviews as unstructured text. To convert them, run roborev legacy-reviews export, convert each record to the review JSON schema, and restore it with roborev legacy-reviews import <id>.", unstructured)
+	}
+	return nil
 }
 
-func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64, int, error) {
-	scanned := 0
-	tx, err := db.Begin()
+// migrateLegacyReviewsBatch archives and converts one batch. It returns the
+// last review ID scanned, the number scanned, and the number kept in place as
+// unstructured text.
+func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID) (int64, int, int, error) {
+	scanned, unstructured := 0, 0
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.Query(`SELECT rv.id, rv.job_id, rv.output, rv.structured_output, COALESCE(j.min_severity, ''), j.job_type, rv.verdict_bool
+	rows, err := tx.QueryContext(ctx, `SELECT rv.id, rv.job_id, rv.output, rv.structured_output, COALESCE(j.min_severity, ''), j.job_type, rv.verdict_bool
  FROM reviews rv JOIN review_jobs j ON j.id = rv.job_id
  WHERE j.job_type IN ('review','range','dirty','synthesis','compact')
  AND rv.id > ? ORDER BY rv.id LIMIT ?`, after, legacyReviewBatchSize)
 	if err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	type pending struct {
-		id      int64
-		raw     jsontext.Value
-		verdict any
-		reason  string
+		id          int64
+		raw         jsontext.Value
+		previousRaw string
+		verdict     any
+		reason      string
 		// markdown is set when the row has no usable JSON. Conversion waits
 		// until the row cursor is closed because it may query panel members.
 		markdown *legacyMarkdown
@@ -109,7 +131,7 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		var oldVerdict sql.NullInt64
 		if err := rows.Scan(&id, &jobID, &output, &raw, &threshold, &jobType, &oldVerdict); err != nil {
 			rows.Close()
-			return after, scanned, err
+			return after, scanned, unstructured, err
 		}
 		after = id
 		scanned++
@@ -124,14 +146,12 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		if decodeErr == nil && output == "" {
 			continue
 		}
-		item := pending{id: id, raw: candidate}
+		item := pending{id: id, raw: candidate, previousRaw: raw.String}
 		if decodeErr != nil {
 			item.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
 			item.jobID = jobID
 			item.markdown = &legacyMarkdown{Markdown: output, JobType: jobType, MinSeverity: threshold}
-			if oldVerdict.Valid {
-				item.markdown.StoredVerdict = new(oldVerdict.Int64 != 0)
-			}
+			item.markdown.StoredVerdict = storedVerdict(oldVerdict)
 		} else if doc.UnableToReview() && jobType == JobTypeSynthesis && oldVerdict.Valid {
 			// All-failed panel syntheses retain their blocking outcome.
 			item.verdict = oldVerdict.Int64
@@ -142,10 +162,10 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	if err := rows.Close(); err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	for i := range updates {
 		item := &updates[i]
@@ -153,13 +173,13 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 			continue
 		}
 		if item.markdown.JobType == JobTypeSynthesis {
-			sources, err := legacySynthesisSources(tx, item.jobID)
+			sources, err := legacySynthesisSourcesContext(ctx, tx, item.jobID)
 			if err != nil {
-				return after, scanned, err
+				return after, scanned, unstructured, err
 			}
 			item.markdown.SourceLabels = legacySourceLabels(sources)
 		}
-		raw, refusal := convertLegacyMarkdown(*item.markdown)
+		raw, refusal := convertLegacyRecord(*item.markdown, item.previousRaw)
 		if refusal != nil {
 			item.reason += "; automatic conversion refused (" + refusal.Reason + "): " + refusal.Detail
 			continue
@@ -171,27 +191,36 @@ func (db *DB) migrateLegacyReviewsBatch(after int64, machineID uuid.UUID) (int64
 		}
 	}
 	for _, item := range updates {
-		if _, err := tx.Exec(`INSERT INTO legacy_reviews (`+legacyReviewColumns+`, migration_error, resolved_at)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO legacy_reviews (`+legacyReviewColumns+`, migration_error, resolved_at)
    SELECT `+legacyReviewColumns+`, ?, CASE WHEN ? = '' THEN datetime('now') ELSE NULL END
    FROM reviews WHERE id = ? ON CONFLICT(uuid) DO NOTHING`, item.reason, item.reason, item.id); err != nil {
-			return after, scanned, err
+			return after, scanned, unstructured, err
 		}
 		if item.reason != "" {
-			if _, err := tx.Exec(`DELETE FROM reviews WHERE id = ?`, item.id); err != nil {
-				return after, scanned, err
+			// Keep unconvertible historical reviews in place as unstructured
+			// text so live API reads never observe a transient deletion while
+			// background startup maintenance is running.
+			wrapped, err := json.Marshal(legacyWrapperDocument(item.markdown.Markdown, item.previousRaw, item.markdown.StoredVerdict))
+			if err != nil {
+				return after, scanned, unstructured, err
 			}
+			if _, err := tx.ExecContext(ctx, `UPDATE reviews SET output = '', structured_output = ?, synced_at = NULL,
+    updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(wrapped), machineID, item.id); err != nil {
+				return after, scanned, unstructured, err
+			}
+			unstructured++
 		} else {
-			if _, err := tx.Exec(`UPDATE reviews SET output = '', structured_output = ?, verdict_bool = ?, synced_at = NULL,
+			if _, err := tx.ExecContext(ctx, `UPDATE reviews SET output = '', structured_output = ?, verdict_bool = ?, synced_at = NULL,
     updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(item.raw), item.verdict, machineID, item.id); err != nil {
-				return after, scanned, err
+				return after, scanned, unstructured, err
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 
-	return after, scanned, nil
+	return after, scanned, unstructured, nil
 }
 
 // ResolveLegacyReview imports an explicitly converted document. It preserves
@@ -206,13 +235,13 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := resolveLegacyReview(tx, id, raw, machineID); err != nil {
+	if err := resolveLegacyReviewContext(context.Background(), tx, id, raw, machineID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
+func resolveLegacyReviewContext(ctx context.Context, tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
 	doc, err := structuredreview.Decode(raw)
 	if err != nil {
 		return err
@@ -222,19 +251,19 @@ func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uui
 	}
 	var threshold, jobType string
 	var jobID int64
-	if err := tx.QueryRow(`SELECT l.job_id, COALESCE(j.min_severity, ''), j.job_type
+	if err := tx.QueryRowContext(ctx, `SELECT l.job_id, COALESCE(j.min_severity, ''), j.job_type
  FROM legacy_reviews l JOIN review_jobs j ON j.id = l.job_id
  WHERE l.archive_id = ? AND (l.resolved_at IS NULL OR EXISTS(SELECT 1 FROM reviews r WHERE r.uuid = l.uuid))`, id).Scan(&jobID, &threshold, &jobType); err != nil {
 		return err
 	}
 	var activeID int64
 	var same bool
-	err = tx.QueryRow(`SELECT r.id, r.uuid = l.uuid FROM reviews r JOIN legacy_reviews l ON l.job_id = r.job_id WHERE l.archive_id = ?`, id).Scan(&activeID, &same)
+	err = tx.QueryRowContext(ctx, `SELECT r.id, r.uuid = l.uuid FROM reviews r JOIN legacy_reviews l ON l.job_id = r.job_id WHERE l.archive_id = ?`, id).Scan(&activeID, &same)
 	if err == nil {
 		if !same {
 			return ErrReviewNotLegacy
 		}
-		if err := migrateReview(tx, activeID, raw, machineID); err != nil {
+		if err := migrateReviewContext(ctx, tx, activeID, raw, machineID); err != nil {
 			return err
 		}
 		return nil
@@ -243,7 +272,7 @@ func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uui
 		return err
 	}
 	if jobType == JobTypeSynthesis {
-		sources, err := legacySynthesisSources(tx, jobID)
+		sources, err := legacySynthesisSourcesContext(ctx, tx, jobID)
 		if err != nil {
 			return err
 		}
@@ -264,7 +293,7 @@ func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uui
 	if !doc.UnableToReview() {
 		verdict = verdictToBool(VerdictFromPassed(doc.Passed(threshold)))
 	}
-	_, err = tx.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
+	_, err = tx.ExecContext(ctx, `INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
  reviewed_file_count, excluded_file_count, verdict_bool, structured_output,
  uuid, updated_by_machine_id, updated_at, synced_at)
  SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END, job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
@@ -272,7 +301,7 @@ func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uui
 	if err != nil {
 		return fmt.Errorf("restore converted review: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE legacy_reviews SET resolved_at = datetime('now') WHERE archive_id = ?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE legacy_reviews SET resolved_at = datetime('now') WHERE archive_id = ?`, id); err != nil {
 		return err
 	}
 	return nil
@@ -304,7 +333,11 @@ func (db *DB) UnresolvedLegacyReviews() ([]LegacyReview, error) {
 // Restoration pages only missing active reviews. Explicit export still includes
 // active legacy documents and returns the complete conversion input.
 func (db *DB) unresolvedLegacyReviews(after int64, limit int, missingOnly bool) ([]LegacyReview, error) {
-	rows, err := db.Query(`SELECT l.archive_id, l.job_id, COALESCE(j.job_type, ''), l.output,
+	return db.unresolvedLegacyReviewsContext(context.Background(), after, limit, missingOnly)
+}
+
+func (db *DB) unresolvedLegacyReviewsContext(ctx context.Context, after int64, limit int, missingOnly bool) ([]LegacyReview, error) {
+	rows, err := db.QueryContext(ctx, `SELECT l.archive_id, l.job_id, COALESCE(j.job_type, ''), l.output,
  COALESCE(l.structured_output, ''), l.migration_error, l.uuid, COALESCE(j.min_severity, ''), l.verdict_bool, r.id FROM legacy_reviews l
  LEFT JOIN review_jobs j ON j.id = l.job_id
  LEFT JOIN reviews r ON r.uuid = l.uuid
@@ -325,9 +358,7 @@ func (db *DB) unresolvedLegacyReviews(after int64, limit int, missingOnly bool) 
 			&r.uuid, &r.minSeverity, &verdict, &r.ReviewID); err != nil {
 			return nil, err
 		}
-		if verdict.Valid {
-			r.storedVerdict = new(verdict.Int64 != 0)
-		}
+		r.storedVerdict = storedVerdict(verdict)
 		result = append(result, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -340,7 +371,7 @@ func (db *DB) unresolvedLegacyReviews(after int64, limit int, missingOnly bool) 
 		if result[i].JobType != JobTypeSynthesis {
 			continue
 		}
-		result[i].Sources, err = legacySynthesisSources(db, result[i].JobID)
+		result[i].Sources, err = legacySynthesisSourcesContext(ctx, db, result[i].JobID)
 		if err != nil {
 			return nil, err
 		}
@@ -357,10 +388,14 @@ type LegacyReviewSource struct {
 	Markdown string         `json:"markdown,omitempty"`
 }
 
-// legacySynthesisSources retains the successful, substantive input order used
+type contextQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// legacySynthesisSourcesContext retains the successful, substantive input order used
 // by synthesis. Archived prose is read only as explicit conversion input.
-func legacySynthesisSources(q querier, jobID int64) ([]LegacyReviewSource, error) {
-	rows, err := q.Query(`SELECT j.agent, j.review_type,
+func legacySynthesisSourcesContext(ctx context.Context, q contextQuerier, jobID int64) ([]LegacyReviewSource, error) {
+	rows, err := q.QueryContext(ctx, `SELECT j.agent, j.review_type,
  COALESCE(r.structured_output, l.structured_output, ''), COALESCE(NULLIF(r.output, ''), l.output, '')
  FROM review_jobs j LEFT JOIN reviews r ON r.job_id = j.id
  LEFT JOIN legacy_reviews l ON l.job_id = j.id AND l.resolved_at IS NULL AND r.job_id IS NULL

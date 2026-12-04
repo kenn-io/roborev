@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gitworktree "go.kenn.io/kit/git/worktree"
 
@@ -22,6 +23,14 @@ const (
 	ciWorktreeDirName    = "ci-worktrees"
 	ciWorktreePrefix     = "roborev-ci-"
 	ciWorktreeRepoMarker = "roborev-ci-parent"
+)
+
+var (
+	// ciWorktreeGitOpTimeout bounds each git worktree remove/prune subprocess
+	// during background stale-worktree cleanup so a stalled repo cannot hang
+	// cleanup or daemon shutdown.
+	ciWorktreeGitOpTimeout  = 30 * time.Second
+	removeStaleCIWorktreeFn = removeStaleCIWorktree
 )
 
 func ciWorktreeParentDir() string {
@@ -111,25 +120,97 @@ func repoPathFromLinkedWorktree(worktreeDir string) (string, error) {
 	return filepath.Dir(commonGitDir), nil
 }
 
+type staleCIWorktreeCandidate struct {
+	path string
+	// unlinkedParent marks a top-level roborev-ci-* directory that is not a
+	// linked worktree and could be a repo-named parent populated by a worker
+	// after the startup snapshot. Cleanup deletes only staleChildren recorded
+	// at startup and then removes path non-recursively with os.Remove so any
+	// live checkouts created underneath survive.
+	unlinkedParent bool
+	staleChildren  []string
+}
+
 func cleanupStaleCIWorktrees(ctx context.Context) error {
-	dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+	candidates, err := staleCIWorktreeCandidates(ciWorktreeParentDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read CI worktree parent: %w", err)
 	}
+	return cleanupStaleCIWorktreeCandidates(ctx, candidates)
+}
 
+func cleanupStaleCIWorktreeCandidates(ctx context.Context, candidates []staleCIWorktreeCandidate) error {
 	var errs []error
-	for _, dir := range dirs {
-		if err := removeStaleCIWorktree(ctx, dir); err != nil {
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if candidate.unlinkedParent {
+			if err := cleanupUnlinkedCIWorktreeParent(ctx, candidate); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := removeStaleCIWorktreeFn(ctx, candidate.path); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// staleCIWorktreeDirs returns candidate CI worktree directories under
+func cleanupUnlinkedCIWorktreeParent(ctx context.Context, candidate staleCIWorktreeCandidate) error {
+	var errs []error
+	for _, name := range candidate.staleChildren {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		childPath := filepath.Join(candidate.path, name)
+		info, statErr := os.Lstat(childPath)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr == nil && info.IsDir() {
+			if err := makeCICheckRootsWritable(ctx, childPath); err != nil {
+				errs = append(errs, fmt.Errorf("restore CI worktree permissions: %w", err))
+				continue
+			}
+		}
+		if err := removeCIWorktreeDir(childPath); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := removeEmptyCIWorktreeParent(candidate.path); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func removeEmptyCIWorktreeParent(dir string) error {
+	err := os.Remove(dir)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// If a worker created a live checkout inside this repo parent after the
+	// startup snapshot, leave the newly populated directory intact.
+	if entries, readErr := os.ReadDir(dir); readErr == nil && len(entries) > 0 {
+		return nil
+	}
+	return err
+}
+
+// staleCIWorktreeCandidates returns candidate CI worktree directories under
 // parentDir. It handles the current repo-nested layout
 // (<parent>/<repo>/roborev-ci-*) and the legacy flat layout
 // (<parent>/roborev-ci-*) that older daemons produced, so a transition
@@ -141,13 +222,14 @@ func cleanupStaleCIWorktrees(ctx context.Context) error {
 // matches the prefix; classifying that parent as a flat worktree would
 // delete it (and the worktrees nested inside it) wholesale without first
 // closing or pruning them. Such a parent is recursed into like any other
-// repo directory instead.
-func staleCIWorktreeDirs(parentDir string) ([]string, error) {
+// repo directory instead, and any unlinked top-level roborev-ci-* directory
+// records only its startup children and removes the parent non-recursively.
+func staleCIWorktreeCandidates(parentDir string) ([]staleCIWorktreeCandidate, error) {
 	entries, err := os.ReadDir(parentDir)
 	if err != nil {
 		return nil, err
 	}
-	var dirs []string
+	var candidates []staleCIWorktreeCandidate
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -156,21 +238,38 @@ func staleCIWorktreeDirs(parentDir string) ([]string, error) {
 		hasPrefix := strings.HasPrefix(entry.Name(), ciWorktreePrefix)
 		// Legacy flat worktree: a real linked worktree directly under parent.
 		if hasPrefix && isLinkedWorktree(dirPath) {
-			dirs = append(dirs, dirPath)
+			candidates = append(candidates, staleCIWorktreeCandidate{path: dirPath})
 			continue
 		}
 		// Repo-named parent (current layout): collect nested worktrees so each
 		// is closed and pruned individually rather than removed wholesale.
 		if nested := nestedCIWorktreeDirs(dirPath); len(nested) > 0 {
-			dirs = append(dirs, nested...)
+			for _, dir := range nested {
+				candidates = append(candidates, staleCIWorktreeCandidate{path: dir})
+			}
 			continue
 		}
-		// Orphaned flat dir left by an older daemon: remove directly.
+		// Top-level roborev-ci-* dir that is neither a linked worktree nor a
+		// populated repo parent: record only entries present at startup so
+		// background cleanup never recursively deletes a live checkout created
+		// inside a prefixed repo parent after the snapshot.
 		if hasPrefix {
-			dirs = append(dirs, dirPath)
+			childEntries, readErr := os.ReadDir(dirPath)
+			var childNames []string
+			if readErr == nil {
+				childNames = make([]string, 0, len(childEntries))
+				for _, child := range childEntries {
+					childNames = append(childNames, child.Name())
+				}
+			}
+			candidates = append(candidates, staleCIWorktreeCandidate{
+				path:           dirPath,
+				unlinkedParent: true,
+				staleChildren:  childNames,
+			})
 		}
 	}
-	return dirs, nil
+	return candidates, nil
 }
 
 // nestedCIWorktreeDirs returns the roborev-ci-* worktree directories nested
@@ -198,7 +297,7 @@ func isLinkedWorktree(dir string) bool {
 }
 
 func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
-	if err := makeCICheckRootsWritable(worktreeDir); err != nil {
+	if err := makeCICheckRootsWritable(ctx, worktreeDir); err != nil {
 		return fmt.Errorf("restore CI worktree permissions: %w", err)
 	}
 	repoPath, err := readCIWorktreeMarker(worktreeDir)
@@ -216,8 +315,18 @@ func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
 	defer unlock()
 
 	wt := &gitworktree.Worktree{Dir: worktreeDir, Repo: repoPath}
-	closeErr := wt.Close(ctx)
-	pruneErr := pruneGitWorktrees(ctx, repoPath)
+	closeCtx, cancelClose := context.WithTimeout(ctx, ciWorktreeGitOpTimeout)
+	closeErr := wt.Close(closeCtx)
+	cancelClose()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pruneCtx, cancelPrune := context.WithTimeout(ctx, ciWorktreeGitOpTimeout)
+	pruneErr := pruneGitWorktrees(pruneCtx, repoPath)
+	cancelPrune()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if closeErr != nil {
 		if _, statErr := os.Stat(worktreeDir); statErr == nil {
 			return fmt.Errorf("remove stale CI worktree %s: %w", worktreeDir, closeErr)
@@ -230,7 +339,7 @@ func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
 }
 
 // Only checker roots contain caches and scratch files that need permission repair.
-func makeCICheckRootsWritable(worktreeDir string) error {
+func makeCICheckRootsWritable(ctx context.Context, worktreeDir string) error {
 	entries, err := os.ReadDir(worktreeDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -239,8 +348,11 @@ func makeCICheckRootsWritable(worktreeDir string) error {
 		return err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), "roborev-ci-check-") {
-			if err := makeCIWorktreeWritable(filepath.Join(worktreeDir, entry.Name())); err != nil {
+			if err := makeCIWorktreeWritable(ctx, filepath.Join(worktreeDir, entry.Name())); err != nil {
 				return err
 			}
 		}
@@ -250,8 +362,11 @@ func makeCICheckRootsWritable(worktreeDir string) error {
 
 // PR tests and Go caches can leave read-only directories. Restore owner access
 // before removal, without following symlinks into files outside the worktree.
-func makeCIWorktreeWritable(dir string) error {
+func makeCIWorktreeWritable(ctx context.Context, dir string) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

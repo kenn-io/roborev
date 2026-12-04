@@ -42,9 +42,9 @@ func TestCredentialObservationRecovery(t *testing.T) {
 			assert.Equal(t, "rejected", r.Health().Credential)
 			assert.Equal(t, "authentication", r.Health().LastError)
 			assert.Equal(t, status, r.Health().LastErrorStatus)
-			_, err = r.refreshMirror(t.Context())
+			_, err = r.refreshMirror(t.Context(), index)
 			require.NoError(t, err)
-			_, err = r.fillGeneration(t.Context())
+			_, err = r.fillGeneration(t.Context(), index)
 			require.NoError(t, err)
 			assert.Equal(t, "rejected", r.Health().Credential)
 			assert.Equal(t, status, r.Health().LastErrorStatus)
@@ -91,10 +91,11 @@ func TestCredentialDelayedDocumentErrorAfterQueryRecovery(t *testing.T) {
 }
 
 func TestCredentialMissingConfigurationHealth(t *testing.T) {
-	r := NewReconciler(&reconcilerStore{}, openGenerationTestIndex(t), nil, ReconcilerConfig{
+	index := openGenerationTestIndex(t)
+	r := NewReconciler(&reconcilerStore{}, index, nil, ReconcilerConfig{
 		CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
 	})
-	_, err := r.refreshMirror(t.Context())
+	_, err := r.refreshMirror(t.Context(), index)
 	require.NoError(t, err)
 	health := r.Health()
 	assert.True(t, health.EmbeddingsConfigured)
@@ -104,10 +105,11 @@ func TestCredentialMissingConfigurationHealth(t *testing.T) {
 }
 
 func TestCredentialAuthenticationEvidenceSurvivesUnrelatedErrors(t *testing.T) {
-	r := NewReconciler(&reconcilerStore{}, openGenerationTestIndex(t), nil, ReconcilerConfig{CredentialSource: "inline"})
+	index := openGenerationTestIndex(t)
+	r := NewReconciler(&reconcilerStore{}, index, nil, ReconcilerConfig{CredentialSource: "inline"})
 	r.ObserveEmbeddingResult(&embedclient.APIError{StatusCode: 401})
 	r.recordError(errors.New("synthetic mirror failure"))
-	_, err := r.refreshMirror(t.Context())
+	_, err := r.refreshMirror(t.Context(), index)
 	require.NoError(t, err)
 	health := r.Health()
 	assert := assert.New(t)

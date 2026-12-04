@@ -102,6 +102,11 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 
 	// Restart grants a fresh bounded budget after an operator repairs the agent.
 	require.NoError(t, h.Poller.Start())
+	// Wall-clock wait: startup rearm runs asynchronously in the poller loop.
+	require.Eventually(t, func() bool {
+		current, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+		return err == nil && current != nil && current.State == "deferred"
+	}, 5*time.Second, time.Millisecond)
 	h.Poller.Stop()
 	attempt, err = h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
 	require.NoError(t, err)
@@ -146,6 +151,11 @@ func TestCIPollerRestartRecoversExhaustedReview(t *testing.T) {
 	require.Equal(t, "done", attempt.State, "normal polling must not reset an exhausted budget")
 
 	require.NoError(t, h.Poller.Start())
+	// Wall-clock wait: startup rearm runs asynchronously in the poller loop.
+	require.Eventually(t, func() bool {
+		current, err := h.DB.GetReviewAttempt("acme/api", pr.Number, pr.HeadRefOid)
+		return err == nil && current != nil && current.State == "deferred"
+	}, 5*time.Second, time.Millisecond)
 	h.Poller.Stop()
 	require.NoError(t, h.Poller.retryDueReviewAttempts(t.Context(), "acme/api", []ghPR{pr}, h.Cfg))
 	id := h.drivePanelOutcome(t, "acme/api", pr.Number, pr.HeadRefOid, "done")
@@ -174,7 +184,7 @@ func TestCIPollerHealthWaitsForInitialPoll(t *testing.T) {
 		healthy, _ := h.Poller.HealthCheck()
 		assert.False(t, healthy, "starting a poller does not establish review health")
 		ready, _ := h.Poller.ReadinessCheck()
-		assert.False(t, ready)
+		assert.True(t, ready, "initial background poll must not hold daemon readiness false")
 		close(release)
 		synctest.Wait()
 		healthy, _ = h.Poller.HealthCheck()

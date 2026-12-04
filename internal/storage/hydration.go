@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 	"uuid"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -246,7 +247,7 @@ func reviewScanDestinations(
 	}
 }
 
-func scanReviewFields(
+func (db *DB) scanReviewFields(
 	scanner sqlScanner,
 ) (Review, reviewScanFields, error) {
 	var review Review
@@ -254,17 +255,53 @@ func scanReviewFields(
 	if err := scanner.Scan(reviewScanDestinations(&review, &fields)...); err != nil {
 		return Review{}, reviewScanFields{}, err
 	}
-	err := applyReviewScan(&review, fields)
+	err := db.applyReviewScan(&review, fields)
 	return review, fields, err
 }
 
-func scanReview(scanner sqlScanner) (Review, error) {
-	review, _, err := scanReviewFields(scanner)
+func (db *DB) scanReview(scanner sqlScanner) (Review, error) {
+	review, _, err := db.scanReviewFields(scanner)
 	return review, err
 }
 
-func applyReviewScan(review *Review, fields reviewScanFields) error {
+func (db *DB) applyReviewScan(review *Review, fields reviewScanFields) error {
+	return applyReviewScanWithPending(review, fields, db.allowPendingLegacyReviews)
+}
+
+// legacyWrapperDocument wraps historical prose that has no usable review JSON.
+// An empty markdown falls back to fallback, the unusable stored JSON text.
+func legacyWrapperDocument(markdown, fallback string, verdict *bool) structuredreview.Document {
+	if markdown == "" {
+		markdown = fallback
+	}
+	return structuredreview.Document{
+		SchemaVersion: structuredreview.LegacySchemaVersion,
+		Legacy: &structuredreview.LegacyDocument{
+			Markdown:        markdown,
+			RecordedVerdict: verdict,
+		},
+	}
+}
+
+// storedVerdict converts a verdict_bool column to a recorded verdict.
+func storedVerdict(v sql.NullInt64) *bool {
+	if !v.Valid {
+		return nil
+	}
+	return new(v.Int64 != 0)
+}
+
+func applyReviewScanWithPending(review *Review, fields reviewScanFields, allowPendingLegacy bool) error {
 	if requiresReviewDocument(fields.JobType) {
+		if allowPendingLegacy && strings.TrimSpace(fields.StructuredOutput.String) == "" && review.Output != "" {
+			// Historical prose-only reviews can still exist briefly while
+			// deferred startup maintenance converts them in the background.
+			raw, err := json.Marshal(legacyWrapperDocument(review.Output, "", storedVerdict(fields.VerdictBool)))
+			if err != nil {
+				return fmt.Errorf("wrap pending legacy review: %w", err)
+			}
+			fields.StructuredOutput = sql.NullString{String: string(raw), Valid: true}
+		}
 		doc, err := structuredreview.Decode(jsontext.Value(fields.StructuredOutput.String))
 		if err != nil {
 			return fmt.Errorf("review requires JSON migration: %w", err)
@@ -279,7 +316,7 @@ func applyReviewScan(review *Review, fields reviewScanFields) error {
 	if fields.UUID.Valid {
 		review.UUID = &fields.UUID.V
 	}
-	if fields.StructuredOutput.Valid {
+	if fields.StructuredOutput.Valid && strings.TrimSpace(fields.StructuredOutput.String) != "" {
 		_ = json.Unmarshal(
 			[]byte(fields.StructuredOutput.String),
 			&review.StructuredOutput,

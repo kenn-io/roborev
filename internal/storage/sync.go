@@ -6,12 +6,14 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
 	"uuid"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -227,6 +229,10 @@ func (db *DB) GetOrCreateSyncStateValueWith(key string, create func() (string, e
 // GetMachineID returns this machine's unique identifier, creating one if it doesn't exist.
 // Caches the first successful read and regenerates empty stored values.
 func (db *DB) GetMachineID() (uuid.UUID, error) {
+	return db.GetMachineIDContext(context.Background())
+}
+
+func (db *DB) GetMachineIDContext(ctx context.Context) (uuid.UUID, error) {
 	db.machineIDMu.Lock()
 	defer db.machineIDMu.Unlock()
 	if db.machineID != uuid.Nil() {
@@ -235,7 +241,7 @@ func (db *DB) GetMachineID() (uuid.UUID, error) {
 
 	// Try to insert a new ID, ignoring if one already exists
 	newID := uuid.New()
-	_, err := db.Exec(`
+	_, err := db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO sync_state (key, value) VALUES (?, ?)
 	`, SyncStateMachineID, newID)
 	if err != nil {
@@ -244,14 +250,14 @@ func (db *DB) GetMachineID() (uuid.UUID, error) {
 
 	// Always select the stored value (either ours or a concurrent caller's)
 	var id string
-	err = db.QueryRow(`SELECT value FROM sync_state WHERE key = ?`, SyncStateMachineID).Scan(&id)
+	err = db.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = ?`, SyncStateMachineID).Scan(&id)
 	if err != nil {
 		return uuid.Nil(), fmt.Errorf("get machine ID: %w", err)
 	}
 
 	// Treat empty value as missing (could happen from manual edits or past bugs)
 	if id == "" {
-		_, err = db.Exec(`UPDATE sync_state SET value = ? WHERE key = ?`, newID, SyncStateMachineID)
+		_, err = db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ?`, newID, SyncStateMachineID)
 		if err != nil {
 			return uuid.Nil(), fmt.Errorf("update empty machine ID: %w", err)
 		}
@@ -282,28 +288,28 @@ func (db *DB) GetDatabaseID() (uuid.UUID, error) {
 	return parsed, nil
 }
 
-// BackfillSourceMachineID sets source_machine_id on existing rows that don't have one.
-// This should be called when sync is first enabled.
-func (db *DB) BackfillSourceMachineID() error {
+// BackfillSourceMachineIDContext sets source_machine_id on existing rows that
+// don't have one, stopping promptly if ctx is canceled.
+func (db *DB) BackfillSourceMachineIDContext(ctx context.Context) error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return err
 	}
 
 	// Backfill review_jobs
-	_, err = db.Exec(`UPDATE review_jobs SET source_machine_id = ? WHERE source_machine_id IS NULL AND synced_at IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE review_jobs SET source_machine_id = ? WHERE source_machine_id IS NULL AND synced_at IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill review_jobs source_machine_id: %w", err)
 	}
 
 	// Backfill reviews (updated_by_machine_id)
-	_, err = db.Exec(`UPDATE reviews SET updated_by_machine_id = ? WHERE updated_by_machine_id IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE reviews SET updated_by_machine_id = ? WHERE updated_by_machine_id IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill reviews updated_by_machine_id: %w", err)
 	}
 
 	// Backfill responses
-	_, err = db.Exec(`UPDATE responses SET source_machine_id = ? WHERE source_machine_id IS NULL`, machineID)
+	_, err = db.ExecContext(ctx, `UPDATE responses SET source_machine_id = ? WHERE source_machine_id IS NULL`, machineID)
 	if err != nil {
 		return fmt.Errorf("backfill responses source_machine_id: %w", err)
 	}
@@ -336,14 +342,24 @@ func (db *DB) ClearAllSyncedAt() error {
 	return nil
 }
 
-// BackfillRepoIdentities computes and sets identity for repos that don't have one.
-// Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
-// Returns the number of repos backfilled.
-func (db *DB) BackfillRepoIdentities() (int, error) {
+var (
+	// repoIdentityGitTimeout bounds each repository's git remote lookup during
+	// background repo-identity backfill so a stalled mount or subprocess cannot
+	// hang sync.
+	repoIdentityGitTimeout = 5 * time.Second
+	getRemoteURLContextFn  = git.GetRemoteURLCtx
+)
+
+// backfillRepoIdentitiesContext computes and sets identity for repos that
+// don't have one, using config.ResolveRepoIdentitySource so identities match
+// new repo creation. Each repository's git remote lookup is bounded by
+// repoIdentityGitTimeout; repos that time out or fail to save are counted as
+// skipped so a later pass can retry them.
+func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, skipped int, err error) {
 	// Get repos without identity
-	rows, err := db.Query(`SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
+	rows, err := db.QueryContext(ctx, `SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
 	if err != nil {
-		return 0, fmt.Errorf("query repos without identity: %w", err)
+		return 0, 0, fmt.Errorf("query repos without identity: %w", err)
 	}
 	defer rows.Close()
 
@@ -355,32 +371,55 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 	for rows.Next() {
 		var r repoInfo
 		if err := rows.Scan(&r.id, &r.path); err != nil {
-			return 0, fmt.Errorf("scan repo: %w", err)
+			return 0, 0, fmt.Errorf("scan repo: %w", err)
 		}
 		repos = append(repos, r)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	backfilled := 0
 	for _, r := range repos {
-		// Use the same resolver as new repo creation to ensure consistency
-		identity, source := config.ResolveRepoIdentitySource(r.path, nil)
+		if err := ctx.Err(); err != nil {
+			return backfilled, skipped, err
+		}
+		var timedOut bool
+		// Use the same resolver as new repo creation to ensure consistency.
+		identity, source := config.ResolveRepoIdentitySource(r.path, func(repoPath, remoteName string) string {
+			gitCtx, cancel := context.WithTimeout(ctx, repoIdentityGitTimeout)
+			defer cancel()
+			url := getRemoteURLContextFn(gitCtx, repoPath, remoteName)
+			if url == "" && ctx.Err() == nil && errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
+				timedOut = true
+			}
+			return url
+		})
+		if err := ctx.Err(); err != nil {
+			return backfilled, skipped, err
+		}
+		if timedOut {
+			skipped++
+			log.Printf("Sync: timed out resolving git remote for repo %d (%s); skipping identity backfill", r.id, r.path)
+			continue
+		}
 		if identity == "" {
 			// Shouldn't happen since ResolveRepoIdentity always returns something,
 			// but skip if it does
 			continue
 		}
 
-		if _, err := db.GetOrCreateRepo(r.path, identity, source); err != nil {
-			// May fail due to duplicate identity - skip
+		if _, err := db.GetOrCreateRepoContext(ctx, r.path, identity, source); err != nil {
+			if ctx.Err() != nil {
+				return backfilled, skipped, ctx.Err()
+			}
+			skipped++
+			log.Printf("Sync: failed to save identity for repo %d (%s): %v", r.id, r.path, err)
 			continue
 		}
 		backfilled++
 	}
 
-	return backfilled, nil
+	return backfilled, skipped, nil
 }
 
 // SetRepoIdentity sets the identity for a repo.
@@ -809,7 +848,8 @@ const reviewsToSyncQuery = `
 			r.agent, r.output, r.closed,
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
 			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
+			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL),
+			COALESCE(j.job_type, ''), COALESCE(j.min_severity, '')
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
@@ -849,12 +889,14 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 		var verdictBool sql.NullBool
 		var structuredOutput sql.NullString
 		var reviewedFileCount, excludedFileCount sql.NullInt64
+		var jobType, minSeverity string
 
 		err := rows.Scan(
 			&r.ID, &r.UUID, &r.JobID, &r.JobUUID, &enqueuedAt, &r.JobSourceMachineID,
 			&r.Agent, &r.Output, &r.Closed,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
 			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
+			&jobType, &minSeverity,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan review: %w", err)
@@ -870,6 +912,20 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 		}
 		if structuredOutput.Valid {
 			r.StructuredOutput = jsontext.Value(structuredOutput.String)
+		}
+		// Correct historical verdicts before upload so unsynced reviews uploaded
+		// before background BackfillVerdictBoolContext finishes never persist
+		// obsolete unable_to_review failures or missing verdicts remotely.
+		if len(r.StructuredOutput) > 0 {
+			if doc, decodeErr := structuredreview.Decode(r.StructuredOutput); decodeErr == nil && doc.Legacy == nil {
+				if doc.UnableToReview() {
+					if jobType != JobTypeSynthesis {
+						r.VerdictBool = nil
+					}
+				} else if r.VerdictBool == nil && jobType != JobTypeTask && jobType != JobTypeInsights {
+					r.VerdictBool = new(doc.Passed(minSeverity))
+				}
+			}
 		}
 		if reviewedFileCount.Valid {
 			r.ReviewedFileCount = new(int)
@@ -1257,6 +1313,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 
 	legacyDocument := false
+	// A non-synthesis review that could not review the code has no verdict,
+	// even when an older peer stored one. All-failed syntheses keep theirs.
+	unableToReview := false
 	if requiresReviewDocument(jobType) {
 		doc, err := structuredreview.Decode(r.StructuredOutput)
 		if err == nil && jobType == JobTypeSynthesis {
@@ -1273,6 +1332,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		if doc.Legacy != nil {
 			r.VerdictBool = doc.Legacy.RecordedVerdict
 			legacyDocument = true
+		} else if doc.UnableToReview() && jobType != JobTypeSynthesis {
+			r.VerdictBool = nil
+			unableToReview = true
 		} else if r.VerdictBool == nil && !doc.UnableToReview() {
 			r.VerdictBool = new(doc.Passed(threshold))
 		}
@@ -1292,11 +1354,12 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// re-import that verdict; the row stays unrated here as it would locally.
 	// A NULL verdict normally keeps the local value on conflict, so an older
 	// sender that never sends verdict_bool cannot wipe a locally computed
-	// one. Two cases are the exception and must end unrated even if a legacy
-	// verdict was stored before: output that is not a review, and free-form
-	// task or insights output, which never carries a verdict locally either.
+	// one. Three cases are the exception and must end unrated even if a legacy
+	// verdict was stored before: output that is not a review, an
+	// unable_to_review document outside synthesis, and free-form task or
+	// insights output, which never carries a verdict locally either.
 	var verdictBool any
-	noVerdict := isFreeFormJobType(jobType) || (!requiresReviewDocument(jobType) && ClassifyOutput(r.Output) != OutputReviewed)
+	noVerdict := unableToReview || isFreeFormJobType(jobType) || (!requiresReviewDocument(jobType) && ClassifyOutput(r.Output) != OutputReviewed)
 	if r.VerdictBool != nil && !noVerdict {
 		verdictBool = 0
 		if *r.VerdictBool {

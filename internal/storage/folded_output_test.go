@@ -40,7 +40,7 @@ func TestFoldedOutputHydratedSynthesis(t *testing.T) {
 	require.NoError(t, err)
 	review := Review{Job: &ReviewJob{JobType: JobTypeSynthesis}}
 	fields := reviewScanFields{JobType: JobTypeSynthesis, NonVoting: 1, OutputPrefix: "Panel summary\n\n", StructuredOutput: sql.NullString{String: string(raw), Valid: true}}
-	require.NoError(t, applyReviewScan(&review, fields))
+	require.NoError(t, applyReviewScanWithPending(&review, fields, false))
 	output, ok := review.FoldedOutput()
 	assert.True(t, ok)
 	assert.Equal(t, NonVotingBanner+fields.OutputPrefix+doc.FoldedMarkdown(""), output)

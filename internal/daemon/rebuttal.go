@@ -77,6 +77,9 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("review job not found")
 	}
+	if errors.Is(err, storage.ErrHistoricalReviewRestorationPending) {
+		return nil, historicalReviewsPendingError()
+	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}

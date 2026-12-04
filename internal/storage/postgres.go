@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // PostgreSQL schema version - increment when schema changes
@@ -500,39 +502,8 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		WHERE source = 'auto_design'`); err != nil {
 		return fmt.Errorf("ensure auto-design dedup index: %w", err)
 	}
-	// Widen the dedup_ref index to cover ALL auto_design rows (not
-	// just commitless). The narrow form lets a (NULL, ref) row coexist
-	// with a (resolved_id, ref) row for the same git_ref because
-	// SQL's NULL != NULL semantics defeat the (repo_id, commit_id,
-	// review_type) index. Widening enforces the cross-case dedup at
-	// the storage layer. If duplicates already exist, fall back to
-	// the narrow form so the daemon still starts.
-	var dupes int
-	if err := p.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM (
-			SELECT 1 FROM review_jobs WHERE source = 'auto_design'
-			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
-		) t
-	`).Scan(&dupes); err != nil {
-		return fmt.Errorf("count auto-design duplicates: %w", err)
-	}
-	if dupes == 0 {
-		if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
-			return fmt.Errorf("drop narrow auto-design dedup ref index: %w", err)
-		}
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design'`); err != nil {
-			return fmt.Errorf("ensure wider auto-design dedup ref index: %w", err)
-		}
-	} else {
-		log.Printf("auto-design (postgres): %d duplicate (repo, git_ref, review_type) groups exist; "+
-			"keeping narrow dedup_ref index until cleaned up", dupes)
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design' AND commit_id IS NULL`); err != nil {
-			return fmt.Errorf("ensure narrow auto-design dedup ref index: %w", err)
-		}
+	if err := p.ensureAutoDesignDedupRefIndex(ctx); err != nil {
+		return err
 	}
 
 	// v24 needs the column during archive restoration, but records its version
@@ -567,6 +538,61 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (26) ON CONFLICT (version) DO NOTHING`); err != nil {
 			return fmt.Errorf("record v26 migration: %w", err)
 		}
+	}
+	return nil
+}
+
+func isWideAutoDesignDedupRefIndexDef(indexDef string) bool {
+	lower := strings.ToLower(indexDef)
+	return strings.Contains(lower, "unique index") &&
+		strings.Contains(lower, "auto_design") &&
+		!strings.Contains(lower, "commit_id")
+}
+
+// ensureAutoDesignDedupRefIndex installs the dedup_ref index in its wider
+// form when it is missing or narrow, skipping duplicate scans and DDL when the
+// wider index is already present.
+func (p *PgPool) ensureAutoDesignDedupRefIndex(ctx context.Context) error {
+	var indexDef string
+	err := p.pool.QueryRow(ctx, `
+		SELECT indexdef FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'review_jobs'
+		  AND indexname = 'idx_review_jobs_auto_design_dedup_ref'
+	`).Scan(&indexDef)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read auto-design dedup ref index: %w", err)
+	}
+	if err == nil && isWideAutoDesignDedupRefIndexDef(indexDef) {
+		return nil
+	}
+
+	var dupes int
+	if err := p.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM (
+			SELECT 1 FROM review_jobs WHERE source = 'auto_design'
+			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
+		) t
+	`).Scan(&dupes); err != nil {
+		return fmt.Errorf("count auto-design duplicates: %w", err)
+	}
+	if dupes == 0 {
+		if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
+			return fmt.Errorf("drop narrow auto-design dedup ref index: %w", err)
+		}
+		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
+			ON review_jobs(repo_id, git_ref, review_type)
+			WHERE source = 'auto_design'`); err != nil {
+			return fmt.Errorf("ensure wider auto-design dedup ref index: %w", err)
+		}
+		return nil
+	}
+	log.Printf("auto-design (postgres): %d duplicate (repo, git_ref, review_type) groups exist; "+
+		"keeping narrow dedup_ref index until cleaned up", dupes)
+	if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
+		ON review_jobs(repo_id, git_ref, review_type)
+		WHERE source = 'auto_design' AND commit_id IS NULL`); err != nil {
+		return fmt.Errorf("ensure narrow auto-design dedup ref index: %w", err)
 	}
 	return nil
 }
@@ -1095,6 +1121,11 @@ const pgUpsertReviewSQL = `
 func syncedReviewVerdict(r SyncableReview) (*bool, bool) {
 	if len(r.StructuredOutput) == 0 && ClassifyOutput(r.Output) != OutputReviewed {
 		return nil, true
+	}
+	if r.VerdictBool == nil && len(r.StructuredOutput) > 0 {
+		if doc, err := structuredreview.Decode(r.StructuredOutput); err == nil && doc.Legacy == nil && doc.UnableToReview() {
+			return nil, true
+		}
 	}
 	return r.VerdictBool, false
 }

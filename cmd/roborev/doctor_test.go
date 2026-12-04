@@ -41,6 +41,7 @@ type fakeDoctorDaemon struct {
 	registered     *generated.Repo
 	registeredErr  error
 	registeredPath *string
+	health         *generated.HealthStatus
 }
 
 func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
@@ -62,6 +63,9 @@ func (f fakeDoctorDaemon) Status(context.Context) (*generated.DaemonStatus, erro
 }
 
 func (f fakeDoctorDaemon) Health(context.Context) (*generated.HealthStatus, error) {
+	if f.health != nil {
+		return f.health, nil
+	}
 	return &generated.HealthStatus{Healthy: true}, nil
 }
 
@@ -428,6 +432,37 @@ func TestDoctorFailedJobs(t *testing.T) {
 			if tt.wantFirst != "" {
 				require.NotEmpty(t, got.Details)
 				assert.Equal(t, tt.wantFirst, got.Details[0])
+			}
+		})
+	}
+}
+
+func TestDoctorDaemonHealthSuggestsRestartOnlyForWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		component   string
+		wantRestart bool
+	}{
+		{name: "stalled workers", component: "workers", wantRestart: true},
+		{name: "search still opening", component: "search"},
+		{name: "failing startup maintenance", component: "maintenance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			health := &generated.HealthStatus{Components: []generated.ComponentHealth{
+				{Name: "database", Healthy: true},
+				{Name: tc.component, Healthy: false, Message: new("not ready")},
+			}}
+			env := &doctorEnv{
+				ctx:    t.Context(),
+				ping:   &daemon.PingInfo{OK: true},
+				daemon: fakeDoctorDaemon{ping: &daemon.PingInfo{OK: true}, health: health},
+			}
+			check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.health")
+			assert.Equal(t, []string{tc.component + ": not ready"}, check.Details)
+			if tc.wantRestart {
+				assert.Contains(t, check.Fix, "roborev daemon restart")
+			} else {
+				assert.NotContains(t, check.Fix, "restart")
 			}
 		})
 	}

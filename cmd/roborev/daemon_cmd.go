@@ -31,14 +31,10 @@ var (
 	daemonDiscover = uiRuntimeInfo
 )
 
-var (
-	openDaemonSearchIndex  = searchindex.Open
-	closeDaemonSearchIndex = func(index *searchindex.Index) error { return index.Close() }
-)
+var runDaemonServer = runDaemonWithSearch
 
 type daemonSearch struct {
 	path       string
-	index      *searchindex.Index
 	service    *searchindex.Service
 	reconciler *searchindex.Reconciler
 	closeOnce  sync.Once
@@ -52,25 +48,23 @@ func newDaemonTelemetry(owner *daemonDatabaseOwner, opts telemetry.Options) *tel
 }
 
 func newDaemonSearch(
-	ctx context.Context, db *storage.DB, dbPath string, cfg *config.Config,
-) (_ *daemonSearch, err error) {
+	db *storage.DB, dbPath string, cfg *config.Config,
+) (*daemonSearch, error) {
 	path := searchindex.PathFor(dbPath)
-	index, err := openDaemonSearchIndex(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("open search sidecar: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, closeDaemonSearchIndex(index))
-		}
-	}()
-
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate daemon config: %w", err)
 	}
 
 	var embedder searchindex.Embedder
-	reconcilerConfig := searchindex.ReconcilerConfig{}
+	reconcilerConfig := searchindex.ReconcilerConfig{
+		OpenIndex: func(openCtx context.Context) (*searchindex.Index, error) {
+			index, err := searchindex.Open(openCtx, path)
+			if err != nil {
+				return nil, fmt.Errorf("open search sidecar: %w", err)
+			}
+			return index, nil
+		},
+	}
 	if embeddings := cfg.Search.Embeddings; embeddings != nil && embeddings.Enabled() {
 		// Config loading already rejected a malformed key, so an error here
 		// means the configured source has no key. Search then stays
@@ -97,10 +91,10 @@ func newDaemonSearch(
 		}
 	}
 
-	reconciler := searchindex.NewReconciler(db, index, embedder, reconcilerConfig)
-	service := searchindex.NewService(db, index, embedder, reconciler)
+	reconciler := searchindex.NewReconciler(db, nil, embedder, reconcilerConfig)
+	service := searchindex.NewService(db, nil, embedder, reconciler)
 	return &daemonSearch{
-		path: path, index: index, service: service, reconciler: reconciler,
+		path: path, service: service, reconciler: reconciler,
 	}, nil
 }
 
@@ -145,7 +139,9 @@ func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
 
 func (s *daemonSearch) Close() error {
 	s.closeOnce.Do(func() {
-		s.closeErr = closeDaemonSearchIndex(s.index)
+		if s.reconciler != nil {
+			s.closeErr = s.reconciler.CloseIndex()
+		}
 	})
 	return s.closeErr
 }
@@ -395,8 +391,9 @@ func daemonRunCmd() *cobra.Command {
 			}
 			defer owner.Close()
 
-			// Open database
-			db, err := storage.Open(dbPath)
+			// Open database with post-schema maintenance deferred until after
+			// HTTP readiness is published.
+			db, err := storage.OpenWithOptions(dbPath, storage.OpenOptions{DeferMaintenance: true})
 			if err != nil {
 				return fmt.Errorf("failed to open database: %w", err)
 			}
@@ -408,7 +405,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			log.Printf("Database: %s", dbPath)
 
-			search, err := newDaemonSearch(cmd.Context(), db, dbPath, cfg)
+			search, err := newDaemonSearch(db, dbPath, cfg)
 			if err != nil {
 				return err
 			}
@@ -426,18 +423,6 @@ func daemonRunCmd() *cobra.Command {
 				warnings := cfg.Sync.Validate()
 				for _, w := range warnings {
 					log.Printf("Sync warning: %s", w)
-				}
-
-				// Backfill machine IDs on existing rows
-				if err := db.BackfillSourceMachineID(); err != nil {
-					log.Printf("Warning: failed to backfill source_machine_id: %v", err)
-				}
-
-				// Backfill repo identities from git remotes
-				if count, err := db.BackfillRepoIdentities(); err != nil {
-					log.Printf("Warning: failed to backfill repo identities: %v", err)
-				} else if count > 0 {
-					log.Printf("Backfilled %d repo identities from git remotes", count)
 				}
 
 				syncWorker = storage.NewSyncWorker(db, cfg.Sync)
@@ -462,6 +447,7 @@ func daemonRunCmd() *cobra.Command {
 			server.SetTelemetry(telemetryReporter)
 			if syncWorker != nil {
 				server.SetSyncWorker(syncWorker)
+				syncWorker.SetReadySignal(server.Ready())
 				if err := syncWorker.Start(); err != nil {
 					log.Printf("Warning: failed to start sync worker: %v", err)
 				} else {
@@ -474,6 +460,7 @@ func daemonRunCmd() *cobra.Command {
 			if cfg.CI.Enabled {
 				ciPoller = daemon.NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
 				server.SetCIPoller(ciPoller) // wire callbacks before Start to avoid race
+				ciPoller.SetReadySignal(server.Ready())
 				if err := ciPoller.Start(); err != nil {
 					log.Printf("Warning: failed to start CI poller: %v", err)
 				} else {
@@ -489,7 +476,14 @@ func daemonRunCmd() *cobra.Command {
 			sigCh, stopSignals := setupSignalHandler()
 			defer stopSignals()
 
+			sigDone := make(chan struct{})
+			defer func() {
+				cancel()
+				<-sigDone
+			}()
+
 			go func() {
+				defer close(sigDone)
 				select {
 				case sig := <-sigCh:
 					log.Printf("Received signal %v, shutting down...", sig)
@@ -500,6 +494,8 @@ func daemonRunCmd() *cobra.Command {
 					log.Printf("Shutdown requested via API, shutting down...")
 				case <-cmd.Context().Done():
 					log.Printf("Context cancelled, shutting down...")
+				case <-ctx.Done():
+					return
 				}
 
 				cancel() // Cancel context to stop config watcher
@@ -510,7 +506,7 @@ func daemonRunCmd() *cobra.Command {
 
 			// Start blocks until HTTP serving stops. Join Stop before returning so
 			// the process cannot exit while workers are still finalizing.
-			return runDaemonWithSearch(ctx, server, search)
+			return runDaemonServer(ctx, server, search)
 		},
 	}
 
@@ -528,14 +524,23 @@ func daemonRunCmd() *cobra.Command {
 	return cmd
 }
 
+// stopDaemonWithRetry repeats stop while shutdown preparation fails. A
+// teardown error ends the loop, because Stop returns it again on every call.
 func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {
-	_, _ = backoff.Retry(context.Background(), func() (struct{}, error) {
-		return struct{}{}, stop()
+	_, err := backoff.Retry(context.Background(), func() (struct{}, error) {
+		err := stop()
+		if err != nil && !errors.Is(err, daemon.ErrShutdownPreparation) {
+			return struct{}{}, backoff.Permanent(err)
+		}
+		return struct{}{}, err
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(retryDelay)),
 		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, _ time.Duration) {
 			log.Printf("Prepare daemon shutdown failed; retrying: %v", err)
 		}))
+	if err != nil {
+		log.Printf("Daemon shutdown finished with errors: %v", err)
+	}
 }
 
 // interruptRunningJobs returns running attempts to the queue on Ctrl-C, so the

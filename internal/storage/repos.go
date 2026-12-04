@@ -67,6 +67,10 @@ func isASCIIAlpha(b byte) bool {
 // GetOrCreateRepo finds or creates a repo by its root path.
 // If identity is provided, it will be stored; otherwise the identity field remains NULL.
 func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error) {
+	return db.GetOrCreateRepoContext(context.Background(), rootPath, identity...)
+}
+
+func (db *DB) GetOrCreateRepoContext(ctx context.Context, rootPath string, identity ...string) (*Repo, error) {
 	// Normalize path to forward slashes for consistent storage
 	// across platforms (LIKE queries use '/' as separator).
 	absPath, err := normalizeRepoPath(rootPath)
@@ -93,7 +97,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+	err = db.QueryRowContext(ctx, `SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
 		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err == nil {
 		repo.Identity = identityNullable.String
@@ -101,7 +105,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 		// Update identity if provided and not already set
 		if repoIdentity != "" && repo.Identity == "" {
-			_, err = db.Exec(`UPDATE repos SET identity = ?,
+			_, err = db.ExecContext(ctx, `UPDATE repos SET identity = ?,
 				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, repo.ID)
 			if err != nil {
 				return nil, fmt.Errorf("update identity: %w", err)
@@ -127,9 +131,9 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		if identitySource == "explicit" || identitySource == "remote" {
 			source = identitySource
 		}
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, ?)`, absPath, name, repoIdentity, source)
+		_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, ?)`, absPath, name, repoIdentity, source)
 	} else {
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
+		_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
 	}
 	if err != nil {
 		return nil, err
@@ -140,7 +144,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var created Repo
 	var createdAtStr string
 	var idNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+	err = db.QueryRowContext(ctx, `SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
 		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr, &created.IdentitySource)
 	if err != nil {
 		return nil, fmt.Errorf("re-read repo after insert: %w", err)
@@ -150,7 +154,7 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 	// Update identity if provided and not already set
 	if repoIdentity != "" && created.Identity == "" {
-		_, err = db.Exec(`UPDATE repos SET identity = ?,
+		_, err = db.ExecContext(ctx, `UPDATE repos SET identity = ?,
 				name = CASE WHEN name = ? THEN ? ELSE name END WHERE id = ?`, repoIdentity, basename, name, created.ID)
 		if err != nil {
 			return nil, fmt.Errorf("update identity: %w", err)

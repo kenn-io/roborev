@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -239,9 +240,31 @@ type DB struct {
 	*sql.DB
 	analytics statementCache
 	attempts  jobAttempts
+	gate      *writeGate
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
+	// allowPendingLegacyReviews stays true for the lifetime of a handle opened
+	// with DeferMaintenance while historical review conversion is still pending,
+	// so multi-row snapshots started before completion never fail mid-iteration.
+	allowPendingLegacyReviews bool
+	// historicalMaintenanceComplete flips to true once RunStartupMaintenance
+	// records SyncStateHistoricalReviewsMigrated = "done", allowing ExportReviews
+	// to skip per-page pending-work scans without disabling legacy snapshot reads.
+	historicalMaintenanceComplete atomic.Bool
+}
+
+func (db *DB) writeGateWaiters() int32 {
+	if db == nil || db.gate == nil {
+		return 0
+	}
+	return db.gate.waiters.Load()
+}
+
+// historicalMaintenancePending reports whether this handle was opened before
+// deferred historical review conversion finished and it has not finished yet.
+func (db *DB) historicalMaintenancePending() bool {
+	return db.allowPendingLegacyReviews && !db.historicalMaintenanceComplete.Load()
 }
 
 // Close closes the cached prepared statements and then the database.
@@ -254,8 +277,22 @@ func DefaultDBPath() string {
 	return filepath.Join(config.DataDir(), "reviews.db")
 }
 
+// OpenOptions configures optional database initialization behavior.
+type OpenOptions struct {
+	// DeferMaintenance skips post-schema data backfills and non-structural
+	// index widening during Open so the caller (such as the daemon) can run
+	// them asynchronously via RunStartupMaintenance after publishing readiness.
+	DeferMaintenance bool
+}
+
 // Open opens or creates the database at the given path
 func Open(dbPath string) (*DB, error) {
+	return OpenWithOptions(dbPath, OpenOptions{})
+}
+
+// OpenWithOptions opens or creates the database at the given path with the
+// requested initialization options.
+func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -271,9 +308,10 @@ func Open(dbPath string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db := sql.OpenDB(newWriteGateConnector(connector))
+	gateConnector := newWriteGateConnector(connector)
+	db := sql.OpenDB(gateConnector)
 
-	wrapped := &DB{DB: db}
+	wrapped := &DB{DB: db, gate: gateConnector.gate}
 
 	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
 		db.Close()
@@ -283,20 +321,11 @@ func Open(dbPath string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize database ID: %w", err)
 	}
-	done, err := wrapped.GetSyncState(SyncStateHistoricalReviewsMigrated)
-	if err != nil {
+	if err := wrapped.ensureLegacyReviewsTable(context.Background()); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("read historical review migration state: %w", err)
-	}
-	if done != "done" {
-		log.Printf("Database migration: converting historical reviews")
-		if err := wrapped.migrateLegacyReviews(); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("migrate legacy reviews: %w", err)
-		}
+		return nil, fmt.Errorf("ensure legacy_reviews table: %w", err)
 	}
 
-	log.Printf("Database migration: preserving job IDs")
 	if err := wrapped.migrateJobIDs(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("preserve job IDs: %w", err)
@@ -307,25 +336,61 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("preserve repository IDs: %w", err)
 	}
 
-	if done != "done" {
-		log.Printf("Database migration: restoring archived reviews")
-		if err := wrapped.restoreLegacyReviews(); err != nil {
+	if opts.DeferMaintenance {
+		done, err := getSyncState(context.Background(), wrapped, SyncStateHistoricalReviewsMigrated)
+		if err != nil {
 			db.Close()
-			return nil, fmt.Errorf("restore legacy reviews: %w", err)
+			return nil, fmt.Errorf("read historical review migration state: %w", err)
 		}
-
-		log.Printf("Database migration: backfilling review verdicts")
-		if _, err := wrapped.BackfillVerdictBool(); err != nil {
+		wrapped.allowPendingLegacyReviews = done != "done"
+	} else {
+		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("backfill JSON verdicts: %w", err)
-		}
-		if err := wrapped.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("record historical review migration completion: %w", err)
+			return nil, err
 		}
 	}
 
 	return wrapped, nil
+}
+
+// RunStartupMaintenance executes post-schema data backfills. Safe to run in the
+// background after daemon readiness is published and safe to cancel and resume
+// on a later startup.
+func (db *DB) RunStartupMaintenance(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done, err := getSyncState(ctx, db, SyncStateHistoricalReviewsMigrated)
+	if err != nil {
+		return fmt.Errorf("read historical review migration state: %w", err)
+	}
+	if done == "done" {
+		db.historicalMaintenanceComplete.Store(true)
+		return nil
+	}
+
+	log.Printf("Database migration: converting historical reviews")
+	if err := db.migrateLegacyReviewsContext(ctx); err != nil {
+		return fmt.Errorf("migrate legacy reviews: %w", err)
+	}
+
+	log.Printf("Database migration: restoring archived reviews")
+	if err := db.restoreLegacyReviewsContext(ctx); err != nil {
+		return fmt.Errorf("restore legacy reviews: %w", err)
+	}
+
+	log.Printf("Database migration: backfilling review verdicts")
+	if _, err := db.BackfillVerdictBoolContext(ctx); err != nil {
+		return fmt.Errorf("backfill JSON verdicts: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := db.SetSyncState(SyncStateHistoricalReviewsMigrated, "done"); err != nil {
+		return fmt.Errorf("record historical review migration completion: %w", err)
+	}
+	db.historicalMaintenanceComplete.Store(true)
+	return nil
 }
 
 // OpenReadOnly opens an existing database without creating directories,

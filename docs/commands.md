@@ -690,6 +690,9 @@ empty export.
     cursor rejected on a later page was created by this export, so it also exits
     `1`; retry the original command.
 
+After an upgrade, an export can exit `1` for a short time while historical
+reviews are updated. The cursor stays valid; retry later.
+
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
 returned by cursor resume. Consumers that need convergence for late-completing

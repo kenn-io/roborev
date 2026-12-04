@@ -3026,6 +3026,9 @@ func GetRemoteURLCtx(ctx context.Context, repoPath, remoteName string) string {
 		if url != "" {
 			return url
 		}
+		if ctx.Err() != nil {
+			return ""
+		}
 		// Fall back to any remote
 		return getAnyRemoteURL(ctx, repoPath)
 	}
@@ -3095,6 +3098,9 @@ func getAnyRemoteURL(ctx context.Context, repoPath string) string {
 
 	remotes := strings.SplitSeq(strings.TrimSpace(string(out)), "\n")
 	for remote := range remotes {
+		if ctx.Err() != nil {
+			return ""
+		}
 		if remote == "" {
 			continue
 		}

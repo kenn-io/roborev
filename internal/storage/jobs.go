@@ -3362,21 +3362,31 @@ func (db *DB) GetSynthesisJob(panelRunUUID uuid.UUID) (*ReviewJob, error) {
 // synthesis row and non-voting members are excluded, so synthesis, the PR
 // comment, and the commit status never see a non-voting review.
 func (db *DB) GetPanelMemberReviews(panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
-	return getPanelMemberReviews(db, panelRunUUID)
+	return getPanelMemberReviews(db, panelRunUUID, db.allowPendingLegacyReviews)
 }
 
-func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID) ([]BatchReviewResult, error) {
+func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID, allowPendingLegacy bool) ([]BatchReviewResult, error) {
 	if panelRunUUID == uuid.Nil() {
 		return nil, nil
 	}
 	rows, err := q.Query(`
-		SELECT j.id, j.agent, j.review_type, COALESCE(j.panel_member_name, ''), '', rv.verdict_bool, rv.structured_output, COALESCE(j.min_severity, ''), j.status, COALESCE(j.error, ''), COALESCE(j.skip_reason, ''),
+		SELECT j.id, j.agent, j.review_type, COALESCE(j.panel_member_name, ''),
+		       COALESCE(rv.output, ''), rv.verdict_bool, rv.structured_output,
+		       COALESCE(l.output, ''), l.verdict_bool, l.structured_output,
+		       COALESCE(j.min_severity, ''), j.status, COALESCE(j.error, ''), COALESCE(j.skip_reason, ''),
 		       COALESCE(j.panel_member_config_json, ''),
 		       COALESCE(j.started_at, ''), COALESCE(j.finished_at, ''), COALESCE(j.token_usage, '')
 		FROM review_jobs j
 		LEFT JOIN reviews rv ON rv.job_id = j.id
+		LEFT JOIN legacy_reviews l ON ? AND rv.job_id IS NULL AND l.archive_id = (
+			SELECT MIN(l2.archive_id)
+			FROM legacy_reviews l2
+			WHERE l2.job_id = j.id
+			  AND l2.resolved_at IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM reviews active WHERE active.uuid = l2.uuid)
+		)
 		WHERE j.panel_run_uuid = ? AND j.panel_role = 'member' AND COALESCE(j.non_voting, 0) = 0
-		ORDER BY j.panel_member_index, j.id`, panelRunUUID)
+		ORDER BY j.panel_member_index, j.id`, allowPendingLegacy, panelRunUUID)
 	if err != nil {
 		return nil, fmt.Errorf("query panel member reviews: %w", err)
 	}
@@ -3385,17 +3395,59 @@ func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID) ([]BatchReviewResu
 	var results []BatchReviewResult
 	for rows.Next() {
 		var r BatchReviewResult
+		var legacyOutput string
 		var structuredOutput sql.NullString
-		if err := rows.Scan(&r.JobID, &r.Agent, &r.ReviewType, &r.PanelMemberName, &r.Output, &r.VerdictBool, &structuredOutput, &r.MinSeverity, &r.Status, &r.Error, &r.SkipReason, &r.PanelMemberConfigJSON, &r.StartedAt, &r.FinishedAt, &r.TokenUsage); err != nil {
+		var archivedOutput string
+		var archivedVerdict sql.NullInt64
+		var archivedStructured sql.NullString
+		if err := rows.Scan(
+			&r.JobID, &r.Agent, &r.ReviewType, &r.PanelMemberName,
+			&legacyOutput, &r.VerdictBool, &structuredOutput,
+			&archivedOutput, &archivedVerdict, &archivedStructured,
+			&r.MinSeverity, &r.Status, &r.Error, &r.SkipReason,
+			&r.PanelMemberConfigJSON, &r.StartedAt, &r.FinishedAt, &r.TokenUsage,
+		); err != nil {
 			return nil, fmt.Errorf("scan panel member review: %w", err)
 		}
-		if structuredOutput.Valid {
+		if structuredOutput.Valid && strings.TrimSpace(structuredOutput.String) != "" {
 			r.StructuredOutput = jsontext.Value(structuredOutput.String)
 			doc, err := structuredreview.Decode(r.StructuredOutput)
 			if err != nil {
 				return nil, err
 			}
 			r.Output = doc.Markdown(r.MinSeverity)
+		} else if allowPendingLegacy && legacyOutput != "" {
+			var verdict *bool
+			if r.VerdictBool != nil {
+				verdict = new(*r.VerdictBool != 0)
+			}
+			doc := legacyWrapperDocument(legacyOutput, "", verdict)
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				return nil, fmt.Errorf("marshal pending legacy panel review: %w", err)
+			}
+			r.StructuredOutput = raw
+			r.Output = doc.Markdown(r.MinSeverity)
+		} else if allowPendingLegacy && (archivedOutput != "" || strings.TrimSpace(archivedStructured.String) != "") {
+			if archivedVerdict.Valid {
+				v := int(archivedVerdict.Int64)
+				r.VerdictBool = &v
+			}
+			if archivedStructured.Valid && strings.TrimSpace(archivedStructured.String) != "" {
+				if doc, err := structuredreview.Decode(jsontext.Value(archivedStructured.String)); err == nil {
+					r.StructuredOutput = jsontext.Value(archivedStructured.String)
+					r.Output = doc.Markdown(r.MinSeverity)
+				}
+			}
+			if len(r.StructuredOutput) == 0 {
+				doc := legacyWrapperDocument(archivedOutput, archivedStructured.String, storedVerdict(archivedVerdict))
+				raw, err := json.Marshal(doc)
+				if err != nil {
+					return nil, fmt.Errorf("marshal archived legacy panel review: %w", err)
+				}
+				r.StructuredOutput = raw
+				r.Output = doc.Markdown(r.MinSeverity)
+			}
 		}
 		results = append(results, r)
 	}

@@ -94,19 +94,21 @@ func TestLegacyMigrationCommitsBatchesAndResumes(t *testing.T) {
 	}
 	require.NoError(t, tx.Commit())
 	// Fail a write in the second batch. The first batch must already be
-	// committed, while the failing batch must retain its original active rows.
-	_, err = env.db.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER stop_archive_batch BEFORE DELETE ON reviews
+	// committed, while the failing batch must retain its original prose rows.
+	_, err = env.db.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER stop_archive_batch BEFORE UPDATE OF structured_output ON reviews
  WHEN OLD.job_id = %d BEGIN SELECT RAISE(ABORT, 'stop second batch'); END`, blockedJob))
 	require.NoError(t, err)
 	require.ErrorContains(t, env.db.migrateLegacyReviews(), "stop second batch")
-	var archived, active int
+	var archived, active, prose int
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM legacy_reviews`).Scan(&archived))
-	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews`).Scan(&active))
+	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM reviews WHERE structured_output IS NULL`).Scan(&prose))
 	assert.Equal(t, 100, archived)
-	assert.Equal(t, 105, active)
+	assert.Equal(t, 105, prose)
 	_, err = env.db.ExecContext(t.Context(), `DROP TRIGGER stop_archive_batch`)
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	// Finish the migration, then remove the unstructured reviews as older
+	// releases did so restoration below has every archive to page through.
+	migrateLegacyReviewsAsOlderRelease(t, env.db)
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT count(*) FROM legacy_reviews`).Scan(&archived))
 	assert.Equal(t, count, archived)
 

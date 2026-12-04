@@ -23,6 +23,8 @@ type HealthSnapshot struct {
 	ETASeconds           *int64
 	LastError            string
 	LastErrorStatus      int
+	IndexPending         bool
+	IndexOpenFailed      bool
 }
 
 func cloneHealth(value HealthSnapshot) HealthSnapshot {

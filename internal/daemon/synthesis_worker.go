@@ -74,12 +74,13 @@ func (wp *WorkerPool) processSynthesisJob(
 			errMsg = "all review agents failed or produced no usable output"
 		}
 		wp.failSynthesisWithoutReviewContext(ctx, workerID, job, errMsg)
-	case len(succeeded) == 1 && cfg.Instructions == "":
+	case len(succeeded) == 1 && cfg.Instructions == "" && !isLegacyReviewResult(succeeded[0]):
 		// Exactly one member produced output — pass it through verbatim and
 		// label the review with that member's agent. Its verdict already
 		// honors the panel threshold, so no synthesis agent is needed.
-		// With synthesis instructions, the default branch runs the agent so it
-		// can act on the findings.
+		// With synthesis instructions or an unconverted legacy review, the
+		// default branch runs the synthesis agent to produce a valid current
+		// structured review document.
 		single := succeeded[0]
 		doc, err := reviewpkg.DecodeStructuredReview(single.StructuredOutput)
 		if err != nil {
@@ -276,13 +277,20 @@ func filterSucceeded(results []reviewpkg.ReviewResult) []reviewpkg.ReviewResult 
 	return out
 }
 
+// isLegacyReviewResult relies on toReviewResult, which sets Structured
+// whenever StructuredOutput decodes.
+func isLegacyReviewResult(r reviewpkg.ReviewResult) bool {
+	return r.Structured != nil && r.Structured.Legacy != nil
+}
+
 // anyRetainedFindings reports whether a passing member still carries findings
-// below the panel threshold. Those must reach the synthesized output, so the
-// clean-panel shortcut is not allowed to replace them with "No issues found."
+// below the panel threshold (or unconverted legacy prose whose finding count
+// is unknown). Those must reach the synthesized output, so the clean-panel
+// shortcut is not allowed to replace them with "No issues found."
 func anyRetainedFindings(succeeded []reviewpkg.ReviewResult) bool {
 	for _, r := range succeeded {
 		if r.Structured != nil {
-			if len(r.Structured.Findings) > 0 {
+			if r.Structured.Legacy != nil || len(r.Structured.Findings) > 0 {
 				return true
 			}
 			continue

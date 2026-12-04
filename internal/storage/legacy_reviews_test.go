@@ -23,8 +23,9 @@ func TestLegacyReviewArchiveAndExplicitConversion(t *testing.T) {
 	require.Len(t, records, 1)
 	assert.Contains(t, records[0].Output, "A finding without a severity or fix.")
 	assert.Contains(t, records[0].Reason, "AI conversion required")
-	_, err = env.db.GetReviewByJobID(env.job.ID)
-	require.Error(t, err)
+	kept, err := env.db.GetReviewByJobID(env.job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, kept.Output, "A finding without a severity or fix.")
 	require.NoError(t, env.db.migrateLegacyReviews())
 	records, err = env.db.UnresolvedLegacyReviews()
 	require.NoError(t, err)
@@ -105,7 +106,10 @@ func TestLegacySynthesisRequiresKnownSources(t *testing.T) {
 		}
 	}
 	raw := `{"schema_version":2,"summary":"Synthesis finding.","verdict":"fail","findings":[{"severity":"high","problem":"The operation loses a record.","fix":"Keep the record until completion.","location":null,"sources":[1]}]}`
-	_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, structured_output, uuid) VALUES (?, 'test', 'Original synthesis', ?, ?)`, env.job.ID, raw, testUUID("synthesis-review"))
+	invalid := strings.Replace(raw, `"sources":[1]`, `"sources":[3]`, 1)
+	// The stored document cites a review the panel does not have, so the
+	// migration cannot recover its sources and leaves it for conversion.
+	_, err = env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, structured_output, uuid) VALUES (?, 'test', 'Original synthesis', ?, ?)`, env.job.ID, invalid, testUUID("synthesis-review"))
 	require.NoError(t, err)
 	require.NoError(t, env.db.migrateLegacyReviews())
 	records, err := env.db.UnresolvedLegacyReviews()
@@ -117,7 +121,6 @@ func TestLegacySynthesisRequiresKnownSources(t *testing.T) {
 	assert.Equal(t, "test (design)", records[0].Sources[1].Agent)
 	assert.Equal(t, 1, records[0].Sources[0].Number)
 	assert.Equal(t, 2, records[0].Sources[1].Number)
-	invalid := strings.Replace(raw, `"sources":[1]`, `"sources":[3]`, 1)
 	require.ErrorContains(t, env.db.ResolveLegacyReview(records[0].ID, jsontext.Value(invalid)), "only 2 reviews")
 	require.NoError(t, env.db.ResolveLegacyReview(records[0].ID, jsontext.Value(raw)))
 	require.NoError(t, env.db.migrateLegacyReviews())
@@ -141,7 +144,7 @@ func TestLegacyReviewResolvedBySync(t *testing.T) {
 	}
 	_, seedErr := env.db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, uuid) VALUES (?, 'test', ?, ?)`, env.job.ID, incoming.Output, incoming.UUID)
 	require.NoError(t, seedErr)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	migrateLegacyReviewsAsOlderRelease(t, env.db)
 	_, err := env.db.GetReviewByJobID(env.job.ID)
 	require.ErrorIs(t, err, ErrLegacyReviewMigration)
 	incoming.StructuredOutput = jsontext.Value(`{"schema_version":2,"summary":"Converted elsewhere.","verdict":"pass","findings":[]}`)
