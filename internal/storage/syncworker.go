@@ -471,6 +471,10 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+		return nil, fmt.Errorf("backfill job identity sources: %w", err)
+	}
+
 	w.passError = nil
 	stats := &SyncStats{}
 
