@@ -952,7 +952,7 @@ func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
 					})}
 				}
 				_, err := LookupSessionUsage(t.Context(), "session", cfg)
-				if tc.unavailable {
+				if tc.unavailable && (agentsview || tc.status != http.StatusForbidden) {
 					require.ErrorIs(t, err, ErrUsageProviderOutage)
 				} else {
 					require.NotErrorIs(t, err, ErrUsageProviderOutage)

@@ -71,7 +71,7 @@ func agentsViewUsageURL(base, id string) string {
 }
 
 func providerOutageStatus(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
+	return status == http.StatusUnauthorized || status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
 }
 
 func providerRequestError(err error) error {
