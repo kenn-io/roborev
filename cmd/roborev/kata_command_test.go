@@ -354,7 +354,7 @@ func main() {
 	for _, mode := range []string{"Legacy", "Standard"} {
 		t.Run(mode, func(t *testing.T) {
 			command := "& " + receiver + " " + strings.Join(escaped, " ")
-			script := kataRetryPowerShellModePrefix("$PSNativeCommandArgumentPassing = '"+mode+"'; "+command, true)
+			script := "$PSNativeCommandArgumentPassing = '" + mode + "'; " + kataRetryPowerShellModePrefix(command, true)
 			cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script)
 			got, err := cmd.CombinedOutput()
 			require.NoError(t, err, "PowerShell output: %s", got)
