@@ -56,7 +56,7 @@ func TestAgentsViewWorkerAndReconciliation(t *testing.T) {
 	tc = newWorkerTestContext(t, 1)
 	tc.reconfigurePool(cfg)
 	candidateJob := seedTokenCostCandidate(t, tc, "raw-id", `{"total_output_tokens":12}`)
-	cursor, _ := tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+	cursor, _ := reconcileTokenCostPageNow(t.Context(), tc.Pool, 0)
 	assert.Zero(t, cursor)
 	updated, err := tc.DB.GetJobByID(candidateJob.ID)
 	require.NoError(t, err)

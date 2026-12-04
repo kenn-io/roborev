@@ -368,6 +368,18 @@ func TestTokenCostReconcilerBacksOffRepeatedMisses(t *testing.T) {
 	})
 }
 
+// reconcileTokenCostPageNow runs one scan page and the lookups it starts, then
+// records their results as the reconciler loop does.
+func reconcileTokenCostPageNow(ctx context.Context, pool *WorkerPool, afterJobID int64) (int64, bool) {
+	inflight := newTokenCostInFlight(pool.tokenCostPageSize)
+	cursor, more := pool.reconcileTokenCostPage(ctx, afterJobID, inflight)
+	inflight.wg.Wait()
+	for len(inflight.done) > 0 {
+		_ = pool.finishTokenCostLookup(inflight, nil, <-inflight.done)
+	}
+	return cursor, more
+}
+
 // startQuietTokenCostReconciler runs only the cost scan, once a minute, so a
 // synctest bubble counts provider lookups without worker or log-scan noise.
 func startQuietTokenCostReconciler(t *testing.T, pool *WorkerPool) {
@@ -640,7 +652,7 @@ func TestTokenCostPageBatchesPartialCandidate(t *testing.T) {
 		individualCalls = append(individualCalls, id)
 		return nil, nil
 	}
-	cursor, _ := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
+	cursor, _ := reconcileTokenCostPageNow(t.Context(), worker.Pool, 0)
 	assert.Zero(t, cursor)
 	assert.Equal(t, [][]string{{"implementation-session"}}, calls)
 	assert.Empty(t, individualCalls)
@@ -734,7 +746,7 @@ func TestTokenCostPageHandlesBatchFailures(t *testing.T) {
 				return &tokens.Usage{HasCost: true, CostUSD: 0.37}, nil
 			}
 
-			cursor, more := worker.Pool.reconcileTokenCostPage(ctx, 0)
+			cursor, more := reconcileTokenCostPageNow(ctx, worker.Pool, 0)
 			assert.Zero(t, cursor)
 			assert.False(t, more)
 			if !tc.cancelBatch {
@@ -796,10 +808,10 @@ printf ']}'
 	for _, id := range ids {
 		jobs = append(jobs, seedTokenCostCandidate(t, worker, id, `{"total_output_tokens":40}`))
 	}
-	cursor, more := worker.Pool.reconcileTokenCostPage(t.Context(), 0)
+	cursor, more := reconcileTokenCostPageNow(t.Context(), worker.Pool, 0)
 	require.Equal(t, jobs[19].ID, cursor)
 	require.True(t, more)
-	cursor, more = worker.Pool.reconcileTokenCostPage(t.Context(), cursor)
+	cursor, more = reconcileTokenCostPageNow(t.Context(), worker.Pool, cursor)
 	require.Zero(t, cursor)
 	require.False(t, more)
 	data, err := os.ReadFile(calls)
@@ -1008,7 +1020,7 @@ func TestTokenCostPageUsesConcurrentHTTP(t *testing.T) {
 	cfg.Cost.Endpoint = server.URL + "/{session_id}"
 	cfg.Cost.Timeout = "2s"
 	tc.reconfigurePool(cfg)
-	tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+	reconcileTokenCostPageNow(t.Context(), tc.Pool, 0)
 	aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), peak.Load())
@@ -1032,7 +1044,7 @@ func TestTokenCostPageUsesConcurrentCLIFallback(t *testing.T) {
 			active.Add(-1)
 			return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
 		}
-		tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+		reconcileTokenCostPageNow(t.Context(), tc.Pool, 0)
 		assert.Equal(t, int32(2), peak.Load())
 	})
 }
@@ -1062,7 +1074,7 @@ func TestTokenCostPageSavesWhilePeerLookupIsPending(t *testing.T) {
 		}
 		go func() {
 			defer close(done)
-			tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+			reconcileTokenCostPageNow(t.Context(), tc.Pool, 0)
 		}()
 		released := false
 		defer func() {
@@ -1094,7 +1106,7 @@ func TestTokenCostPageSavesWhilePeerLookupIsPending(t *testing.T) {
 		close(release)
 		released = true
 		<-done
-		tc.Pool.reconcileTokenCostPage(t.Context(), 0)
+		reconcileTokenCostPageNow(t.Context(), tc.Pool, 0)
 		updated, err = tc.DB.GetJobByID(late.ID)
 		require.NoError(t, err)
 		usage = tokens.ParseJSON(updated.TokenUsage)
