@@ -934,10 +934,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 
 // Backfill only metadata verified by the machine that created the job.
 func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPool) error {
-	if _, err := w.db.ExecContext(ctx, `INSERT OR IGNORE INTO sync_state (key, value) VALUES (?, '0:')`, jobIdentitySourceBackfill); err != nil {
-		return err
-	}
-	progress, err := w.db.GetSyncState(jobIdentitySourceBackfill)
+	progress, err := w.db.GetOrCreateSyncStateValue(jobIdentitySourceBackfill, func() (string, error) { return "0:", nil })
 	if err != nil {
 		return err
 	}

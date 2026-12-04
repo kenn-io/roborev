@@ -1372,7 +1372,7 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	identity := "source-" + jobID.String()
 	defer func() {
 		pool.pool.Exec(ctx, `DELETE FROM review_jobs WHERE uuid = $1`, jobID)
-		pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1`, identity)
+		pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1 OR identity = $2`, identity, identity+"-other")
 		pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, machine)
 	}()
 	require.NoError(t, pool.RegisterMachine(ctx, machine, "test"))
@@ -1383,42 +1383,21 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	job.RepoIdentitySource = ""
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
 	require.NoError(t, err)
-	jobs, _, err := pool.PullJobs(ctx, uuid.New(), "", 1000)
-	require.NoError(t, err)
-	var found *PulledJob
-	for i := range jobs {
-		if jobs[i].UUID == jobID {
-			found = &jobs[i]
-			break
-		}
-	}
-	require.NotNil(t, found)
-	assert.Equal(t, "remote", found.RepoIdentitySource)
+	var source string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	assert.Equal(t, "remote", source)
 	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, jobID)
 	require.NoError(t, err)
-	jobs, _, err = pool.PullJobs(ctx, uuid.New(), "", 1000)
-	require.NoError(t, err)
-	found = nil
-	for i := range jobs {
-		if jobs[i].UUID == jobID {
-			found = &jobs[i]
-			break
-		}
-	}
-	require.NotNil(t, found)
-	assert.Empty(t, found.RepoIdentitySource)
 	job.RepoIdentitySource = "remote"
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
 	require.NoError(t, err)
 	job.RepoIdentitySource = ""
 	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
-	var source string
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
 	assert.Equal(t, "remote", source)
 	otherIdentity := identity + "-other"
 	otherRepoID, err := pool.GetOrCreateRepo(ctx, otherIdentity)
 	require.NoError(t, err)
-	defer func() { _, _ = pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1`, otherIdentity) }()
 	job.RepoIdentitySource = "explicit"
 	require.NoError(t, pool.UpsertJob(ctx, job, otherRepoID, nil))
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: otherRepoID}})

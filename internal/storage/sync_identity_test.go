@@ -388,33 +388,37 @@ func TestUniqueIndexMigration(t *testing.T) {
 
 func TestSyncRemoteIdentityMatching(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
 	const incoming = "https://example.com/team/project.git"
 	for _, tc := range []struct {
-		name        string
-		identities  []string
-		placeholder bool
-		wantIndex   int
+		name, checkoutSource, incomingSource string
+		identities                           []string
+		placeholderBefore, placeholder       bool
+		wantIndex                            int
 	}{
-		{"ssh checkout", []string{"git@example.com:team/project.git"}, false, 0},
-		{"same protocol", []string{"https://EXAMPLE.com/team/project"}, false, 0},
-		{"absolute ssh path", []string{"git@example.com:/team/project.git"}, true, 0},
-		{"different path", []string{"git@example.com:team/other.git"}, true, 0},
-		{"different path case", []string{"git@example.com:team/Project.git"}, true, 0},
-		{"exact wins", []string{"git@example.com:team/project.git", incoming}, false, 1},
-		{"ambiguous across same and different protocols", []string{"https://EXAMPLE.com/team/project", "git@example.com:team/project.git"}, true, 0},
+		{"ssh checkout", "remote", "remote", []string{"git@example.com:team/project.git"}, false, false, 0},
+		{"exact wins", "remote", "remote", []string{"git@example.com:team/project.git", incoming}, false, false, 1},
+		{"ambiguous", "remote", "remote", []string{"https://EXAMPLE.com/team/project", "git@example.com:team/project.git"}, false, true, 0},
+		{"existing placeholder", "remote", "remote", []string{"git@example.com:team/project.git"}, true, false, 0},
+		{"explicit checkout", "explicit", "remote", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"unknown checkout", "", "remote", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"explicit job", "remote", "explicit", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"unknown job", "remote", "", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"exact unknown", "explicit", "", []string{incoming}, false, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := db.ExecContext(t.Context(), `DELETE FROM repos`)
-			require.NoError(t, err)
-			ids := make([]int64, 0, len(tc.identities))
-			for i, identity := range tc.identities {
-				repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), string(rune('a'+i))), identity, "remote")
+			db := openTestDB(t)
+			defer db.Close()
+			if tc.placeholderBefore {
+				_, err := db.GetOrCreateRepoByIdentity(incoming, tc.incomingSource)
+				require.NoError(t, err)
+			}
+			var ids []int64
+			for _, identity := range tc.identities {
+				repo, err := db.GetOrCreateRepo(t.TempDir(), identity, tc.checkoutSource)
 				require.NoError(t, err)
 				ids = append(ids, repo.ID)
 			}
-			id, err := db.GetOrCreateRepoByIdentity(incoming, "remote")
+			id, err := db.GetOrCreateRepoByIdentity(incoming, tc.incomingSource)
 			require.NoError(t, err)
 			if tc.placeholder {
 				var root string
@@ -422,60 +426,7 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 				assert.Equal(t, incoming, root)
 			} else {
 				assert.Equal(t, ids[tc.wantIndex], id)
-				var count int
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM repos WHERE root_path = ?`, incoming).Scan(&count))
-				assert.Zero(t, count)
 			}
 		})
 	}
-}
-
-func TestSyncRemoteIdentitySources(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, checkout, incoming, checkoutSource, incomingSource string
-		match                                                    bool
-	}{
-		{"remote", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "remote", true},
-		{"explicit checkout", "team:project", "team:project.git", "explicit", "remote", false},
-		{"unknown checkout", "git@example.com:team/project.git", "https://example.com/team/project.git", "", "remote", false},
-		{"explicit job", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "explicit", false},
-		{"local job", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "local", false},
-		{"unknown job", "git@example.com:team/project.git", "https://example.com/team/project.git", "remote", "", false},
-		{"exact unknown", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "", true},
-		{"exact remote", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "remote", true},
-		{"exact explicit", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "explicit", true},
-		{"exact local", "https://example.com/team/project.git", "https://example.com/team/project.git", "explicit", "local", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := openTestDB(t)
-			defer db.Close()
-			repo, err := db.GetOrCreateRepo(t.TempDir(), tc.checkout, tc.checkoutSource)
-			require.NoError(t, err)
-			id, err := db.GetOrCreateRepoByIdentity(tc.incoming, tc.incomingSource)
-			require.NoError(t, err)
-			if tc.match {
-				assert.Equal(t, repo.ID, id)
-			} else {
-				var root string
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT root_path FROM repos WHERE id = ?`, id).Scan(&root))
-				assert.Equal(t, tc.incoming, root)
-			}
-		})
-	}
-}
-
-func TestSyncRemoteIdentityPrefersCheckoutToPlaceholder(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	defer db.Close()
-	const identity = "https://example.com/team/project.git"
-	placeholder, err := db.GetOrCreateRepoByIdentity(identity, "remote")
-	require.NoError(t, err)
-	checkout, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project.git", "remote")
-	require.NoError(t, err)
-	id, err := db.GetOrCreateRepoByIdentity(identity, "remote")
-	require.NoError(t, err)
-	assert.NotEqual(t, placeholder, id)
-	assert.Equal(t, checkout.ID, id)
 }

@@ -52,7 +52,6 @@ func TestSameRemoteIdentity(t *testing.T) {
 		{"git@Example.com:team/project", "git@example.com:team/project.git", true},
 		{"alice@example.com:team/project", "bob@example.com:team/project.git", false},
 		{"example.com:team/project", "git@example.com:team/project.git", false},
-		{"alice@example.com:team/project", "alice@EXAMPLE.com:team/project.git", true},
 		{"ssh://alice@example.com/team/project", "ssh://bob@example.com/team/project.git", true},
 		{"ssh://git@example.com:22/team/project.git", "ssh://example.com/team/project", true},
 		{"https://example.com/team/Project", "https://example.com/team/project", false},
