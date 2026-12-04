@@ -1390,7 +1390,7 @@ func TestInstructedSynthesisReadsReviewedCommit(t *testing.T) {
 			content, err := os.ReadFile(filepath.Join(repoPath, "alpha.go"))
 			require.NoError(t, err)
 			seen = string(content)
-			return `{"schema_version":3,"summary":"Done.","verdict":"pass","findings":[]}`, nil
+			return `{"schema_version":4,"summary":"Done.","verdict":"pass","findings":[]}`, nil
 		},
 	})
 
