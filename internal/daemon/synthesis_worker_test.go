@@ -1608,6 +1608,7 @@ func TestKataMarkerCapturedBySynthesisBranches(t *testing.T) {
 		})
 	}
 }
+
 // When every member found nothing to review, there is nothing to synthesize.
 // The run is skipped with the members' reason rather than failed.
 func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {
