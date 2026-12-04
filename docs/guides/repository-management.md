@@ -172,12 +172,22 @@ You can have multiple local clones of the same remote repository (e.g.,
 `~/project-main` and `~/project-feature`). Each clone is tracked separately in
 roborev while sharing the same repository identity for sync purposes.
 
-When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), reviews from
-teammates are intelligently matched:
+When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
+checkout with the same remote, including SSH and HTTPS addresses for the same
+host and path. An exact identity match takes priority. If multiple checkouts
+match equally, sync uses a placeholder repository. Jobs already pulled stay in
+their existing repository, along with their commits and later reviews.
+Equivalent remote matching requires both the job and checkout to have a Git
+remote identity. An SSH URL using `ssh://` can match HTTPS when the host and
+path match. SCP-style absolute paths such as `host:/abs/path` and `.roborev-id`
+identities match only by exact identity. Older jobs can match equivalent remotes
+after their originating machine records their identity source and syncs. A
+checkout whose source cannot be verified matches only by exact identity.
 
-- If you have exactly one local clone with that identity, synced reviews appear
-    there
-- If you have multiple clones, a placeholder repo is created to avoid ambiguity
+SSH and HTTPS matching assumes the same host and path serve the same repository.
+If a host maps an SSH path and the matching HTTPS path to different
+repositories, sync can place jobs under the wrong checkout. To prevent this,
+give each repository a distinct `.roborev-id`, shared by its checkouts.
 
 ## How Repositories Are Tracked
 

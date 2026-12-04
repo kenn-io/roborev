@@ -41,3 +41,30 @@ func TestTrackedIdentityMatches(t *testing.T) {
 		assert.Equal(t, tc.want, TrackedIdentityMatches(tc.old, tc.current), "%s -> %s", tc.old, tc.current)
 	}
 }
+
+func TestSameRemoteIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"git@example.com:team/project.git", "https://example.com/team/project.git", true},
+		{"https://EXAMPLE.com/team/project", "https://example.com/team/project.git", true},
+		{"git@Example.com:team/project", "git@example.com:team/project.git", true},
+		{"alice@example.com:team/project", "bob@example.com:team/project.git", false},
+		{"example.com:team/project", "git@example.com:team/project.git", false},
+		{"ssh://alice@example.com/team/project", "ssh://bob@example.com/team/project.git", true},
+		{"ssh://git@example.com:22/team/project.git", "ssh://example.com/team/project", true},
+		{"https://example.com/team/Project", "https://example.com/team/project", false},
+		{"https://other.example.com/team/project", "https://example.com/team/project", false},
+		{"ssh://example.com/team/project", "git@example.com:team/project", false},
+		{"git@example.com:/team/project", "git@example.com:/team/project.git", false},
+		{"git@example.com:/team/project", "https://example.com/team/project", false},
+		{"http://example.com/team/project", "https://example.com/team/project", false},
+		{"ssh://example.com:2222/team/project", "https://example.com/team/project", false},
+		{"local://example.com/team/project", "local://example.com/team/project", false},
+		{"project", "project", false},
+	} {
+		assert.Equal(t, tc.want, SameRemoteIdentity(tc.a, tc.b), "%s -> %s", tc.a, tc.b)
+		assert.Equal(t, tc.want, SameRemoteIdentity(tc.b, tc.a), "%s -> %s", tc.b, tc.a)
+	}
+}

@@ -831,6 +831,38 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 	}
 }
 
+func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	env := newIntegrationEnv(t)
+	const identity = "https://example.com/example/project.git"
+	sourceDB := env.openDB("identity-source.db")
+	root := filepath.Join(env.TmpDir, "source")
+	repo, err := sourceDB.GetOrCreateRepo(root, identity)
+	require.NoError(t, err)
+	source := startSyncWorkerNoSync(t, sourceDB, env.pgURL, "identity-source", "1h")
+	job, _ := createCompletedReview(t, sourceDB, repo.ID, "feedface12345678", "Test", "Identity", "prompt", "review")
+	require.NotNil(t, job.UUID)
+	_, err = source.SyncNow()
+	require.NoError(t, err)
+
+	_, err = sourceDB.GetOrCreateRepo(root, identity, "remote")
+	require.NoError(t, err)
+	_, err = source.SyncNow()
+	require.NoError(t, err)
+	var sourceType string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT COALESCE(repo_identity_source, '') FROM roborev.review_jobs WHERE uuid = $1`, *job.UUID).Scan(&sourceType))
+	assert.Equal(t, "remote", sourceType)
+	targetDB := env.openDB("identity-target.db")
+	targetRepo, err := targetDB.GetOrCreateRepo(filepath.Join(env.TmpDir, "target"), "git@example.com:example/project.git", "remote")
+	require.NoError(t, err)
+	target := startSyncWorkerNoSync(t, targetDB, env.pgURL, "identity-target", "1h")
+	_, err = target.SyncNow()
+	require.NoError(t, err)
+	jobs, err := targetDB.ListJobs("", "", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, targetRepo.ID, jobs[0].RepoID)
+}
+
 func TestIntegration_SearchWakeFollowsCommittedPullsWithoutPostgresSidecars(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	env := newIntegrationEnv(t)
 	const identity = "git@github.com:test/search-wake.git"
@@ -1208,6 +1240,11 @@ func TestIntegration_FinalPush(t *testing.T) { //nolint:paralleltest // shares t
 	)
 	env.assertPgCount("commits", 0)
 	env.assertPgCount("reviews", jobCount)
+
+	_, err := db.GetOrCreateRepo(env.TmpDir, repo.Identity, "remote")
+	require.NoError(t, err)
+	require.NoError(t, worker.FinalPush())
+	env.assertPgCountWhere("review_jobs", "repo_identity_source = 'remote'", nil, jobCount)
 }
 
 func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

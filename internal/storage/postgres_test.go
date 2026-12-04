@@ -13,10 +13,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 //go:embed schemas/postgres_v1.sql
 var postgresV1Schema string
+
+//go:embed schemas/postgres_v25.sql
+var postgresV25Schema string
 
 var defaultTestMachineID = uuid.MustParse("11111111-1111-1111-1111-111111111111")
 
@@ -1357,4 +1362,115 @@ func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:parallel
 	).Scan(&source))
 	require.NotNil(t, source)
 	assert.Equal(t, JobSourceCI, *source)
+}
+
+func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	pool := openTestPgPool(t)
+	ctx := t.Context()
+	machine := uuid.New()
+	jobID := uuid.New()
+	identity := "source-" + jobID.String()
+	defer func() {
+		pool.pool.Exec(ctx, `DELETE FROM review_jobs WHERE uuid = $1`, jobID)
+		pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1 OR identity = $2`, identity, identity+"-other")
+		pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, machine)
+	}()
+	require.NoError(t, pool.RegisterMachine(ctx, machine, "test"))
+	repoID, err := pool.GetOrCreateRepo(ctx, identity)
+	require.NoError(t, err)
+	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: machine, EnqueuedAt: time.Now()}
+	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	job.RepoIdentitySource = ""
+	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
+	require.NoError(t, err)
+	var source string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	assert.Equal(t, "remote", source)
+	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, jobID)
+	require.NoError(t, err)
+	job.RepoIdentitySource = "remote"
+	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
+	require.NoError(t, err)
+	job.RepoIdentitySource = ""
+	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	assert.Equal(t, "remote", source)
+	otherIdentity := identity + "-other"
+	otherRepoID, err := pool.GetOrCreateRepo(ctx, otherIdentity)
+	require.NoError(t, err)
+	job.RepoIdentitySource = "explicit"
+	require.NoError(t, pool.UpsertJob(ctx, job, otherRepoID, nil))
+	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: otherRepoID}})
+	require.NoError(t, err)
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	assert.Equal(t, "remote", source)
+}
+
+func TestIntegration_BackfillJobIdentitySources(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	pool := openTestPgPool(t)
+	h := newSyncTestHelper(t)
+	ctx := t.Context()
+	identity := "https://example.com/team/" + uuid.New().String()
+	root := t.TempDir()
+	repo, err := h.db.GetOrCreateRepo(root, identity)
+	require.NoError(t, err)
+	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	require.NotNil(t, job.UUID)
+	require.NoError(t, pool.RegisterMachine(ctx, h.machineID, "test"))
+	pgRepo, err := pool.GetOrCreateRepo(ctx, identity)
+	require.NoError(t, err)
+	defer func() {
+		_, _ = pool.pool.Exec(ctx, `DELETE FROM review_jobs WHERE uuid = $1`, *job.UUID)
+		_, _ = pool.pool.Exec(ctx, `DELETE FROM repos WHERE id = $1`, pgRepo)
+		_, _ = pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, h.machineID)
+	}()
+	require.NoError(t, pool.UpsertJob(ctx, SyncableJob{UUID: *job.UUID, GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: h.machineID, EnqueuedAt: time.Now()}, pgRepo, nil))
+	_, err = h.db.ExecContext(ctx, `UPDATE review_jobs SET synced_at = datetime('now') WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	w := NewSyncWorker(h.db, config.SyncConfig{})
+	require.NoError(t, w.backfillJobIdentitySources(ctx, pool))
+	_, err = h.db.GetOrCreateRepo(root, identity, "remote")
+	require.NoError(t, err)
+	require.NoError(t, w.backfillJobIdentitySources(ctx, pool))
+	var source string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, *job.UUID).Scan(&source))
+	assert.Equal(t, "remote", source)
+	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, *job.UUID)
+	require.NoError(t, err)
+	_, err = h.db.ExecContext(ctx, `UPDATE repos SET identity_source = '' WHERE id = ?`, repo.ID)
+	require.NoError(t, err)
+	require.NoError(t, h.db.MoveRepo(repo.ID, t.TempDir(), identity, "remote"))
+	require.NoError(t, w.backfillJobIdentitySources(ctx, pool))
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, *job.UUID).Scan(&source))
+	assert.Equal(t, "remote", source)
+}
+
+func TestIntegration_MigrateV25RepoIdentitySource(t *testing.T) { //nolint:paralleltest // replaces the PostgreSQL test schema
+	env := NewMigrationTestEnv(t)
+	env.CleanupDropSchema("roborev")
+	env.DropSchema("roborev")
+	for _, stmt := range parseSQLStatements(postgresV25Schema) {
+		env.Exec(stmt)
+	}
+	env.Exec(`INSERT INTO roborev.schema_version (version) VALUES (25)`)
+	var repoID int64
+	require.NoError(t, env.QueryRow(`INSERT INTO roborev.repos (identity) VALUES ('legacy-repo') RETURNING id`).Scan(&repoID))
+	jobID := uuid.New()
+	env.Exec(`INSERT INTO roborev.review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, enqueued_at) VALUES ($1, $2, 'HEAD', 'test', 'done', $3, NOW())`, jobID, repoID, uuid.New())
+	pool, err := NewPgPool(t.Context(), getTestPostgresURL(t), DefaultPgPoolConfig())
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, pool.EnsureSchema(t.Context()))
+	var version int
+	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT MAX(version) FROM schema_version`).Scan(&version))
+	assert.Equal(t, pgSchemaVersion, version)
+	var exists bool
+	require.NoError(t, pool.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'repo_identity_source')`).Scan(&exists))
+	assert.True(t, exists)
+	jobs, _, err := pool.PullJobs(t.Context(), uuid.New(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, jobID, jobs[0].UUID)
+	assert.Empty(t, jobs[0].RepoIdentitySource)
 }

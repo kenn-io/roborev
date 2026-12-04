@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -9,11 +10,14 @@ import (
 	"math"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/semaphore"
 
@@ -928,6 +932,93 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	return nil
 }
 
+// Backfill only metadata verified by the machine that created the job.
+func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPool) error {
+	progress, err := w.db.GetOrCreateSyncStateValue(jobIdentitySourceBackfill, func() (string, error) { return "0:", nil })
+	if err != nil {
+		return err
+	}
+	generation, cursor, ok := strings.Cut(progress, ":")
+	if !ok {
+		return fmt.Errorf("invalid job identity source backfill state")
+	}
+	if cursor == "done" {
+		return nil
+	}
+	var after int64
+	if cursor != "" {
+		after, err = strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return err
+		}
+	}
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		return err
+	}
+	for {
+		rows, err := w.db.QueryContext(ctx, `SELECT j.id, j.uuid, r.identity, r.identity_source
+			FROM review_jobs j JOIN repos r ON r.id = j.repo_id
+			WHERE j.id > ? AND j.source_machine_id = ? AND j.synced_at IS NOT NULL
+			AND j.uuid IS NOT NULL AND r.identity_source != '' AND r.root_path != r.identity
+			ORDER BY j.id LIMIT ?`, after, machineID, syncBatchSize)
+		if err != nil {
+			return err
+		}
+		type jobSource struct {
+			id               int64
+			uuid             uuid.UUID
+			identity, source string
+		}
+		var jobs []jobSource
+		for rows.Next() {
+			var j jobSource
+			if err := rows.Scan(&j.id, &j.uuid, &j.identity, &j.source); err != nil {
+				rows.Close()
+				return err
+			}
+			jobs = append(jobs, j)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(jobs) == 0 {
+			_, err := w.db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ? AND value = ?`, generation+":done", jobIdentitySourceBackfill, progress)
+			return err
+		}
+		batch := &pgx.Batch{}
+		for _, j := range jobs {
+			batch.Queue(`UPDATE review_jobs j SET repo_identity_source = $1
+				FROM repos r WHERE j.repo_id = r.id AND r.identity = $2 AND j.uuid = $3
+				AND j.source_machine_id = $4 AND j.repo_identity_source IS NULL`, j.source, j.identity, j.uuid, machineID)
+		}
+		results := pool.pool.SendBatch(ctx, batch)
+		for _, j := range jobs {
+			_, err := results.Exec()
+			if err != nil {
+				_ = results.Close()
+				return err
+			}
+			after = j.id
+		}
+		if err := results.Close(); err != nil {
+			return err
+		}
+		next := generation + ":" + strconv.FormatInt(after, 10)
+		result, err := w.db.ExecContext(ctx, `UPDATE sync_state SET value = ? WHERE key = ? AND value = ?`, next, jobIdentitySourceBackfill, progress)
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed == 0 {
+			return err
+		}
+		progress = next
+	}
+}
+
 func classifySyncDeadline(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.Join(errSyncPassDeadline, err)
@@ -972,6 +1063,10 @@ func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int
 // pushChangesWithStats pushes local changes and returns statistics
 func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur *pushCursor) (pushPullStats, error) {
 	stats := pushPullStats{}
+
+	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+		return stats, fmt.Errorf("backfill job identity sources: %w", err)
+	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
@@ -1477,8 +1572,13 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 	if err := s.begin(ctx, true); err != nil {
 		return err
 	}
-	// Get or create repo by identity
-	repoID, repoChanged, err := s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity)
+	// Existing jobs keep their repository when checkout matches change.
+	var repoID int64
+	var repoChanged bool
+	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&repoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		repoID, repoChanged, err = s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity, j.RepoIdentitySource)
+	}
 	if err != nil {
 		return s.finishRow(ctx, false, fmt.Errorf("get or create repo: %w", err))
 	}
