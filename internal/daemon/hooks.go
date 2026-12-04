@@ -41,6 +41,7 @@ type HookRunner struct {
 	broadcaster        Broadcaster
 	logger             *log.Logger
 	subID              int
+	eventQueue         *EventQueue
 	stopCh             chan struct{}
 	idleCh             chan chan struct{}
 	wg                 sync.WaitGroup
@@ -61,9 +62,9 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 	if logger == nil {
 		logger = log.Default()
 	}
-	subID, eventCh := broadcaster.Subscribe("")
+	subID, eventQueue := broadcaster.SubscribeQueue("")
 	shellCtx, cancelShell := context.WithCancel(context.Background())
-	hr := &HookRunner{cfgGetter: cfgGetter, broadcaster: broadcaster, logger: logger, subID: subID, stopCh: make(chan struct{}), idleCh: make(chan chan struct{}), shellCtx: shellCtx, cancelShell: cancelShell, shutdownGrace: 5 * time.Second}
+	hr := &HookRunner{cfgGetter: cfgGetter, broadcaster: broadcaster, logger: logger, subID: subID, eventQueue: eventQueue, stopCh: make(chan struct{}), idleCh: make(chan chan struct{}), shellCtx: shellCtx, cancelShell: cancelShell, shutdownGrace: 5 * time.Second}
 	hr.newKataClient = hr.defaultKataClient
 	hr.publicationCtx, hr.cancelPublications = context.WithCancel(context.Background())
 	hr.startupCh = make(chan struct{}, 1)
@@ -72,30 +73,24 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 	if len(databases) != 0 && databases[0] != nil {
 		hr.publisher = newKataPublisher(databases[0], cfgGetter)
 	}
-	go hr.listen(eventCh)
+	go hr.listen()
 	return hr
 }
 
 // listen processes events from the broadcaster and fires matching hooks.
-func (hr *HookRunner) listen(eventCh <-chan Event) {
+func (hr *HookRunner) listen() {
 	defer close(hr.doneCh)
 	for {
-		// Prioritize processing events
-		select {
-		case <-hr.stopCh:
-			return
-		case event, ok := <-eventCh:
-			if !ok {
-				return
-			}
-			hr.handleEvent(event)
+		// Prioritize processing events already retained by the queue.
+		if hr.drainEvents() {
 			continue
-		default:
 		}
 
 		select {
 		case <-hr.stopCh:
 			return
+		case <-hr.eventQueue.Ready():
+			continue
 		case req := <-hr.manualKataCh:
 			hr.wg.Add(1)
 			go hr.runManualKata(req)
@@ -105,19 +100,18 @@ func (hr *HookRunner) listen(eventCh <-chan Event) {
 				go hr.recoverKataPublications()
 			}
 		case req := <-hr.idleCh:
-			// Drain any currently queued events before acknowledging idle
+			// Drain any currently queued events before acknowledging idle.
 		drainLoop:
 			for {
+				if hr.drainEvents() {
+					continue
+				}
 				select {
 				case <-hr.stopCh:
 					close(req)
 					return
-				case event, ok := <-eventCh:
-					if !ok {
-						close(req)
-						return
-					}
-					hr.handleEvent(event)
+				case <-hr.eventQueue.Ready():
+					continue
 				default:
 					break drainLoop
 				}
@@ -126,13 +120,18 @@ func (hr *HookRunner) listen(eventCh <-chan Event) {
 			// no new wg.Add(1) can race with wg.Wait().
 			hr.wg.Wait()
 			close(req)
-		case event, ok := <-eventCh:
-			if !ok {
-				return
-			}
-			hr.handleEvent(event)
 		}
 	}
+}
+
+// drainEvents handles every event currently retained by the lossless
+// subscription queue. It returns whether any events were processed.
+func (hr *HookRunner) drainEvents() bool {
+	events := hr.eventQueue.Take()
+	for _, event := range events {
+		hr.handleEvent(event)
+	}
+	return len(events) > 0
 }
 
 // WaitUntilIdle blocks until the currently queued events are drained and
