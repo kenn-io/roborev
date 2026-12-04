@@ -102,8 +102,7 @@ func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookRev
 	if err != nil {
 		return AgentHookReviewFlow{}, err
 	}
-	cfg, err := LoadRepoConfig(repoPath)
-	source := RepoConfigSource{Config: cfg, Ref: revision}
+	source, err := LoadRepoConfigWithFallbackContext(ctx, repoPath, revision)
 	if err != nil {
 		return AgentHookReviewFlow{}, err
 	}
