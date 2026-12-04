@@ -150,15 +150,19 @@ func sanitizeKataSingleLine(value string) string {
 // kataRetryEscape keeps control characters out of terminal output while
 // preserving the exact argument when the retry is pasted into a shell.
 func kataRetryEscape(value string, assignments *[]string) string {
+	return kataRetryEscapeForOS(value, assignments, runtime.GOOS == "windows")
+}
+
+func kataRetryEscapeForOS(value string, assignments *[]string, windows bool) string {
 	if !strings.ContainsFunc(value, kataUnsafeDisplayRune) {
-		return daemon.ShellEscape(value)
+		return kataRetryShellEscape(value, windows)
 	}
-	if runtime.GOOS == "windows" {
+	if windows {
 		var parts []string
 		var plain strings.Builder
 		flush := func() {
 			if plain.Len() > 0 {
-				parts = append(parts, daemon.ShellEscape(plain.String()))
+				parts = append(parts, kataRetryShellEscape(plain.String(), true))
 				plain.Reset()
 			}
 		}
@@ -184,4 +188,11 @@ func kataRetryEscape(value string, assignments *[]string) string {
 	name := fmt.Sprintf("roborev_arg_%d", len(*assignments))
 	*assignments = append(*assignments, fmt.Sprintf("%s=$(printf '%%bX' '%s')", name, encoded.String()))
 	return `"${` + name + `%X}"`
+}
+
+func kataRetryShellEscape(value string, windows bool) string {
+	if windows {
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	return daemon.ShellEscape(value)
 }

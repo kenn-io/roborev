@@ -292,3 +292,21 @@ func TestKataRetryEscapeShellArguments(t *testing.T) {
 		assert.Equal(t, append(values, ""), strings.Split(string(got), "\x00"), shell)
 	}
 }
+
+func TestKataRetryEscapePowerShellArguments(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "plain", value: "ordinary 'quoted' text", want: `'ordinary ''quoted'' text'`},
+		{name: "control", value: "line\nit's", want: `('line'+[string][char]10+'it''s')`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var assignments []string
+			assert.Equal(t, tt.want, kataRetryEscapeForOS(tt.value, &assignments, true))
+			assert.Empty(t, assignments)
+		})
+	}
+}
