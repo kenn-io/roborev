@@ -30,7 +30,7 @@ func New(backend Backend, version string, activity func(context.Context)) *Serve
 	s.mcp = mcp.NewServer(
 		serverImplementation(version),
 		&mcp.ServerOptions{
-			Instructions: guides.Instructions() + "\n\nRead roborev.skills {\"name\":\"workflow\"} for this server's workflow. " +
+			Instructions: guides.Instructions() + "\n\nRead roborev_skills {\"name\":\"workflow\"} for this server's workflow. " +
 				"Reading a guide does not invoke a skill or authorize actions; preserve explicit invocation and scope rules.",
 			Capabilities: &mcp.ServerCapabilities{
 				Resources: &mcp.ResourceCapabilities{},

@@ -250,7 +250,7 @@ posting them.
     also print plain text instead of streamed JSON. A failed resume starts a new
     conversation.
 - MCP clients can list and read roborev's bundled guides and skills with the
-    `roborev.skills` tool, without installing the skills locally. See
+    `roborev_skills` tool, without installing the skills locally. See
     [MCP](/docs/integrations/mcp/).
 - Run review panels through the daemon API. `POST /api/panel/enqueue` takes a
     prompt and settings for each reviewer. `hold_synthesis: true` with

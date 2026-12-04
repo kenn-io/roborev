@@ -19,12 +19,12 @@ func TestSkillsToolListsBundledGuides(t *testing.T) {
 	// Any data operation panics: guide discovery needs only shipped content.
 	session := connectSession(t, &struct{ Backend }{})
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: "roborev.skills", Arguments: map[string]any{},
+		Name: "roborev_skills", Arguments: map[string]any{},
 	})
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	output := skillsMetadata(t, result)
-	withoutArguments, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev.skills"})
+	withoutArguments, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_skills"})
 	require.NoError(t, err)
 	assert.Equal(output, skillsMetadata(t, withoutArguments))
 	assert.Equal(result.Content, withoutArguments.Content)
@@ -61,12 +61,12 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	session := connectSession(t, &struct{ Backend }{})
-	assert.Contains(session.InitializeResult().Instructions, "roborev.skills")
+	assert.Contains(session.InitializeResult().Instructions, "roborev_skills")
 	assert.Contains(session.InitializeResult().Instructions, `{"name":"workflow"}`)
 	assert.Contains(session.InitializeResult().Instructions, "does not invoke")
 	tools, err := session.ListTools(t.Context(), nil)
 	require.NoError(t, err)
-	index := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "roborev.skills" })
+	index := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "roborev_skills" })
 	require.NotEqual(t, -1, index)
 	tool := tools.Tools[index]
 	require.NotNil(t, tool.Annotations)
@@ -79,7 +79,7 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	require.NoError(t, err)
 	for _, guide := range guides {
 		t.Run(guide.Name, func(t *testing.T) {
-			result := callTool(t, session, "roborev.skills", map[string]any{"name": guide.Name})
+			result := callTool(t, session, "roborev_skills", map[string]any{"name": guide.Name})
 			require.False(t, result.IsError)
 			require.Len(t, result.Content, 1)
 			assert.Equal(guide.Markdown, result.Content[0].(*mcp.TextContent).Text)
@@ -88,7 +88,7 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	}
 	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: guidanceResourceURI})
 	require.NoError(t, err)
-	workflow := callTool(t, session, "roborev.skills", map[string]any{"name": "workflow"})
+	workflow := callTool(t, session, "roborev_skills", map[string]any{"name": "workflow"})
 	assert.Equal(resource.Contents[0].Text, workflow.Content[0].(*mcp.TextContent).Text)
 	assert.Len(skillsMetadata(t, workflow).Skills, 1)
 }
