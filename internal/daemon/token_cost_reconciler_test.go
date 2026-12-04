@@ -1322,3 +1322,55 @@ SELECT id, started_at, session_id, 1, '', ? FROM review_jobs WHERE id >= ?`, tim
 		})
 	}
 }
+
+func TestTokenCostCanceledOutageDoesNotUndoRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		probe := seedTokenCostCandidate(t, tc, "probe", `{}`)
+		seedTokenCostCandidate(t, tc, "old", `{}`)
+		var available, canceled atomic.Bool
+		release := make(chan struct{})
+		tc.Pool.tokenUsageBatchFetcher = func(context.Context, []string) (map[string]tokens.SessionUsageResult, error) {
+			return nil, tokens.ErrBatchUnsupported
+		}
+		tc.Pool.tokenUsageFetcher = func(ctx context.Context, id string) (*tokens.Usage, error) {
+			if id == "old" {
+				<-release
+				canceled.Store(ctx.Err() != nil)
+				return nil, tokens.ErrUsageProviderOutage
+			}
+			if available.Load() {
+				return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
+			}
+			time.Sleep(time.Second)
+			return nil, tokens.ErrUsageProviderOutage
+		}
+		var logs bytes.Buffer
+		previous := log.Writer()
+		log.SetOutput(&logs)
+		defer log.SetOutput(previous)
+		startQuietTokenCostReconciler(t, tc.Pool)
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+			tc.Pool.Stop()
+		}()
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		available.Store(true)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		updated, err := tc.DB.GetJobByID(probe.ID)
+		require.NoError(t, err)
+		usage := tokens.ParseJSON(updated.TokenUsage)
+		require.NotNil(t, usage)
+		assert.InDelta(t, 0.08, usage.CostUSD, 1e-9)
+		close(release)
+		released = true
+		synctest.Wait()
+		assert.True(t, canceled.Load())
+		assert.Equal(t, 1, strings.Count(logs.String(), "usage provider unavailable"))
+	})
+}
