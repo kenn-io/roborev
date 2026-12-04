@@ -141,6 +141,22 @@ Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
     `internal/storage/schemas/postgres_v*.sql`): Keep schema changes minimal and
     update both SQLite and PostgreSQL when synced tables or columns change.
 
+## Review Event Hooks
+
+Hook dispatch lives in `internal/daemon/hooks.go` (see
+[Branch Filtering](guides/hooks.md#branch-filtering) for user configuration).
+
+- **Central branch allowlist**: Every hook accepts an optional `branches` glob
+    allowlist (`path.Match`; empty matches all branches, and a non-empty list
+    fails closed on unknown branches), gated centrally in `matchBranch`.
+- **CI base-branch security boundary**: `Event.Branch` is the commit's branch
+    for local reviews and the PR base (target) branch for CI reviews—never the
+    fork-controlled head ref, so a fork author cannot trigger hooks scoped to
+    `main`. CI jobs store the base branch in `ci_base_branch` and leave `branch`
+    empty so branch-scoped local flows (fix/refine discovery, fix-ref selection,
+    session reuse) never treat a CI review as local work on the base branch;
+    event construction merges the two via `ReviewJob.HookBranch()`.
+
 ## Bundled Skills
 
 Embedded agent skills live under `internal/skills/`.
