@@ -199,6 +199,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return
 	}
 	if err != nil &&
+		wp.attemptMemoryBreach(job.ID) == nil &&
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
