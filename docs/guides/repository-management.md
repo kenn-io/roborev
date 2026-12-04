@@ -101,6 +101,53 @@ When you `repo rename` a repository whose stored root path no longer exists on
 disk, roborev now hints you toward `repo move` so reviews do not silently desync
 from the new directory.
 
+### Changing a Repository's Remote
+
+Switching `origin` between SSH and HTTPS keeps the checkout tracked, and
+[agent reminders](/docs/agent-hook/) continue:
+
+```bash
+git remote set-url origin https://github.com/acme/app.git
+# was git@github.com:acme/app.git; reminders continue
+```
+
+The SSH address can use `ssh://` or SCP syntax, such as
+`git@github.com:acme/app.git` or `github.com:acme/app.git`. An SCP-style path
+must be relative: `git@github.com:/acme/app.git` does not match HTTPS.
+
+On that switch, roborev compares the host and path of the two addresses. It
+ignores host case, a trailing `.git`, a username, and the default port (22 for
+SSH, 443 for HTTPS). An `http://` address doesn't count as HTTPS.
+
+Any other change turns off agent reminders for the checkout, because the path
+may now hold a different repository. That includes a renamed repository, a new
+host, and an edit that keeps the transport, such as dropping `.git` from an SSH
+address. `roborev doctor` reports both addresses:
+
+```text
+registered as github.com/acme/app, but origin is now github.com/acme/new-app
+```
+
+When both addresses share a host and path, doctor shows them in full, without
+credentials. When the identity comes from a `.roborev-id` file or a remote other
+than `origin`, doctor says "its identity" instead of "origin".
+
+If it is the same repository under a new address, run this from the main
+checkout, at the path doctor names:
+
+```bash
+roborev repo move . .
+```
+
+This records the new address, moves the checkout's earlier reviews on this
+machine to it, and turns reminders back on. Don't run it when the checkout now
+holds a different repository.
+
+A valid `.roborev-id` file sets the identity instead of `origin`. Reminders
+continue only while it matches the registered identity exactly. After removing
+it, reminders continue across a supported SSH/HTTPS switch when the former ID
+and remote name the same repository.
+
 ### Consolidate Duplicates
 
 The merge command consolidates duplicate entries (e.g., from symlinks or path

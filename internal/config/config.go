@@ -2917,10 +2917,16 @@ func ReadRoborevID(repoPath string) (string, error) {
 // The getRemoteURL parameter allows injection of git remote lookup for testing.
 // Pass nil to use the default git.GetRemoteURL function.
 func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
+	identity, _ := ResolveRepoIdentitySource(repoPath, getRemoteURL)
+	return identity
+}
+
+// ResolveRepoIdentitySource also reports where the identity came from.
+func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remoteName string) string) (string, string) {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
 	if err == nil && id != "" {
-		return id
+		return id, "explicit"
 	}
 	// If .roborev-id exists but is invalid, fall through (logged at call site if needed)
 
@@ -2931,7 +2937,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	remoteURL := getRemoteURL(repoPath, "")
 	if remoteURL != "" {
 		// Strip credentials from URL to avoid persisting secrets
-		return stripURLCredentials(remoteURL)
+		return stripURLCredentials(remoteURL), "remote"
 	}
 
 	// 4. Fallback to local path
@@ -2939,7 +2945,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath
+	return "local://" + absPath, ""
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.
@@ -2969,5 +2975,16 @@ func stripURLCredentials(rawURL string) string {
 
 	// Clear the userinfo
 	parsed.User = nil
+	return parsed.String()
+}
+
+// RedactRemoteCredentials removes credentials from a remote address.
+func RedactRemoteCredentials(remote string) string {
+	remote = stripURLCredentials(remote)
+	parsed, err := url.Parse(remote)
+	if err != nil || parsed.Scheme == "" {
+		return remote
+	}
+	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
 	return parsed.String()
 }

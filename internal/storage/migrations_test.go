@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -133,7 +135,7 @@ func TestAutoDesignIndexUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	db := &DB{DB: raw}
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
-	repoID := createRepo(t, db, "/synthetic/repo").ID
+	repoID := createLegacyRepo(t, db, "/synthetic/repo").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
 	// A version 21 database could retain the narrow index after an earlier upgrade.
 	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref;
@@ -370,4 +372,42 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&origin))
 		assert.Equal(t, want[i], origin)
 	}
+}
+
+func TestRepoIdentitySourceMigration(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	db := &DB{DB: raw}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
+	remote, explicit, switched, changed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, path := range []string{remote, explicit, switched, changed} {
+		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", path).Run())
+	}
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", remote, "remote", "add", "origin", "git@example.com:team/project.git").Run())
+	require.NoError(t, os.WriteFile(filepath.Join(explicit, ".roborev-id"), []byte("git@example.com:team/explicit.git"), 0o644))
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", switched, "remote", "add", "origin", "https://example.com/team/project.git").Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", changed, "remote", "add", "origin", "https://example.com/team/other.git").Run())
+	for _, tc := range []struct{ path, identity string }{
+		{remote, "git@example.com:team/project.git"},
+		{explicit, "git@example.com:team/explicit.git"},
+		{switched, "git@example.com:team/project.git"},
+		{changed, "git@example.com:team/project.git"},
+	} {
+		path, err := normalizeRepoPath(tc.path)
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES (?, 'repo', ?)`, path, tc.identity)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for _, tc := range []struct{ path, source string }{
+		{remote, "remote"}, {explicit, "explicit"}, {switched, "remote"}, {changed, ""},
+	} {
+		repo, err := db.GetRepoByPath(tc.path)
+		require.NoError(t, err)
+		assert.Equal(t, tc.source, repo.IdentitySource)
+	}
+	require.NoError(t, migrateRepoIdentitySource(t.Context(), db))
+	require.NoError(t, db.Close())
 }

@@ -66,9 +66,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	}
 
 	// Extract optional identity
-	var repoIdentity string
+	var repoIdentity, identitySource string
 	if len(identity) > 0 {
 		repoIdentity = identity[0]
+	}
+	if len(identity) > 1 {
+		identitySource = identity[1]
 	}
 
 	basename := filepath.Base(absPath)
@@ -81,8 +84,8 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err == nil {
 		repo.Identity = identityNullable.String
 		repo.CreatedAt = parseSQLiteTime(createdAt)
@@ -98,6 +101,9 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 			if repo.Name == basename {
 				repo.Name = name
 			}
+		}
+		if err := db.updateRepoIdentitySource(&repo, repoIdentity, identitySource); err != nil {
+			return nil, err
 		}
 		return &repo, nil
 	}
@@ -121,8 +127,8 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var created Repo
 	var createdAtStr string
 	var idNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr, &created.IdentitySource)
 	if err != nil {
 		return nil, fmt.Errorf("re-read repo after insert: %w", err)
 	}
@@ -142,7 +148,23 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		}
 	}
 
+	if err := db.updateRepoIdentitySource(&created, repoIdentity, identitySource); err != nil {
+		return nil, err
+	}
 	return &created, nil
+}
+
+func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) error {
+	if identity == "" || (source != "explicit" && source != "remote") {
+		return nil
+	}
+	err := db.QueryRow(`UPDATE repos SET identity_source = ?
+		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit')
+		RETURNING identity_source`, source, repo.ID, identity, source).Scan(&repo.IdentitySource)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // GetRepoByPath returns a repo by its path
@@ -155,8 +177,8 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +450,11 @@ var ErrRepoPathConflict = errors.New("a different repository already has the tar
 //
 // Returns ErrRepoPathConflict if another repo (different ID) already has the
 // target path - users should `repo merge` in that case.
-func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
+func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...string) error {
+	identitySource := ""
+	if len(source) > 0 {
+		identitySource = source[0]
+	}
 	absPath, err := normalizeRepoPath(newPath)
 	if err != nil {
 		return fmt.Errorf("resolve new path: %w", err)
@@ -454,7 +480,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("move repo review state: %w", err)
 	}
 	if newIdentity != "" {
-		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity_source = CASE WHEN identity = ? AND identity_source = 'explicit' AND ? != 'explicit' THEN identity_source ELSE ? END, identity = ? WHERE id = ?`, absPath, newIdentity, identitySource, identitySource, newIdentity, repoID)
 	} else {
 		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}
