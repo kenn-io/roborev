@@ -248,7 +248,7 @@ func TestRunSynthesisAgentMarksInvokedOnlyWhenAgentRuns(t *testing.T) {
 		agent.RegisterForTest(t, &agent.FakeAgent{
 			NameStr: synthAgent,
 			ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-				return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+				return `{"schema_version":3,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
 			},
 		})
 
@@ -292,7 +292,7 @@ func (a *synthesisEntrypointTestAgent) Review(_ context.Context, _, _, prompt st
 	if a.result != "" {
 		return a.result, nil
 	}
-	return `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"test.txt","start_line":1,"end_line":1,"sources":[1]}]}`, nil
+	return `{"schema_version":3,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"test.txt","start_line":1,"end_line":1,"sources":[1]}]}`, nil
 }
 
 func (a *synthesisEntrypointTestAgent) WithReasoning(agent.ReasoningLevel) agent.Agent { return a }
@@ -646,7 +646,7 @@ func TestSynthesisInstructionsRunAgentForSingleSuccess(t *testing.T) {
 		NameStr: synthAgent,
 		ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 			captured = prompt
-			return `{"schema_version":4,"summary":"Verified","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Label: just fix. Nil map write.","fix":"Initialize the map.","file":"alpha.go","start_line":3,"end_line":3,"sources":[1]}]}`, nil
+			return `{"schema_version":3,"summary":"Verified","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Label: just fix. Nil map write.","fix":"Initialize the map.","file":"alpha.go","start_line":3,"end_line":3,"sources":[1]}]}`, nil
 		},
 	})
 
@@ -781,7 +781,7 @@ func TestSynthesisPassingMembersWithRetainedFindingsStillSynthesize(t *testing.T
 
 	synthAgent := &synthesisEntrypointTestAgent{
 		name:   "panel-retained-findings-synth",
-		result: `{"schema_version":4,"summary":"Combined.","verdict":"pass","findings":[{"severity":"low","kind":"improvement","confidence":0.6,"problem":"shared nit","fix":"tidy","file":null,"start_line":null,"end_line":null,"sources":[1,2]}]}`,
+		result: `{"schema_version":3,"summary":"Combined.","verdict":"pass","findings":[{"severity":"low","kind":"improvement","confidence":0.6,"problem":"shared nit","fix":"tidy","file":null,"start_line":null,"end_line":null,"sources":[1,2]}]}`,
 	}
 	agent.RegisterForTest(t, synthAgent)
 
@@ -949,7 +949,7 @@ func TestSynthesisCapturesReplacementSessionAndTokenUsage(t *testing.T) {
 			if _, err := io.WriteString(output, secondInit+"\n"); err != nil {
 				return "", err
 			}
-			return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+			return `{"schema_version":3,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
 		},
 	}
 	agent.RegisterForTest(t, synthAgent)
@@ -1105,7 +1105,7 @@ func TestSynthesisMultiVerifyDedupe(t *testing.T) {
 		NameStr: synthAgent,
 		ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 			captured = prompt
-			return `{"schema_version":4,"summary":"Combined","verdict":"pass","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Consolidated finding.","fix":"Fix it.","file":"alpha.go","start_line":1,"end_line":1,"sources":[1,2]}]}`, nil
+			return `{"schema_version":3,"summary":"Combined","verdict":"pass","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Consolidated finding.","fix":"Fix it.","file":"alpha.go","start_line":1,"end_line":1,"sources":[1,2]}]}`, nil
 		},
 	})
 
@@ -1333,7 +1333,7 @@ func TestSynthesisRunsAgainstWorktree(t *testing.T) {
 						require.NoError(t, err)
 						assert.Contains(string(content), strings.TrimSpace(strings.Repeat("finding ", 1000)))
 					}
-					return `{"schema_version":4,"summary":"Done.","verdict":"pass","findings":[]}`, nil
+					return `{"schema_version":3,"summary":"Done.","verdict":"pass","findings":[]}`, nil
 				},
 			})
 
@@ -1390,7 +1390,7 @@ func TestInstructedSynthesisReadsReviewedCommit(t *testing.T) {
 			content, err := os.ReadFile(filepath.Join(repoPath, "alpha.go"))
 			require.NoError(t, err)
 			seen = string(content)
-			return `{"schema_version":4,"summary":"Done.","verdict":"pass","findings":[]}`, nil
+			return `{"schema_version":3,"summary":"Done.","verdict":"pass","findings":[]}`, nil
 		},
 	})
 
@@ -1423,7 +1423,7 @@ func TestSynthesisStoresFindingWithoutLocation(t *testing.T) {
 	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: synthAgent,
 		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-			return `{"schema_version":4,"summary":"One finding without a location.","verdict":"pass","findings":[{"severity":"medium","kind":"improvement","confidence":0.7,"problem":"Missing test","fix":"Add one","file":null,"start_line":null,"end_line":null,"sources":[1]}]}`, nil
+			return `{"schema_version":3,"summary":"One finding without a location.","verdict":"pass","findings":[{"severity":"medium","kind":"improvement","confidence":0.7,"problem":"Missing test","fix":"Add one","file":null,"start_line":null,"end_line":null,"sources":[1]}]}`, nil
 		},
 	})
 
@@ -1560,79 +1560,54 @@ func TestSynthesisNeutralFramingUsesVotingMembers(t *testing.T) {
 	}
 }
 
-// TestCombinedResultsReportCallerWorktree verifies that combined results name
-// the caller's linked checkout, as member results do, so hooks resolve that
-// checkout's configuration instead of the main checkout's.
-func TestCombinedResultsReportCallerWorktree(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	for _, tt := range []struct {
-		name, event  string
-		failMembers  bool
-		removeCaller bool
-	}{
-		{name: "completed", event: "review.completed"},
-		{name: "failed", event: "review.failed", failMembers: true},
-		{name: "caller gone", event: "review.completed", removeCaller: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
+func TestKataMarkerCapturedBySynthesisBranches(t *testing.T) {
+	for _, tcCase := range []struct{ useAgent, ci bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("agent=%t/ci=%t", tcCase.useAgent, tcCase.ci), func(t *testing.T) {
 			tc := newWorkerTestContext(t, 1)
-			worktreePath := filepath.Join(t.TempDir(), "wt")
-			tc.GitRepo.Run("worktree", "add", "--detach", worktreePath, "HEAD")
-
-			const memberAgent = "panel-caller-member"
-			registerPassingAgent(t, memberAgent)
-			const synthAgent = "synth-caller"
-			agent.RegisterForTest(t, &agent.FakeAgent{
-				NameStr: synthAgent,
-				ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-					return `{"schema_version":4,"summary":"Done.","verdict":"pass","findings":[]}`, nil
-				},
-			})
-			runUUID, members, _ := enqueuePanelRun(t, tc, "caller-panel", []memberSpec{
-				{name: "m0", agent: memberAgent},
-				{name: "m1", agent: memberAgent},
-			})
-			setSynthesisAgent(t, tc, runUUID, synthAgent)
-			_, err := tc.DB.ExecContext(t.Context(),
-				"UPDATE review_jobs SET worktree_path = ? WHERE panel_run_uuid = ? AND panel_role = 'synthesis'",
-				worktreePath, runUUID)
-			require.NoError(t, err)
-			for i, m := range members {
-				if tt.failMembers {
-					failMember(t, tc, m.ID)
-				} else {
-					completeMember(t, tc, m.ID, memberAgent, fmt.Sprintf("Finding %d", i))
-				}
+			cfg := config.DefaultConfig()
+			cfg.Integrations.Kata = config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.test"}
+			cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+			tc.Pool.cfgGetter = NewStaticConfig(cfg)
+			const member = "kata-marker-member"
+			registerPassingAgent(t, member)
+			const synthAgent = "kata-marker-synthesis"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: synthAgent, ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+				return `{"schema_version":4,"summary":"Verified","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Nil map write.","fix":"Initialize the map.","file":"alpha.go","start_line":3,"end_line":3,"sources":[1]}]}`, nil
+			}})
+			run, members, _ := enqueuePanelRun(t, tc, "kata-marker-panel", []memberSpec{{name: "m0", agent: member}, {name: "m1", agent: member}})
+			setSynthesisAgent(t, tc, run, synthAgent)
+			if tcCase.useAgent {
+				setSynthesisInstructions(t, tc, run, "Summarize findings.")
 			}
-			if tt.removeCaller {
-				tc.GitRepo.Run("worktree", "remove", "--force", worktreePath)
+			completeMember(t, tc, members[0].ID, member, "High: nil map write in alpha.go:3")
+			failMember(t, tc, members[1].ID)
+			synth := releaseAndClaimSynthesis(t, tc, run)
+			if tcCase.ci {
+				synth.Source = storage.JobSourceCI
 			}
-
-			subID, events := tc.Broadcaster.Subscribe("")
-			defer tc.Broadcaster.Unsubscribe(subID)
-			synth := releaseAndClaimSynthesis(t, tc, runUUID)
+			_, events := tc.Broadcaster.Subscribe("")
 			tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
-
-			var got *Event
-			for got == nil {
-				select {
-				case event := <-events:
-					if event.JobID == synth.ID && event.Type == tt.event {
-						got = &event
-					}
-				case <-time.After(time.Minute):
-					require.FailNow(t, "no combined result event")
+			tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
+			seen := false
+			for len(events) > 0 {
+				event := <-events
+				if event.JobID == synth.ID {
+					assert.Equal(t, tcCase.ci, event.SuppressKataHooks)
+					seen = seen || event.Type == "review.completed"
 				}
 			}
-			if tt.removeCaller {
-				assert.Empty(t, got.WorktreePath, "a vanished checkout falls back to the main repository")
+			assert.True(t, seen)
+			record, err := tc.DB.GetKataPublication(t.Context(), synth.ID)
+			require.NoError(t, err)
+			if tcCase.ci {
+				assert.Nil(t, record.Marker)
 			} else {
-				assert.Equal(t, worktreePath, got.WorktreePath)
+				require.NotNil(t, record.Marker)
+				assert.Equal(t, "comments", record.Marker.Policy)
 			}
 		})
 	}
 }
-
 // When every member found nothing to review, there is nothing to synthesize.
 // The run is skipped with the members' reason rather than failed.
 func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {

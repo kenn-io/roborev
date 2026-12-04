@@ -29,6 +29,8 @@ type analysisScheduler struct {
 	testHookBeforeEnqueue func()
 }
 
+type scheduledEnqueueLockKey struct{}
+
 func (s *Server) startAnalysisScheduler(ctx context.Context) {
 	scheduler := &analysisScheduler{server: s, lastRun: map[int64]time.Time{}}
 	s.scheduleMu.Lock()
@@ -551,6 +553,7 @@ func (w *analysisScheduler) enqueueType(ctx context.Context, repo storage.Repo, 
 	if w.testHookBeforeEnqueue != nil {
 		w.testHookBeforeEnqueue()
 	}
+	ctx = context.WithValue(ctx, scheduledEnqueueLockKey{}, true)
 	result, err := w.server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: typ, ReviewType: analyze.ReviewType(typ), CustomPrompt: prompt, OutputPrefix: analyze.BuildOutputPrefix(typ, names), AnalysisType: typ, AnalysisFiles: names, AnalysisCommitSHA: head, Source: storage.JobSourceScheduled}})
 	if err != nil {
 		return 0, err
