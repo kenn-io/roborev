@@ -3,7 +3,9 @@ package tokens
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,12 +70,34 @@ func agentsViewUsageURL(base, id string) string {
 	return strings.TrimRight(base, "/") + "/api/v1/sessions/" + url.PathEscape(id) + "/usage?subagents=true"
 }
 
+func providerOutageStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable
+}
+
+func providerRequestError(err error) error {
+	var netErr net.Error
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" && opErr.Timeout() {
+		return fmt.Errorf("%w: %w", ErrUsageProviderOutage, err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUsageProviderOutage, err)
+}
+
 func agentsViewStatus(resp *http.Response) error {
+	if providerOutageStatus(resp.StatusCode) && resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		return fmt.Errorf("%w: AgentsView HTTP %d", ErrUsageProviderOutage, resp.StatusCode)
+	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusNotFound:
 		return nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("AgentsView rejected the token (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("%w: AgentsView rejected the token (HTTP %d)", ErrUsageProviderOutage, resp.StatusCode)
 	case http.StatusConflict:
 		var body struct {
 			Error struct {
@@ -101,7 +125,7 @@ func fetchForSessionAgentsView(ctx context.Context, id string, cfg FetchConfig) 
 	endpoint := strings.TrimRight(cfg.AgentsViewURL, "/") + "/api/v1/session-ids/resolve?" + query.Encode()
 	resp, err := cfg.request(ctx, endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("AgentsView resolve request failed: %w", err)
+		return nil, fmt.Errorf("AgentsView resolve request failed: %w", providerRequestError(err))
 	}
 	defer resp.Body.Close()
 	if err := agentsViewStatus(resp); err != nil {
@@ -120,7 +144,7 @@ func fetchForSessionAgentsView(ctx context.Context, id string, cfg FetchConfig) 
 	// AgentsView v0.46.1 acknowledges literal raw-suffix matching. Older
 	// resolvers may ignore the query and return unrelated substring matches.
 	if !resolved.RawSuffix {
-		return nil, fmt.Errorf("AgentsView server does not acknowledge raw session ID lookup")
+		return nil, fmt.Errorf("%w: AgentsView server does not acknowledge raw session ID lookup", ErrUsageProviderOutage)
 	}
 	switch len(resolved.IDs) {
 	case 0:
@@ -136,7 +160,7 @@ func fetchForSessionAgentsView(ctx context.Context, id string, cfg FetchConfig) 
 func (cfg FetchConfig) agentsViewUsage(ctx context.Context, id string) (*Usage, bool, error) {
 	resp, err := cfg.request(ctx, agentsViewUsageURL(cfg.AgentsViewURL, id))
 	if err != nil {
-		return nil, false, fmt.Errorf("AgentsView usage request failed: %w", err)
+		return nil, false, fmt.Errorf("AgentsView usage request failed: %w", providerRequestError(err))
 	}
 	defer resp.Body.Close()
 	if err := agentsViewStatus(resp); err != nil {

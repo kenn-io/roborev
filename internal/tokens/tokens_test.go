@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -911,6 +912,68 @@ func TestFetchForSessionReturnsUsageWhenHelperKeepsPipesOpen(t *testing.T) {
 	require.NotNil(t, result.usage)
 	assert.Equal(t, int64(42), result.usage.OutputTokens)
 	assert.InDelta(t, 0.07, result.usage.CostUSD, 1e-9)
+}
+
+func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
+	for _, agentsview := range []bool{false, true} {
+		for _, tc := range []struct {
+			name        string
+			status      int
+			transport   error
+			unavailable bool
+		}{
+			{name: "unauthorized", status: http.StatusUnauthorized, unavailable: true},
+			{name: "forbidden", status: http.StatusForbidden, unavailable: true},
+			{name: "rate limited", status: http.StatusTooManyRequests, unavailable: true},
+			{name: "bad gateway", status: http.StatusBadGateway, unavailable: true},
+			{name: "service unavailable", status: http.StatusServiceUnavailable, unavailable: true},
+			{name: "server error", status: http.StatusInternalServerError},
+			{name: "gateway timeout", status: http.StatusGatewayTimeout},
+			{name: "connection failure", transport: fmt.Errorf("connection refused"), unavailable: true},
+			{name: "dial timeout", transport: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, unavailable: true},
+			{name: "not found", status: http.StatusNotFound},
+			{name: "ambiguous", status: http.StatusConflict},
+			{name: "canceled", transport: context.Canceled},
+			{name: "deadline", transport: context.DeadlineExceeded},
+		} {
+			t.Run(fmt.Sprintf("agentsview-%t/%s", agentsview, tc.name), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+				}))
+				t.Cleanup(server.Close)
+				cfg := FetchConfig{Endpoint: server.URL + "/{session_id}", Timeout: time.Second}
+				if agentsview {
+					cfg.Endpoint = ""
+					cfg.AgentsViewURL = server.URL
+				}
+				if tc.transport != nil {
+					cfg.Client = &http.Client{Transport: agentsViewRoundTripper(func(*http.Request) (*http.Response, error) {
+						return nil, tc.transport
+					})}
+				}
+				_, err := LookupSessionUsage(t.Context(), "session", cfg)
+				if tc.unavailable {
+					assert.ErrorIs(t, err, ErrUsageProviderOutage)
+				} else {
+					assert.NotErrorIs(t, err, ErrUsageProviderOutage)
+				}
+				assert.NotErrorIs(t, err, ErrUsageProviderUnavailable)
+			})
+		}
+	}
+}
+
+func TestLookupSessionUsageRejectsOldRawIDResolver(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/usage") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `{"ids":[],"raw_suffix":false}`)
+	}))
+	t.Cleanup(server.Close)
+	_, err := LookupSessionUsage(t.Context(), "session", FetchConfig{AgentsViewURL: server.URL, Timeout: time.Second})
+	assert.ErrorIs(t, err, ErrUsageProviderOutage)
 }
 
 func TestLookupSessionUsageHTTPSeparatesUnindexedFromUnusedSessions(t *testing.T) {

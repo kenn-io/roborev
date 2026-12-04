@@ -1248,3 +1248,77 @@ func TestTokenCostReconcilerUnavailableWaitsForInterval(t *testing.T) {
 		assert.Equal(t, int32(2), calls.Load())
 	})
 }
+
+func TestTokenCostUnavailableDoesNotFanOutOrFloodLogs(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry-%t", retry), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc := newWorkerTestContext(t, 1)
+				first := seedTokenCostCandidate(t, tc, "outage-0", `{}`)
+				_, err := tc.DB.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 19)
+INSERT INTO review_jobs (repo_id, git_ref, agent, status, started_at, finished_at, session_id, agent_invoked, source_machine_id, uuid)
+SELECT j.repo_id, j.git_ref, j.agent, 'done', j.started_at, j.finished_at, printf('outage-%d', n.i), 1, j.source_machine_id, printf('00000000-0000-4000-8000-%012x', n.i)
+FROM review_jobs j, n WHERE j.id = ?`, first.ID)
+				require.NoError(t, err)
+				if retry {
+					_, err = tc.DB.ExecContext(t.Context(), `INSERT INTO token_cost_lookups (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at)
+SELECT id, started_at, session_id, 1, '', ? FROM review_jobs WHERE id >= ?`, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339Nano), first.ID)
+					require.NoError(t, err)
+					for i := range 20 {
+						tc.Pool.queueTokenCostRetry(first.ID + int64(i))
+					}
+				}
+				var calls atomic.Int32
+				var canceled atomic.Int32
+				var available atomic.Bool
+				tc.Pool.tokenUsageBatchFetcher = func(context.Context, []string) (map[string]tokens.SessionUsageResult, error) {
+					return nil, tokens.ErrBatchUnsupported
+				}
+				tc.Pool.tokenUsageFetcher = func(ctx context.Context, id string) (*tokens.Usage, error) {
+					calls.Add(1)
+					if available.Load() {
+						return &tokens.Usage{HasCost: true, CostUSD: 0.08}, nil
+					}
+					if id != "outage-0" {
+						<-ctx.Done()
+						canceled.Add(1)
+						return nil, fmt.Errorf("lookup stopped")
+					}
+					time.Sleep(time.Second)
+					if retry {
+						return nil, tokens.ErrUsageProviderUnavailable
+					}
+					return nil, tokens.ErrUsageProviderOutage
+				}
+				var logs bytes.Buffer
+				previous := log.Writer()
+				log.SetOutput(&logs)
+				defer log.SetOutput(previous)
+				tc.Pool.numWorkers = 0
+				tc.Pool.tokenUsageLogScanInterval = 24 * time.Hour
+				tc.Pool.Start()
+				defer tc.Pool.Stop()
+				time.Sleep(20 * time.Second)
+				synctest.Wait()
+				initial := calls.Load()
+				time.Sleep(40 * time.Second)
+				synctest.Wait()
+				assert.Equal(t, initial, calls.Load())
+				time.Sleep(40 * time.Second)
+				synctest.Wait()
+				assert.Equal(t, initial+1, calls.Load())
+				time.Sleep(80 * time.Second)
+				synctest.Wait()
+				assert.LessOrEqual(t, calls.Load(), int32(24))
+				assert.Positive(t, canceled.Load())
+				assert.LessOrEqual(t, strings.Count(logs.String(), "token cost reconciliation:"), 1)
+				available.Store(true)
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
+				require.NoError(t, err)
+				assert.Greater(t, aggregate.JobsWithCost, 0)
+			})
+		})
+	}
+}
