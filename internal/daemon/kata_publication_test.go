@@ -575,7 +575,10 @@ func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
 		runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
 		runner.startKataRecovery()
 		<-started
+		shutdownStarted := time.Now()
 		runner.Stop()
+		assert.Less(t, time.Since(shutdownStarted), kata.DefaultRequestTimeout,
+			"shutdown must cancel the in-flight request before its timeout")
 		synctest.Wait()
 		canceledObserved := false
 		select {

@@ -386,7 +386,10 @@ func TestAPIClientTimesOut(t *testing.T) {
 		go func() { _, err := c.List(t.Context(), ListOpts{}); errc <- err }()
 		synctest.Wait()
 		assert.Empty(t, errc, "request returned before the configured deadline")
-		require.ErrorIs(t, <-errc, ErrUnreachable)
+		started := time.Now()
+		err = <-errc
+		assert.Equal(t, 2*time.Second, time.Since(started), "request must honor the configured timeout")
+		require.ErrorIs(t, err, ErrUnreachable)
 	})
 }
 

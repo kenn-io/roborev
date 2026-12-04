@@ -297,7 +297,9 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 		want  string
 	}{
 		{name: "plain", value: "ordinary 'quoted' text", want: `'ordinary ''quoted'' text'`},
+		{name: "typographic apostrophes", value: "ordinary ‘quoted’ text", want: `'ordinary ‘‘quoted’’ text'`},
 		{name: "control", value: "line\nit's", want: `('line'+[string][char]10+'it''s')`},
+		{name: "control with typographic apostrophe", value: "line\nit’s", want: `('line'+[string][char]10+'it’’s')`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -306,4 +308,28 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 			assert.Empty(t, assignments)
 		})
 	}
+}
+
+func TestKataRetryEscapePowerShellRoundTrip(t *testing.T) {
+	powershell, err := exec.LookPath("powershell")
+	if err != nil {
+		powershell, err = exec.LookPath("pwsh")
+	}
+	if err != nil {
+		t.Skip("PowerShell is not installed")
+	}
+	values := []string{
+		"typographic ‘apostrophes’",
+		"hostile ’; Write-Output injected; #",
+		"control\nwith ‘apostrophe’",
+	}
+	var escaped []string
+	var assignments []string
+	for _, value := range values {
+		escaped = append(escaped, kataRetryEscapeForOS(value, &assignments, true))
+	}
+	script := "$values = @(" + strings.Join(escaped, ",") + "); $out = [Console]::OpenStandardOutput(); foreach ($value in $values) { $bytes = [Text.Encoding]::UTF8.GetBytes($value + [char]0); $out.Write($bytes, 0, $bytes.Length) }"
+	got, err := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	require.NoError(t, err)
+	assert.Equal(t, append(values, ""), strings.Split(string(got), "\x00"))
 }
