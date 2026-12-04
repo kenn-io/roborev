@@ -90,7 +90,7 @@ func providerRequestError(err error) error {
 }
 
 func agentsViewStatus(resp *http.Response) error {
-	if providerOutageStatus(resp.StatusCode) && resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+	if providerOutageStatus(resp.StatusCode) && resp.StatusCode != http.StatusUnauthorized {
 		return fmt.Errorf("%w: AgentsView HTTP %d", ErrUsageProviderOutage, resp.StatusCode)
 	}
 	switch resp.StatusCode {

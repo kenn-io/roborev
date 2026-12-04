@@ -42,7 +42,6 @@ type tokenCostInFlight struct {
 	wg      sync.WaitGroup
 	down    bool
 	probeAt time.Time
-	epoch   uint64
 }
 
 func newTokenCostInFlight(size int) *tokenCostInFlight {
@@ -54,7 +53,6 @@ type tokenCostCompletion struct {
 	retry    bool
 	resolved bool
 	err      error
-	epoch    uint64
 }
 
 func tokenCostProviderUnavailable(err error) bool {
@@ -149,13 +147,12 @@ func (wp *WorkerPool) finishTokenCostLookup(
 		if !inflight.down {
 			log.Printf("token cost reconciliation: usage provider unavailable: %v", completed.err)
 			inflight.down = true
-			inflight.epoch++
 			inflight.probeAt = time.Now().Add(wp.tokenCostScanInterval)
 			for _, cancel := range inflight.cancel {
 				cancel()
 			}
 		}
-	} else if inflight.down && completed.epoch == inflight.epoch {
+	} else if inflight.down {
 		inflight.down = false
 	}
 	if completed.retry {
@@ -303,13 +300,12 @@ func startTokenCostLookup(
 	inflight.jobs[jobID] = true
 	lookupCtx, cancel := context.WithCancel(ctx)
 	inflight.cancel[jobID] = cancel
-	epoch := inflight.epoch
 	inflight.wg.Go(func() {
 		resolved, err := lookup(lookupCtx)
 		if lookupCtx.Err() != nil {
 			err = lookupCtx.Err()
 		}
-		inflight.done <- tokenCostCompletion{jobID: jobID, retry: retry, resolved: resolved, err: err, epoch: epoch}
+		inflight.done <- tokenCostCompletion{jobID: jobID, retry: retry, resolved: resolved, err: err}
 	})
 }
 
@@ -391,6 +387,19 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		ids = append(ids, sessionIDs...)
 	}
 	fetch := wp.fetchTokenUsage
+	reconcile := func(ctx context.Context, candidate storage.DueTokenCostCandidate, fetch func(context.Context, string) (*tokens.Usage, error)) (bool, error) {
+		resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, fetch)
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || tokenCostProviderUnavailable(err) {
+			return resolved, err
+		}
+		if !resolved {
+			wp.recordTokenCostMiss(ctx, candidate, time.Now())
+		}
+		if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
+			log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
+		}
+		return resolved, err
+	}
 	if len(ids) > 0 {
 		results, batchErr := wp.fetchTokenUsageBatch(ctx, ids)
 		if ctx.Err() != nil {
@@ -402,17 +411,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 			}
 			for _, candidate := range candidates {
 				startTokenCostLookup(ctx, inflight, candidate.JobID, false, func(ctx context.Context) (bool, error) {
-					resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, wp.fetchTokenUsage)
-					if ctx.Err() != nil || errors.Is(err, context.Canceled) || tokenCostProviderUnavailable(err) {
-						return resolved, err
-					}
-					if !resolved {
-						wp.recordTokenCostMiss(ctx, candidate, time.Now())
-					}
-					if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
-						log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
-					}
-					return resolved, err
+					return reconcile(ctx, candidate, wp.fetchTokenUsage)
 				})
 			}
 			if !fullPage && !truncated {
@@ -432,19 +431,13 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 
 	cursor := afterJobID
 	for _, candidate := range candidates {
-		resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, fetch)
+		_, err := reconcile(ctx, candidate, fetch)
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return cursor, false
 		}
-		if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
-			if tokenCostProviderUnavailable(err) {
-				log.Printf("token cost reconciliation: usage provider unavailable: %v", err)
-				return cursor, false
-			}
-			log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
-		}
-		if !resolved {
-			wp.recordTokenCostMiss(ctx, candidate, now)
+		if tokenCostProviderUnavailable(err) {
+			log.Printf("token cost reconciliation: usage provider unavailable: %v", err)
+			return cursor, false
 		}
 		cursor = candidate.JobID
 	}
