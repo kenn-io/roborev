@@ -113,6 +113,9 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 	if in.JobID <= 0 {
 		return nil, huma.Error400BadRequest("job_id must be positive")
 	}
+	if s.hookRunner == nil || s.hookRunner.publisher == nil {
+		return s.publicationResult(ctx, in.JobID, nil, sql.ErrNoRows)
+	}
 	status, err := s.hookRunner.publisher.Inspect(ctx, in.JobID)
 	return s.publicationResult(ctx, in.JobID, status, err)
 }
@@ -137,6 +140,9 @@ func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*Ka
 		return nil, huma.Error404NotFound("review not found")
 	}
 	if !time.Now().Add(kata.DefaultRequestTimeout).Before(review.CreatedAt.Add(7 * 24 * time.Hour)) {
+		if s.hookRunner == nil || s.hookRunner.publisher == nil {
+			return s.publicationResult(ctx, req.JobID, nil, sql.ErrNoRows)
+		}
 		status, inspectErr := s.hookRunner.publisher.Inspect(ctx, req.JobID)
 		if inspectErr == nil {
 			inspectErr = errors.New("kata publication window expired")

@@ -38,11 +38,11 @@ type fakeDoctorDaemon struct {
 	summaryErr     error
 	summaryCalls   *int
 	pingFn         func() (*daemon.PingInfo, error)
+	agentsErr      error
 	untracked      bool
 	registered     *generated.Repo
 	registeredErr  error
 	registeredPath *string
-	pingFn       func() (*daemon.PingInfo, error)
 	// kata is the canned Kata status; kataBindings records each status request's
 	// project-name or workspace-alias selection.
 	kata         *daemon.KataStatusBody
