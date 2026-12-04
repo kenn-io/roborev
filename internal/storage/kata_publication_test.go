@@ -42,18 +42,18 @@ func TestKataPublicationMigrationIsRepeatable(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM pragma_table_info('reviews') WHERE name = 'kata_publication' AND type = 'TEXT'`).Scan(&count))
 	assert.Equal(t, 1, count)
 	var recorded int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM schema_migrations WHERE version = 23`).Scan(&recorded))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM schema_migrations WHERE version = 24`).Scan(&recorded))
 	assert.Equal(t, 1, recorded)
 
 	// Simulate an interrupted migration after the column was added but before
 	// its completion record was written. The migration must rerun safely and
 	// restore its record without attempting to add the column twice.
-	_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 23`)
+	_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 24`)
 	require.NoError(t, err)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM pragma_table_info('reviews') WHERE name = 'kata_publication' AND type = 'TEXT'`).Scan(&count))
 	assert.Equal(t, 1, count)
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM schema_migrations WHERE version = 23`).Scan(&recorded))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM schema_migrations WHERE version = 24`).Scan(&recorded))
 	assert.Equal(t, 1, recorded)
 }
 
