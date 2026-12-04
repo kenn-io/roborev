@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -300,6 +301,7 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 		want  string
 	}{
 		{name: "plain", value: "ordinary 'quoted' text", want: `'ordinary ''quoted'' text'`},
+		{name: "embedded double quotes", value: `ordinary "quoted" text`, want: `'ordinary \"quoted\" text'`},
 		{name: "typographic apostrophes", value: "ordinary ‘quoted’ text", want: `'ordinary ‘‘quoted’’ text'`},
 		{name: "low single quotation marks", value: "ordinary ‚quoted‛ text", want: `'ordinary ‚‚quoted‛‛ text'`},
 		{name: "control", value: "line\nit's", want: `('line'+[string][char]10+'it''s')`},
@@ -311,6 +313,54 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 			var assignments []string
 			assert.Equal(t, tt.want, kataRetryEscapeForOS(tt.value, &assignments, true))
 			assert.Empty(t, assignments)
+		})
+	}
+}
+
+func TestKataRetryEscapePowerShellNativeArgumentRoundTrip(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("exercises Windows PowerShell native argument passing")
+	}
+	powershell, err := exec.LookPath("powershell")
+	if err != nil {
+		powershell, err = exec.LookPath("pwsh")
+	}
+	if err != nil {
+		t.Skip("PowerShell is not installed")
+	}
+	values := []string{`ordinary "quoted" text`, `path C:\quoted\value`, `backslash before quote \"`}
+	var escaped []string
+	var assignments []string
+	for _, value := range values {
+		escaped = append(escaped, kataRetryEscapeForOS(value, &assignments, true))
+	}
+	receiverSource := filepath.Join(t.TempDir(), "receiver.go")
+	receiver := filepath.Join(t.TempDir(), "receiver.exe")
+	require.NoError(t, os.WriteFile(receiverSource, []byte(`package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+func main() {
+	_ = json.NewEncoder(os.Stdout).Encode(os.Args[1:])
+}
+`), 0o600))
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", receiver, receiverSource)
+	buildOutput, err := build.CombinedOutput()
+	require.NoError(t, err, "build native argument receiver: %s", buildOutput)
+	receiver = kataRetryShellEscape(receiver, true)
+	for _, mode := range []string{"Legacy", "Standard"} {
+		t.Run(mode, func(t *testing.T) {
+			command := "& " + receiver + " " + strings.Join(escaped, " ")
+			script := kataRetryPowerShellModePrefix("$PSNativeCommandArgumentPassing = '"+mode+"'; "+command, true)
+			cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script)
+			got, err := cmd.CombinedOutput()
+			require.NoError(t, err, "PowerShell output: %s", got)
+			var args []string
+			require.NoError(t, json.Unmarshal(got, &args))
+			assert.Equal(t, values, args)
 		})
 	}
 }

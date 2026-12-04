@@ -97,6 +97,7 @@ func kataResponseCmd() *cobra.Command {
 		if len(assignments) > 0 {
 			retry = "( " + strings.Join(assignments, "; ") + "; " + retry + " )"
 		}
+		retry = kataRetryPowerShellModePrefix(retry, runtime.GOOS == "windows")
 		instructions := fmt.Sprintf("Issue: %s\nTarget: %s\nKind: %s\nKey: %s\nDestination: %s\nProject: %s\nTeammate: %s\nRetry: %s\n", sanitizeKataSingleLine(*issue.UID), sanitizeKataSingleLine(selected), kind, sanitizeKataSingleLine(key), sanitizeKataSingleLine(*issue.DestinationID), sanitizeKataSingleLine(*issue.Project), sanitizeKataSingleLine(teammate), retry)
 		n, err := io.WriteString(cmd.OutOrStdout(), instructions)
 		if err == nil && n != len(instructions) {
@@ -117,6 +118,17 @@ func kataResponseCmd() *cobra.Command {
 		return err
 	}
 	return cmd
+}
+
+func kataRetryPowerShellModePrefix(command string, windows bool) string {
+	if !windows {
+		return command
+	}
+	// The retry arguments use the Win32 escaping required by PowerShell's
+	// Legacy native argument mode. Select that mode explicitly so the same
+	// pasted command also behaves consistently in modern PowerShell, whose
+	// Standard mode otherwise preserves those escaping backslashes literally.
+	return "$PSNativeCommandArgumentPassing = 'Legacy'; " + command
 }
 
 func kataResponseError(action string, err error) error {
@@ -199,6 +211,37 @@ func kataRetryShellEscape(value string, windows bool) string {
 			"‚", "‚‚",
 			"‛", "‛‛",
 		).Replace(value)
+		// Windows PowerShell 5.1 and Legacy argument mode reconstruct a
+		// command line before invoking native programs. The Win32 argument
+		// parser treats an unescaped double quote as syntax, even when the
+		// PowerShell expression used single quotes. Escape each quote for that
+		// parser, doubling the preceding backslash run as required to preserve
+		// both the backslashes and the literal quote.
+		var escaped strings.Builder
+		for i := 0; i < len(value); {
+			if value[i] == '\\' {
+				start := i
+				for i < len(value) && value[i] == '\\' {
+					i++
+				}
+				if i < len(value) && value[i] == '"' {
+					escaped.WriteString(strings.Repeat("\\", 2*(i-start)+1))
+					escaped.WriteByte('"')
+					i++
+				} else {
+					escaped.WriteString(value[start:i])
+				}
+				continue
+			}
+			if value[i] == '"' {
+				escaped.WriteString(`\"`)
+				i++
+				continue
+			}
+			escaped.WriteByte(value[i])
+			i++
+		}
+		value = escaped.String()
 		return "'" + value + "'"
 	}
 	return daemon.ShellEscape(value)
