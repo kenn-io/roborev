@@ -152,6 +152,15 @@ func TestDoctorKataHookDoesNotNeedTheCLIWhenTheConnectionIsOn(t *testing.T) {
 	assert.Contains(t, got.Details[0], "the kata CLI is not on the daemon's PATH")
 }
 
+func TestDoctorWarnsWhenStructuredPublicationHasNoDaemonAPI(t *testing.T) {
+	env := kataDoctorEnv(t, config.KataIntegrationConfig{}, daemon.KataStatusBody{State: "disabled"})
+	env.global.Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: "comments"}}
+	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.kata.publication")
+	assert.Equal(t, doctorWarn, got.Status)
+	assert.Contains(t, got.Summary, "structured publication")
+	assert.Contains(t, got.Fix, "enable integrations.kata")
+}
+
 func TestDoctorKataReportNeverCarriesTheCredentialOrEndpoint(t *testing.T) {
 	const secret = "synthetic-kata-secret-9f3a"
 	local := config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.internal.example", APIKey: secret}

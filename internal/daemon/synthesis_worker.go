@@ -336,7 +336,6 @@ func (wp *WorkerPool) failSynthesisWithoutReviewLocked(
 		event.Error = errorMsg
 		event.SuppressHooks = true
 		event.PanelFailureSummary = true
-		event.SuppressKataHooks = false
 		wp.broadcaster.Broadcast(event)
 		if wp.errorLog != nil {
 			wp.errorLog.LogError("worker",

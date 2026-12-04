@@ -169,6 +169,9 @@ func (hr *HookRunner) Shutdown() {
 		if hr.cancelShell != nil {
 			hr.cancelShell()
 		}
+		if hr.cancelPublications != nil {
+			hr.cancelPublications()
+		}
 	})
 	defer timer.Stop()
 	hr.WaitUntilIdle()
@@ -337,7 +340,9 @@ func matchBranch(patterns []string, branch string) bool {
 }
 
 // matchSource applies a hook source allowlist. An empty list matches every
-// source; "ci" covers pull-request and default-branch CI jobs.
+// source. Each configured source is an exact match; list both "ci" and
+// "ci_branch" when a hook should run for both pull-request and landed-commit
+// reviews.
 func matchSource(sources []string, source string) bool {
 	if len(sources) == 0 {
 		return true
@@ -345,9 +350,6 @@ func matchSource(sources []string, source string) bool {
 	for _, allowed := range sources {
 		allowed = strings.TrimSpace(strings.ToLower(allowed))
 		if allowed != "" && allowed == source {
-			return true
-		}
-		if allowed == "ci" && (source == storage.JobSourceCI || source == storage.JobSourceCIBranch) {
 			return true
 		}
 		if allowed == "local" && source == "" {

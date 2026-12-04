@@ -46,6 +46,7 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	event.Repo = job.RepoPath
 	event.RepoName = job.RepoName
 	event.SHA = job.GitRef
+	event.WorktreePath = job.WorktreePath
 	event.Branch = job.HookBranch()
 	event.Source = job.Source
 	event.PanelRole = job.PanelRole
