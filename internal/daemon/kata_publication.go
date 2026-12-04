@@ -184,7 +184,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 		options := selection.options
 		options.Repository = review.Job.RepoName
 		options.Revision = review.Job.GitRef
-		options.Inspection = fmt.Sprintf("roborev show %d", review.Job.ID)
+		options.Inspection = fmt.Sprintf("roborev show --job %d", review.Job.ID)
 		publication, err := kata.PreparePublicationWithOptions(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, selection.seed.Policy, teammate, options)
 		if err != nil {
 			return nil, nil, nil, nil, zero, nil, err

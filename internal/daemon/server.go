@@ -584,6 +584,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.readyOnce.Do(func() { close(s.readyCh) })
+	if s.hookRunner != nil {
+		s.hookRunner.startKataRecovery()
+	}
 
 	if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.configWatcher.Stop()

@@ -1365,7 +1365,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// ignored to prevent prompt injection from untrusted PR authors.
 	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
 		readReviewMD = func() string { return reviewMDFromRef(repoPath, defaultBranch) }
-		cfg, err := config.LoadRepoConfigFromRef(repoPath, defaultBranch)
+		cfg, err := config.LoadRepoConfigFromRefForAgentHookGuidelines(ctx, repoPath, defaultBranch)
 		if err != nil {
 			if config.IsConfigParseError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
@@ -1391,7 +1391,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// review_guidelines still win over REVIEW.md here, including the
 	// supersede flag that comes with them.
 	var fs loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	if fsCfg, err := config.LoadRepoConfigForAgentHookGuidelines(repoPath); err == nil && fsCfg != nil {
 		fs = loadedGuidelines{
 			text:            fsCfg.ReviewGuidelines,
 			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),

@@ -44,7 +44,10 @@ func (env *doctorEnv) hookToolProblem(tool string) string {
 func checkDoctorIntegrations(env *doctorEnv) []doctorCheck {
 	out := []doctorCheck{checkDoctorUsageProvider(env)}
 
-	hooks := append([]config.HookConfig{}, env.global.Hooks...)
+	var hooks []config.HookConfig
+	if env.global != nil {
+		hooks = append(hooks, env.global.Hooks...)
+	}
 	if env.repoCfg != nil {
 		hooks = append(hooks, env.repoCfg.Hooks...)
 	}
@@ -234,7 +237,16 @@ var kataFixes = map[string]string{
 func checkDoctorKata(env *doctorEnv) []doctorCheck {
 	localEnabled := env.global != nil && env.global.Integrations.Kata.Enabled
 	const id = "integrations.kata"
+	structuredPublication := doctorHasStructuredKataPublication(env)
 	if env.kata == nil {
+		if structuredPublication {
+			return []doctorCheck{{
+				ID: id + ".publication", Category: "integrations", Status: doctorWarn,
+				Summary: "Kata structured publication hooks need an enabled daemon API connection",
+				Details: []string{"hooks using findings=comments or findings=summary cannot publish through the Kata CLI"},
+				Fix:     "enable integrations.kata in the daemon config, then restart the daemon",
+			}}
+		}
 		if !localEnabled {
 			return nil
 		}
@@ -266,14 +278,21 @@ func checkDoctorKata(env *doctorEnv) []doctorCheck {
 	}
 	switch {
 	case !status.Enabled && !localEnabled:
+		if structuredPublication {
+			return append(out, doctorStructuredPublicationWarning(id))
+		}
 		return out
 	case !status.Enabled:
-		return append(out, doctorCheck{
+		out = append(out, doctorCheck{
 			ID: id, Category: "integrations", Status: doctorWarn,
 			Summary: "[integrations.kata] is enabled in this config, but the daemon has it disabled",
 			Details: []string{"the daemon may read a different config file, or may have rejected this one; its log says which"},
 			Fix:     "enable [integrations.kata] in the config the daemon reads, then run roborev doctor again",
 		})
+		if structuredPublication {
+			out = append(out, doctorStructuredPublicationWarning(id))
+		}
+		return out
 	}
 	project := ""
 	if status.Project != "" {
@@ -311,6 +330,34 @@ func checkDoctorKata(env *doctorEnv) []doctorCheck {
 		ID: id, Category: "integrations", Status: doctorOK,
 		Summary: fmt.Sprintf("the Kata connection is ready (%sserver %s, server stores typed replies)", project, status.ServerVersion),
 	})
+}
+
+func doctorHasStructuredKataPublication(env *doctorEnv) bool {
+	if env == nil {
+		return false
+	}
+	var hooks []config.HookConfig
+	if env.global != nil {
+		hooks = append(hooks, env.global.Hooks...)
+	}
+	if env.repoCfg != nil {
+		hooks = append(hooks, env.repoCfg.Hooks...)
+	}
+	for _, hook := range hooks {
+		if hook.Type == "kata" && (hook.Findings == "comments" || hook.Findings == "summary") && (hook.Event == "review.completed" || hook.Event == "review.*") {
+			return true
+		}
+	}
+	return false
+}
+
+func doctorStructuredPublicationWarning(id string) doctorCheck {
+	return doctorCheck{
+		ID: id + ".publication", Category: "integrations", Status: doctorWarn,
+		Summary: "Kata structured publication hooks need an enabled daemon API connection",
+		Details: []string{"hooks using findings=comments or findings=summary cannot publish through the Kata CLI"},
+		Fix:     "enable integrations.kata in the daemon config, then restart the daemon",
+	}
 }
 
 func schemaVersionAtLeast(actual, want string) bool {
