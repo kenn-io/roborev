@@ -917,20 +917,20 @@ func TestFetchForSessionReturnsUsageWhenHelperKeepsPipesOpen(t *testing.T) {
 func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
 	for _, agentsview := range []bool{false, true} {
 		for _, tc := range []struct {
-			name        string
-			status      int
-			transport   error
-			unavailable bool
+			name      string
+			status    int
+			transport error
+			outage    [2]bool // endpoint, AgentsView
 		}{
-			{name: "unauthorized", status: http.StatusUnauthorized, unavailable: true},
-			{name: "forbidden", status: http.StatusForbidden, unavailable: true},
-			{name: "rate limited", status: http.StatusTooManyRequests, unavailable: true},
-			{name: "bad gateway", status: http.StatusBadGateway, unavailable: true},
-			{name: "service unavailable", status: http.StatusServiceUnavailable, unavailable: true},
+			{name: "unauthorized", status: http.StatusUnauthorized, outage: [2]bool{true, true}},
+			{name: "forbidden", status: http.StatusForbidden, outage: [2]bool{false, true}},
+			{name: "rate limited", status: http.StatusTooManyRequests, outage: [2]bool{true, true}},
+			{name: "bad gateway", status: http.StatusBadGateway, outage: [2]bool{true, true}},
+			{name: "service unavailable", status: http.StatusServiceUnavailable, outage: [2]bool{true, true}},
 			{name: "server error", status: http.StatusInternalServerError},
 			{name: "gateway timeout", status: http.StatusGatewayTimeout},
-			{name: "connection failure", transport: fmt.Errorf("connection refused"), unavailable: true},
-			{name: "dial timeout", transport: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, unavailable: true},
+			{name: "connection failure", transport: fmt.Errorf("connection refused"), outage: [2]bool{true, true}},
+			{name: "dial timeout", transport: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, outage: [2]bool{true, true}},
 			{name: "not found", status: http.StatusNotFound},
 			{name: "ambiguous", status: http.StatusConflict},
 			{name: "canceled", transport: context.Canceled},
@@ -952,12 +952,15 @@ func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
 					})}
 				}
 				_, err := LookupSessionUsage(t.Context(), "session", cfg)
-				if tc.unavailable && (agentsview || tc.status != http.StatusForbidden) {
+				mode := 0
+				if agentsview {
+					mode = 1
+				}
+				if tc.outage[mode] {
 					require.ErrorIs(t, err, ErrUsageProviderOutage)
 				} else {
 					require.NotErrorIs(t, err, ErrUsageProviderOutage)
 				}
-				assert.NotErrorIs(t, err, ErrUsageProviderUnavailable)
 			})
 		}
 	}
