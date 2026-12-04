@@ -4,6 +4,7 @@ export * from "./daemon/daemon";
 export * from "./default/default";
 export * from "./experiments/experiments";
 export * from "./jobs/jobs";
+export * from "./kata/kata";
 export * from "./maintenance/maintenance";
 export * from "./repos/repos";
 export * from "./reviews/reviews";

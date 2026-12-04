@@ -8,10 +8,10 @@ import (
 	"io"
 	"log"
 	"strings"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	gitpkg "go.kenn.io/roborev/internal/git"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -64,9 +64,6 @@ func (wp *WorkerPool) processSynthesisJob(
 
 	switch {
 	case len(succeeded) == 0 && !ciPollerJob(job) && allMembersSkipped(results):
-		// Every member found nothing to review, so there is nothing to
-		// synthesize. The run is skipped, not failed. CI publishes its own
-		// skips before it enqueues, and its posting path expects a verdict.
 		wp.skipJob(ctx, workerID, job, results[0].SkipReason)
 	case len(succeeded) == 0:
 		errMsg, ok := allAvailabilitySkippedFailure(results)
@@ -99,7 +96,7 @@ func (wp *WorkerPool) processSynthesisJob(
 		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
-			wp.completeSynthesisDocument(workerID, job, structuredreview.Document{
+			wp.completeSynthesisDocument(ctx, workerID, job, structuredreview.Document{
 				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
 			})
@@ -110,14 +107,12 @@ func (wp *WorkerPool) processSynthesisJob(
 	}
 }
 
-// allMembersSkipped reports whether every member was skipped, for example
-// because the change had nothing to review.
 func allMembersSkipped(results []reviewpkg.ReviewResult) bool {
 	if len(results) == 0 {
 		return false
 	}
-	for _, r := range results {
-		if !r.Skipped {
+	for _, result := range results {
+		if !result.Skipped {
 			return false
 		}
 	}
@@ -339,7 +334,6 @@ func (wp *WorkerPool) failSynthesisWithoutReviewLocked(
 		event := eventForJob("review.failed", job, job.ID)
 		event.Agent = ""
 		event.Error = errorMsg
-		event.WorktreePath = wp.synthesisEventWorktreePath(job)
 		event.SuppressHooks = true
 		event.PanelFailureSummary = true
 		wp.broadcaster.Broadcast(event)
@@ -368,7 +362,7 @@ type synthesisResult struct {
 // cancel race, and broadcasts review.completed. The done-path mirrors
 // processJob's tail.
 func (wp *WorkerPool) completeSynthesisContext(
-	workerID string, job *storage.ReviewJob, res synthesisResult,
+	ctx context.Context, workerID string, job *storage.ReviewJob, res synthesisResult,
 ) {
 	var tokenUsage *sessionTokenUsage
 	if res.captureUsage || res.checkerUsage != nil {
@@ -379,18 +373,20 @@ func (wp *WorkerPool) completeSynthesisContext(
 		collected.withUnpricedPhase(res.captureUsage, res.checkerUsage)
 		tokenUsage = &collected
 	}
+	checkout := resolveEffectiveRepoPath(workerID, job)
+	seed := wp.prepareKataPublication(ctx, workerID, job, checkout)
 	wp.runAttemptTransition(workerID, job, func() {
-		wp.completeSynthesisLocked(workerID, job, res, tokenUsage)
+		wp.completeSynthesisLocked(ctx, workerID, job, res, tokenUsage, checkout, seed)
 	})
 }
 
 func (wp *WorkerPool) completeSynthesisLocked(
-	workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage,
+	ctx context.Context, workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage, checkout string, seed *storage.KataPublicationSeed,
 ) {
 	agentName, output := res.review.Agent, res.review.Output
-	completeErr := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
+	completeErr := wp.completeReviewResult(job, agentName, storage.ReviewCompletion{
 		Output: output, Verdict: res.review.Verdict, StructuredOutput: res.review.StructuredOutput, MinSeverity: res.review.MinSeverity,
-	})
+	}, seed)
 	if completeErr != nil {
 		// Leaving the job running would strand the panel with no comment.
 		// Route the storage failure through the ordinary retry/fail path.
@@ -427,29 +423,24 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	log.Printf("[%s] Completed synthesis job %d %s panel=%s",
 		workerID, job.ID, job.RepoName, job.PanelName)
 
-	event := eventForJob("review.completed", job, job.ID)
-	event.Agent = agentName
-	event.Verdict = string(verdict)
-	event.Findings = output
-	event.WorktreePath = wp.synthesisEventWorktreePath(job)
-	wp.broadcaster.Broadcast(event)
-}
-
-// synthesisEventWorktreePath reports the caller's checkout with a combined
-// result, as member results do, so hooks use that checkout's configuration
-// and issue project. A checkout that has gone away falls back to the main
-// repository, and the private checkouts of CI reviews are never reported.
-func (wp *WorkerPool) synthesisEventWorktreePath(job *storage.ReviewJob) string {
-	if job.WorktreePath == "" {
-		return ""
-	}
-	if ci, err := wp.jobRequiresCIExactCheckout(job); err != nil || ci {
-		return ""
-	}
-	if !gitpkg.ValidateWorktreeForRepo(job.WorktreePath, job.RepoPath) {
-		return ""
-	}
-	return job.WorktreePath
+	wp.broadcaster.Broadcast(Event{
+		Type:              "review.completed",
+		TS:                time.Now(),
+		JobID:             job.ID,
+		JobUUID:           job.UUID,
+		Repo:              job.RepoPath,
+		WorktreePath:      checkout,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             agentName,
+		SuppressRepoHooks: hasSuppliedReviewSettings(job),
+		SuppressKataHooks: suppressKataHooks(job),
+		Verdict:           string(verdict),
+		Findings:          output,
+	})
 }
 
 // runSynthesisAgent invokes the configured agent read-only (non-agentic) to
@@ -476,9 +467,20 @@ func (wp *WorkerPool) runSynthesisAgent(
 		return reviewpkg.SynthesisDocument{}, "", sessionTokenUsage{}, err
 	}
 
-	started := eventForJob("review.started", job, job.ID)
-	started.Agent = agentName
-	wp.broadcaster.Broadcast(started)
+	wp.broadcaster.Broadcast(Event{
+		Type:              "review.started",
+		TS:                time.Now(),
+		JobID:             job.ID,
+		Repo:              job.RepoPath,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             agentName,
+		SuppressRepoHooks: hasSuppliedReviewSettings(job),
+		SuppressKataHooks: suppressKataHooks(job),
+	})
 
 	cfg := wp.cfgGetter.Config()
 	var tools *config.ReviewToolPolicy
@@ -503,8 +505,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 			log.Printf("[%s] Warning: close job log for job %d: %v", workerID, job.ID, cErr)
 		}
 	}()
-	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
-	agentOutput := io.MultiWriter(logOutput, outputWriter)
+	agentOutput := io.MultiWriter(jobLog, outputWriter)
 	if hasSuppliedReviewSettings(job) {
 		agentOutput = io.MultiWriter(&emitted, agentOutput)
 	}
@@ -512,15 +513,19 @@ func (wp *WorkerPool) runSynthesisAgent(
 		if sessionless {
 			return
 		}
-		if err := wp.db.SaveJobSessionID(job.ID, workerID, sessionID); err != nil {
+		if err := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, sessionCLIForAgent(a)); err != nil {
 			log.Printf("[%s] Error saving session ID for synthesis job %d: %v", workerID, job.ID, err)
 		}
 	}, func() error { return wp.db.ClearJobSessionID(job.ID, workerID) })
 	agentOutput = sessionWriter
+	runCtx := ctx
+	if job.IsCIReview() {
+		runCtx = agent.WithUntrustedCheckout(ctx)
+	}
 
 	var invocation *storage.ReviewInvocation
 	var invocationErr error
-	doc, rawOutput, err := reviewpkg.RunSynthesisAgent(ctx, a, reviews, prompt, job.MinSeverity, agentOutput, reviewpkg.SynthesisHooks{
+	doc, rawOutput, err := reviewpkg.RunSynthesisAgent(runCtx, a, reviews, prompt, job.MinSeverity, agentOutput, reviewpkg.SynthesisHooks{
 		ConfigRepoPath:   resolveEffectiveRepoPath(workerID, job),
 		GlobalConfig:     cfg,
 		IgnoreRepoConfig: hasSuppliedReviewSettings(job),
@@ -584,7 +589,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 		}
 	}
 	if sessionID := sessionWriter.SessionID(); sessionID != "" && !sessionless {
-		if saveErr := wp.db.SaveJobSessionID(job.ID, workerID, sessionID); saveErr != nil {
+		if saveErr := wp.db.SaveJobSessionIDWithCLI(job.ID, workerID, sessionID, sessionCLIForAgent(a)); saveErr != nil {
 			log.Printf("[%s] Error persisting session ID for synthesis job %d: %v", workerID, job.ID, saveErr)
 		}
 	}
@@ -724,13 +729,13 @@ func synthesisAgentNameMatches(selectedAgent, configuredAgent string) bool {
 	return agent.CanonicalName(selectedAgent) == agent.CanonicalName(resolvedConfigured.Name())
 }
 
-func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.ReviewJob, doc structuredreview.Document) {
+func (wp *WorkerPool) completeSynthesisDocument(ctx context.Context, workerID string, job *storage.ReviewJob, doc structuredreview.Document) {
 	result, err := synthesisDocumentResult(job, doc)
 	if err != nil {
 		wp.failSynthesisWithoutReviewContext(context.Background(), workerID, job, err.Error())
 		return
 	}
-	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result})
+	wp.completeSynthesisContext(ctx, workerID, job, synthesisResult{review: result})
 }
 
 func synthesisDocumentResult(job *storage.ReviewJob, doc structuredreview.Document) (reviewpkg.ReviewResult, error) {

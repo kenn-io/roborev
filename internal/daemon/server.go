@@ -3316,6 +3316,10 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
+	if _, locked := ctx.Value(scheduledEnqueueLockKey{}).(bool); !locked {
+		s.scheduledRepoMu.Lock()
+		defer s.scheduledRepoMu.Unlock()
+	}
 	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	if err != nil {
