@@ -32,8 +32,8 @@ func TestBackfillSourceMachineID(t *testing.T) {
 	require.NoError(t, err)
 
 	// Run backfill
-	err = h.db.BackfillSourceMachineID()
-	require.NoError(t, err, "BackfillSourceMachineID failed")
+	err = h.db.BackfillSourceMachineIDContext(t.Context())
+	require.NoError(t, err, "BackfillSourceMachineIDContext failed")
 
 	// Verify source_machine_id is now set
 	var newSourceMachineID uuid.UUID
@@ -67,7 +67,7 @@ func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 			_, err = db.RenameRepo(root, want)
 			require.NoError(t, err)
 		}
-		count, err := db.BackfillRepoIdentities()
+		count, _, err := db.backfillRepoIdentitiesContext(t.Context())
 		require.NoError(t, err)
 		assert.Equal(1, count)
 		got, err := db.GetRepoByID(repo.ID)
@@ -132,8 +132,8 @@ func TestBackfillRepoIdentities_LocalRepoFallback(t *testing.T) {
 	h.clearRepoIdentity(repo.ID)
 
 	// Backfill should use local: prefix with repo name (git repo, no remote)
-	count, err := db.BackfillRepoIdentities()
-	require.NoError(t, err, "BackfillRepoIdentities failed: %v")
+	count, _, err := db.backfillRepoIdentitiesContext(t.Context())
+	require.NoError(t, err, "backfillRepoIdentitiesContext failed")
 
 	assert.Equal(t, 1, count)
 
@@ -164,8 +164,8 @@ func TestBackfillRepoIdentities_SkipsNonGitRepos(t *testing.T) {
 	h.clearRepoIdentity(repo.ID)
 
 	// Backfill should set a local:// identity for non-git repos
-	count, err := db.BackfillRepoIdentities()
-	require.NoError(t, err, "BackfillRepoIdentities failed: %v")
+	count, _, err := db.backfillRepoIdentitiesContext(t.Context())
+	require.NoError(t, err, "backfillRepoIdentitiesContext failed")
 
 	assert.Equal(t, 1, count)
 
@@ -191,8 +191,8 @@ func TestBackfillRepoIdentities_SkipsReposWithIdentity(t *testing.T) {
 	require.NoError(t, err, "SetRepoIdentity failed: %v")
 
 	// Backfill should not change existing identity
-	count, err := db.BackfillRepoIdentities()
-	require.NoError(t, err, "BackfillRepoIdentities failed: %v")
+	count, _, err := db.backfillRepoIdentitiesContext(t.Context())
+	require.NoError(t, err, "backfillRepoIdentitiesContext failed")
 
 	assert.Equal(t, 0, count)
 
@@ -222,8 +222,8 @@ func TestBackfillRepoIdentities_SkipsMissingPaths(t *testing.T) {
 
 	// Backfill should still set a local:// identity for missing paths
 	// (better to have an identity than none, even for stale entries)
-	count, err := db.BackfillRepoIdentities()
-	require.NoError(t, err, "BackfillRepoIdentities failed: %v")
+	count, _, err := db.backfillRepoIdentitiesContext(t.Context())
+	require.NoError(t, err, "backfillRepoIdentitiesContext failed")
 
 	assert.Equal(t, 1, count)
 

@@ -288,12 +288,6 @@ func (db *DB) GetDatabaseID() (uuid.UUID, error) {
 	return parsed, nil
 }
 
-// BackfillSourceMachineID sets source_machine_id on existing rows that don't have one.
-// This should be called when sync is first enabled.
-func (db *DB) BackfillSourceMachineID() error {
-	return db.BackfillSourceMachineIDContext(context.Background())
-}
-
 // BackfillSourceMachineIDContext sets source_machine_id on existing rows that
 // don't have one, stopping promptly if ctx is canceled.
 func (db *DB) BackfillSourceMachineIDContext(ctx context.Context) error {
@@ -356,20 +350,11 @@ var (
 	getRemoteURLContextFn  = git.GetRemoteURLCtx
 )
 
-// BackfillRepoIdentities computes and sets identity for repos that don't have one.
-// Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
-// Returns the number of repos backfilled.
-func (db *DB) BackfillRepoIdentities() (int, error) {
-	return db.BackfillRepoIdentitiesContext(context.Background())
-}
-
-// BackfillRepoIdentitiesContext computes and sets identity for repos that
-// don't have one, bounding each repository's git remote lookup and respecting ctx.
-func (db *DB) BackfillRepoIdentitiesContext(ctx context.Context) (int, error) {
-	backfilled, _, err := db.backfillRepoIdentitiesContext(ctx)
-	return backfilled, err
-}
-
+// backfillRepoIdentitiesContext computes and sets identity for repos that
+// don't have one, using config.ResolveRepoIdentitySource so identities match
+// new repo creation. Each repository's git remote lookup is bounded by
+// repoIdentityGitTimeout; repos that time out or fail to save are counted as
+// skipped so a later pass can retry them.
 func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, skipped int, err error) {
 	// Get repos without identity
 	rows, err := db.QueryContext(ctx, `SELECT id, root_path FROM repos WHERE identity IS NULL OR identity = ''`)
@@ -414,7 +399,7 @@ func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, sk
 		}
 		if timedOut {
 			skipped++
-			log.Printf("Sync: timed out resolving git remote for repo %d; skipping identity backfill", r.id)
+			log.Printf("Sync: timed out resolving git remote for repo %d (%s); skipping identity backfill", r.id, r.path)
 			continue
 		}
 		if identity == "" {
@@ -428,7 +413,7 @@ func (db *DB) backfillRepoIdentitiesContext(ctx context.Context) (backfilled, sk
 				return backfilled, skipped, ctx.Err()
 			}
 			skipped++
-			log.Printf("Sync: failed to save identity for repo %d: %v", r.id, err)
+			log.Printf("Sync: failed to save identity for repo %d (%s): %v", r.id, r.path, err)
 			continue
 		}
 		backfilled++
@@ -938,8 +923,7 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 						r.VerdictBool = nil
 					}
 				} else if r.VerdictBool == nil && jobType != JobTypeTask && jobType != JobTypeInsights {
-					passed := doc.Passed(minSeverity)
-					r.VerdictBool = &passed
+					r.VerdictBool = new(doc.Passed(minSeverity))
 				}
 			}
 		}
@@ -1329,6 +1313,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	}
 
 	legacyDocument := false
+	// A non-synthesis review that could not review the code has no verdict,
+	// even when an older peer stored one. All-failed syntheses keep theirs.
+	unableToReview := false
 	if requiresReviewDocument(jobType) {
 		doc, err := structuredreview.Decode(r.StructuredOutput)
 		if err == nil && jobType == JobTypeSynthesis {
@@ -1345,6 +1332,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		if doc.Legacy != nil {
 			r.VerdictBool = doc.Legacy.RecordedVerdict
 			legacyDocument = true
+		} else if doc.UnableToReview() && jobType != JobTypeSynthesis {
+			r.VerdictBool = nil
+			unableToReview = true
 		} else if r.VerdictBool == nil && !doc.UnableToReview() {
 			r.VerdictBool = new(doc.Passed(threshold))
 		}
@@ -1364,11 +1354,12 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	// re-import that verdict; the row stays unrated here as it would locally.
 	// A NULL verdict normally keeps the local value on conflict, so an older
 	// sender that never sends verdict_bool cannot wipe a locally computed
-	// one. Two cases are the exception and must end unrated even if a legacy
-	// verdict was stored before: output that is not a review, and free-form
-	// task or insights output, which never carries a verdict locally either.
+	// one. Three cases are the exception and must end unrated even if a legacy
+	// verdict was stored before: output that is not a review, an
+	// unable_to_review document outside synthesis, and free-form task or
+	// insights output, which never carries a verdict locally either.
 	var verdictBool any
-	noVerdict := isFreeFormJobType(jobType) || (!requiresReviewDocument(jobType) && ClassifyOutput(r.Output) != OutputReviewed)
+	noVerdict := unableToReview || isFreeFormJobType(jobType) || (!requiresReviewDocument(jobType) && ClassifyOutput(r.Output) != OutputReviewed)
 	if r.VerdictBool != nil && !noVerdict {
 		verdictBool = 0
 		if *r.VerdictBool {

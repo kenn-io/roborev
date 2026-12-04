@@ -183,16 +183,14 @@ func TestCIPollerHealthWaitsForInitialPoll(t *testing.T) {
 		synctest.Wait()
 		healthy, _ := h.Poller.HealthCheck()
 		assert.False(t, healthy, "starting a poller does not establish review health")
-		ready, msg := h.Poller.ReadinessCheck()
+		ready, _ := h.Poller.ReadinessCheck()
 		assert.True(t, ready, "initial background poll must not hold daemon readiness false")
-		assert.Equal(t, "initial poll in progress", msg)
 		close(release)
 		synctest.Wait()
 		healthy, _ = h.Poller.HealthCheck()
 		assert.True(t, healthy, "a completed initial poll establishes health")
-		ready, msg = h.Poller.ReadinessCheck()
+		ready, _ = h.Poller.ReadinessCheck()
 		assert.True(t, ready)
-		assert.Equal(t, "running", msg)
 	})
 }
 

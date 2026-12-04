@@ -92,6 +92,9 @@ A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
 --since. Other cursor errors exit 1.
 
+After an upgrade, export can exit 1 for a short time while historical reviews
+are updated. The cursor stays valid; retry later.
+
 Reviews that complete late with completed_at before an already consumed cursor
 position are not returned by cursor resume; consumers that need convergence
 should use an overlapping window separately.

@@ -112,6 +112,8 @@ type Server struct {
 	startupTelemetryDone      atomic.Bool
 	startupHookRepairDone     atomic.Bool
 	startupMaintenanceFn      func(context.Context) error
+	startupMaintMu            sync.Mutex
+	startupMaintErr           string // last deferred maintenance failure; empty once maintenance succeeds
 	setupFinishedWake         chan struct{}
 	setupFinishedClaimed      atomic.Bool
 	setupWorkerMu             sync.Mutex
@@ -650,7 +652,8 @@ func (s *Server) launchUnfinishedStartupTasksLocked() {
 	if s.startupBgStopped || s.startupBgCancel != nil || s.startupBgParentCtx == nil || s.startupBgParentCtx.Err() != nil {
 		return
 	}
-	bgCtx, cancel := context.WithCancel(s.startupBgParentCtx)
+	parentCtx := s.startupBgParentCtx
+	bgCtx, cancel := context.WithCancel(parentCtx)
 	s.startupBgCancel = cancel
 	cfg := s.startupBgCfg
 	staleCIWorktrees := s.startupBgStaleCIWorktrees
@@ -663,21 +666,19 @@ func (s *Server) launchUnfinishedStartupTasksLocked() {
 	}
 	if len(staleCIWorktrees) > 0 && !s.startupCleanupDone.Load() {
 		s.startupBgWG.Go(func() {
-			if err := cleanupStaleCIWorktreeCandidates(bgCtx, staleCIWorktrees); err != nil {
-				if bgCtx.Err() == nil {
-					log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
-					s.startupCleanupDone.Store(true)
-				}
+			err := cleanupStaleCIWorktreeCandidates(bgCtx, staleCIWorktrees)
+			if bgCtx.Err() != nil {
 				return
 			}
-			if bgCtx.Err() == nil {
-				s.startupCleanupDone.Store(true)
+			if err != nil {
+				log.Printf("Warning: failed to clean up stale CI worktrees: %v", err)
 			}
+			s.startupCleanupDone.Store(true)
 		})
 	}
 	if !s.startupTelemetryDone.Load() {
 		s.startupBgWG.Go(func() {
-			s.startStartupTelemetry(bgCtx, cfg)
+			s.startStartupTelemetry(bgCtx, parentCtx, cfg)
 			if bgCtx.Err() == nil {
 				s.startupTelemetryDone.Store(true)
 			}
@@ -711,8 +712,46 @@ func (s *Server) runStartupMaintenance(ctx context.Context) bool {
 	}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, delay time.Duration) {
 			log.Printf("Warning: startup database maintenance failed (retrying in %v): %v", delay, err)
+			s.recordStartupMaintenanceFailure(err)
 		}))
-	return err == nil
+	if err != nil {
+		return false
+	}
+	s.startupMaintMu.Lock()
+	s.startupMaintErr = ""
+	s.startupMaintMu.Unlock()
+	return true
+}
+
+// recordStartupMaintenanceFailure keeps the latest failure for /api/health and
+// writes the first one of a failing run to the error log. Backoff calls it
+// only while the startup task context is live, so shutdown stays quiet.
+func (s *Server) recordStartupMaintenanceFailure(err error) {
+	s.startupMaintMu.Lock()
+	first := s.startupMaintErr == ""
+	s.startupMaintErr = err.Error()
+	s.startupMaintMu.Unlock()
+	if first && s.errorLog != nil {
+		s.errorLog.LogError("maintenance", fmt.Sprintf(
+			"startup database maintenance failed and is retrying in the background: %v", err,
+		), 0)
+	}
+}
+
+// startupMaintenanceHealth reports a failing deferred maintenance run. The
+// daemon still accepts and runs work, so it never affects readiness.
+func (s *Server) startupMaintenanceHealth() (storage.ComponentHealth, bool) {
+	s.startupMaintMu.Lock()
+	msg := s.startupMaintErr
+	s.startupMaintMu.Unlock()
+	if msg == "" {
+		return storage.ComponentHealth{}, false
+	}
+	return storage.ComponentHealth{
+		Name:    "maintenance",
+		Healthy: false,
+		Message: "startup database maintenance failed and is retrying: " + msg,
+	}, true
 }
 
 func (s *Server) pauseBackgroundStartupTasksForShutdown() {
@@ -734,12 +773,8 @@ func (s *Server) resumeBackgroundStartupTasks() {
 func (s *Server) cancelBackgroundStartupTasks() {
 	s.startupBgMu.Lock()
 	s.startupBgStopped = true
-	cancel := s.startupBgCancel
-	s.startupBgCancel = nil
 	s.startupBgMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	s.pauseBackgroundStartupTasksForShutdown()
 }
 
 func (s *Server) waitBackgroundStartupTasks() {
@@ -911,6 +946,10 @@ func getSystemdListener() (net.Listener, DaemonEndpoint, error) {
 	return listener, ep, nil
 }
 
+// ErrShutdownPreparation marks a Stop failure that happened before teardown
+// began. Calling Stop again can succeed; teardown errors are final.
+var ErrShutdownPreparation = errors.New("prepare daemon shutdown")
+
 // Stop gracefully shuts down the server. Safe to call more than once;
 // repeated calls return the first call's result and do nothing.
 // Idempotency matters for test cleanup (t.Cleanup will fire Close even
@@ -918,7 +957,7 @@ func getSystemdListener() (net.Listener, DaemonEndpoint, error) {
 // the "close of closed channel" panic when hookRunner.Stop runs twice.
 func (s *Server) Stop() error {
 	if err := s.beginShutdownDrain(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrShutdownPreparation, err)
 	}
 	s.stopOnce.Do(func() {
 		s.stopErr = s.stopOnce0()
@@ -1130,11 +1169,6 @@ func (s *Server) SetTelemetry(client telemetry.Client) {
 	s.telemetry = client
 }
 
-func (s *Server) captureDaemonStartedTelemetry(ctx context.Context, cfg *config.Config) {
-	s.captureTelemetryEvent(ctx, telemetry.EventDaemonStarted, cfg)
-	s.captureSetupFinishedTelemetry()
-}
-
 func (s *Server) captureSetupFinishedTelemetry() {
 	if s.telemetry == nil || !s.telemetry.Enabled() || s.setupFinishedClaimed.Load() {
 		return
@@ -1188,7 +1222,11 @@ func (s *Server) runSetupFinishedTelemetry(ctx context.Context) {
 	}
 }
 
-func (s *Server) startStartupTelemetry(ctx context.Context, cfg *config.Config) {
+// startStartupTelemetry captures the startup events under ctx, the
+// cancellable startup task context, and starts the daily loop under loopCtx,
+// the server lifetime context. A failed shutdown attempt cancels ctx, and the
+// daily loop must survive it.
+func (s *Server) startStartupTelemetry(ctx, loopCtx context.Context, cfg *config.Config) {
 	if s.telemetry == nil || !s.telemetry.Enabled() {
 		return
 	}
@@ -1199,43 +1237,14 @@ func (s *Server) startStartupTelemetry(ctx context.Context, cfg *config.Config) 
 	_ = s.telemetry.Capture(telemetry.EventDaemonStarted, props)
 	s.captureSetupFinishedTelemetry()
 	s.telemetryOnce.Do(func() {
-		if s.telemetry == nil || !s.telemetry.Enabled() {
-			return
-		}
 		_ = s.telemetry.Capture(telemetry.EventDaemonActive, props)
 		s.telemetryWG.Go(func() {
-			s.runDailyTelemetryLoop(ctx, cfg, false)
+			s.runDailyTelemetryLoop(loopCtx, cfg)
 		})
 	})
 }
 
-func (s *Server) startDailyTelemetryLoop(ctx context.Context, cfg *config.Config) {
-	if s.telemetry == nil || !s.telemetry.Enabled() {
-		return
-	}
-
-	s.telemetryOnce.Do(func() {
-		if s.telemetry == nil || !s.telemetry.Enabled() {
-			return
-		}
-		s.telemetryWG.Go(func() {
-			s.runDailyTelemetryLoop(ctx, cfg, true)
-		})
-	})
-}
-
-func (s *Server) runDailyTelemetryLoop(ctx context.Context, cfg *config.Config, captureImmediately bool) {
-	if captureImmediately {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.telemetryStop:
-			return
-		default:
-		}
-		s.captureDailyTelemetry(ctx, cfg)
-	}
-
+func (s *Server) runDailyTelemetryLoop(ctx context.Context, cfg *config.Config) {
 	ticker := time.NewTicker(dailyTelemetryInterval)
 	defer ticker.Stop()
 
@@ -1908,7 +1917,9 @@ func (s *Server) humaListJobs(
 				job.Verdict = review.Job.Verdict
 				job.FindingCounts = review.Job.FindingCounts
 			}
-		} else if !errors.Is(reviewErr, sql.ErrNoRows) && !errors.Is(reviewErr, storage.ErrLegacyReviewMigration) {
+		} else if !errors.Is(reviewErr, sql.ErrNoRows) &&
+			!errors.Is(reviewErr, storage.ErrLegacyReviewMigration) &&
+			!errors.Is(reviewErr, storage.ErrHistoricalReviewRestorationPending) {
 			return nil, huma.Error500InternalServerError(
 				fmt.Sprintf("load job review metadata: %v", reviewErr),
 			)
@@ -2254,6 +2265,14 @@ func (s *Server) humaListJobs(
 	return resp, nil
 }
 
+// historicalReviewsPendingError answers a review read that background
+// startup maintenance has not restored yet.
+func historicalReviewsPendingError() error {
+	return huma.Error503ServiceUnavailable(
+		"historical reviews are still being updated; retry shortly. If this persists, check the daemon log",
+	)
+}
+
 func (s *Server) humaGetReview(
 	ctx context.Context, input *GetReviewInput,
 ) (*GetReviewOutput, error) {
@@ -2270,6 +2289,9 @@ func (s *Server) humaGetReview(
 		)
 	}
 
+	if errors.Is(err, storage.ErrHistoricalReviewRestorationPending) {
+		return nil, historicalReviewsPendingError()
+	}
 	if errors.Is(err, storage.ErrLegacyReviewMigration) {
 		return nil, huma.Error409Conflict(storage.LegacyReviewMigrationNotice)
 	}
@@ -4567,6 +4589,10 @@ func (s *Server) humaGetHealth(
 		allHealthy = false
 	}
 	components = append(components, cost)
+	if maintenance, failing := s.startupMaintenanceHealth(); failing {
+		allHealthy = false
+		components = append(components, maintenance)
+	}
 
 	var recentErrors []storage.ErrorEntry
 	var errorCount24h int

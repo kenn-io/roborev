@@ -39,8 +39,8 @@ const (
 	ReasonEmbeddingsUnconfigured = "embeddings are not configured"
 	ReasonSemanticUnavailable    = "semantic search is unavailable"
 	ReasonSemanticCeiling        = semanticProbeReason
-	ReasonIndexInitializing      = "search index is initializing"
-	ReasonIndexUnavailable       = "search index is unavailable"
+	ReasonIndexInitializing      = "search index is still opening; try again shortly"
+	ReasonIndexUnavailable       = "search index could not be opened; see the daemon log"
 )
 
 // SearchMode selects the retrieval legs used for review search.

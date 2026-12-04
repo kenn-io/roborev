@@ -261,6 +261,12 @@ func (db *DB) writeGateWaiters() int32 {
 	return db.gate.waiters.Load()
 }
 
+// historicalMaintenancePending reports whether this handle was opened before
+// deferred historical review conversion finished and it has not finished yet.
+func (db *DB) historicalMaintenancePending() bool {
+	return db.allowPendingLegacyReviews && !db.historicalMaintenanceComplete.Load()
+}
+
 // Close closes the cached prepared statements and then the database.
 func (db *DB) Close() error {
 	return errors.Join(db.analytics.close(), db.DB.Close())
@@ -337,7 +343,6 @@ func OpenWithOptions(dbPath string, opts OpenOptions) (*DB, error) {
 			return nil, fmt.Errorf("read historical review migration state: %w", err)
 		}
 		wrapped.allowPendingLegacyReviews = done != "done"
-		wrapped.historicalMaintenanceComplete.Store(done == "done")
 	} else {
 		if err := wrapped.RunStartupMaintenance(context.Background()); err != nil {
 			db.Close()
@@ -365,7 +370,7 @@ func (db *DB) RunStartupMaintenance(ctx context.Context) error {
 	}
 
 	log.Printf("Database migration: converting historical reviews")
-	if err := db.migrateLegacyReviewsContext(ctx, true); err != nil {
+	if err := db.migrateLegacyReviewsContext(ctx); err != nil {
 		return fmt.Errorf("migrate legacy reviews: %w", err)
 	}
 

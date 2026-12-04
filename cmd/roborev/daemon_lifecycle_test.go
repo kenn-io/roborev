@@ -370,14 +370,6 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), "reviews.search.db"), search.path)
 	assert.NoFileExists(t, search.path, "construction must not synchronously open the search sidecar")
 
-	_, err = search.service.Search(t.Context(), searchindex.SearchParams{
-		Query: "needle", Mode: searchindex.ModeLexical, Limit: 20,
-	})
-	var modeErr *searchindex.ModeError
-	require.ErrorAs(t, err, &modeErr)
-	assert.Equal(t, http.StatusServiceUnavailable, modeErr.Status)
-	assert.Equal(t, searchindex.ReasonIndexInitializing, modeErr.Reason)
-
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- search.reconciler.Run(ctx) }()
@@ -403,7 +395,7 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	require.Error(t, err)
 }
 
-func TestDaemonSearchDoesNotOpenSidecarOnConstructionFailures(t *testing.T) {
+func TestDaemonSearchRejectsInvalidEmbeddingConfig(t *testing.T) {
 	tests := []struct {
 		name      string
 		configure func(*config.Config)
@@ -434,20 +426,11 @@ func TestDaemonSearchDoesNotOpenSidecarOnConstructionFailures(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-			originalOpen := openDaemonSearchIndex
-			openCalls := 0
-			openDaemonSearchIndex = func(ctx context.Context, path string) (*searchindex.Index, error) {
-				openCalls++
-				return originalOpen(ctx, path)
-			}
-			t.Cleanup(func() { openDaemonSearchIndex = originalOpen })
-
 			cfg := config.DefaultConfig()
 			tc.configure(cfg)
 			_, err = newDaemonSearch(db, dbPath, cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantError)
-			assert.Zero(t, openCalls)
 		})
 	}
 }

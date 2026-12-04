@@ -154,7 +154,7 @@ func TestRestoreLegacyPageRollsBackAndResumes(t *testing.T) {
 	env := setupJobEnv(t, t.TempDir(), "restore-rollback")
 	first := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "first", "Historical prose.", nil, false)
 	second := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "second", "Other historical prose.", nil, false)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	migrateLegacyReviewsAsOlderRelease(t, env.db)
 	_, err := env.db.ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE INSERT ON reviews WHEN NEW.job_id = `+fmt.Sprint(second.jobID)+` BEGIN SELECT RAISE(ABORT, 'restore failed'); END`)
 	require.NoError(t, err)
 	require.ErrorContains(t, env.db.restoreLegacyReviews(), "restore failed")

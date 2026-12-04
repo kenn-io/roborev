@@ -67,10 +67,6 @@ func (db *DB) restoreLegacyReviewsContext(ctx context.Context) error {
 	return nil
 }
 
-func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) (restored, unstructured int, err error) {
-	return restoreLegacyPageContext(context.Background(), tx, records, machineID)
-}
-
 func restoreLegacyPageContext(ctx context.Context, tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) (restored, unstructured int, err error) {
 	for _, record := range records {
 		if record.JobType == "" {
@@ -98,11 +94,7 @@ func restoreLegacyPageContext(ctx context.Context, tx *sql.Tx, records []LegacyR
 				return restored, unstructured, err
 			}
 		} else {
-			markdown := record.Output
-			if markdown == "" {
-				markdown = record.StructuredOutput
-			}
-			raw, err = json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.LegacySchemaVersion, Legacy: &structuredreview.LegacyDocument{Markdown: markdown, RecordedVerdict: record.storedVerdict}})
+			raw, err = json.Marshal(legacyWrapperDocument(record.Output, record.StructuredOutput, record.storedVerdict))
 			if err != nil {
 				return restored, unstructured, err
 			}

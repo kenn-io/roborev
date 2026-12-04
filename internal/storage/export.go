@@ -41,11 +41,15 @@ const exportReviewHasVerdictExpr = "(rv.verdict_bool IS NOT NULL OR json_extract
 // non-legacy structured reviews (such as unable_to_review) that omit verdicts.
 const exportReviewHasVerdictOrPendingLegacyExpr = "(rv.verdict_bool IS NOT NULL OR json_extract(rv.structured_output, '$.schema_version') = 0 OR (NULLIF(TRIM(COALESCE(rv.structured_output, '')), '') IS NULL AND rv.output != ''))"
 
-// exportableReviewExpr defines the review rows included in exports and counts.
-const exportableReviewExpr = `j.status = 'done'
+// exportableJobExpr selects the completed, non-member review jobs whose
+// reviews are exported.
+const exportableJobExpr = `j.status = 'done'
  AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
  AND COALESCE(j.panel_role, '') != 'member'
- AND ` + exportReviewHasVerdictExpr
+ AND `
+
+// exportableReviewExpr defines the review rows included in exports and counts.
+const exportableReviewExpr = exportableJobExpr + exportReviewHasVerdictExpr
 
 func exportReviewHasVerdictExprFor(allowPendingLegacy bool) string {
 	if allowPendingLegacy {
@@ -55,13 +59,7 @@ func exportReviewHasVerdictExprFor(allowPendingLegacy bool) string {
 }
 
 func exportableReviewExprFor(allowPendingLegacy bool) string {
-	if !allowPendingLegacy {
-		return exportableReviewExpr
-	}
-	return `j.status = 'done'
- AND COALESCE(j.job_type, 'review') IN ('review','range','dirty','synthesis')
- AND COALESCE(j.panel_role, '') != 'member'
- AND ` + exportReviewHasVerdictOrPendingLegacyExpr
+	return exportableJobExpr + exportReviewHasVerdictExprFor(allowPendingLegacy)
 }
 
 // exportReviewUpdatedAtExpr is the review's update time with the created_at
@@ -71,7 +69,7 @@ const exportReviewUpdatedAtExpr = "COALESCE(NULLIF(TRIM(rv.updated_at), ''), rv.
 var (
 	ErrExportCursorDatabaseMismatch       = errors.New("export cursor database reset")
 	ErrExportCursorNotFound               = errors.New("export cursor no longer resolvable")
-	ErrHistoricalReviewRestorationPending = errors.New("historical review restoration in progress; retry shortly")
+	ErrHistoricalReviewRestorationPending = errors.New("historical reviews are still being updated; retry shortly. Your export cursor stays valid. If this persists, check the daemon log")
 )
 
 type ExportReviewsOptions struct {
@@ -347,7 +345,7 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 		opts.Limit = exportMaxPageLimit
 	}
 
-	if db.allowPendingLegacyReviews && !db.historicalMaintenanceComplete.Load() {
+	if db.historicalMaintenancePending() {
 		pendingMaintenance, err := db.hasPendingHistoricalExportMaintenance()
 		if err != nil {
 			return ExportReviewsPage{}, err
@@ -449,10 +447,6 @@ func (db *DB) hasPendingHistoricalExportMaintenance() (bool, error) {
 func (db *DB) queryExportReviewRows(opts ExportReviewsOptions, cursor *exportCursor) (*sql.Rows, error) {
 	query, args := exportReviewRowsQueryWithPending(opts, cursor, db.allowPendingLegacyReviews)
 	return db.Query(query, args...)
-}
-
-func exportReviewRowsQuery(opts ExportReviewsOptions, cursor *exportCursor) (string, []any) {
-	return exportReviewRowsQueryWithPending(opts, cursor, false)
 }
 
 func exportReviewRowsQueryWithPending(opts ExportReviewsOptions, cursor *exportCursor, allowPendingLegacy bool) (string, []any) {
@@ -560,15 +554,8 @@ func scanExportReviewRow(rows *sql.Rows, allowPendingLegacy bool) (exportReviewR
 		&row.resumeSourceJobUUID,
 	)
 	if err == nil {
-		if row.output.Valid && strings.TrimSpace(row.output.String) != "" {
-			doc, decodeErr := structuredreview.Decode(jsontext.Value(row.output.String))
-			if decodeErr != nil {
-				return row, decodeErr
-			}
-			row.output.String = doc.Markdown("")
-			row.document = &ExportDocument{Document: doc}
-		} else if allowPendingLegacy && row.legacyOutput.Valid && row.legacyOutput.String != "" {
-			doc := pendingLegacyDocument(row.legacyOutput.String, row.verdictBool)
+		if allowPendingLegacy && strings.TrimSpace(row.output.String) == "" && row.legacyOutput.String != "" {
+			doc := legacyWrapperDocument(row.legacyOutput.String, "", storedVerdict(row.verdictBool))
 			row.output = sql.NullString{String: doc.Markdown(""), Valid: true}
 			row.document = &ExportDocument{Document: doc}
 		} else if row.output.Valid {
@@ -724,15 +711,8 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 			sub.ResumeSourceJobUUID = &resumeSource.V
 		}
 		if profile == ExportProfileContent {
-			if output.Valid && strings.TrimSpace(output.String) != "" {
-				doc, err := structuredreview.Decode(jsontext.Value(output.String))
-				if err != nil {
-					return nil, err
-				}
-				sub.Content = new(doc.Markdown(""))
-				sub.Document = &ExportDocument{Document: doc}
-			} else if db.allowPendingLegacyReviews && legacyOutput.Valid && legacyOutput.String != "" {
-				doc := pendingLegacyDocument(legacyOutput.String, verdictBool)
+			if db.allowPendingLegacyReviews && strings.TrimSpace(output.String) == "" && legacyOutput.String != "" {
+				doc := legacyWrapperDocument(legacyOutput.String, "", storedVerdict(verdictBool))
 				sub.Content = new(doc.Markdown(""))
 				sub.Document = &ExportDocument{Document: doc}
 			} else if output.Valid {

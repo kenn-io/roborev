@@ -22,7 +22,7 @@ func TestStopDaemonWithRetryRepeatsPreparationFailures(t *testing.T) {
 	stop := func() error {
 		attempts++
 		if attempts < 3 {
-			return errors.New("temporary database failure")
+			return fmt.Errorf("%w: temporary database failure", daemon.ErrShutdownPreparation)
 		}
 		return nil
 	}
@@ -30,6 +30,21 @@ func TestStopDaemonWithRetryRepeatsPreparationFailures(t *testing.T) {
 	stopDaemonWithRetry(stop, 0)
 
 	assert.Equal(t, 3, attempts)
+}
+
+func TestStopDaemonWithRetryStopsOnTeardownFailure(t *testing.T) {
+	attempts := 0
+	stop := func() error {
+		attempts++
+		if attempts == 1 {
+			return fmt.Errorf("%w: temporary database failure", daemon.ErrShutdownPreparation)
+		}
+		return errors.New("shutdown HTTP server: context deadline exceeded")
+	}
+
+	stopDaemonWithRetry(stop, 0)
+
+	assert.Equal(t, 2, attempts)
 }
 
 func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {

@@ -61,16 +61,22 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 		return out
 	}
 	var unhealthy []string
+	workersUnhealthy := false
 	for _, comp := range health.Components {
 		if !comp.Healthy {
 			unhealthy = append(unhealthy, fmt.Sprintf("%s: %s", comp.Name, deref(comp.Message)))
+			workersUnhealthy = workersUnhealthy || comp.Name == "workers"
 		}
 	}
 	if len(unhealthy) > 0 {
+		fix := "run 'roborev status' for detail"
+		if workersUnhealthy {
+			fix += "; 'roborev daemon restart' clears stuck workers"
+		}
 		out = append(out, doctorCheck{
 			ID: "daemon.health", Category: "daemon", Status: doctorWarn,
 			Summary: "daemon reports unhealthy components", Details: unhealthy,
-			Fix: "run 'roborev status' for detail; 'roborev daemon restart' clears stuck workers",
+			Fix: fix,
 		})
 	}
 	if health.ErrorCount24H > 0 {

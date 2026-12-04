@@ -277,15 +277,10 @@ func filterSucceeded(results []reviewpkg.ReviewResult) []reviewpkg.ReviewResult 
 	return out
 }
 
+// isLegacyReviewResult relies on toReviewResult, which sets Structured
+// whenever StructuredOutput decodes.
 func isLegacyReviewResult(r reviewpkg.ReviewResult) bool {
-	if r.Structured != nil {
-		return r.Structured.Legacy != nil
-	}
-	if len(r.StructuredOutput) == 0 {
-		return false
-	}
-	doc, err := reviewpkg.DecodeStructuredReview(r.StructuredOutput)
-	return err == nil && doc.Legacy != nil
+	return r.Structured != nil && r.Structured.Legacy != nil
 }
 
 // anyRetainedFindings reports whether a passing member still carries findings

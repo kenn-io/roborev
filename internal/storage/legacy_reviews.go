@@ -56,13 +56,13 @@ func (db *DB) ensureLegacyReviewsTable(ctx context.Context) error {
 
 // migrateLegacyReviews retires prose records without inventing findings. A
 // Markdown review that roborev wrote in a format it can read back exactly is
-// converted in place. The original row is retained even when conversion is
-// exact.
+// converted in place; any other review is kept in place as unstructured text.
+// The original row is archived in legacy_reviews either way.
 func (db *DB) migrateLegacyReviews() error {
-	return db.migrateLegacyReviewsContext(context.Background(), false)
+	return db.migrateLegacyReviewsContext(context.Background())
 }
 
-func (db *DB) migrateLegacyReviewsContext(ctx context.Context, wrapUnstructured bool) error {
+func (db *DB) migrateLegacyReviewsContext(ctx context.Context) error {
 	machineID, err := db.GetMachineIDContext(ctx)
 	if err != nil {
 		return err
@@ -71,29 +71,37 @@ func (db *DB) migrateLegacyReviewsContext(ctx context.Context, wrapUnstructured 
 		return err
 	}
 	var after int64
-	total := 0
+	total, unstructured := 0, 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		next, scanned, err := db.migrateLegacyReviewsBatch(ctx, after, machineID, wrapUnstructured)
+		next, scanned, wrapped, err := db.migrateLegacyReviewsBatch(ctx, after, machineID)
 		if err != nil {
 			return fmt.Errorf("archive legacy reviews after review %d: %w", after, err)
 		}
 		if scanned == 0 {
-			return nil
+			break
 		}
 		after = next
 		total += scanned
+		unstructured += wrapped
 		log.Printf("Legacy review migration: scanned %d reviews (through review %d)", total, after)
 	}
+	if unstructured > 0 {
+		log.Printf("Kept %d historical reviews as unstructured text. To convert them, run roborev legacy-reviews export, convert each record to the review JSON schema, and restore it with roborev legacy-reviews import <id>.", unstructured)
+	}
+	return nil
 }
 
-func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID, wrapUnstructured bool) (int64, int, error) {
-	scanned := 0
+// migrateLegacyReviewsBatch archives and converts one batch. It returns the
+// last review ID scanned, the number scanned, and the number kept in place as
+// unstructured text.
+func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machineID uuid.UUID) (int64, int, int, error) {
+	scanned, unstructured := 0, 0
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -102,7 +110,7 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
  WHERE j.job_type IN ('review','range','dirty','synthesis','compact')
  AND rv.id > ? ORDER BY rv.id LIMIT ?`, after, legacyReviewBatchSize)
 	if err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	type pending struct {
 		id          int64
@@ -123,7 +131,7 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 		var oldVerdict sql.NullInt64
 		if err := rows.Scan(&id, &jobID, &output, &raw, &threshold, &jobType, &oldVerdict); err != nil {
 			rows.Close()
-			return after, scanned, err
+			return after, scanned, unstructured, err
 		}
 		after = id
 		scanned++
@@ -143,9 +151,7 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 			item.reason = "No valid review JSON document; AI conversion required: " + decodeErr.Error()
 			item.jobID = jobID
 			item.markdown = &legacyMarkdown{Markdown: output, JobType: jobType, MinSeverity: threshold}
-			if oldVerdict.Valid {
-				item.markdown.StoredVerdict = new(oldVerdict.Int64 != 0)
-			}
+			item.markdown.StoredVerdict = storedVerdict(oldVerdict)
 		} else if doc.UnableToReview() && jobType == JobTypeSynthesis && oldVerdict.Valid {
 			// All-failed panel syntheses retain their blocking outcome.
 			item.verdict = oldVerdict.Int64
@@ -156,10 +162,10 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	if err := rows.Close(); err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 	for i := range updates {
 		item := &updates[i]
@@ -169,19 +175,11 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 		if item.markdown.JobType == JobTypeSynthesis {
 			sources, err := legacySynthesisSourcesContext(ctx, tx, item.jobID)
 			if err != nil {
-				return after, scanned, err
+				return after, scanned, unstructured, err
 			}
 			item.markdown.SourceLabels = legacySourceLabels(sources)
 		}
-		var (
-			raw     jsontext.Value
-			refusal *legacyRefusal
-		)
-		if wrapUnstructured {
-			raw, refusal = convertLegacyRecord(*item.markdown, item.previousRaw)
-		} else {
-			raw, refusal = convertLegacyMarkdown(*item.markdown)
-		}
+		raw, refusal := convertLegacyRecord(*item.markdown, item.previousRaw)
 		if refusal != nil {
 			item.reason += "; automatic conversion refused (" + refusal.Reason + "): " + refusal.Detail
 			continue
@@ -196,48 +194,33 @@ func (db *DB) migrateLegacyReviewsBatch(ctx context.Context, after int64, machin
 		if _, err := tx.ExecContext(ctx, `INSERT INTO legacy_reviews (`+legacyReviewColumns+`, migration_error, resolved_at)
    SELECT `+legacyReviewColumns+`, ?, CASE WHEN ? = '' THEN datetime('now') ELSE NULL END
    FROM reviews WHERE id = ? ON CONFLICT(uuid) DO NOTHING`, item.reason, item.reason, item.id); err != nil {
-			return after, scanned, err
+			return after, scanned, unstructured, err
 		}
 		if item.reason != "" {
-			if wrapUnstructured {
-				// Wrap unconvertible historical reviews in place so live API
-				// reads never observe a transient deletion/409 window while
-				// background startup maintenance is running.
-				markdown := item.markdown.Markdown
-				if markdown == "" {
-					markdown = item.previousRaw
-				}
-				wrapped, err := json.Marshal(structuredreview.Document{
-					SchemaVersion: structuredreview.LegacySchemaVersion,
-					Legacy: &structuredreview.LegacyDocument{
-						Markdown:        markdown,
-						RecordedVerdict: item.markdown.StoredVerdict,
-					},
-				})
-				if err != nil {
-					return after, scanned, err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE reviews SET output = '', structured_output = ?, synced_at = NULL,
-    updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(wrapped), machineID, item.id); err != nil {
-					return after, scanned, err
-				}
-			} else {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM reviews WHERE id = ?`, item.id); err != nil {
-					return after, scanned, err
-				}
+			// Keep unconvertible historical reviews in place as unstructured
+			// text so live API reads never observe a transient deletion while
+			// background startup maintenance is running.
+			wrapped, err := json.Marshal(legacyWrapperDocument(item.markdown.Markdown, item.previousRaw, item.markdown.StoredVerdict))
+			if err != nil {
+				return after, scanned, unstructured, err
 			}
+			if _, err := tx.ExecContext(ctx, `UPDATE reviews SET output = '', structured_output = ?, synced_at = NULL,
+    updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(wrapped), machineID, item.id); err != nil {
+				return after, scanned, unstructured, err
+			}
+			unstructured++
 		} else {
 			if _, err := tx.ExecContext(ctx, `UPDATE reviews SET output = '', structured_output = ?, verdict_bool = ?, synced_at = NULL,
     updated_at = datetime('now'), updated_by_machine_id = ? WHERE id = ?`, string(item.raw), item.verdict, machineID, item.id); err != nil {
-				return after, scanned, err
+				return after, scanned, unstructured, err
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return after, scanned, err
+		return after, scanned, unstructured, err
 	}
 
-	return after, scanned, nil
+	return after, scanned, unstructured, nil
 }
 
 // ResolveLegacyReview imports an explicitly converted document. It preserves
@@ -252,14 +235,10 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := resolveLegacyReview(tx, id, raw, machineID); err != nil {
+	if err := resolveLegacyReviewContext(context.Background(), tx, id, raw, machineID); err != nil {
 		return err
 	}
 	return tx.Commit()
-}
-
-func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
-	return resolveLegacyReviewContext(context.Background(), tx, id, raw, machineID)
 }
 
 func resolveLegacyReviewContext(ctx context.Context, tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
@@ -379,9 +358,7 @@ func (db *DB) unresolvedLegacyReviewsContext(ctx context.Context, after int64, l
 			&r.uuid, &r.minSeverity, &verdict, &r.ReviewID); err != nil {
 			return nil, err
 		}
-		if verdict.Valid {
-			r.storedVerdict = new(verdict.Int64 != 0)
-		}
+		r.storedVerdict = storedVerdict(verdict)
 		result = append(result, r)
 	}
 	if err := rows.Err(); err != nil {

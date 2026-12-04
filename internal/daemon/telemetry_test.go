@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -88,7 +89,7 @@ func TestTelemetryFailuresDoNotWriteWarnings(t *testing.T) {
 	assert.Empty(t, output.String())
 }
 
-func TestCaptureDaemonStartedTelemetry(t *testing.T) {
+func TestStartStartupTelemetryReportsDaemonProperties(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -119,37 +120,16 @@ func TestCaptureDaemonStartedTelemetry(t *testing.T) {
 	cfg.CI.Enabled = true
 	cfg.AutoDesignReview.Enabled = true
 
-	server.captureDaemonStartedTelemetry(t.Context(), cfg)
+	server.startStartupTelemetry(t.Context(), t.Context(), cfg)
 	waitSetupFinished(t, client)
 
-	require.Equal([]string{"daemon_started", "setup_finished"}, client.recordedEvents())
-	require.Len(client.recordedProperties(), 2)
+	require.ElementsMatch([]string{"daemon_started", "daemon_active", "setup_finished"}, client.recordedEvents())
+	require.Equal("daemon_started", client.recordedEvents()[0])
 	assert.Equal("21-100", client.recordedProperties()[0]["repo_count"])
 	assert.Equal("0-5", client.recordedProperties()[0]["review_count"])
 	assert.Equal(true, client.recordedProperties()[0]["sync_enabled"])
 	assert.Equal(true, client.recordedProperties()[0]["ci_enabled"])
 	assert.Equal(true, client.recordedProperties()[0]["auto_design_enabled"])
-}
-
-func TestStartDailyTelemetryLoopCapturesImmediately(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	server, _, _ := newTestServer(t)
-	client := &fakeTelemetryClient{enabled: true}
-	server.SetTelemetry(client)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	server.startDailyTelemetryLoop(ctx, config.DefaultConfig())
-
-	// Wall-clock wait: daily telemetry queries SQLite asynchronously.
-	require.Eventually(func() bool {
-		return len(client.recordedEvents()) == 1
-	}, 5*time.Second, time.Millisecond)
-	require.Len(client.recordedProperties(), 1)
-	assert.Equal("daemon_active", client.recordedEvents()[0])
 }
 
 func TestStartStartupTelemetryCapturesStartedSetupAndActiveOnce(t *testing.T) {
@@ -177,8 +157,8 @@ func TestStartStartupTelemetryCapturesStartedSetupAndActiveOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	server.startStartupTelemetry(ctx, cfg)
-	server.startStartupTelemetry(ctx, cfg)
+	server.startStartupTelemetry(ctx, ctx, cfg)
+	server.startStartupTelemetry(ctx, ctx, cfg)
 	waitSetupFinished(t, client)
 
 	events := client.recordedEvents()
@@ -195,14 +175,39 @@ func TestStartStartupTelemetryCapturesStartedSetupAndActiveOnce(t *testing.T) {
 	require.NoError(server.Close())
 }
 
-func TestCaptureDaemonStartedTelemetryDisabledNoops(t *testing.T) {
+func TestDailyTelemetryOutlivesStartupTaskCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+		client := &fakeTelemetryClient{enabled: true}
+		server.SetTelemetry(client)
+
+		// A failed shutdown attempt cancels the startup task context; the
+		// daily loop runs under the server lifetime context instead.
+		startupCtx, cancelStartup := context.WithCancel(t.Context())
+		server.startStartupTelemetry(startupCtx, t.Context(), config.DefaultConfig())
+		cancelStartup()
+
+		time.Sleep(dailyTelemetryInterval + time.Second)
+		synctest.Wait()
+
+		active := 0
+		for _, event := range client.recordedEvents() {
+			if event == telemetry.EventDaemonActive {
+				active++
+			}
+		}
+		assert.Equal(t, 2, active)
+	})
+}
+
+func TestStartStartupTelemetryDisabledNoops(t *testing.T) {
 	assert := assert.New(t)
 
 	server, _, _ := newTestServer(t)
 	client := &fakeTelemetryClient{enabled: false}
 	server.SetTelemetry(client)
 
-	server.captureDaemonStartedTelemetry(t.Context(), config.DefaultConfig())
+	server.startStartupTelemetry(t.Context(), t.Context(), config.DefaultConfig())
 
 	assert.Empty(client.recordedEvents())
 	assert.Nil(client.recordedProperties())

@@ -153,7 +153,9 @@ Use `roborev daemon status` to watch search health. The Search section reports
 indexed lexical documents, mirror state and backlog, vector state, embedded and
 pending counts, skipped documents, rate, ETA, credential availability, and the
 latest sanitized provider error when available. The same data is available in
-the `search` object from `GET /api/health`.
+the `search` object from `GET /api/health`. Until the search sidecar opens,
+`/api/health` also lists an unhealthy `search` component, which sets `healthy`
+to false while `ready` stays true.
 
 ## Shared vectors across synced machines
 
@@ -382,8 +384,12 @@ curl --get http://127.0.0.1:7373/api/search \
 ```
 
 After daemon startup, `GET /api/search` returns `503 Service Unavailable` until
-the background search sidecar finishes opening, or if sidecar initialization
-fails.
+the background search sidecar finishes opening:
+
+- While the sidecar is still opening, the response says so. Try again shortly.
+- If the sidecar could not be opened, the daemon log has the cause. The daemon
+    keeps retrying the open in the background. If the running binary lacks a
+    SQLite module that search needs, search stays off until the daemon restarts.
 
 Query parameters are `q`, `mode`, `repo`, `branch`, `since`, `verdict`, `state`,
 and `limit`. The response includes query and mode state, coverage, and grouped

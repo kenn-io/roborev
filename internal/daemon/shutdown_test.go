@@ -150,7 +150,9 @@ func TestStopRetriesDrainPreparationAfterTransientFailure(t *testing.T) {
 
 	_, err := server.db.ExecContext(t.Context(), `DROP TABLE daemon_state`)
 	require.NoError(t, err)
-	require.ErrorContains(t, server.Stop(), "block job claims for shutdown")
+	stopErr := server.Stop()
+	require.ErrorContains(t, stopErr, "block job claims for shutdown")
+	require.ErrorIs(t, stopErr, ErrShutdownPreparation)
 
 	_, err = server.db.ExecContext(t.Context(), `
 		CREATE TABLE daemon_state (
@@ -198,6 +200,7 @@ func TestStopBoundsDrainStateCleanupWithSharedContext(t *testing.T) {
 
 		stopErr := <-stopDone
 		require.ErrorContains(t, stopErr, "clear shutdown drain state")
+		require.NotErrorIs(t, stopErr, ErrShutdownPreparation)
 		assert.NoFileExists(t, RuntimePath())
 	})
 }

@@ -5,8 +5,6 @@ import (
 	"encoding/json/v2"
 	"log"
 	"uuid"
-
-	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func (p *PgPool) restoreLegacyReviews(ctx context.Context) error {
@@ -36,11 +34,7 @@ func (p *PgPool) restoreLegacyReviews(ctx context.Context) error {
 					return err
 				}
 			} else {
-				markdown := record.Output
-				if markdown == "" {
-					markdown = record.StructuredOutput
-				}
-				raw, err = json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.LegacySchemaVersion, Legacy: &structuredreview.LegacyDocument{Markdown: markdown, RecordedVerdict: record.storedVerdict}})
+				raw, err = json.Marshal(legacyWrapperDocument(record.Output, record.StructuredOutput, record.storedVerdict))
 				if err != nil {
 					return err
 				}

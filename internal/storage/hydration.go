@@ -268,40 +268,45 @@ func (db *DB) applyReviewScan(review *Review, fields reviewScanFields) error {
 	return applyReviewScanWithPending(review, fields, db.allowPendingLegacyReviews)
 }
 
-func applyReviewScan(review *Review, fields reviewScanFields) error {
-	return applyReviewScanWithPending(review, fields, false)
-}
-
-func pendingLegacyDocument(markdown string, verdictBool sql.NullInt64) structuredreview.Document {
-	var recordedVerdict *bool
-	if verdictBool.Valid {
-		recordedVerdict = new(verdictBool.Int64 != 0)
+// legacyWrapperDocument wraps historical prose that has no usable review JSON.
+// An empty markdown falls back to fallback, the unusable stored JSON text.
+func legacyWrapperDocument(markdown, fallback string, verdict *bool) structuredreview.Document {
+	if markdown == "" {
+		markdown = fallback
 	}
 	return structuredreview.Document{
 		SchemaVersion: structuredreview.LegacySchemaVersion,
 		Legacy: &structuredreview.LegacyDocument{
 			Markdown:        markdown,
-			RecordedVerdict: recordedVerdict,
+			RecordedVerdict: verdict,
 		},
 	}
 }
 
+// storedVerdict converts a verdict_bool column to a recorded verdict.
+func storedVerdict(v sql.NullInt64) *bool {
+	if !v.Valid {
+		return nil
+	}
+	return new(v.Int64 != 0)
+}
+
 func applyReviewScanWithPending(review *Review, fields reviewScanFields, allowPendingLegacy bool) error {
-	var legacyDoc *structuredreview.Document
 	if requiresReviewDocument(fields.JobType) {
 		if allowPendingLegacy && strings.TrimSpace(fields.StructuredOutput.String) == "" && review.Output != "" {
 			// Historical prose-only reviews can still exist briefly while
 			// deferred startup maintenance converts them in the background.
-			doc := pendingLegacyDocument(review.Output, fields.VerdictBool)
-			legacyDoc = &doc
-			review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
-		} else {
-			doc, err := structuredreview.Decode(jsontext.Value(fields.StructuredOutput.String))
+			raw, err := json.Marshal(legacyWrapperDocument(review.Output, "", storedVerdict(fields.VerdictBool)))
 			if err != nil {
-				return fmt.Errorf("review requires JSON migration: %w", err)
+				return fmt.Errorf("wrap pending legacy review: %w", err)
 			}
-			review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
+			fields.StructuredOutput = sql.NullString{String: string(raw), Valid: true}
 		}
+		doc, err := structuredreview.Decode(jsontext.Value(fields.StructuredOutput.String))
+		if err != nil {
+			return fmt.Errorf("review requires JSON migration: %w", err)
+		}
+		review.Output = fields.OutputPrefix + doc.Markdown(fields.MinSeverity)
 	}
 	if fields.NonVoting != 0 {
 		review.Output = NonVotingBanner + review.Output
@@ -316,10 +321,6 @@ func applyReviewScanWithPending(review *Review, fields reviewScanFields, allowPe
 			[]byte(fields.StructuredOutput.String),
 			&review.StructuredOutput,
 		)
-	} else if legacyDoc != nil {
-		if raw, err := json.Marshal(legacyDoc); err == nil {
-			_ = json.Unmarshal(raw, &review.StructuredOutput)
-		}
 	}
 	var coverage ReviewFileCoverage
 	if fields.ReviewedFileCount.Valid {

@@ -48,6 +48,10 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 		var unresolved int
 		archiveErr := db.QueryRow(`SELECT count(*) FROM legacy_reviews WHERE job_id = ? AND resolved_at IS NULL`, jobID).Scan(&unresolved)
 		if archiveErr == nil && unresolved > 0 {
+			if db.historicalMaintenancePending() {
+				// Deferred startup maintenance restores this archive shortly.
+				return nil, ErrHistoricalReviewRestorationPending
+			}
 			return nil, ErrLegacyReviewMigration
 		}
 	}

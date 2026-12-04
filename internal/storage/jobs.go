@@ -3417,11 +3417,11 @@ func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID, allowPendingLegacy
 			}
 			r.Output = doc.Markdown(r.MinSeverity)
 		} else if allowPendingLegacy && legacyOutput != "" {
-			var verdict sql.NullInt64
+			var verdict *bool
 			if r.VerdictBool != nil {
-				verdict = sql.NullInt64{Int64: int64(*r.VerdictBool), Valid: true}
+				verdict = new(*r.VerdictBool != 0)
 			}
-			doc := pendingLegacyDocument(legacyOutput, verdict)
+			doc := legacyWrapperDocument(legacyOutput, "", verdict)
 			raw, err := json.Marshal(doc)
 			if err != nil {
 				return nil, fmt.Errorf("marshal pending legacy panel review: %w", err)
@@ -3429,7 +3429,7 @@ func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID, allowPendingLegacy
 			r.StructuredOutput = raw
 			r.Output = doc.Markdown(r.MinSeverity)
 		} else if allowPendingLegacy && (archivedOutput != "" || strings.TrimSpace(archivedStructured.String) != "") {
-			if r.VerdictBool == nil && archivedVerdict.Valid {
+			if archivedVerdict.Valid {
 				v := int(archivedVerdict.Int64)
 				r.VerdictBool = &v
 			}
@@ -3440,11 +3440,7 @@ func getPanelMemberReviews(q querier, panelRunUUID uuid.UUID, allowPendingLegacy
 				}
 			}
 			if len(r.StructuredOutput) == 0 {
-				markdown := archivedOutput
-				if markdown == "" {
-					markdown = archivedStructured.String
-				}
-				doc := pendingLegacyDocument(markdown, archivedVerdict)
+				doc := legacyWrapperDocument(archivedOutput, archivedStructured.String, storedVerdict(archivedVerdict))
 				raw, err := json.Marshal(doc)
 				if err != nil {
 					return nil, fmt.Errorf("marshal archived legacy panel review: %w", err)

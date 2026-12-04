@@ -19,7 +19,37 @@ import (
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
+	"go.kenn.io/roborev/internal/testutil"
 )
+
+// requireClosed waits for ch to close. Wall-clock wait: these tests run a
+// real daemon with SQLite and HTTP outside a synctest bubble.
+func requireClosed(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	closed := false
+	select {
+	case <-ch:
+		closed = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, closed, "%s did not happen", label)
+}
+
+// requireServerReady waits for Server.Start, running in a goroutine that
+// reports to errCh, to publish readiness.
+func requireServerReady(t *testing.T, server *Server, errCh <-chan error) {
+	t.Helper()
+	ready := false
+	var startErr error
+	select {
+	case <-server.Ready():
+		ready = true
+	case startErr = <-errCh:
+	case <-time.After(5 * time.Second):
+	}
+	require.NoError(t, startErr)
+	require.True(t, ready, "server did not reach ready state")
+}
 
 func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	assert := assert.New(t)
@@ -63,7 +93,7 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 		SweepInterval: time.Hour,
 	})
 	searchService := searchindex.NewService(db, nil, nil, reconciler)
-	t.Cleanup(func() { require.NoError(t, reconciler.CloseIndex(nil)) })
+	t.Cleanup(func() { require.NoError(t, reconciler.CloseIndex()) })
 
 	cfg := config.DefaultConfig()
 	cfg.ServerAddr = "127.0.0.1:0"
@@ -109,36 +139,17 @@ func TestServerStartDoesNotBlockOnWorktreeCleanupOrSearchOpen(t *testing.T) {
 	// Server must publish runtime and signal ready while stale CI worktree
 	// cleanup, search sidecar opening, deferred maintenance, and startup
 	// telemetry remain blocked.
-	var startErr error
-	ready := false
-	select {
-	case <-server.readyCh:
-		ready = true
-	case startErr = <-errCh:
-	case <-time.After(5 * time.Second):
-	}
-	require.NoError(t, startErr)
-	require.True(t, ready, "server startup blocked on background work")
+	requireServerReady(t, server, errCh)
 
 	info, err := ReadRuntime()
 	require.NoError(t, err)
 	assert.Equal(os.Getpid(), info.PID)
 
 	// All four background tasks must start after readiness without blocking it.
-	waitStarted := func(ch <-chan struct{}, name string) {
-		t.Helper()
-		began := false
-		select {
-		case <-ch:
-			began = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, began, "%s did not start", name)
-	}
-	waitStarted(cleanupStarted, "stale CI worktree cleanup")
-	waitStarted(searchOpenStarted, "search sidecar open")
-	waitStarted(maintStarted, "deferred startup maintenance")
-	waitStarted(telemetryStarted, "startup telemetry")
+	requireClosed(t, cleanupStarted, "stale CI worktree cleanup start")
+	requireClosed(t, searchOpenStarted, "search sidecar open start")
+	requireClosed(t, maintStarted, "deferred startup maintenance start")
+	requireClosed(t, telemetryStarted, "startup telemetry start")
 
 	// Health reports ready while search sidecar initialization degrades healthy.
 	healthResp := executeHealthCheck(t.Context(), server, http.MethodGet)
@@ -306,7 +317,78 @@ func TestRunStartupMaintenanceRetriesTransientError(t *testing.T) {
 	})
 }
 
-func TestServerStartDelaysSyncAndCIWritesUntilReady(t *testing.T) {
+func TestStartupMaintenanceFailureReportsHealthUntilSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		cfg := config.DefaultConfig()
+		cfg.DefaultAgent = "test"
+		cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+		server := newServerWithLogs(testutil.OpenTestDB(t), cfg, "", newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+		var failing atomic.Bool
+		failing.Store(true)
+		var attempts atomic.Int32
+		server.startupMaintenanceFn = func(context.Context) error {
+			attempts.Add(1)
+			if failing.Load() {
+				return errors.New("disk I/O error")
+			}
+			return nil
+		}
+		done := make(chan bool, 1)
+		go func() { done <- server.runStartupMaintenance(t.Context()) }()
+
+		// Let several retries fail; only the first one reaches the error log.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Greater(attempts.Load(), int32(2))
+
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.True(health.Ready, "failing startup maintenance must not block readiness")
+		assert.False(health.Healthy)
+		assert.Contains(health.Components, storage.ComponentHealth{
+			Name:    "maintenance",
+			Healthy: false,
+			Message: "startup database maintenance failed and is retrying: disk I/O error",
+		})
+		var maintenanceErrors []ErrorEntry
+		for _, entry := range server.errorLog.Recent() {
+			if entry.Component == "maintenance" {
+				maintenanceErrors = append(maintenanceErrors, entry)
+			}
+		}
+		require.Len(t, maintenanceErrors, 1)
+		assert.Contains(maintenanceErrors[0].Message, "disk I/O error")
+
+		failing.Store(false)
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		assert.True(<-done)
+
+		health = decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.True(health.Healthy)
+		assert.False(hasComponent(health.Components, "maintenance"))
+	})
+}
+
+func TestStartupMaintenanceCancellationStaysQuiet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _, _ := newTestServer(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		server.startupMaintenanceFn = func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		}
+
+		assert.False(t, server.runStartupMaintenance(ctx))
+		assert.Empty(t, server.errorLog.Recent())
+		_, failing := server.startupMaintenanceHealth()
+		assert.False(t, failing)
+	})
+}
+
+func TestServerStartDelaysCIRepairUntilReadyAndRunsSyncBackfill(t *testing.T) {
 	assert := assert.New(t)
 	testenv.SetDataDir(t)
 
@@ -360,6 +442,7 @@ func TestServerStartDelaysSyncAndCIWritesUntilReady(t *testing.T) {
 	require.NoError(t, syncWorker.Start())
 
 	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+	ciPoller.repoResolver.canonicalRepoFn = nil
 	var repairObservedReady atomic.Bool
 	repairEntered := make(chan struct{})
 	ciPoller.startupRepairFn = func(context.Context) {
@@ -378,7 +461,9 @@ func TestServerStartDelaysSyncAndCIWritesUntilReady(t *testing.T) {
 	ciPoller.SetReadySignal(server.Ready())
 	require.NoError(t, ciPoller.Start())
 
-	// Neither CI startup repair nor sync backfill may run before Server.Start publishes readiness.
+	// CI startup repair may not run before Server.Start publishes readiness.
+	// The sync ready gate has no observable seam here; this test only checks
+	// that the sync backfill still runs once deferred maintenance finishes.
 	repairRanEarly := false
 	select {
 	case <-repairEntered:
@@ -386,36 +471,13 @@ func TestServerStartDelaysSyncAndCIWritesUntilReady(t *testing.T) {
 	default:
 	}
 	assert.False(repairRanEarly, "CI startup repair ran before server readiness")
-	var earlyMachineID any
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&earlyMachineID))
-	assert.Nil(earlyMachineID, "sync backfill ran before server readiness")
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(t.Context()) }()
 
-	ready := false
-	var startErr error
-	select {
-	case <-server.Ready():
-		ready = true
-	case startErr = <-errCh:
-	case <-time.After(5 * time.Second):
-	}
-	require.NoError(t, startErr)
-	require.True(t, ready, "server did not reach ready state")
-
-	waitChan := func(ch <-chan struct{}, label string) {
-		t.Helper()
-		ok := false
-		select {
-		case <-ch:
-			ok = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, ok, "%s did not happen after readiness", label)
-	}
-	waitChan(maintHoldingWrite, "deferred maintenance write tx")
-	waitChan(repairEntered, "CI startup repair")
+	requireServerReady(t, server, errCh)
+	requireClosed(t, maintHoldingWrite, "deferred maintenance write tx")
+	requireClosed(t, repairEntered, "CI startup repair")
 	assert.True(repairObservedReady.Load(), "CI startup repair must wait for Server.Ready()")
 
 	close(releaseMaintWrite)
@@ -464,18 +526,8 @@ func TestServerStopOnServeErrorCancelsCIPollerBeforeWaitingStartupTasks(t *testi
 	server.workerPool.Start()
 	server.startBackgroundStartupTasks(t.Context(), h.Cfg, []staleCIWorktreeCandidate{{path: "/tmp/stale-ci-worktree"}})
 
-	waitChan := func(ch <-chan struct{}, label string) {
-		t.Helper()
-		ok := false
-		select {
-		case <-ch:
-			ok = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, ok, "%s did not start", label)
-	}
-	waitChan(lockHeld, "CI poll holding metadata lock")
-	waitChan(cleanupWaiting, "stale worktree cleanup waiting on metadata lock")
+	requireClosed(t, lockHeld, "CI poll holding metadata lock")
+	requireClosed(t, cleanupWaiting, "stale worktree cleanup waiting on metadata lock")
 
 	// stopOnServeError must cancel CI polling before waiting on background
 	// startup tasks, otherwise cleanupWaiting deadlocks forever on lockReleased.
@@ -484,7 +536,7 @@ func TestServerStopOnServeErrorCancelsCIPollerBeforeWaitingStartupTasks(t *testi
 		defer close(done)
 		server.stopOnServeError()
 	}()
-	waitChan(done, "stopOnServeError completion")
+	requireClosed(t, done, "stopOnServeError completion")
 	require.NoError(t, server.Close())
 }
 
@@ -518,23 +570,8 @@ func TestShutdownCancelsStartupMaintenanceBeforeDrainWrite(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(t.Context()) }()
 
-	ready := false
-	select {
-	case <-server.Ready():
-		ready = true
-	case startErr := <-errCh:
-		require.NoError(t, startErr)
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, ready, "server did not reach ready state")
-
-	holding := false
-	select {
-	case <-maintHoldingWrite:
-		holding = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, holding, "startup maintenance did not acquire write lock")
+	requireServerReady(t, server, errCh)
+	requireClosed(t, maintHoldingWrite, "startup maintenance write lock")
 
 	// /api/shutdown must cancel background startup maintenance before writing
 	// shutdown_draining so it succeeds promptly rather than timing out on SQLite.
@@ -575,7 +612,7 @@ func TestHealthSearchOpenFailureDegradesHealthyWithoutBlockingReady(t *testing.T
 		SweepInterval: time.Hour,
 	})
 	service := searchindex.NewService(db, nil, nil, reconciler)
-	t.Cleanup(func() { require.NoError(t, reconciler.CloseIndex(nil)) })
+	t.Cleanup(func() { require.NoError(t, reconciler.CloseIndex()) })
 
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
@@ -587,13 +624,7 @@ func TestHealthSearchOpenFailureDegradesHealthyWithoutBlockingReady(t *testing.T
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 
 	// Wait for the initial open failure to be observed in health.
-	failed := false
-	select {
-	case <-failedOnce:
-		failed = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, failed, "reconciler did not attempt sidecar open")
+	requireClosed(t, failedOnce, "first sidecar open attempt")
 
 	// Wall-clock wait: reconciler records open failure in background goroutine.
 	require.Eventually(t, func() bool {
@@ -642,8 +673,8 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 	// Hold the SQLite write gate inside CI poller startup repair until ctx is canceled.
 	repairHoldingWrite := make(chan struct{})
 	repairExited := make(chan struct{})
-	var pollCalled atomic.Bool
 	ciPoller := NewCIPoller(db, server.ConfigWatcher(), server.Broadcaster())
+	ciPoller.repoResolver.canonicalRepoFn = nil
 	ciPoller.startupRepairFn = func(ctx context.Context) {
 		defer close(repairExited)
 		tx, txErr := db.BeginTx(ctx, nil)
@@ -655,7 +686,6 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 		<-ctx.Done()
 	}
 	ciPoller.listOpenPRsFn = func(ctx context.Context, _ string) ([]ghPR, error) {
-		pollCalled.Store(true)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -666,23 +696,8 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(t.Context()) }()
 
-	ready := false
-	select {
-	case <-server.Ready():
-		ready = true
-	case startErr := <-errCh:
-		require.NoError(t, startErr)
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, ready, "server did not reach ready state")
-
-	holding := false
-	select {
-	case <-repairHoldingWrite:
-		holding = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, holding, "CI startup repair did not acquire SQLite write lock")
+	requireServerReady(t, server, errCh)
+	requireClosed(t, repairHoldingWrite, "CI startup repair SQLite write lock")
 
 	// /api/shutdown must cancel CI startup repair before writing shutdown_draining
 	// so shutdown succeeds promptly while leaving the completion listener active
@@ -691,16 +706,18 @@ func TestShutdownCancelsCIStartupRepairBeforeDrainWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "shutting down", out.Body.Status)
 
-	// Confirm startup repair exited without starting polling while the
-	// completion listener stays alive for draining workers until Stop runs.
-	repaired := false
+	// Confirm startup repair exited and the poll loop stays parked on the
+	// shutdown pause instead of polling, while the completion listener stays
+	// alive for draining workers until Stop runs.
+	requireClosed(t, repairExited, "CI startup repair exit after shutdown cancel")
+	assert.NotNil(t, ciPoller.startupRepairPausedCh(), "CI poll loop must stay paused during shutdown drain")
+	pollLoopExited := false
 	select {
-	case <-repairExited:
-		repaired = true
-	case <-time.After(5 * time.Second):
+	case <-ciPoller.doneCh:
+		pollLoopExited = true
+	default:
 	}
-	assert.True(t, repaired, "CI startup repair must exit promptly when canceled for shutdown")
-	assert.False(t, pollCalled.Load(), "CI poller must not begin polling after startup repair is canceled for shutdown")
+	assert.False(t, pollLoopExited, "CI poll loop must wait on the shutdown pause, not exit or poll")
 	eventListenerStopped := false
 	select {
 	case <-server.ciPoller.eventDoneCh:
@@ -765,6 +782,7 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 			return
 		}
 	}
+	ciPoller.repoResolver.canonicalRepoFn = nil
 	var pollOnce atomic.Bool
 	ciPoller.listOpenPRsFn = func(pctx context.Context, _ string) ([]ghPR, error) {
 		if pollOnce.CompareAndSwap(false, true) {
@@ -788,19 +806,9 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Start(ctx) }()
 
-	waitChan := func(ch <-chan struct{}, label string) {
-		t.Helper()
-		ok := false
-		select {
-		case <-ch:
-			ok = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, ok, "%s did not happen", label)
-	}
-	waitChan(server.Ready(), "server readiness")
-	waitChan(maintFirstEntered, "initial startup maintenance")
-	waitChan(repairFirstEntered, "initial CI startup repair")
+	requireServerReady(t, server, errCh)
+	requireClosed(t, maintFirstEntered, "initial startup maintenance")
+	requireClosed(t, repairFirstEntered, "initial CI startup repair")
 
 	// Start syncWorker only after ciPoller holds the SQLite write gate so the
 	// first sync backfill parks on the write gate, gets canceled while
@@ -817,8 +825,8 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 	err = server.InterruptShutdown(canceledCtx)
 	require.ErrorIs(t, err, context.Canceled)
 
-	waitChan(maintResumedCompleted, "resumed startup maintenance")
-	waitChan(pollEntered, "resumed CI polling after repair")
+	requireClosed(t, maintResumedCompleted, "resumed startup maintenance")
+	requireClosed(t, pollEntered, "resumed CI polling after repair")
 
 	// Wall-clock wait: resumed sync worker backfills source_machine_id in background.
 	require.Eventually(t, func() bool {
@@ -830,7 +838,10 @@ func TestFailedInterruptShutdownResumesUnfinishedStartupWork(t *testing.T) {
 	stopTestServer(t, server, errCh)
 }
 
-func TestHumaExportReviewsReturns503WhileArchivedRestorationPending(t *testing.T) {
+// newServerWithPendingArchivedReview returns a server whose database still
+// has an archived review that deferred startup maintenance has not restored.
+func newServerWithPendingArchivedReview(t *testing.T) (*Server, int64) {
+	t.Helper()
 	testenv.SetDataDir(t)
 	ctx := t.Context()
 
@@ -860,10 +871,26 @@ func TestHumaExportReviewsReturns503WhileArchivedRestorationPending(t *testing.T
 	cfg.Web.Enabled = false
 	server := newServerWithLogs(deferred, cfg, "", newTestErrorLog(), newTestActivityLog())
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	return server, job.ID
+}
 
-	_, err = server.humaExportReviews(ctx, &ExportReviewsInput{})
-	require.Error(t, err)
+func requireServiceUnavailable(t *testing.T, err error) {
+	t.Helper()
 	var statusErr interface{ GetStatus() int }
 	require.ErrorAs(t, err, &statusErr)
 	assert.Equal(t, http.StatusServiceUnavailable, statusErr.GetStatus())
+}
+
+func TestHumaExportReviewsReturns503WhileArchivedRestorationPending(t *testing.T) {
+	server, _ := newServerWithPendingArchivedReview(t)
+
+	_, err := server.humaExportReviews(t.Context(), &ExportReviewsInput{})
+	requireServiceUnavailable(t, err)
+}
+
+func TestHumaGetReviewReturns503WhileArchivedRestorationPending(t *testing.T) {
+	server, jobID := newServerWithPendingArchivedReview(t)
+
+	_, err := server.humaGetReview(t.Context(), &GetReviewInput{JobID: jobID})
+	requireServiceUnavailable(t, err)
 }

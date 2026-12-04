@@ -9,6 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// staleCIWorktreeDirs returns candidate CI worktree directory paths under
+// parentDir.
+func staleCIWorktreeDirs(parentDir string) ([]string, error) {
+	candidates, err := staleCIWorktreeCandidates(parentDir)
+	if err != nil {
+		return nil, err
+	}
+	dirs := make([]string, len(candidates))
+	for i, c := range candidates {
+		dirs[i] = c.path
+	}
+	return dirs, nil
+}
+
 func TestCIWorktreeRepoDir_NestsByRepoBasename(t *testing.T) {
 	got := ciWorktreeRepoDir("/srv/clones/acme/widget")
 	assert.Equal(t, "widget", filepath.Base(got))

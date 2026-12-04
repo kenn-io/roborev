@@ -180,9 +180,6 @@ func cleanupUnlinkedCIWorktreeParent(ctx context.Context, candidate staleCIWorkt
 		}
 		if statErr == nil && info.IsDir() {
 			if err := makeCICheckRootsWritable(ctx, childPath); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
 				errs = append(errs, fmt.Errorf("restore CI worktree permissions: %w", err))
 				continue
 			}
@@ -211,20 +208,6 @@ func removeEmptyCIWorktreeParent(dir string) error {
 		return nil
 	}
 	return err
-}
-
-// staleCIWorktreeDirs returns candidate CI worktree directory paths under
-// parentDir.
-func staleCIWorktreeDirs(parentDir string) ([]string, error) {
-	candidates, err := staleCIWorktreeCandidates(parentDir)
-	if err != nil {
-		return nil, err
-	}
-	dirs := make([]string, len(candidates))
-	for i, c := range candidates {
-		dirs[i] = c.path
-	}
-	return dirs, nil
 }
 
 // staleCIWorktreeCandidates returns candidate CI worktree directories under
@@ -314,9 +297,6 @@ func isLinkedWorktree(dir string) bool {
 }
 
 func removeStaleCIWorktree(ctx context.Context, worktreeDir string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if err := makeCICheckRootsWritable(ctx, worktreeDir); err != nil {
 		return fmt.Errorf("restore CI worktree permissions: %w", err)
 	}

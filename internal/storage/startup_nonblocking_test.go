@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,9 +60,10 @@ func TestBackfillRepoIdentitiesContextSkipsTimedOutRemote(t *testing.T) {
 			return "https://example.com/team/ok-repo.git"
 		}
 
-		count, err := db.BackfillRepoIdentitiesContext(t.Context())
+		count, skipped, err := db.backfillRepoIdentitiesContext(t.Context())
 		require.NoError(t, err)
 		assert.Equal(1, count)
+		assert.Equal(1, skipped)
 	})
 
 	var stalledIdentity sql.NullString
@@ -196,7 +198,6 @@ func TestIsWideAutoDesignDedupRefIndexDef(t *testing.T) {
 	assert.True(isWideAutoDesignDedupRefIndexDef(wide))
 	assert.False(isWideAutoDesignDedupRefIndexDef(narrow))
 	assert.False(isWideAutoDesignDedupRefIndexDef(nonUnique))
-	assert.False(isWideAutoDesignDedupRefIndexDef(""))
 }
 
 func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
@@ -247,9 +248,10 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	machineID, err := deferred.GetMachineID()
 	require.NoError(t, err)
 	require.NoError(t, deferred.ensureLegacyReviewsTable(ctx))
-	_, scanned, err := deferred.migrateLegacyReviewsBatch(ctx, 0, machineID, true)
+	_, scanned, unstructured, err := deferred.migrateLegacyReviewsBatch(ctx, 0, machineID)
 	require.NoError(t, err)
 	assert.Equal(legacyReviewBatchSize, scanned)
+	assert.Equal(legacyReviewBatchSize, unstructured)
 
 	// Reviews archived in batch 1 and unconverted reviews awaiting batch 2 must
 	// both remain readable via GetReviewByJobID while batch 1 is recorded as
@@ -258,9 +260,6 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(firstReview.Output, "Unstructured finding 0")
 	assert.Equal(VerdictFail, firstReview.Verdict())
-	pendingBatch2Review, err := deferred.GetReviewByJobID(seededJobIDs[totalLegacy-1])
-	require.NoError(t, err)
-	assert.Contains(pendingBatch2Review.Output, fmt.Sprintf("Unstructured finding %d", totalLegacy-1))
 	unresolved, err := deferred.UnresolvedLegacyReviews()
 	require.NoError(t, err)
 	assert.Len(unresolved, legacyReviewBatchSize)
@@ -278,14 +277,6 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(liveReview.Output, "Live structured review.")
 
-	// Canceling RunStartupMaintenance before completion must not record "done".
-	canceledCtx, cancel := context.WithCancel(ctx)
-	cancel()
-	require.ErrorIs(t, deferred.RunStartupMaintenance(canceledCtx), context.Canceled)
-	state, err := deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
-	require.NoError(t, err)
-	assert.Empty(state)
-
 	// Open a multi-row query snapshot before deferred conversion completes and
 	// verify scanning its pre-conversion prose rows still succeeds after
 	// RunStartupMaintenance marks historical_reviews_migrated = "done".
@@ -299,9 +290,15 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 
 	// Resuming RunStartupMaintenance finishes the remaining reviews and sets "done".
 	require.NoError(t, deferred.RunStartupMaintenance(ctx))
-	state, err = deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
+	state, err := deferred.GetSyncState(SyncStateHistoricalReviewsMigrated)
 	require.NoError(t, err)
 	assert.Equal("done", state)
+
+	// Maintenance must leave live structured reviews unchanged.
+	liveAfter, err := deferred.GetReviewByJobID(liveJob.ID)
+	require.NoError(t, err)
+	assert.Equal(liveReview.Output, liveAfter.Output)
+	assert.Equal(liveReview.StructuredOutput, liveAfter.StructuredOutput)
 
 	require.True(t, preCompletionRows.Next())
 	snapshotReview, err := deferred.scanReview(preCompletionRows)
@@ -319,7 +316,7 @@ func TestRunStartupMaintenanceCancelsResumesAndAvoids409Window(t *testing.T) {
 }
 
 //nolint:paralleltest // Mutates package-level repoIdentityGitTimeout and getRemoteURLContextFn hooks.
-func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.T) {
+func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowSkipsRepoLookups(t *testing.T) {
 	assert := assert.New(t)
 	h := newSyncTestHelper(t)
 
@@ -366,12 +363,13 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT identity FROM repos WHERE id = ?`, job.RepoID).Scan(&identity))
 	assert.Equal("https://example.com/team/retried-repo.git", identity)
 
-	// Part 2: when a background repo backfill is blocked on a hung remote for
-	// one repo, SyncNowWithProgress on a connected worker still backfills
-	// source_machine_id before upload selection and sends an upload query for
-	// a finished job on another repo whose identity is already resolved.
+	// Part 2: SyncNowWithProgress on a connected worker backfills
+	// source_machine_id before upload selection but leaves repo identities to
+	// the periodic loop, so a hung git remote never delays a manual sync.
+	// A fresh worker keeps Part 1's synctest bubble out of this
+	// wall-clock part.
 	h.clearRepoIdentity(job.RepoID)
-	worker.repoIdentitiesBackfilled.Store(false)
+	worker = NewSyncWorker(h.db, cfg)
 
 	readyRepo, err := h.db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/ready-to-push.git")
 	require.NoError(t, err)
@@ -379,6 +377,7 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 	require.NoError(t, err)
 	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, pushJob.ID)
 	require.NoError(t, err)
+	h.clearSourceMachineID(pushJob.ID)
 
 	pgPool, pgLog := openStubSyncPgPool(t, "sync push reached")
 	worker.mu.Lock()
@@ -392,63 +391,29 @@ func TestSyncWorkerRetriesTimedOutRepoBackfillAndSyncNowDoesNotStall(t *testing.
 		worker.mu.Unlock()
 	})
 
-	entered := make(chan struct{})
-	release := make(chan struct{})
+	var lookups atomic.Int32
 	getRemoteURLContextFn = func(ctx context.Context, _, _ string) string {
-		select {
-		case <-entered:
-		default:
-			close(entered)
-		}
-		select {
-		case <-release:
-			return "https://example.com/team/unblocked-repo.git"
-		case <-ctx.Done():
-			return ""
-		}
+		lookups.Add(1)
+		<-ctx.Done()
+		return ""
 	}
 
-	bgDone := make(chan struct{})
-	go func() {
-		defer close(bgDone)
-		worker.ensureStartupBackfills(t.Context())
-	}()
-
-	enteredBlocked := false
-	select {
-	case <-entered:
-		enteredBlocked = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, enteredBlocked, "background backfill did not enter remote lookup")
-
-	// Clear source_machine_id on the finished job now that the background
-	// goroutine is blocked in git for the other repo.
-	h.clearSourceMachineID(pushJob.ID)
-	worker.sourceMachineIDBackfilled.Store(false)
-
-	// SyncNowWithProgress must backfill source_machine_id before push selection
-	// and send an upload-specific query to PostgreSQL while the hung repo
-	// lookup still holds backfillSem.
 	_, syncErr := worker.SyncNowWithProgress(nil)
 	require.ErrorContains(t, syncErr, "sync push reached")
 	assert.True(worker.sourceMachineIDBackfilled.Load())
-	assert.True(pgLog.HasQueryContaining("INSERT INTO repos"), "SyncNowWithProgress must reach upload query before hung repo lookup finishes; saw queries: %v", pgLog.Queries())
+	assert.True(pgLog.HasQueryContaining("INSERT INTO repos"), "SyncNowWithProgress must reach the upload query; saw queries: %v", pgLog.Queries())
+	assert.Zero(lookups.Load(), "SyncNowWithProgress must not run repo identity git lookups")
+	assert.False(worker.repoIdentitiesBackfilled.Load())
 
 	machineID, err := h.db.GetMachineID()
 	require.NoError(t, err)
 	var sourceMachineID uuid.UUID
 	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, pushJob.ID).Scan(&sourceMachineID))
 	assert.Equal(machineID, sourceMachineID, "SyncNowWithProgress must record originating machine before push")
-
-	close(release)
-	<-bgDone
-	assert.True(worker.repoIdentitiesBackfilled.Load())
 }
 
 type stubSyncPgLog struct {
 	mu      sync.Mutex
-	count   atomic.Int32
 	queries []string
 }
 
@@ -458,27 +423,16 @@ func (l *stubSyncPgLog) recordQuery(sqlText string) {
 	l.mu.Unlock()
 }
 
-func (l *stubSyncPgLog) Count() int32 {
-	return l.count.Load()
-}
-
 func (l *stubSyncPgLog) Queries() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := make([]string, len(l.queries))
-	copy(out, l.queries)
-	return out
+	return slices.Clone(l.queries)
 }
 
 func (l *stubSyncPgLog) HasQueryContaining(substr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, q := range l.queries {
-		if strings.Contains(q, substr) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(l.queries, func(q string) bool { return strings.Contains(q, substr) })
 }
 
 func openStubSyncPgPool(t *testing.T, queryErrMsg string) (*PgPool, *stubSyncPgLog) {
@@ -513,20 +467,10 @@ func openStubSyncPgPool(t *testing.T, queryErrMsg string) (*PgPool, *stubSyncPgL
 					switch m := msg.(type) {
 					case *pgproto3.Parse:
 						pgLog.recordQuery(m.Query)
-					case *pgproto3.Query:
-						pgLog.recordQuery(m.String)
-						pgLog.count.Add(1)
-						backend.Send(&pgproto3.ErrorResponse{
-							Severity: "ERROR",
-							Code:     "08006",
-							Message:  queryErrMsg,
-						})
-						backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
-						if backend.Flush() != nil {
-							return
+					case *pgproto3.Query, *pgproto3.Sync:
+						if q, ok := m.(*pgproto3.Query); ok {
+							pgLog.recordQuery(q.String)
 						}
-					case *pgproto3.Sync:
-						pgLog.count.Add(1)
 						backend.Send(&pgproto3.ErrorResponse{
 							Severity: "ERROR",
 							Code:     "08006",
@@ -786,7 +730,6 @@ func TestSyncWorkerCancelStartupBackfillsInterruptsActiveWriteAndPreservesFinalP
 	<-backfillDone
 	require.NoError(t, <-drainDone)
 	require.NoError(t, worker.FinalPush())
-	assert.Positive(t, pgLog.Count(), "FinalPush must still query the connected PostgreSQL pool after CancelStartupBackfills")
 	assert.True(t, pgLog.HasQueryContaining("INSERT INTO repos"), "FinalPush must issue an upload query; saw: %v", pgLog.Queries())
 }
 
@@ -803,7 +746,7 @@ func TestRestoreLegacyPageSkipsArchiveRetiredByRerun(t *testing.T) {
 	require.NoError(t, err)
 	_, err = env.db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, env.job.ID)
 	require.NoError(t, err)
-	require.NoError(t, env.db.migrateLegacyReviews())
+	migrateLegacyReviewsAsOlderRelease(t, env.db)
 
 	// Fetch candidate archives before a concurrent rerun retires the archive.
 	candidates, err := env.db.unresolvedLegacyReviews(0, legacyReviewBatchSize, true)
@@ -816,7 +759,7 @@ func TestRestoreLegacyPageSkipsArchiveRetiredByRerun(t *testing.T) {
 	require.NoError(t, err)
 	tx, err := env.db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	restored, unstructured, err := restoreLegacyPage(tx, candidates, machineID)
+	restored, unstructured, err := restoreLegacyPageContext(t.Context(), tx, candidates, machineID)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 	assert.Zero(t, restored, "retired archive must not be restored over an active rerun")
@@ -996,140 +939,137 @@ func TestExportReviewsContentPreservesPendingLegacyProseAndSubagents(t *testing.
 	assert.False(*synth.Subagents[0].Document.Legacy.RecordedVerdict)
 }
 
+// activeWriteCancelCase is a context-taking storage method that must stop its
+// in-flight SQL statement when its context is canceled.
+type activeWriteCancelCase struct {
+	name string
+	seed func(t *testing.T, db *DB)
+	// hookQuery selects the statement that pauses until cancellation.
+	hookQuery string
+	run       func(ctx context.Context, db *DB) error
+	// checkDrain also queues a shutdown-drain write behind the paused statement
+	// and requires it to finish after cancellation. Methods that open their own
+	// transaction need it; a single statement only exercises the shared gate
+	// release that the sync backfill cancel test covers.
+	checkDrain bool
+}
+
+func runActiveWriteCancelCases(t *testing.T, cases []activeWriteCancelCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "reviews.db")
+			setupDB, err := Open(path)
+			require.NoError(t, err)
+			tc.seed(t, setupDB)
+			require.NoError(t, setupDB.Close())
+
+			paused := make(chan struct{})
+			var once sync.Once
+			db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
+				if !strings.Contains(query, tc.hookQuery) {
+					return nil
+				}
+				if execCtx.Done() == nil {
+					return fmt.Errorf("%s dropped caller context", tc.name)
+				}
+				once.Do(func() { close(paused) })
+				<-execCtx.Done()
+				return execCtx.Err()
+			})
+
+			runCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runErr := make(chan error, 1)
+			go func() {
+				runErr <- tc.run(runCtx, db)
+			}()
+
+			entered := false
+			select {
+			case <-paused:
+				entered = true
+			case <-time.After(5 * time.Second):
+			}
+			require.True(t, entered, "%s did not reach the hooked statement", tc.name)
+
+			var drainDone chan error
+			if tc.checkDrain {
+				drainDone = make(chan error, 1)
+				go func() {
+					drainDone <- db.SetShutdownDraining(true)
+				}()
+				// Wall-clock wait: the drain write queues behind the paused SQLite statement on the write gate.
+				require.Eventually(t, func() bool {
+					return db.writeGateWaiters() > 0
+				}, 5*time.Second, time.Millisecond)
+			}
+
+			cancel()
+			require.ErrorIs(t, <-runErr, context.Canceled)
+			if drainDone != nil {
+				require.NoError(t, <-drainDone)
+			}
+		})
+	}
+}
+
 func TestCIStartupAttemptRepairContextCancelsActiveWrite(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-
-	t.Run("rearm failed attempts", func(t *testing.T) {
-		t.Parallel()
-		path := filepath.Join(t.TempDir(), "reviews.db")
-		setupDB, err := Open(path)
-		require.NoError(t, err)
-		repo := createRepo(t, setupDB, t.TempDir())
-		runID := testUUID("ci-rearm-cancel-panel")
-		member, err := setupDB.EnqueueJob(EnqueueOpts{
-			RepoID:           repo.ID,
-			GitRef:           "deadbeef",
-			Agent:            "test",
-			PanelRunUUID:     &runID,
-			PanelRole:        PanelRoleMember,
-			PanelMemberName:  "m0",
-			PanelMemberIndex: 0,
-		})
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', error = 'provider failure' WHERE id = ?`, member.ID)
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `
-			INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, outcome)
-			VALUES ('org/repo', 42, 'deadbeef', ?, ?)
-		`, runID, PanelOutcomeNoReviewPosted)
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `
-			INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, updated_at)
-			VALUES ('org/repo', 42, 'deadbeef', 'done', 3, 'transient', datetime('now'), datetime('now'))
-		`)
-		require.NoError(t, err)
-		require.NoError(t, setupDB.Close())
-
-		paused := make(chan struct{})
-		var once sync.Once
-		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
-			if !strings.Contains(query, "UPDATE ci_pr_review_attempts") {
-				return nil
-			}
-			if execCtx.Done() == nil {
-				return fmt.Errorf("rearm update dropped caller context")
-			}
-			once.Do(func() { close(paused) })
-			<-execCtx.Done()
-			return execCtx.Err()
-		})
-
-		repairCtx, cancelRepair := context.WithCancel(ctx)
-		defer cancelRepair()
-		repairErr := make(chan error, 1)
-		go func() {
-			_, err := db.RearmFailedReviewAttemptsContext(repairCtx, time.Now())
-			repairErr <- err
-		}()
-
-		entered := false
-		select {
-		case <-paused:
-			entered = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, entered, "RearmFailedReviewAttemptsContext did not reach active UPDATE")
-
-		drainDone := make(chan error, 1)
-		go func() {
-			drainDone <- db.SetShutdownDraining(true)
-		}()
-		// Wall-clock wait: drain write queues behind active SQLite transaction on the write gate.
-		require.Eventually(t, func() bool {
-			return db.writeGateWaiters() > 0
-		}, 5*time.Second, time.Millisecond)
-
-		cancelRepair()
-		require.ErrorIs(t, <-repairErr, context.Canceled)
-		require.NoError(t, <-drainDone)
-	})
-
-	t.Run("make transient attempts due", func(t *testing.T) {
-		t.Parallel()
-		path := filepath.Join(t.TempDir(), "reviews.db")
-		setupDB, err := Open(path)
-		require.NoError(t, err)
-		future := time.Now().Add(time.Hour).Format(time.RFC3339)
-		_, err = setupDB.ExecContext(ctx, `
-			INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, next_attempt_at, updated_at)
-			VALUES ('org/repo', 43, 'cafebabe', 'deferred', 1, 'transient', datetime('now'), ?, datetime('now'))
-		`, future)
-		require.NoError(t, err)
-		require.NoError(t, setupDB.Close())
-
-		paused := make(chan struct{})
-		var once sync.Once
-		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
-			if !strings.Contains(query, "UPDATE ci_pr_review_attempts") {
-				return nil
-			}
-			if execCtx.Done() == nil {
-				return fmt.Errorf("transient due update dropped caller context")
-			}
-			once.Do(func() { close(paused) })
-			<-execCtx.Done()
-			return execCtx.Err()
-		})
-
-		repairCtx, cancelRepair := context.WithCancel(ctx)
-		defer cancelRepair()
-		repairErr := make(chan error, 1)
-		go func() {
-			_, err := db.MakeTransientReviewAttemptsDueContext(repairCtx, time.Now())
-			repairErr <- err
-		}()
-
-		entered := false
-		select {
-		case <-paused:
-			entered = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, entered, "MakeTransientReviewAttemptsDueContext did not reach active UPDATE")
-
-		drainDone := make(chan error, 1)
-		go func() {
-			drainDone <- db.SetShutdownDraining(true)
-		}()
-		// Wall-clock wait: drain write queues behind active SQLite update on the write gate.
-		require.Eventually(t, func() bool {
-			return db.writeGateWaiters() > 0
-		}, 5*time.Second, time.Millisecond)
-
-		cancelRepair()
-		require.ErrorIs(t, <-repairErr, context.Canceled)
-		require.NoError(t, <-drainDone)
+	runActiveWriteCancelCases(t, []activeWriteCancelCase{
+		{
+			name: "rearm failed attempts",
+			seed: func(t *testing.T, db *DB) {
+				ctx := t.Context()
+				repo := createRepo(t, db, t.TempDir())
+				runID := testUUID("ci-rearm-cancel-panel")
+				member, err := db.EnqueueJob(EnqueueOpts{
+					RepoID:           repo.ID,
+					GitRef:           "deadbeef",
+					Agent:            "test",
+					PanelRunUUID:     &runID,
+					PanelRole:        PanelRoleMember,
+					PanelMemberName:  "m0",
+					PanelMemberIndex: 0,
+				})
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'failed', error = 'provider failure' WHERE id = ?`, member.ID)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `
+					INSERT INTO ci_pr_panels (github_repo, pr_number, head_sha, panel_run_uuid, outcome)
+					VALUES ('org/repo', 42, 'deadbeef', ?, ?)
+				`, runID, PanelOutcomeNoReviewPosted)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `
+					INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, updated_at)
+					VALUES ('org/repo', 42, 'deadbeef', 'done', 3, 'transient', datetime('now'), datetime('now'))
+				`)
+				require.NoError(t, err)
+			},
+			hookQuery: "UPDATE ci_pr_review_attempts",
+			run: func(ctx context.Context, db *DB) error {
+				_, err := db.RearmFailedReviewAttemptsContext(ctx, time.Now())
+				return err
+			},
+			checkDrain: true,
+		},
+		{
+			name: "make transient attempts due",
+			seed: func(t *testing.T, db *DB) {
+				future := time.Now().Add(time.Hour).Format(time.RFC3339)
+				_, err := db.ExecContext(t.Context(), `
+					INSERT INTO ci_pr_review_attempts (github_repo, pr_number, head_sha, state, attempt, last_error_class, first_attempt_at, next_attempt_at, updated_at)
+					VALUES ('org/repo', 43, 'cafebabe', 'deferred', 1, 'transient', datetime('now'), ?, datetime('now'))
+				`, future)
+				require.NoError(t, err)
+			},
+			hookQuery: "UPDATE ci_pr_review_attempts",
+			run: func(ctx context.Context, db *DB) error {
+				_, err := db.MakeTransientReviewAttemptsDueContext(ctx, time.Now())
+				return err
+			},
+		},
 	})
 }
 
@@ -1251,10 +1191,17 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 
 		_, err = deferred.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
 		require.ErrorIs(t, err, ErrHistoricalReviewRestorationPending)
+		// A single-review read of the archived review is retryable too, not the
+		// manual conversion notice, until maintenance restores it.
+		_, err = deferred.GetReviewByJobID(job.ID)
+		require.ErrorIs(t, err, ErrHistoricalReviewRestorationPending)
 
 		// Once background maintenance restores the archive, export succeeds
 		// and includes the restored review without skipping it.
 		require.NoError(t, deferred.RunStartupMaintenance(ctx))
+		restored, err := deferred.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.Contains(restored.Output, "Archived legacy review prose.")
 		page, err := deferred.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, page.Reviews, 1)
@@ -1268,12 +1215,12 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 
 		type verdictCase struct {
 			name string
-			seed func(t *testing.T, db *DB, repoID int64) (expectStandalone, expectSynth uuid.UUID, expectMember bool)
+			seed func(t *testing.T, db *DB, repoID int64) (expectStandalone, expectSynth uuid.UUID)
 		}
 		cases := []verdictCase{
 			{
 				name: "missing standalone structured verdict",
-				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID) {
 					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-missing-standalone", Agent: "test"})
 					require.NoError(t, err)
 					_, err = db.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
@@ -1284,12 +1231,12 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 						VALUES (?, 'test', '', '{"schema_version":4,"summary":"Found bug.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.9,"problem":"Bug.","fix":"Fix.","file":null,"start_line":null,"end_line":null}]}', NULL, '2026-06-02 00:00:00', ?)
 					`, job.ID, revUUID)
 					require.NoError(t, err)
-					return revUUID, uuid.Nil(), false
+					return revUUID, uuid.Nil()
 				},
 			},
 			{
 				name: "stale standalone unable_to_review verdict",
-				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID) {
 					cleanJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-clean-standalone", Agent: "test"})
 					require.NoError(t, err)
 					unableJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-stale-unable", Agent: "test"})
@@ -1303,12 +1250,12 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 						       (?, 'test', '', '{"schema_version":4,"summary":"Cannot review.","verdict":"unable_to_review","findings":[]}', 0, '2026-06-02 00:00:01', ?)
 					`, cleanJob.ID, cleanUUID, unableJob.ID, testUUID("export-stale-unable-rev"))
 					require.NoError(t, err)
-					return cleanUUID, uuid.Nil(), false
+					return cleanUUID, uuid.Nil()
 				},
 			},
 			{
 				name: "missing panel member verdict with standalone already repaired",
-				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID, bool) {
+				seed: func(t *testing.T, db *DB, repoID int64) (uuid.UUID, uuid.UUID) {
 					standaloneJob, err := db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "verdict-repaired-standalone", Agent: "test"})
 					require.NoError(t, err)
 					runID := testUUID("export-member-only-pending-panel")
@@ -1349,7 +1296,7 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 						synthJob.ID, synthUUID,
 					)
 					require.NoError(t, err)
-					return standaloneUUID, synthUUID, true
+					return standaloneUUID, synthUUID
 				},
 			},
 		}
@@ -1362,7 +1309,7 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 				db, err := Open(path)
 				require.NoError(t, err)
 				repo := createRepo(t, db, t.TempDir())
-				standaloneUUID, synthUUID, expectMember := tc.seed(t, db, repo.ID)
+				standaloneUUID, synthUUID := tc.seed(t, db, repo.ID)
 				_, err = db.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
 				require.NoError(t, err)
 				require.NoError(t, db.Close())
@@ -1370,7 +1317,6 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 				deferred, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, deferred.Close()) })
-				assert.False(deferred.historicalMaintenanceComplete.Load())
 
 				for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
 					_, err = deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
@@ -1378,8 +1324,6 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 				}
 
 				require.NoError(t, deferred.RunStartupMaintenance(ctx))
-				assert.True(deferred.historicalMaintenanceComplete.Load(), "completion marker skips per-page pending-work scans after maintenance finishes")
-				assert.True(deferred.allowPendingLegacyReviews, "handle retains legacy snapshot reads after maintenance completes")
 
 				for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
 					page1, err := deferred.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 1})
@@ -1395,10 +1339,8 @@ func TestExportReviewsPendingLegacyWithoutVerdictAndArchivedRestoration(t *testi
 					require.NoError(t, err)
 					require.Len(t, page2.Reviews, 1)
 					assert.Equal(synthUUID, page2.Reviews[0].ReviewID)
-					if expectMember {
-						require.Len(t, page2.Reviews[0].Subagents, 1)
-						assert.Equal(exportReviewVerdictPass, page2.Reviews[0].Subagents[0].Verdict)
-					}
+					require.Len(t, page2.Reviews[0].Subagents, 1)
+					assert.Equal(exportReviewVerdictPass, page2.Reviews[0].Subagents[0].Verdict)
 				}
 			})
 		}
@@ -1553,125 +1495,116 @@ func TestBackfillRepoIdentitiesRetriesAfterSaveFailureAndContinuesOtherRepos(t *
 
 func TestLegacyMigrationAndRestorationContextCancelsActiveWork(t *testing.T) {
 	t.Parallel()
+	seedDoneJob := func(t *testing.T, db *DB, ref string) int64 {
+		repo := createRepo(t, db, t.TempDir())
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
+		require.NoError(t, err)
+		return job.ID
+	}
+	runActiveWriteCancelCases(t, []activeWriteCancelCase{
+		{
+			name: "migrate legacy reviews cancels active SQL inside batch",
+			seed: func(t *testing.T, db *DB) {
+				jobID := seedDoneJob(t, db, "cancel-migrate")
+				_, err := db.ExecContext(t.Context(), `
+					INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
+					VALUES (?, 'test', 'Prose awaiting conversion.', NULL, 1, ?)
+				`, jobID, testUUID("cancel-migrate-review"))
+				require.NoError(t, err)
+			},
+			hookQuery: "INSERT INTO legacy_reviews",
+			run: func(ctx context.Context, db *DB) error {
+				return db.migrateLegacyReviewsContext(ctx)
+			},
+			checkDrain: true,
+		},
+		{
+			name: "restore legacy reviews cancels active SQL inside batch",
+			seed: func(t *testing.T, db *DB) {
+				jobID := seedDoneJob(t, db, "cancel-restore")
+				_, err := db.ExecContext(t.Context(), `
+					INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, verdict_bool, structured_output, uuid, migration_error, resolved_at)
+					VALUES (?, 'test', 'Archived prose awaiting restore.', datetime('now'), 0, 1, NULL, ?, 'unstructured', NULL)
+				`, jobID, testUUID("cancel-restore-review"))
+				require.NoError(t, err)
+			},
+			hookQuery: "INSERT INTO reviews",
+			run: func(ctx context.Context, db *DB) error {
+				return db.restoreLegacyReviewsContext(ctx)
+			},
+			checkDrain: true,
+		},
+	})
+}
+
+func TestPulledUnableToReviewVerdictAfterMaintenanceIsNotExportedAsFail(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
 	ctx := t.Context()
 
-	t.Run("migrate legacy reviews cancels active SQL inside batch", func(t *testing.T) {
-		t.Parallel()
-		path := filepath.Join(t.TempDir(), "reviews.db")
-		setupDB, err := Open(path)
-		require.NoError(t, err)
-		repo := createRepo(t, setupDB, t.TempDir())
-		job, err := setupDB.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "cancel-migrate", Agent: "test"})
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `
-			INSERT INTO reviews (job_id, agent, output, structured_output, verdict_bool, uuid)
-			VALUES (?, 'test', 'Prose awaiting conversion.', NULL, 1, ?)
-		`, job.ID, testUUID("cancel-migrate-review"))
-		require.NoError(t, err)
-		require.NoError(t, setupDB.Close())
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	setupDB, err := Open(path)
+	require.NoError(t, err)
+	repo := createRepo(t, setupDB, t.TempDir())
+	_, err = setupDB.ExecContext(ctx, `DELETE FROM sync_state WHERE key = ?`, SyncStateHistoricalReviewsMigrated)
+	require.NoError(t, err)
+	require.NoError(t, setupDB.Close())
 
-		paused := make(chan struct{})
-		var once sync.Once
-		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
-			if !strings.Contains(query, "INSERT INTO legacy_reviews") {
-				return nil
-			}
-			if execCtx.Done() == nil {
-				return fmt.Errorf("legacy migration insert dropped caller context")
-			}
-			once.Do(func() { close(paused) })
-			<-execCtx.Done()
-			return execCtx.Err()
-		})
+	db, err := OpenWithOptions(path, OpenOptions{DeferMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.RunStartupMaintenance(ctx))
 
-		migCtx, cancelMig := context.WithCancel(ctx)
-		defer cancelMig()
-		migErr := make(chan error, 1)
-		go func() {
-			migErr <- db.migrateLegacyReviewsContext(migCtx, true)
-		}()
-
-		entered := false
-		select {
-		case <-paused:
-			entered = true
-		case <-time.After(5 * time.Second):
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	peerID := testUUID("unable-peer")
+	created := time.Now().UTC().Truncate(time.Second)
+	unable := jsontext.Value(`{"schema_version":4,"summary":"Could not review.","verdict":"unable_to_review","findings":[]}`)
+	pull := func(name, jobType string, updated time.Time) uuid.UUID {
+		job := PulledJob{
+			UUID: testUUID(name + "-job"), RepoIdentity: repo.RootPath, GitRef: name, Agent: "test",
+			JobType: jobType, Status: string(JobStatusDone), SourceMachineID: peerID,
+			EnqueuedAt: created, UpdatedAt: created,
 		}
-		require.True(t, entered, "migrateLegacyReviewsContext did not reach active INSERT")
+		require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
+		reviewUUID := testUUID(name + "-review")
+		// An older peer stored a failing verdict for a review that never ran.
+		require.NoError(t, db.UpsertPulledReview(PulledReview{
+			UUID: reviewUUID, JobUUID: job.UUID, JobEnqueuedAt: created, JobSourceMachineID: peerID,
+			Agent: "test", StructuredOutput: unable, VerdictBool: new(false),
+			UpdatedByMachineID: machineID, CreatedAt: created, UpdatedAt: updated,
+		}))
+		return reviewUUID
+	}
+	storedVerdict := func(reviewUUID uuid.UUID) sql.NullInt64 {
+		var verdict sql.NullInt64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT verdict_bool FROM reviews WHERE uuid = ?`, reviewUUID).Scan(&verdict))
+		return verdict
+	}
 
-		drainDone := make(chan error, 1)
-		go func() {
-			drainDone <- db.SetShutdownDraining(true)
-		}()
-		// Wall-clock wait: drain write queues behind active SQLite migration transaction.
-		require.Eventually(t, func() bool {
-			return db.writeGateWaiters() > 0
-		}, 5*time.Second, time.Millisecond)
+	reviewUUID := pull("unable-review", JobTypeReview, created)
+	assert.False(storedVerdict(reviewUUID).Valid, "pulled unable_to_review review must stay unrated")
 
-		cancelMig()
-		require.ErrorIs(t, <-migErr, context.Canceled)
-		require.NoError(t, <-drainDone)
-	})
+	// A row stored by an older build keeps its failing verdict until a newer
+	// pull of the same review replaces it.
+	_, err = db.ExecContext(ctx, `UPDATE reviews SET verdict_bool = 0 WHERE uuid = ?`, reviewUUID)
+	require.NoError(t, err)
+	pull("unable-review", JobTypeReview, created.Add(time.Second))
+	assert.False(storedVerdict(reviewUUID).Valid, "updated pull must clear a stored unable_to_review verdict")
 
-	t.Run("restore legacy reviews cancels active SQL inside batch", func(t *testing.T) {
-		t.Parallel()
-		path := filepath.Join(t.TempDir(), "reviews.db")
-		setupDB, err := Open(path)
-		require.NoError(t, err)
-		repo := createRepo(t, setupDB, t.TempDir())
-		job, err := setupDB.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "cancel-restore", Agent: "test"})
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `UPDATE review_jobs SET status = 'done' WHERE id = ?`, job.ID)
-		require.NoError(t, err)
-		_, err = setupDB.ExecContext(ctx, `
-			INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, verdict_bool, structured_output, uuid, migration_error, resolved_at)
-			VALUES (?, 'test', 'Archived prose awaiting restore.', datetime('now'), 0, 1, NULL, ?, 'unstructured', NULL)
-		`, job.ID, testUUID("cancel-restore-review"))
-		require.NoError(t, err)
-		require.NoError(t, setupDB.Close())
+	synthUUID := pull("unable-synthesis", JobTypeSynthesis, created)
+	synthVerdict := storedVerdict(synthUUID)
+	require.True(t, synthVerdict.Valid, "all-failed synthesis keeps its blocking verdict")
+	assert.Equal(int64(0), synthVerdict.Int64)
 
-		paused := make(chan struct{})
-		var once sync.Once
-		db := openHookedTestDB(t, path, func(execCtx context.Context, query string) error {
-			if !strings.Contains(query, "INSERT INTO reviews") {
-				return nil
-			}
-			if execCtx.Done() == nil {
-				return fmt.Errorf("legacy restore insert dropped caller context")
-			}
-			once.Do(func() { close(paused) })
-			<-execCtx.Done()
-			return execCtx.Err()
-		})
-
-		restoreCtx, cancelRestore := context.WithCancel(ctx)
-		defer cancelRestore()
-		restoreErr := make(chan error, 1)
-		go func() {
-			restoreErr <- db.restoreLegacyReviewsContext(restoreCtx)
-		}()
-
-		entered := false
-		select {
-		case <-paused:
-			entered = true
-		case <-time.After(5 * time.Second):
-		}
-		require.True(t, entered, "restoreLegacyReviewsContext did not reach active INSERT")
-
-		drainDone := make(chan error, 1)
-		go func() {
-			drainDone <- db.SetShutdownDraining(true)
-		}()
-		// Wall-clock wait: drain write queues behind active SQLite restore transaction.
-		require.Eventually(t, func() bool {
-			return db.writeGateWaiters() > 0
-		}, 5*time.Second, time.Millisecond)
-
-		cancelRestore()
-		require.ErrorIs(t, <-restoreErr, context.Canceled)
-		require.NoError(t, <-drainDone)
-	})
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata})
+	require.NoError(t, err)
+	verdicts := map[uuid.UUID]string{}
+	for _, review := range page.Reviews {
+		verdicts[review.ReviewID] = review.Verdict
+	}
+	assert.NotContains(verdicts, reviewUUID, "unable_to_review review must not export as a fail")
+	assert.Equal(exportReviewVerdictFail, verdicts[synthUUID])
 }

@@ -79,6 +79,18 @@ func archiveAsOlderRelease(t *testing.T, db *DB) {
 	require.NoError(t, err)
 }
 
+// migrateLegacyReviewsAsOlderRelease runs the legacy migration and then deletes
+// the reviews it kept in place as unstructured text, leaving the archived-only
+// rows that older releases left for restoration.
+func migrateLegacyReviewsAsOlderRelease(t *testing.T, db *DB) {
+	t.Helper()
+	require.NoError(t, db.migrateLegacyReviews())
+	_, err := db.ExecContext(t.Context(), `DELETE FROM reviews
+ WHERE uuid IN (SELECT uuid FROM legacy_reviews WHERE resolved_at IS NULL)
+ AND CASE WHEN json_valid(structured_output) THEN json_extract(structured_output, '$.legacy') END IS NOT NULL`)
+	require.NoError(t, err)
+}
+
 type storedLegacyReview struct {
 	output, document, createdAt, updatedAt string
 	closed                                 bool
@@ -147,9 +159,11 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 			{"severity":"medium","kind":null,"topic":null,"confidence":null,"problem":"The cache is never invalidated.","fix":"Invalidate on write.","file":null,"start_line":null,"end_line":null,"location":null}]}`, got.document)
 	})
 
-	t.Run("prose stays archived with the refusal reason", func(t *testing.T) {
-		_, err := env.db.GetReviewByJobID(prose.jobID)
-		require.ErrorIs(t, err, ErrLegacyReviewMigration)
+	t.Run("prose stays readable as unstructured text and archived with the refusal reason", func(t *testing.T) {
+		review, err := env.db.GetReviewByJobID(prose.jobID)
+		require.NoError(t, err)
+		assert.Contains(t, review.Output, "Unstructured historical review")
+		assert.Equal(t, VerdictFail, review.Verdict())
 		records, err := env.db.UnresolvedLegacyReviews()
 		require.NoError(t, err)
 		require.Len(t, records, 1)
@@ -173,7 +187,7 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 	t.Run("converted reviews are exported again", func(t *testing.T) {
 		page, err := env.db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
 		require.NoError(t, err)
-		require.Len(t, page.Reviews, 4, "the prose review stays out of the export")
+		require.Len(t, page.Reviews, 5, "the prose review is exported as unstructured text")
 		var contents []string
 		for _, review := range page.Reviews {
 			assert.Equal(t, "2026-01-05T00:00:00Z", review.CompletedAt)
@@ -318,8 +332,9 @@ func TestConvertLegacySynthesisReviews(t *testing.T) {
 	require.Len(t, doc.Findings, 1)
 	assert.Equal(t, []int{2}, doc.Findings[0].Sources, "the stated reviewer is matched to its review number")
 
-	_, err = env.db.GetReviewByJobID(unattributed)
-	require.ErrorIs(t, err, ErrLegacyReviewMigration)
+	kept, err := env.db.GetReviewByJobID(unattributed)
+	require.NoError(t, err)
+	assert.Contains(t, kept.Output, "Unstructured historical review")
 	var reason string
 	require.NoError(t, env.db.QueryRowContext(t.Context(), `SELECT migration_error FROM legacy_reviews WHERE job_id = ? AND resolved_at IS NULL`, unattributed).Scan(&reason))
 	assert.Contains(t, reason, "automatic conversion refused (unrecoverable_sources)")

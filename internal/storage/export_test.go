@@ -101,7 +101,7 @@ func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 		{"closed first", nil, true, "SCAN rv USING INDEX idx_reviews_export_completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := exportReviewRowsQuery(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly}, tc.cursor)
+			query, args := exportReviewRowsQueryWithPending(ExportReviewsOptions{Profile: ExportProfileMetadata, Limit: 500, ClosedOnly: tc.closedOnly}, tc.cursor, false)
 			plan := queryPlan(t, db, query, args...)
 			assert := assert.New(t)
 			assert.Contains(plan, tc.access)

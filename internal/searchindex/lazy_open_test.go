@@ -117,7 +117,7 @@ func TestReconcilerLazyOpenServes503UntilOpenCompletes(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 
-	require.NoError(t, reconciler.CloseIndex(nil))
+	require.NoError(t, reconciler.CloseIndex())
 	assert.Nil(reconciler.Index())
 	_, _, err = opened.ActiveGeneration(ctx)
 	require.Error(t, err)
@@ -191,7 +191,7 @@ func TestReconcilerLazyOpenRetriesAfterFailure(t *testing.T) {
 
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
-	require.NoError(t, reconciler.CloseIndex(nil))
+	require.NoError(t, reconciler.CloseIndex())
 }
 
 func TestReconcilerLazyOpenLogsErrorsAndStopsOnCapabilityError(t *testing.T) {

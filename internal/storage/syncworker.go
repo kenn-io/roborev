@@ -61,15 +61,15 @@ type SyncWorker struct {
 	stopCh                    chan struct{}
 	doneCh                    chan struct{}
 	readyCh                   <-chan struct{}
-	mu                        sync.Mutex                    // protects running, pgPool, health state, and callbacks
-	syncMu                    *semaphore.Weighted           // queues sync operations in arrival order
-	connectMu                 sync.Mutex                    // serializes connect operations
-	backfillSem               *semaphore.Weighted           // serializes background startup backfills with ctx cancellation
-	backfillCancels           map[uint64]context.CancelFunc // protected by mu; cancels in-flight startup backfills on shutdown drain
-	backfillSeq               uint64                        // protected by mu; unique key for backfillCancels
-	backfillCanceled          bool                          // protected by mu; prevents starting new startup backfills once shutdown drain starts
-	workerCtx                 context.Context               //nolint:containedctx // SyncWorker run lifetime; protected by mu and canceled on Stop
-	backfillResumeWG          sync.WaitGroup                // tracks resumed startup backfills; joined in run() before closing doneCh
+	mu                        sync.Mutex          // protects running, pgPool, health state, and callbacks
+	syncMu                    *semaphore.Weighted // queues sync operations in arrival order
+	connectMu                 sync.Mutex          // serializes connect operations
+	backfillSem               *semaphore.Weighted // serializes background startup backfills with ctx cancellation
+	backfillStop              context.Context     //nolint:containedctx // startup backfill lifetime until shutdown drain; protected by mu and replaced by Start and ResumeStartupBackfills
+	backfillStopCancel        context.CancelFunc  // protected by mu; cancels backfillStop on shutdown drain
+	activeBackfills           atomic.Int32        // in-flight startup backfills
+	workerCtx                 context.Context     //nolint:containedctx // SyncWorker run lifetime; protected by mu and canceled on Stop
+	backfillResumeWG          sync.WaitGroup      // tracks resumed startup backfills; joined in run() before closing doneCh
 	sourceMachineIDBackfilled atomic.Bool
 	repoIdentitiesBackfilled  atomic.Bool
 	running                   bool
@@ -104,32 +104,22 @@ func (w *SyncWorker) SetReadySignal(ch <-chan struct{}) {
 // leaving the sync worker and its PostgreSQL pool open for FinalPush.
 func (w *SyncWorker) CancelStartupBackfills() {
 	w.mu.Lock()
-	w.backfillCanceled = true
-	cancels := make([]context.CancelFunc, 0, len(w.backfillCancels))
-	for _, cancel := range w.backfillCancels {
-		cancels = append(cancels, cancel)
-	}
-	clear(w.backfillCancels)
+	cancel := w.backfillStopCancel
 	w.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
+	cancel()
 }
 
 // HasActiveStartupBackfills reports whether a background startup backfill is
 // currently in flight.
 func (w *SyncWorker) HasActiveStartupBackfills() bool {
-	w.mu.Lock()
-	active := len(w.backfillCancels) > 0
-	w.mu.Unlock()
-	return active
+	return w.activeBackfills.Load() > 0
 }
 
 // ResumeStartupBackfills re-enables unfinished startup backfills when shutdown
 // preparation fails and the daemon continues serving.
 func (w *SyncWorker) ResumeStartupBackfills() {
 	w.mu.Lock()
-	w.backfillCanceled = false
+	w.resetBackfillStopLocked()
 	running := w.running
 	ctx := w.workerCtx
 	if running && ctx != nil && (!w.sourceMachineIDBackfilled.Load() || !w.repoIdentitiesBackfilled.Load()) {
@@ -140,26 +130,33 @@ func (w *SyncWorker) ResumeStartupBackfills() {
 	w.mu.Unlock()
 }
 
+// resetBackfillStopLocked replaces a canceled backfill stop context so new
+// startup backfills can run again. The caller holds mu.
+func (w *SyncWorker) resetBackfillStopLocked() {
+	if w.backfillStop.Err() != nil {
+		w.backfillStop, w.backfillStopCancel = context.WithCancel(context.Background())
+	}
+}
+
+// withBackfillCancel derives a startup backfill context that
+// CancelStartupBackfills also cancels, and counts it as in flight until the
+// returned cleanup runs. After CancelStartupBackfills it returns a canceled
+// context until Start or ResumeStartupBackfills.
 func (w *SyncWorker) withBackfillCancel(ctx context.Context) (context.Context, func()) {
-	bfCtx, cancel := context.WithCancel(ctx)
 	w.mu.Lock()
-	if w.backfillCanceled {
-		w.mu.Unlock()
+	stop := w.backfillStop
+	w.mu.Unlock()
+	bfCtx, cancel := context.WithCancel(ctx)
+	if stop.Err() != nil {
 		cancel()
 		return bfCtx, func() {}
 	}
-	if w.backfillCancels == nil {
-		w.backfillCancels = make(map[uint64]context.CancelFunc)
-	}
-	w.backfillSeq++
-	id := w.backfillSeq
-	w.backfillCancels[id] = cancel
-	w.mu.Unlock()
+	stopAfter := context.AfterFunc(stop, cancel)
+	w.activeBackfills.Add(1)
 	return bfCtx, func() {
-		w.mu.Lock()
-		delete(w.backfillCancels, id)
-		w.mu.Unlock()
+		stopAfter()
 		cancel()
+		w.activeBackfills.Add(-1)
 	}
 }
 
@@ -332,13 +329,18 @@ func (w *SyncWorker) PublishSearchVectors(
 
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
+	// Startup backfills have no caller context; Stop and shutdown drain end
+	// them through workerCtx and CancelStartupBackfills.
+	backfillStop, backfillStopCancel := context.WithCancel(context.Background())
 	return &SyncWorker{
-		db:          db,
-		cfg:         cfg,
-		stopCh:      make(chan struct{}),
-		doneCh:      make(chan struct{}),
-		syncMu:      semaphore.NewWeighted(1),
-		backfillSem: semaphore.NewWeighted(1),
+		db:                 db,
+		cfg:                cfg,
+		stopCh:             make(chan struct{}),
+		doneCh:             make(chan struct{}),
+		syncMu:             semaphore.NewWeighted(1),
+		backfillSem:        semaphore.NewWeighted(1),
+		backfillStop:       backfillStop,
+		backfillStopCancel: backfillStopCancel,
 	}
 }
 
@@ -387,7 +389,7 @@ func (w *SyncWorker) Start() error {
 	w.doneCh = doneCh
 
 	w.running = true
-	w.backfillCanceled = false
+	w.resetBackfillStopLocked()
 	// Snapshot skipInitialSync under lock so the goroutine reads
 	// an immutable copy — no race with a hypothetical late setter.
 	skipSync := w.skipInitialSync
@@ -559,10 +561,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	w.passError = nil
 	stats := &SyncStats{}
 
-	// Backfill missing source_machine_id before pushing; never stall manual
-	// sync behind a background repo-identity backfill waiting on a hung remote.
+	// Backfill missing source_machine_id before pushing. Repo identities need
+	// git remote lookups that can stall, so only the periodic loop retries them.
 	w.ensureSourceMachineIDBackfill(ctx)
-	w.tryRepoIdentitiesBackfill(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -760,7 +761,13 @@ func (w *SyncWorker) ensureSourceMachineIDBackfill(ctx context.Context) {
 	}
 	bfCtx, cleanup := w.withBackfillCancel(ctx)
 	defer cleanup()
-	if bfCtx.Err() != nil {
+	w.backfillSourceMachineID(bfCtx)
+}
+
+// backfillSourceMachineID runs the source-machine backfill under a context
+// that withBackfillCancel already derived.
+func (w *SyncWorker) backfillSourceMachineID(bfCtx context.Context) {
+	if w.sourceMachineIDBackfilled.Load() || bfCtx.Err() != nil {
 		return
 	}
 	if err := w.db.BackfillSourceMachineIDContext(bfCtx); err != nil {
@@ -772,21 +779,8 @@ func (w *SyncWorker) ensureSourceMachineIDBackfill(ctx context.Context) {
 	w.sourceMachineIDBackfilled.Store(true)
 }
 
-func (w *SyncWorker) tryRepoIdentitiesBackfill(ctx context.Context) {
-	if w.db == nil || w.repoIdentitiesBackfilled.Load() || ctx.Err() != nil {
-		return
-	}
-	bfCtx, cleanup := w.withBackfillCancel(ctx)
-	defer cleanup()
-	if bfCtx.Err() != nil || !w.backfillSem.TryAcquire(1) {
-		return
-	}
-	defer w.backfillSem.Release(1)
-	w.runStartupBackfillsLocked(bfCtx)
-}
-
 func (w *SyncWorker) runStartupBackfillsLocked(ctx context.Context) {
-	w.ensureSourceMachineIDBackfill(ctx)
+	w.backfillSourceMachineID(ctx)
 	if ctx.Err() != nil || w.repoIdentitiesBackfilled.Load() {
 		return
 	}
@@ -996,11 +990,9 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			if !w.sourceMachineIDBackfilled.Load() || !w.repoIdentitiesBackfilled.Load() {
-				w.ensureStartupBackfills(ctx)
-				if ctx.Err() != nil {
-					return
-				}
+			w.ensureStartupBackfills(ctx)
+			if ctx.Err() != nil {
+				return
 			}
 			if err := w.doSync(); err != nil {
 				log.Printf("Sync: error: %v", err)

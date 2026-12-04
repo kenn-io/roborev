@@ -1,6 +1,7 @@
 package searchindex
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -179,7 +180,7 @@ func (r *Reconciler) Index() *Index {
 
 // CloseIndex marks the reconciler closed and closes its opened sidecar, if any.
 // Callers must stop Run before calling CloseIndex.
-func (r *Reconciler) CloseIndex(closeFn func(*Index) error) error {
+func (r *Reconciler) CloseIndex() error {
 	r.mu.Lock()
 	r.indexClosed = true
 	index := r.index
@@ -188,10 +189,7 @@ func (r *Reconciler) CloseIndex(closeFn func(*Index) error) error {
 	if index == nil {
 		return nil
 	}
-	if closeFn == nil {
-		return index.Close()
-	}
-	return closeFn(index)
+	return index.Close()
 }
 
 func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
@@ -216,7 +214,11 @@ func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
 			r.mu.Lock()
 			r.health.IndexOpenFailed = true
 			r.mu.Unlock()
-			log.Printf("Warning: %v", err)
+			if _, permanent := errors.AsType[*CapabilityError](err); permanent {
+				log.Printf("Warning: %v; search stays off until the daemon restarts", err)
+			} else {
+				log.Printf("Warning: %v; retrying", err)
+			}
 		}
 		return nil, err
 	}
@@ -224,10 +226,7 @@ func (r *Reconciler) ensureIndex(ctx context.Context) (*Index, error) {
 	if r.indexClosed || ctx.Err() != nil {
 		r.mu.Unlock()
 		_ = index.Close()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, context.Canceled
+		return nil, cmp.Or(ctx.Err(), context.Canceled)
 	}
 	r.index = index
 	r.health.IndexPending = false
@@ -248,7 +247,7 @@ func (r *Reconciler) Health() HealthSnapshot {
 
 // Run reconciles immediately on startup, then on wakes and safety sweeps.
 func (r *Reconciler) Run(ctx context.Context) error {
-	if r.embedder != nil && r.Index() != nil {
+	if r.embedder != nil {
 		r.notePlannedGeneration(ctx)
 	}
 	for {

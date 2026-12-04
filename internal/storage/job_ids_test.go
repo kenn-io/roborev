@@ -66,7 +66,7 @@ func TestMigrateJobIDsPreservesHistory(t *testing.T) {
 	}
 	require.NoError(t, tx.Commit())
 	orphan := seedLegacyMarkdownReview(t, db, repo.ID, "orphan", "An orphan archive reserves its old ID.", 0, false)
-	require.NoError(t, db.migrateLegacyReviews())
+	migrateLegacyReviewsAsOlderRelease(t, db)
 	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE id = ?`, orphan.jobID)
 	require.NoError(t, err)
 	var indexesBefore int

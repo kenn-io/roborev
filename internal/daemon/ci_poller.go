@@ -162,8 +162,7 @@ type CIPoller struct {
 	readyCh               <-chan struct{}
 	cancelFunc            context.CancelFunc // cancels the context for external commands
 	startupRepairCancel   context.CancelFunc // guarded by mu; cancels in-flight startup attempt repair on shutdown drain
-	startupRepairCanceled bool               // guarded by mu; pauses startup repair and polling while shutdown drain is prepared
-	startupRepairResumeCh chan struct{}      // guarded by mu; closed by ResumeStartupRepair if shutdown preparation fails
+	startupRepairResumeCh chan struct{}      // guarded by mu; non-nil while shutdown preparation pauses startup repair and polling; closed by ResumeStartupRepair
 	mu                    sync.Mutex
 	running               bool
 	stopping              bool
@@ -331,7 +330,6 @@ func (p *CIPoller) Start() error {
 	p.eventDoneCh = make(chan struct{})
 	p.cancelFunc = cancel
 	p.startupRepairCancel = nil
-	p.startupRepairCanceled = false
 	p.startupRepairResumeCh = nil
 	p.running = true
 	p.initialPollPending = true
@@ -493,8 +491,7 @@ func (p *CIPoller) SetReadySignal(ch <-chan struct{}) {
 // Call ResumeStartupRepair if shutdown preparation fails and the daemon keeps serving.
 func (p *CIPoller) CancelStartupRepair() {
 	p.mu.Lock()
-	if !p.startupRepairCanceled {
-		p.startupRepairCanceled = true
+	if p.startupRepairResumeCh == nil {
 		p.startupRepairResumeCh = make(chan struct{})
 	}
 	cancel := p.startupRepairCancel
@@ -508,12 +505,8 @@ func (p *CIPoller) CancelStartupRepair() {
 // when shutdown preparation fails and the daemon continues serving.
 func (p *CIPoller) ResumeStartupRepair() {
 	p.mu.Lock()
-	var resumeCh chan struct{}
-	if p.startupRepairCanceled {
-		p.startupRepairCanceled = false
-		resumeCh = p.startupRepairResumeCh
-		p.startupRepairResumeCh = nil
-	}
+	resumeCh := p.startupRepairResumeCh
+	p.startupRepairResumeCh = nil
 	p.mu.Unlock()
 	if resumeCh != nil {
 		close(resumeCh)
@@ -522,12 +515,8 @@ func (p *CIPoller) ResumeStartupRepair() {
 
 func (p *CIPoller) startupRepairPausedCh() <-chan struct{} {
 	p.mu.Lock()
-	var ch <-chan struct{}
-	if p.startupRepairCanceled {
-		ch = p.startupRepairResumeCh
-	}
-	p.mu.Unlock()
-	return ch
+	defer p.mu.Unlock()
+	return p.startupRepairResumeCh
 }
 
 func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interval time.Duration) {
@@ -586,7 +575,7 @@ func (p *CIPoller) run(ctx context.Context, stopCh, doneCh chan struct{}, interv
 
 func (p *CIPoller) runStartupAttemptRepair(ctx context.Context) bool {
 	p.mu.Lock()
-	if p.startupRepairCanceled {
+	if p.startupRepairResumeCh != nil {
 		p.mu.Unlock()
 		return false
 	}

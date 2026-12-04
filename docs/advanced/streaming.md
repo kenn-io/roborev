@@ -108,14 +108,22 @@ response alone does not indicate healthy polling.
 
 The `ready` field reports whether the daemon can accept and process work. It
 requires a healthy database, workers, and review agents, and when CI polling is
-enabled, an active poller without discovery or repository polling errors.
-Initial CI poll progress, outstanding review failures while retries run, a
-disconnected or migrating sync connection, and a missing cost usage source keep
-`healthy` false while leaving `ready` true. Deployment checks may use `ready`;
-availability monitoring must use `healthy`.
+enabled, an active poller without discovery or repository polling errors. These
+conditions keep `healthy` false while leaving `ready` true:
 
-A missing cost usage source also leaves CI recovery information intact because
-reviews can run without cost accounting.
+- initial CI poll progress
+- outstanding review failures while retries run
+- a disconnected or migrating sync connection
+- a missing cost usage source
+- a search index that is still opening or could not be opened (the `search`
+    component)
+- startup database maintenance that failed and is retrying (the `maintenance`
+    component)
+
+Deployment checks may use `ready`; availability monitoring must use `healthy`.
+
+Because a missing cost usage source leaves `ready` true, the `ci` component
+still shows its recovery information.
 
 Polling continues for other pull requests and repositories after a failure. Each
 repository stays unhealthy until its next successful poll or until a successful

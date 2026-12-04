@@ -198,16 +198,12 @@ func (db *DB) MakeTransientReviewAttemptsDueContext(ctx context.Context, now tim
 	return n, nil
 }
 
-// RearmFailedReviewAttempts grants exhausted reviews a fresh retry budget on
+// RearmFailedReviewAttemptsContext grants exhausted reviews a fresh retry budget on
 // daemon startup, when an operator may have repaired an agent or provider.
 // The normal poll never calls this: repeated failures still exhaust the usual
 // budget. Retain error details until a review is delivered so restart alone
 // does not clear failure health. Empty results and permanent GitHub failures
 // are not agent failures and remain terminal.
-func (db *DB) RearmFailedReviewAttempts(now time.Time) (int64, error) {
-	return db.RearmFailedReviewAttemptsContext(context.Background(), now)
-}
-
 func (db *DB) RearmFailedReviewAttemptsContext(ctx context.Context, now time.Time) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

@@ -31,11 +31,7 @@ var (
 	daemonDiscover = uiRuntimeInfo
 )
 
-var (
-	openDaemonSearchIndex  = searchindex.Open
-	closeDaemonSearchIndex = func(index *searchindex.Index) error { return index.Close() }
-	runDaemonServer        = runDaemonWithSearch
-)
+var runDaemonServer = runDaemonWithSearch
 
 type daemonSearch struct {
 	path       string
@@ -62,7 +58,7 @@ func newDaemonSearch(
 	var embedder searchindex.Embedder
 	reconcilerConfig := searchindex.ReconcilerConfig{
 		OpenIndex: func(openCtx context.Context) (*searchindex.Index, error) {
-			index, err := openDaemonSearchIndex(openCtx, path)
+			index, err := searchindex.Open(openCtx, path)
 			if err != nil {
 				return nil, fmt.Errorf("open search sidecar: %w", err)
 			}
@@ -144,7 +140,7 @@ func logGlobalConfigDiagnostics(path string, cfg *config.Config) {
 func (s *daemonSearch) Close() error {
 	s.closeOnce.Do(func() {
 		if s.reconciler != nil {
-			s.closeErr = s.reconciler.CloseIndex(closeDaemonSearchIndex)
+			s.closeErr = s.reconciler.CloseIndex()
 		}
 	})
 	return s.closeErr
@@ -528,14 +524,23 @@ func daemonRunCmd() *cobra.Command {
 	return cmd
 }
 
+// stopDaemonWithRetry repeats stop while shutdown preparation fails. A
+// teardown error ends the loop, because Stop returns it again on every call.
 func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {
-	_, _ = backoff.Retry(context.Background(), func() (struct{}, error) {
-		return struct{}{}, stop()
+	_, err := backoff.Retry(context.Background(), func() (struct{}, error) {
+		err := stop()
+		if err != nil && !errors.Is(err, daemon.ErrShutdownPreparation) {
+			return struct{}{}, backoff.Permanent(err)
+		}
+		return struct{}{}, err
 	}, backoff.WithBackOff(backoff.NewConstantBackOff(retryDelay)),
 		backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 		backoff.WithNotify(func(err error, _ time.Duration) {
 			log.Printf("Prepare daemon shutdown failed; retrying: %v", err)
 		}))
+	if err != nil {
+		log.Printf("Daemon shutdown finished with errors: %v", err)
+	}
 }
 
 // interruptRunningJobs returns running attempts to the queue on Ctrl-C, so the
