@@ -29,6 +29,7 @@ func TestAgentsViewRequiresRawSuffixAcknowledgement(t *testing.T) {
 			defer srv.Close()
 			usage, err := FetchForSessionWithConfig(t.Context(), "raw-id", FetchConfig{AgentsViewURL: srv.URL})
 			require.ErrorContains(t, err, "does not acknowledge raw session ID lookup")
+			require.ErrorIs(t, err, ErrUsageProviderOutage)
 			assert.Nil(t, usage)
 			assert.Equal(t, 2, calls)
 		})

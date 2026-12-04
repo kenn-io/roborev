@@ -963,19 +963,6 @@ func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
 	}
 }
 
-func TestLookupSessionUsageRejectsOldRawIDResolver(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/usage") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		fmt.Fprint(w, `{"ids":[],"raw_suffix":false}`)
-	}))
-	t.Cleanup(server.Close)
-	_, err := LookupSessionUsage(t.Context(), "session", FetchConfig{AgentsViewURL: server.URL, Timeout: time.Second})
-	assert.ErrorIs(t, err, ErrUsageProviderOutage)
-}
-
 func TestLookupSessionUsageHTTPSeparatesUnindexedFromUnusedSessions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

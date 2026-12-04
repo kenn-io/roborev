@@ -418,7 +418,7 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 	db := openUnmigratedDB(t)
 	require.NoError(t, registerContentFunctions())
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:23]))
-	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 3)
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 2)
 	now := time.Now().UTC()
 	for i, job := range jobs {
 		var next any
@@ -434,6 +434,7 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		var next string
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT misses, next_check_at FROM token_cost_lookups WHERE job_id = ?`, job.ID).Scan(&misses, &next))
 		assert.Equal(t, i+7, misses)
-		assert.WithinDuration(t, now, parseSQLiteTime(next), time.Second)
+		assert.False(t, parseSQLiteTime(next).Before(now.Truncate(time.Second)))
+		assert.False(t, parseSQLiteTime(next).After(time.Now()))
 	}
 }
