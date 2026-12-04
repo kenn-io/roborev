@@ -49,7 +49,8 @@ func isSSHRemote(remote string) bool {
 
 // scpHostPath returns the host and path of an SCP-style remote, [user@]host:path.
 func scpHostPath(remote string) (string, string, bool) {
-	if user, after, found := strings.Cut(remote, "@"); found {
+	if at, colon := strings.IndexByte(remote, '@'), strings.IndexByte(remote, ':'); at >= 0 && (colon < 0 || at < colon) {
+		user, after := remote[:at], remote[at+1:]
 		if user == "" || strings.ContainsAny(user, `:/\`) {
 			return "", "", false
 		}

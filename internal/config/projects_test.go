@@ -134,6 +134,7 @@ display_name = "Project A"
 }
 
 func TestProjectRemoteIdentity(t *testing.T) {
+	assert.Equal(t, "example.com/team/project@2", projectRemoteIdentity("example.com:team/project@2.git"))
 	for _, remote := range []string{
 		"git@example.com:team/project-a.git",
 		"ssh://git@EXAMPLE.COM/team/project-a.git",
