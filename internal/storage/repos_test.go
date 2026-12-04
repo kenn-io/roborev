@@ -530,7 +530,10 @@ func TestGetRepoByName(t *testing.T) {
 
 func TestFindRepo(t *testing.T) {
 	t.Parallel()
+	// SQLite CURRENT_TIMESTAMP has 1-second UTC resolution.
+	before := time.Now().UTC().Truncate(time.Second)
 	db, repo := setupDBAndRepo(t, "findrepo-test")
+	after := time.Now().UTC()
 	initialPath := repo.RootPath
 
 	t.Run("find by path", func(t *testing.T) {
@@ -552,8 +555,8 @@ func TestFindRepo(t *testing.T) {
 		require.NoError(t, err, "FindRepo failed: %v")
 
 		assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
-		// Should be recent (within the last minute)
-		assert.LessOrEqual(t, time.Since(found.CreatedAt), time.Minute)
+		assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
+		assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
 	})
 
 	t.Run("not found", func(t *testing.T) {

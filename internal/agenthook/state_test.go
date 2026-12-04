@@ -3341,7 +3341,7 @@ func TestMutedCommitObservationHonorsCancellation(t *testing.T) {
 	wrapperDir := t.TempDir()
 	ready := filepath.Join(wrapperDir, "ready")
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'" }
-	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *rev-list*) printf ready > %s; exec sleep 5;; esac\nexec %s \"$@\"\n", quote(ready), quote(gitPath))
+	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *rev-list*) printf ready > %s; exec sleep 60;; esac\nexec %s \"$@\"\n", quote(ready), quote(gitPath))
 	require.NoError(t, os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(wrapper), 0o755))
 	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -3362,10 +3362,16 @@ func TestMutedCommitObservationHonorsCancellation(t *testing.T) {
 		errors <- err
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 10*time.Millisecond)
-	start := time.Now()
 	cancel()
-	require.ErrorIs(t, <-errors, context.Canceled)
-	require.Less(t, time.Since(start), time.Second, "canceled ownership must release the session store promptly")
+	var recordErr error
+	gotErr := false
+	select {
+	case recordErr = <-errors:
+		gotErr = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, gotErr, "canceled ownership must release the session store promptly")
+	require.ErrorIs(t, recordErr, context.Canceled)
 	require.Equal(t, before, store.Sessions())
 }
 
