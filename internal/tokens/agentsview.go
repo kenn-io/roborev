@@ -144,7 +144,7 @@ func fetchForSessionAgentsView(ctx context.Context, id string, cfg FetchConfig) 
 	// AgentsView v0.46.1 acknowledges literal raw-suffix matching. Older
 	// resolvers may ignore the query and return unrelated substring matches.
 	if !resolved.RawSuffix {
-		return nil, fmt.Errorf("%w: AgentsView server does not acknowledge raw session ID lookup", ErrUsageProviderOutage)
+		return nil, fmt.Errorf("AgentsView server does not acknowledge raw session ID lookup")
 	}
 	switch len(resolved.IDs) {
 	case 0:
