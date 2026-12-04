@@ -216,7 +216,7 @@ func newServerWithLogs(
 	configWatcher := NewConfigWatcher(configPath, cfg, broadcaster, activityLog)
 
 	// Create hook runner to fire hooks on review events
-	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default())
+	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default(), db)
 
 	releaseNotesOptions := []github.ClientOptionsFunc{
 		github.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}),
