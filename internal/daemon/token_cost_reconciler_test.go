@@ -913,6 +913,51 @@ func TestTokenCostPageUsesConcurrentHTTP(t *testing.T) {
 	assert.Equal(t, 2, aggregate.JobsWithCost)
 }
 
+func TestTokenCostForbiddenSessionDoesNotCancelHealthyHTTP(t *testing.T) {
+	healthyStarted := make(chan struct{})
+	releaseHealthy := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/forbidden" {
+			select {
+			case <-healthyStarted:
+				w.WriteHeader(http.StatusForbidden)
+			case <-r.Context().Done():
+			}
+			return
+		}
+		close(healthyStarted)
+		select {
+		case <-releaseHealthy:
+			fmt.Fprint(w, `{"session_id":"healthy","agent":"codex","total_output_tokens":1,"peak_context_tokens":1,"has_token_data":true,"cost_usd":0.08,"has_cost":true}`)
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(releaseHealthy) }) })
+	tc := newWorkerTestContext(t, 1)
+	forbidden := seedTokenCostCandidate(t, tc, "forbidden", `{}`)
+	healthy := seedTokenCostCandidate(t, tc, "healthy", `{}`)
+	cfg := config.DefaultConfig()
+	cfg.Cost.Endpoint = server.URL + "/{session_id}"
+	cfg.Cost.Timeout = "2s"
+	tc.reconfigurePool(cfg)
+	inflight := newTokenCostInFlight(tc.Pool.tokenCostPageSize)
+	tc.Pool.reconcileTokenCostPage(t.Context(), 0, inflight)
+	completed := <-inflight.done
+	assert.Equal(t, forbidden.ID, completed.jobID)
+	tc.Pool.finishTokenCostLookup(inflight, nil, completed)
+	release.Do(func() { close(releaseHealthy) })
+	inflight.wg.Wait()
+	completed = <-inflight.done
+	tc.Pool.finishTokenCostLookup(inflight, nil, completed)
+	updated, err := tc.DB.GetJobByID(healthy.ID)
+	require.NoError(t, err)
+	usage := tokens.ParseJSON(updated.TokenUsage)
+	require.NotNil(t, usage)
+	assert.InDelta(t, 0.08, usage.CostUSD, 1e-9)
+}
+
 func TestTokenCostPageUsesConcurrentCLIFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
