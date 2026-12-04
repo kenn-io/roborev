@@ -1766,6 +1766,7 @@ func TestCIPollerProcessPR_PrebuildsCompletePrompt(t *testing.T) {
 	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ReviewTypes = []string{"security"}
 	h.Cfg.CI.Agents = []string{"codex"}
+	h.Cfg.DefaultMaxPromptSize = 10000
 	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
 	h.stubProcessPRGit()
 
@@ -1773,7 +1774,7 @@ func TestCIPollerProcessPR_PrebuildsCompletePrompt(t *testing.T) {
 	baseSHA := repo.HeadSHA()
 
 	var content strings.Builder
-	for range 20000 {
+	for range 300 {
 		content.WriteString("line ")
 		content.WriteString(strings.Repeat("x", 20))
 		content.WriteString(" ")
@@ -1805,6 +1806,7 @@ func TestCIPollerProcessPR_PrebuildsCompletePrompt(t *testing.T) {
 	prompt := members[0].Prompt
 
 	assert := assert.New(t)
+	assert.Greater(len(prompt), h.Cfg.DefaultMaxPromptSize)
 	assert.Contains(prompt, "## Pull Request Discussion")
 	assert.Contains(prompt, "large.txt")
 	assert.Contains(prompt, strings.Repeat("y", 20))
