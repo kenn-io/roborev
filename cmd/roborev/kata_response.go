@@ -192,7 +192,12 @@ func kataRetryEscapeForOS(value string, assignments *[]string, windows bool) str
 
 func kataRetryShellEscape(value string, windows bool) string {
 	if windows {
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		value = strings.NewReplacer(
+			"'", "''",
+			"‘", "‘‘",
+			"’", "’’",
+		).Replace(value)
+		return "'" + value + "'"
 	}
 	return daemon.ShellEscape(value)
 }
