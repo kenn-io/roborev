@@ -471,10 +471,6 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
-		return nil, fmt.Errorf("backfill job identity sources: %w", err)
-	}
-
 	w.passError = nil
 	stats := &SyncStats{}
 
@@ -891,11 +887,6 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
-		w.syncMu.Release(1)
-		return fmt.Errorf("backfill job identity sources: %w", err)
-	}
-
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
 	failed := false
@@ -1075,6 +1066,10 @@ func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int
 // pushChangesWithStats pushes local changes and returns statistics
 func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur *pushCursor) (pushPullStats, error) {
 	stats := pushPullStats{}
+
+	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+		return stats, fmt.Errorf("backfill job identity sources: %w", err)
+	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
