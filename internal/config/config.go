@@ -1035,6 +1035,9 @@ func (c *RepoConfig) Validate() (err error) {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
 		return err
 	}
