@@ -196,6 +196,8 @@ func kataRetryShellEscape(value string, windows bool) string {
 			"'", "''",
 			"‘", "‘‘",
 			"’", "’’",
+			"‚", "‚‚",
+			"‛", "‛‛",
 		).Replace(value)
 		return "'" + value + "'"
 	}
