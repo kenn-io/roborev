@@ -301,8 +301,10 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 	}{
 		{name: "plain", value: "ordinary 'quoted' text", want: `'ordinary ''quoted'' text'`},
 		{name: "typographic apostrophes", value: "ordinary ‘quoted’ text", want: `'ordinary ‘‘quoted’’ text'`},
+		{name: "low single quotation marks", value: "ordinary ‚quoted‛ text", want: `'ordinary ‚‚quoted‛‛ text'`},
 		{name: "control", value: "line\nit's", want: `('line'+[string][char]10+'it''s')`},
 		{name: "control with typographic apostrophe", value: "line\nit’s", want: `('line'+[string][char]10+'it’’s')`},
+		{name: "control with low single quotation marks", value: "line\nit‚‛s", want: `('line'+[string][char]10+'it‚‚‛‛s')`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -323,8 +325,9 @@ func TestKataRetryEscapePowerShellRoundTrip(t *testing.T) {
 	}
 	values := []string{
 		"typographic ‘apostrophes’",
+		"hostile ‚path‛; Write-Output injected; #",
 		"hostile ’; Write-Output injected; #",
-		"control\nwith ‘apostrophe’",
+		"control\nwith ‚apostrophe‛",
 	}
 	var escaped []string
 	var assignments []string
