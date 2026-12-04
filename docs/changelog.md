@@ -12,6 +12,13 @@ All notable changes to roborev, grouped by minor release.
 - When using `--server`, `repo show` requires a daemon from this release or
     later. `repo list` also requires one when repositories are present.
 
+**New features**
+
+- Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
+    Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
+    `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
+    untrusted checkouts. See [omp](/docs/agents/#omp).
+
 ## 0.77.0
 
 <small>2026-12-01</small>

@@ -33,8 +33,8 @@ back to the agent while the code is still in front of it.
 
 - **Trigger: commit.** A git post-commit hook queues the review and exits right
   away. Nothing blocks your terminal or waits for CI.
-- **Agents: 12.** Works with Codex, Claude Code, Gemini, Copilot, OpenCode,
-  Cursor, Kiro, Kilo, Droid, Pi, Grok Build, and Muse Code, detected
+- **Agents: 13.** Works with Codex, Claude Code, Gemini, Copilot, OpenCode,
+  Cursor, Kiro, Kilo, Droid, Pi, Grok Build, Muse Code, and omp, detected
   automatically.
 - **Hosted services: 0.** Runs through the agent CLIs already installed on your
   machine, using the subscriptions and API keys you already have.
