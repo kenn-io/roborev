@@ -162,7 +162,7 @@ func TestAgentsViewTimeout(t *testing.T) {
 		})}}
 		_, err := FetchForSessionWithConfig(t.Context(), "raw-id", cfg)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.NotErrorIs(t, err, ErrUsageProviderOutage)
+		require.NotErrorIs(t, err, ErrUsageProviderOutage)
 		assert.Equal(t, 2*time.Second, time.Since(start))
 	})
 }

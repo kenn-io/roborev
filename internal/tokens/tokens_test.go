@@ -953,9 +953,9 @@ func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
 				}
 				_, err := LookupSessionUsage(t.Context(), "session", cfg)
 				if tc.unavailable {
-					assert.ErrorIs(t, err, ErrUsageProviderOutage)
+					require.ErrorIs(t, err, ErrUsageProviderOutage)
 				} else {
-					assert.NotErrorIs(t, err, ErrUsageProviderOutage)
+					require.NotErrorIs(t, err, ErrUsageProviderOutage)
 				}
 				assert.NotErrorIs(t, err, ErrUsageProviderUnavailable)
 			})

@@ -1317,7 +1317,7 @@ SELECT id, started_at, session_id, 1, '', ? FROM review_jobs WHERE id >= ?`, tim
 				synctest.Wait()
 				aggregate, err := tc.DB.GetCostAggregate(storage.CostOptions{})
 				require.NoError(t, err)
-				assert.Greater(t, aggregate.JobsWithCost, 0)
+				assert.Positive(t, aggregate.JobsWithCost)
 			})
 		})
 	}
