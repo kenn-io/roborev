@@ -178,11 +178,16 @@ host and path. An exact identity match takes priority. If multiple checkouts
 match equally, sync uses a placeholder repository. Jobs already pulled stay in
 their existing repository, along with their commits and later reviews.
 Equivalent remote matching requires both the job and checkout to have a Git
-remote identity. Absolute SSH paths and `.roborev-id` identities match only by
-exact identity. Older jobs can match equivalent remotes after their originating
+remote identity. SSH URLs using `ssh://` can match HTTPS. SCP-style absolute
+paths such as `host:/abs/path` and `.roborev-id` identities match only by exact
+identity. Older jobs can match equivalent remotes after their originating
 machine records their identity source and syncs. Jobs pulled before then keep
 their existing repository. A checkout whose source cannot be verified matches
 only by exact identity.
+
+SSH and HTTPS matching assumes the same host and path serve the same
+repository. If a host maps a home-relative SCP path and the matching HTTPS path
+to different repositories, sync can place jobs under the wrong checkout.
 
 ## How Repositories Are Tracked
 
