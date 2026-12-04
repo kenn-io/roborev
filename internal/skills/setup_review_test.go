@@ -64,9 +64,6 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 				require.True(t, ok, "member %s uses undefined custom type %q", member, subagent.ReviewType)
 			}
 
-			if tc.swarm {
-			}
-
 			// Custom types do not inherit review_agent. Resolve the example with
 			// different generic defaults to ensure it follows the selected default
 			// rather than pinning a reviewer in the example.

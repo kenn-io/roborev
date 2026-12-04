@@ -197,10 +197,10 @@ func publicationMarker(id uuid.UUID, position int, digest string) string {
 
 // PublicationOptions are hook-specific issue settings included in preflight.
 type PublicationOptions struct {
-	Labels   []string
-	Priority *int
+	Labels     []string
+	Priority   *int
 	Repository string
-	Revision string
+	Revision   string
 	Inspection string
 }
 
@@ -261,13 +261,21 @@ func PublicationFromSourceWithOptions(id uuid.UUID, hash string, completed time.
 	body := "A roborev review reported findings. Each finding has a separate comment."
 	if options.Repository != "" || options.Revision != "" || options.Inspection != "" {
 		var lines []string
-		if options.Repository != "" { lines = append(lines, "Repository: "+options.Repository) }
-		if options.Revision != "" { lines = append(lines, "Revision: "+options.Revision) }
-		if options.Inspection != "" { lines = append(lines, "Inspect: "+options.Inspection) }
+		if options.Repository != "" {
+			lines = append(lines, "Repository: "+options.Repository)
+		}
+		if options.Revision != "" {
+			lines = append(lines, "Revision: "+options.Revision)
+		}
+		if options.Inspection != "" {
+			lines = append(lines, "Inspect: "+options.Inspection)
+		}
 		body = strings.Join(lines, "\n") + "\n\n" + body
 	}
 	title := "Roborev review findings"
-	if options.Repository != "" && options.Revision != "" { title = fmt.Sprintf("Roborev findings for %s (%s)", options.Repository, gitShort(options.Revision)) }
+	if options.Repository != "" && options.Revision != "" {
+		title = fmt.Sprintf("Roborev findings for %s (%s)", options.Repository, gitShort(options.Revision))
+	}
 	p.issue = gen.CreateIssueRequestBody{Title: title, Body: &body, Labels: []string{RoborevLabel}, ForceNew: new(true), Metadata: map[string]any{
 		publicationVersionKey: 1, publicationReviewKey: id.String(), publicationHashKey: hash,
 		publicationPolicyKey: policy, publicationTimeKey: p.CompletedAt.Format(time.RFC3339Nano), publicationCountKey: len(doc.Findings),
@@ -287,7 +295,9 @@ func PublicationFromSourceWithOptions(id uuid.UUID, hash string, completed time.
 
 func gitShort(revision string) string {
 	revision = strings.TrimSpace(revision)
-	if len(revision) > 12 { return revision[:12] }
+	if len(revision) > 12 {
+		return revision[:12]
+	}
 	return revision
 }
 
