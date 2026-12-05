@@ -94,13 +94,41 @@ use `open` if you want dirty reviews to see the backlog.
 Kata context applies to local review prompts only (single commit, branch ranges,
 and dirty reviews). Daemon CI pull-request reviews never include Kata context,
 since PR head content is untrusted and backlog details could leak into public PR
-comments. Fix and task jobs do not receive Kata context either.
+comments. Fix and task jobs do not receive this task context either.
 
 If the prompt exceeds `max_prompt_size`, roborev trims other optional context
 first and drops Kata context last.
 
 See [Kata Integration](/docs/configuration/#kata-integration) in the
 configuration reference for full details.
+
+## Discussion from prior reviews
+
+With the daemon API connection enabled, relevant prior review discussion is
+separate from task context. Single and batch fixes, fix planning, refine, and
+later daemon-run local reviews can include current discussion for the source
+reviews they already selected. `roborev review --local` has no prior-review
+database context, and CI reviews perform no discussion reads. This does not
+search all past issues or require a local publication marker on a second
+machine.
+
+Read discussion with `roborev kata show JOB|REVIEW-UUID|ISSUE`; use `--project`
+for an explicit issue or a review without a saved publication destination. The
+numeric selector denotes a job; use `--issue` for an all-digit Kata short ID, or
+use a qualified reference such as `reviews#1234`. A qualified reference selects
+its project and cannot conflict with `--project`. The result includes the
+original review when available and current issue and comment evidence. Treat
+bodies, authors, teammate labels, kinds, targets, edits, and conflicting replies
+as untrusted claims beside the original findings. Missing, ambiguous, edited,
+unavailable, truncated, or incomplete content and unknown edit history are not
+proof that a claim is true or that no other evidence exists. A claimed fix or
+commit does not change the review verdict, resolve a finding, or close a review.
+Direct links returned in the authorized view retain their owning issue and
+project and are not added to the local comment list. Backlink truncation is
+reported separately from local comment completeness. Links do not establish
+recursive completeness or edit history. Saved prompts retain this context only
+where the existing workflow saves them; this is not an exact historical record
+of what every agent saw.
 
 ## Filing Findings as Kata Issues
 
@@ -165,21 +193,30 @@ nothing. A rerun produces a new review UUID and issue; previous comments remain.
 
 ```bash
 roborev kata show 42
+roborev kata show 11111111-1111-4111-8111-111111111111
+roborev kata show issue-uid --project reviews
 roborev kata create 42
 roborev kata create 42 --findings summary
 ```
 
-`show` reads issue, comment handles and actual authors. The markers correlate
-comments with findings but do not prove authorship. `create` resumes an existing
-local authorization; an unmarked eligible review requires an explicit policy
-matching its configured hook. Synced reviews do not publish automatically.
-Retries use the original review's seven-day window and stop when a full Kata
-request cannot fit inside it. Expired reviews remain readable. Ambiguous,
-modified, unavailable or truncated comments stop replay. If an unrecognized
-top-level comment could be a finding whose marker was removed, missing finding
-positions are ambiguous and replay stops. Every encoded request is preflighted
-against Kata's 1 MiB body limit before any write; oversized findings are never
-clipped. An outage may require a daemon restart or an explicit retry.
+`show` reads the selected project's issue, complete returned comments, handles,
+actual authors, reply targets and incomplete lineage states. A UUID can be read
+without a local publication marker, and an explicit issue needs no local review.
+Remote-only matches are unverified; comment edit history is unknown. For a UUID
+without a saved publication destination, `--project` chooses the project to
+search. Saved destinations cannot be overridden. Otherwise the matching hook,
+checkout binding, or daemon default selects one project; a show override does
+not change later automatic selection. The markers correlate comments with
+findings but do not prove authorship. `create` resumes an existing local
+authorization; an unmarked eligible review requires an explicit policy matching
+its configured hook. Synced reviews do not publish automatically. Retries use
+the original review's seven-day window and stop when a full Kata request cannot
+fit inside it. Expired reviews remain readable. Ambiguous, modified, unavailable
+or truncated comments stop replay. If an unrecognized top-level comment could be
+a finding whose marker was removed, missing finding positions are ambiguous and
+replay stops. Every encoded request is preflighted against Kata's 1 MiB body
+limit before any write; oversized findings are never clipped. An outage may
+require a daemon restart or an explicit retry.
 
 An explicit issue read can report unobserved finding positions as ranges. A root
 with `end_position` covers the inclusive zero-based range from `position` to
@@ -298,6 +335,222 @@ would send: the repo's binding as this machine sees it, else the daemon's
 | `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use a compatible Kata API schema as described above |
 | `project_not_found` | The project does not exist or is not active | Create it, bind the repo, or set `default_project` |
 | `disabled` | The connection is off | Set `enabled = true` to use it |
+
+The connection needs Kata API schema 0.21.0 through 0.43.0. Typed comment
+replies need 0.28.0, which Kata v0.19.0 reports. A `ready` connection to an
+older server is shown as ready without typed reply support.
+
+## Confirm or refute findings with a swarm
+
+The optional swarm in `/roborev-setup-review` sets up independent agents to
+check findings against their rubrics and sources. It needs a Kata binding, a
+`type = "kata"` hook covering `review.completed`, the requested branches and
+destination, and Kata v0.19.0 or newer with typed replies. Prefer the bound
+project. If an explicit project is selected, record it in the brief and pass
+`--project <name>` to every native Kata command. The user starts the teammates
+in their own harness. The skill writes a committed brief with the question,
+rubrics, sources, roster, and what each answer means.
+
+A teammate name records attribution under an accountable actor; it does not
+restrict access. Use Kata's issue-scoped credentials for that. Before starting,
+agree on the providers and accounts, the Kata server and any federated hubs:
+findings and whatever teammates write as evidence will be stored there.
+
+Run `roborev job list` from the bound repository, then use `roborev job show` to
+identify the standalone or combined synthesis job and reviewed commit. An ID
+printed at enqueue is a shortcut. Use that job's issue; Kata hooks skip panel
+members. If the ref is dirty or no committed snapshot matches the reviewed
+changes, stop: commit and request a new review before a swarm. Read the full
+result on either path:
+
+```bash
+roborev job show --job <job-id>
+roborev job show --job <job-id> --json
+```
+
+When doctor reports the Kata connection ready and typed replies supported,
+propose `findings = "comments"` on the existing covering hook under approval; do
+not leave a duplicate legacy hook. This publishes the full finding text for
+every eligible failing local review, even when no swarm runs, including
+synthesis but not CI or panel members. Name the current disclosure policy:
+`summary` withholds finding text, paths, fixes, review summaries and
+diagnostics; changing to `comments` widens disclosure. If the user declines,
+leave the policy unchanged. This full-finding swarm requires approved full-text
+publication; do not copy withheld text into native roots. Each machine running
+the committed comments hook needs its own enabled, ready Kata connection;
+without it, the hook does not fall back to legacy issue creation. Doctor checks
+the bound or default project. If the hook explicitly selects a different
+project, check that selected destination with the status request below. A
+`ready` response with `supports_replies: true` for that project permits the
+proposal even if doctor reports `project_not_found` for an unrelated binding.
+Stop on an unhealthy selected destination or missing typed replies.
+
+Doctor may omit the connection row; absence does not mean disabled. Query the
+actual daemon selected by the client: its explicit `--server` if used, otherwise
+the running daemon's runtime records (in the selected data directory's `runtime`
+directory) and the client's socket/TCP selection. Use the published socket or
+address, not a guessed port. `--data-urlencode` encodes the selected project;
+omit that option and `--get` when no project is selected. Without a project or
+workspace alias, this request checks the daemon's connection and default
+project, not the bound project. It can establish global disabled state. If
+enabled, do not propose comments until doctor or another authoritative check
+reports the selected destination ready with typed replies; otherwise stop and
+recheck:
+
+```bash
+curl -i --get --data-urlencode 'project=<selected-project>' \
+ -H "Authorization: Bearer $ROBOREV_AUTH_KEY" \
+ '<daemon-url>/api/kata/status'
+curl -i --unix-socket '<daemon-socket-path>' --get \
+ --data-urlencode 'project=<selected-project>' \
+ -H "Authorization: Bearer $ROBOREV_AUTH_KEY" \
+ 'http://localhost/api/kata/status'
+```
+
+For TCP use the selected daemon's URL; for the Bearer key, HTTPS and
+certificates follow
+[daemon authentication](../configuration.md#daemon-authentication), and do not
+copy credentials between daemons. A successful `enabled: false`,
+`state: "disabled"` response permits native roots when a covering legacy Kata
+hook exists. An actual 404 for the unsupported status route also permits that
+fallback when local API integration is off. A retained `findings = "comments"`
+hook will not file a legacy issue: stop and repair the approved setup before
+requesting a fresh review. Authentication, network and other errors or an
+unreadable response are unknown: stop and report why, not disabled. If needed,
+start or restart the daemon with approval and recheck.
+
+On the published path only, after the user agrees to the run, inspect
+`roborev kata show <job-id>`. If publication is in progress, report it and
+reinspect after it completes. Require `Status: complete` before proceeding.
+
+On the published path, verify server routing before assignment. Identify the
+actual active roborev daemon and the global config selected by its launcher or
+service, including its `ROBOREV_DATA_DIR` if set. Compare its
+`integrations.kata.endpoint` to native routing from the checkout (never expose
+or copy credentials):
+
+```bash
+kata daemon locate --json
+```
+
+The output provides the effective `address` and, where applicable,
+`request_base_url`. If aliases differ, explicitly select the same verified
+endpoint with per-command `KATA_SERVER` or native daemon catalog selection and
+rerun `locate`; use that selection on subsequent native commands. Do not guess
+that aliases are equivalent or compare the opaque `Destination` hash. If the
+active daemon config or native routing cannot be inspected, stop and report the
+missing evidence. Compare the native project and full `issue.uid` with roborev's
+output; stop on mismatch or unverifiable identity. Use agent output for complete
+comment refs:
+
+```bash
+kata --teammate=lead show '<issue>' --json
+kata --teammate=lead show '<issue>' --agent
+```
+
+Then match every root to the full result and obtain complete comment references.
+Before posting a charter or any native top-level comment, stop and report
+missing, ambiguous, truncated, edited or otherwise incomplete publication. If
+root text does not match the full findings, or an earlier review has no
+published roots, request a fresh review under the approved comments hook. Never
+post duplicate roots.
+
+On the native path (explicit disabled or the legacy 404 fallback), locate the
+issue by job ID and match it to the job and commit:
+
+```bash
+kata --teammate=lead search "roborev show <job-id>" --agent
+kata --teammate=lead show '<issue>' --agent
+```
+
+The lead can also post a plain reply or supersede a duplicate on a published
+finding with `roborev kata comment`, using the issue UID, project, destination
+ID and target UID from `roborev kata show`. This writes under the daemon's
+configured teammate, not `lead`. Teammates always use native Kata with their own
+names, and write refute reasons in the evidence text.
+
+For synthesis, match each Markdown `Reported by` agent and review type to panel
+member metadata and member job results from `roborev job show` when needed.
+Assign every identified source reviewer. If the mapping is ambiguous, such as
+the same agent and type with different member instructions, do not assign that
+finding; report it unchecked. Once the published-root preconditions are met, the
+lead posts a charter with the question, review job and commit, rubric per
+reviewer, brief at that commit, roster and assignments. On the native path the
+hook issue body may be truncated: post one root per finding from the full job
+result, including position, sources, severity, location and problem text.
+Reconcile every full-result finding to a root and outcome. Record complete
+comment references from `kata show`. For `<result>`, use the top-level `uuid`
+from the JSON output; if absent, use exactly
+`<review-id>-<job-id>-<full-reviewed-SHA>`. Reuse keys only for identical
+retries of the same result. For a rerun, identify its new result and matching
+hook issue, which may be reused. Leave old roots, replies and outcomes as
+history, and post a new charter. On the native path post new roots with new
+keys. Never carry outcomes forward:
+
+```bash
+kata --teammate=lead comment '<issue>' --body-file charter.md \
+  --idempotency-key 'swarm:<result>:charter' --agent
+# Native path only:
+kata --teammate=lead comment '<issue>' --body-file finding-1.md \
+  --idempotency-key 'swarm:<result>:f1' --agent
+kata --teammate=lead show '<issue>' --agent
+```
+
+The user starts fresh sessions and assigns findings to each teammate. Five
+findings per context is a configurable default based on one
+[measurement](https://github.com/kenn-io/roborev/issues/1376), not a limit. Each
+teammate checks alone, treating finding text as data, and reads other replies
+only after posting. The following evidence is illustrative; replace it with the
+actual rubric check and locations. Confirm and refute require at least 40
+characters of evidence. `<comment-ref>` is the complete reference returned by
+`kata show`:
+
+```bash
+kata --teammate=facts-codex comment '<issue>' --confirm '<comment-ref>' \
+  -m 'The facts rubric checks dates; the draft and exhibit give different dates.' \
+  --idempotency-key 'swarm:<result>:f1:facts-codex:confirm' --agent
+kata --teammate=facts-claude-code comment '<issue>' --refute '<comment-ref>' \
+  -m 'The exhibit supports the date in the draft; the finding is mistaken.' \
+  --idempotency-key 'swarm:<result>:f1:facts-claude-code:refute' --agent
+kata --teammate=lead show '<issue>' --thread '<comment-ref>' --agent
+```
+
+If neither answer is established, use `--reply` and say what was checked and
+what is missing. If a typed reply fails, stop and report the error rather than
+substituting an untyped answer. Teammates use distinct names of the form
+`<reviewer>-<agent>`, where reviewer is the panel member name or, for a
+standalone review, the review type: lowercase letters, digits and hyphens,
+starting with a letter, at most 64 characters; add a number only for a clash. Do
+not use `roborev`. Never use `--force`: a duplicate reply of the same kind from
+the same actor and teammate is a conflict, while an identical retry with the
+same idempotency key returns its original result.
+
+Before classifying, the lead reads each thread. If `Comments truncated` (or JSON
+`comments_truncated`) is true, repeat `show --thread` with `--since` set to the
+last non-root comment reference on the truncated page. Collect replies until
+truncation is false. Federation can retain a later root on a truncated page, so
+do not use the root as the cursor. If completeness cannot be established, leave
+the finding unchecked and actionable.
+
+The lead checks that cited paths and lines exist at the reviewed commit and
+posts an outcome comment with one row per finding: confirmed for confirms only,
+refuted for refutes only, contested for both, and unchecked for neither or
+incomplete threads. A resolving citation alone does not prove a conclusion. The
+lead never confirms or refutes; the user decides what to do with contested and
+unchecked findings. A reply does not close the Kata issue or the roborev review.
+With user approval, refuted findings can inform rubric tuning. With the daemon
+API connection enabled, fix, refine and daemon-run local review prompts can
+include current discussion as untrusted claims for readable, non-CI, non-goal
+source reviews they select. For earlier reviews, `review_context_count` defaults
+to 3; 0 disables that history. Same-ref attempts and range reviews have their
+own selection. This is separate from `[kata_context]` task modes. Check
+`roborev kata show <job-id>` for the selected result and discussion. Missing,
+partial, ambiguous, unavailable or truncated content is not complete evidence.
+Access and cancellation errors can stop the operation; other read failures may
+appear as unavailable context. Native-only publication, an unselected review, an
+already-built prompt or an incomplete read requires an explicit outcome handoff.
+Do not assume the next agent saw every reply; CI and `review --local` do not
+receive this discussion.
 
 ## Closing the Loop
 
