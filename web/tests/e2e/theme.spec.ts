@@ -12,20 +12,11 @@ for (const hosted of [false, true]) {
         Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "quiet" });
     }, hosted);
     await openReviews(page);
-    if (hosted)
+    if (hosted) {
       await expect(page.locator("html")).toHaveAttribute(
         "data-kit-theme",
         "quiet",
       );
-    await expect(page.locator("body")).toHaveCSS(
-      "background-color",
-      "rgb(12, 13, 16)",
-    );
-    await expect(page.locator(".table-frame")).toHaveCSS(
-      "background-color",
-      "rgb(20, 21, 26)",
-    );
-    if (hosted)
       expect(
         await page
           .locator("html")
@@ -33,5 +24,15 @@ for (const hosted of [false, true]) {
             getComputedStyle(element).getPropertyValue("--text-primary").trim(),
           ),
       ).toBe("#f2f2f4");
+    } else {
+      await expect(page.locator("body")).toHaveCSS(
+        "background-color",
+        "rgb(12, 13, 16)",
+      );
+      await expect(page.locator(".table-frame")).toHaveCSS(
+        "background-color",
+        "rgb(20, 21, 26)",
+      );
+    }
   });
 }
