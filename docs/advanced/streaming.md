@@ -282,6 +282,9 @@ Common fields:
     [Source Filtering](/docs/guides/hooks/#source-filtering)
 - `panel_role`: `member` or `synthesis` for a review panel job
 - `agent`: Agent that processed the review, when available
+- `review_type`: Review type, when available
+- `rubric_sha256`: Full lowercase SHA-256 digest of the rendered custom rubric,
+    when available
 - `worktree_path`: Worktree path used by the job, when different from the main
     repo path
 

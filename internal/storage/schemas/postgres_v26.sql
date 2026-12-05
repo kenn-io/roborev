@@ -1,4 +1,4 @@
--- PostgreSQL schema v26. Stores repository identity source with each job.
+-- PostgreSQL schema v26. Records custom review rubric digests.
 -- Note: Version is managed by EnsureSchema(), not this file.
 
 CREATE SCHEMA IF NOT EXISTS roborev;
@@ -41,7 +41,6 @@ CREATE TABLE IF NOT EXISTS roborev.review_jobs (
   branch TEXT,
   session_id TEXT,
   session_cli TEXT,
-  repo_identity_source TEXT,
   resume_source_job_uuid TEXT,
   agent TEXT NOT NULL,
   model TEXT,
@@ -51,6 +50,7 @@ CREATE TABLE IF NOT EXISTS roborev.review_jobs (
   reasoning TEXT,
   job_type TEXT NOT NULL DEFAULT 'review',
   review_type TEXT NOT NULL DEFAULT '',
+  rubric_sha256 TEXT,
   patch_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed', 'canceled', 'applied', 'rebased', 'skipped')),
   agentic BOOLEAN DEFAULT FALSE,
