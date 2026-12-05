@@ -246,13 +246,23 @@
     font-size: var(--font-size-sm);
     line-height: 1.45;
   }
-  :global(.warning.kit-notice) {
+  /* Match the repository rows' padding and icon column so the warning's icon
+     and text share their left edges. */
+  .first-review :global(.warning.kit-notice) {
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: 10px;
+    gap: 14px;
     padding: 12px 14px;
-    border: 1px solid
-      color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
+    border: var(--border-width) solid
+      color-mix(in srgb, var(--accent-amber) 32%, var(--border-default));
     background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
+  }
+  .first-review :global(.warning[data-variant="inline"] .kit-notice__icon) {
+    margin-top: 0;
+  }
+  .first-review :global(.warning[data-variant="inline"] .kit-notice__icon svg) {
+    width: 18px;
+    height: 18px;
   }
   .warning-content {
     display: flex;
@@ -276,7 +286,7 @@
     flex-wrap: wrap;
     font-size: var(--font-size-sm);
   }
-  :global(.warning .kit-notice__body a) {
+  .first-review :global(.warning .kit-notice__body a) {
     color: var(--accent-blue);
   }
   a {
