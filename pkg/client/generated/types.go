@@ -1511,13 +1511,16 @@ func (e ErrorModel) Validate() error {
 }
 
 func (s ErrorModel) Error() string {
-	if s.Detail != nil && *s.Detail != "" {
-		return *s.Detail
+	res0 := s.Detail
+	if res0 == nil {
+		return "unknown error"
 	}
-	if s.Title != nil && *s.Title != "" {
-		return *s.Title
-	}
-	return "unmapped client error"
+	res1 := *res0
+	return res1
+}
+
+func NewErrorModel(message string) ErrorModel {
+	return ErrorModel{Detail: runtime.Ptr(message)}
 }
 
 type ErrorResponse struct {
