@@ -12,6 +12,12 @@ All notable changes to roborev, grouped by minor release.
 - When using `--server`, `repo show` requires a daemon from this release or
     later. `repo list` also requires one when repositories are present.
 
+**New features**
+
+- Set up an optional Kata swarm to confirm or refute review findings with
+    independent evidence. See
+    [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+
 ## 0.77.0
 
 <small>2026-12-01</small>
@@ -84,11 +90,6 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 - Scrollable areas in the web UI use overlay scrollbars that take no layout
     width, removing the blank right-edge gutter while keeping wheel, trackpad,
     touch, and keyboard scrolling. See [Browser UI](/docs/web-ui/).
-
-**New features**
-
-- Set up an optional Kata swarm to confirm or refute review findings with
-    independent evidence.
 
 **Bug fixes**
 

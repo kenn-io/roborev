@@ -58,8 +58,8 @@ Doctor reports which agents are installed, which agent runs reviews here, and
 whether the Git hooks are installed. `core.hooksPath` shows whether the
 repository's hooks come from somewhere else. Also read `.roborev.toml`,
 `REVIEW.md`, existing rubric files, `.kata.toml` or `.kata.local.toml`, and
-agent instruction files such as AGENTS.md. Either Kata file means the
-repository tracks its work in Kata.
+agent instruction files such as AGENTS.md. A non-empty `[project]` `name` in
+`.kata.local.toml` or `.kata.toml` means the repository is bound to Kata.
 List the layout, file types, headings, and recent commit subjects. Reading the
 material itself, or comparing drafts against sources, is recon that the user
 approves first.
@@ -547,23 +547,26 @@ Otherwise do not offer it; if asked, say what is missing.
 The swarm checks the issue that an existing `type = "kata"` hook files. That
 hook files one issue per failing review, from the combined review for a panel,
 and none for a passing review. Check that a hook covers `review.completed`, the
-requested branches, and, if it sets `sources`, the source of these reviews. If
-none does, propose one under the approval gate; never silently change a hook.
+requested branches, and the source of these reviews; a hook with `sources` set
+never matches manually queued reviews (which have no source), so omit `sources`
+if manual reviews should file issues. If none does, propose one under the
+approval gate; never silently change a hook.
 If the hook sets `project`, pass the same `--project` to every Kata command.
 
 Ask how many teammates check each reviewer and which agents they use; guess two
 per reviewer on different agents if the user runs two, otherwise one. The user
 starts each teammate in a fresh session in their own harness; this skill starts
 none. Name each `<reviewer>-<agent>`, where `<reviewer>` is the panel member
-name or, for a standalone review, the review type, such as `facts-codex`; add
-`-2`, `-3` and so on only for a clash. Kata accepts a handle of 1 to 64 ASCII
-letters, digits, `.`, `_` or `-` that starts with a letter or digit. Keep each
-name that is valid, is not `lead` or `roborev`, and no other teammate also
-gets. Give every other teammate the lowest `t<number>` (`t1`, `t2`, ...) that
-no kept name or earlier fallback uses. The coordinator is `lead`. The brief's
-Teammates list gives each handle's reviewer, in full, and its agent, such as
-`t1: Codex, checks the legal/facts reviewer's findings`; step 3 reads that
-list, never the handle.
+name or, for a standalone review, the review type (using `default` when the
+review type is omitted, empty, `default`, `general`, or `review`), such as
+`facts-codex`; add `-2`, `-3` and so on only for a clash. Kata accepts a handle
+of 1 to 64 ASCII letters, digits, `.`, `_` or `-` that starts with a letter or
+digit. Keep each name that is valid, is not `lead` or `roborev`, and no other
+teammate also gets. Give every other teammate the lowest `t<number>` (`t1`,
+`t2`, ...) that no kept name or earlier fallback uses. The coordinator is
+`lead`. The brief's Teammates list gives each handle's reviewer, in full, and
+its agent, such as `t1: Codex, checks the legal/facts reviewer's findings`;
+step 3 reads that list, never the handle.
 
 Propose a committed brief beside the rubrics, such as `review-rubrics/swarm.md`,
 and show it in full in the proposal. Teammates read it alone, so it holds every
@@ -599,24 +602,28 @@ independent because the user starts each teammate in a separate session.
 ## Steps
 
 1. The user names the review job. Lead reads every finding with
-   `roborev job show --from-skill --all --job <id>`, and the metadata with
-   `roborev job show --job <id> --json`: the top-level `id`, `uuid` and
-   `job_id`, `job.repo_id`, `job.git_ref`, `job.source` and, for a panel,
-   `panel` members. If the review is an unstructured historical review, the
-   ref is dirty, or no commit matches the reviewed changes, stop: the user
-   commits and requests a new review. Lead searches with
+   `roborev job show --all --job <id>`, and the metadata with
+   `roborev job show --job <id> --json`: required identity fields top-level
+   `id` and `job_id`, `job.repo_id`, `job.git_ref`, plus `panel` members when
+   `job.panel_role` is `synthesis` or `job.panel_run_uuid` is set. Top-level
+   `uuid` is optional, and `job.source` is omitted when empty for manually
+   queued reviews (treat an omitted `job.source` as empty, not missing
+   metadata). If the review is an unstructured historical review, the ref is
+   dirty, or no commit matches the reviewed changes, stop: the user commits and
+   requests a new review. Lead searches with
    `kata --teammate=lead search '<first 7 characters of the SHA>' --lexical --label review-finding --agent`,
    repeating it with `--cursor '<next_cursor>'` until the result has no
    `next_cursor`, opens each match with
    `kata --teammate=lead show '<issue>' --json`, and keeps the one whose body
    lists `- event: review.completed`, `- commit:` as the full reviewed SHA (the
    end of a range), and an ``Inspect: `roborev show <job>` `` line naming this
-   job. When `source` is `ci_branch`, a rerun of a landed commit reuses the
+   job. When `job.source` is `ci_branch`, a rerun of a landed commit reuses the
    commit's issue, which may name an earlier job; keep it only if
    `roborev job show --job <earlier> --json` shows the same `job.repo_id`,
-   `job.source` and reviewed commit. Do not compare repository names, which
-   `roborev repo rename` leaves stale in the body. If no issue or several
-   match, the earlier job is unavailable or differs, or metadata is missing,
+   `job.source` (`ci_branch`), and reviewed commit. Do not compare repository
+   names, which `roborev repo rename` leaves stale in the body. If no issue or
+   several match, the earlier job is unavailable or differs, or any required
+   identity metadata (including `panel` on a panel synthesis job) is missing,
    stop and report; never guess.
 2. `<result>` is the top-level `uuid`; if absent, use
    `<id>-<job_id>-<full-reviewed-SHA>` from the same JSON. The issue body may be
@@ -642,7 +649,9 @@ independent because the user starts each teammate in a separate session.
    Roots are never edited. A changed finding needs a new review, whose new
    result gets new roots; outcomes are never carried forward.
 3. Lead assigns each finding to the teammates for its reviewers. A standalone
-   review has one reviewer, its review type. A panel finding names its sources
+   review has one reviewer, its review type (using `default` when
+   `job.review_type` is omitted, empty, `default`, `general`, or `review`). A
+   panel finding names its sources
    in `Reported by` as `agent (review type)`, or only the agent when the type
    is empty, `default`, `general` or `review`; match each source to the one
    panel member with that agent and type, treating those four as one type, and
@@ -667,15 +676,20 @@ independent because the user starts each teammate in a separate session.
 5. Lead reads each thread with
    `kata --teammate=lead show '<issue>' --thread '<root handle>' --json`; while
    `comments_truncated` is true, repeat with `--since` set to the `handle` of
-   the last non-root comment on the page. Only direct replies, whose
-   `reply_to_uid` is the root's `uid`, count, and of those only each assigned
-   teammate's latest. Lead checks cited `path:line` locations at the reviewed
-   commit: `confirmed` if every assigned teammate's counted reply confirms,
-   `refuted` if every one refutes, `contested` if one confirms and one refutes.
-   Anything else, including a missing, unsure or incomplete thread, is
-   `unchecked`, and contested and unchecked findings stay actionable. Unless
-   lead's latest outcome in the thread already states this one, lead posts it
-   with `--reply` set to the root, or to that latest outcome when one exists:
+   the last non-root comment on the page. Only direct replies whose
+   `reply_to_uid` is the root's `uid` and that have not been withdrawn by a
+   `supersede` comment (`reply_kind` `supersede` from the same teammate
+   targeting them) count, and of those only each assigned teammate's latest.
+   Lead reads each counted reply's `reply_kind` (`confirm`, `refute`, or
+   `reply`) and checks cited `path:line` locations at the reviewed commit;
+   treat a reply whose cited location does not hold at the reviewed commit as
+   unsure. Outcome rules: `confirmed` if every assigned teammate's counted
+   reply confirms, `refuted` if every one refutes, `contested` if at least one
+   confirms and at least one refutes, and `unchecked` otherwise (including a
+   missing, unsure, withdrawn, or incomplete thread). Contested and unchecked
+   findings stay actionable. Unless lead's latest outcome in the thread already
+   states this one, lead posts it with `--reply` set to the root, or to that
+   latest outcome when one exists:
 
    ```bash
    kata --teammate=lead comment '<issue>' --reply '<handle>' \
