@@ -150,7 +150,20 @@ func (c *APIClient) SearchPublicationIssues(ctx context.Context, project Publica
 	if id == uuid.Nil() {
 		return nil, fmt.Errorf("%w: missing review UUID", ErrRequestRejected)
 	}
-	return c.listAllIssuePages(ctx, path, url.Values{"meta": {publicationReviewKey + "=" + id.String()}}, true)
+	issues, err := c.listAllIssuePages(ctx, path, url.Values{"meta": {publicationReviewKey + "=" + id.String()}}, true)
+	if err != nil {
+		return nil, err
+	}
+	// Older Kata servers ignore metadata filters. Apply the identity filter
+	// locally before treating multiple results as ambiguous.
+	want := id.String()
+	out := issues[:0]
+	for _, issue := range issues {
+		if value, ok := issue.Metadata[publicationReviewKey].(string); ok && strings.EqualFold(value, want) {
+			out = append(out, issue)
+		}
+	}
+	return out, nil
 }
 
 // ErrPublicationIdentityMismatch signals a resolved reference outside the pinned identity.
