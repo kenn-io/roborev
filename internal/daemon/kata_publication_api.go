@@ -15,24 +15,24 @@ import (
 )
 
 type KataComment struct {
-	Reply              *gen.CommentLink `json:"reply,omitempty"`
+	Reply              *gen.CommentLink  `json:"reply,omitempty"`
 	Backlinks          []gen.CommentLink `json:"backlinks,omitempty"`
 	BacklinksTruncated *bool             `json:"backlinks_truncated,omitempty"`
-	IssueID     int64      `json:"issue_id"`
-	IssueUID    *string    `json:"issue_uid,omitempty"`
-	ProjectID   *int64     `json:"project_id,omitempty"`
-	ProjectUID  *string    `json:"project_uid,omitempty"`
-	ProjectName *string    `json:"project_name,omitempty"`
-	UID         string     `json:"uid"`
-	Handle      *string    `json:"handle,omitempty"`
-	Body        string     `json:"body"`
-	Author      string     `json:"author"`
-	Teammate    *string    `json:"teammate,omitempty"`
-	ReplyToUID  *string    `json:"reply_to_uid,omitempty"`
-	ReplyKind   *string    `json:"reply_kind,omitempty"`
-	EditedAt    *time.Time `json:"edited_at,omitempty"`
-	Lineage     *string    `json:"lineage,omitempty"`
-	History     *string    `json:"history,omitempty"`
+	IssueID            int64             `json:"issue_id"`
+	IssueUID           *string           `json:"issue_uid,omitempty"`
+	ProjectID          *int64            `json:"project_id,omitempty"`
+	ProjectUID         *string           `json:"project_uid,omitempty"`
+	ProjectName        *string           `json:"project_name,omitempty"`
+	UID                string            `json:"uid"`
+	Handle             *string           `json:"handle,omitempty"`
+	Body               string            `json:"body"`
+	Author             string            `json:"author"`
+	Teammate           *string           `json:"teammate,omitempty"`
+	ReplyToUID         *string           `json:"reply_to_uid,omitempty"`
+	ReplyKind          *string           `json:"reply_kind,omitempty"`
+	EditedAt           *time.Time        `json:"edited_at,omitempty"`
+	Lineage            *string           `json:"lineage,omitempty"`
+	History            *string           `json:"history,omitempty"`
 }
 type KataRoot struct {
 	Position    int          `json:"position"`
@@ -41,30 +41,30 @@ type KataRoot struct {
 	Comment     *KataComment `json:"comment,omitempty"`
 }
 type KataPublicationBody struct {
-	ReviewUUID    string        `json:"review_uuid"`
-	DocumentHash  string        `json:"document_hash"`
-	State         string        `json:"state"`
-	Expired       bool          `json:"expired"`
-	Policy        string        `json:"policy,omitempty"`
-	DestinationID string        `json:"destination_id,omitempty"`
-	ProjectUID    string        `json:"project_uid,omitempty"`
-	Project       string        `json:"project,omitempty"`
-	IssueUID      string        `json:"issue_uid,omitempty"`
-	IssueShortID  string        `json:"issue_short_id,omitempty"`
-	IssueAuthor   string        `json:"issue_author,omitempty"`
-	IssueTeammate *string       `json:"issue_teammate,omitempty"`
-	Roots         []KataRoot    `json:"roots"`
-	Comments      []KataComment `json:"comments"`
-	Issue         *KataIssue    `json:"issue,omitempty"`
-	SourceOutput  string        `json:"source_output,omitempty"`
+	ReviewUUID     string                   `json:"review_uuid"`
+	DocumentHash   string                   `json:"document_hash"`
+	State          string                   `json:"state"`
+	Expired        bool                     `json:"expired"`
+	Policy         string                   `json:"policy,omitempty"`
+	DestinationID  string                   `json:"destination_id,omitempty"`
+	ProjectUID     string                   `json:"project_uid,omitempty"`
+	Project        string                   `json:"project,omitempty"`
+	IssueUID       string                   `json:"issue_uid,omitempty"`
+	IssueShortID   string                   `json:"issue_short_id,omitempty"`
+	IssueAuthor    string                   `json:"issue_author,omitempty"`
+	IssueTeammate  *string                  `json:"issue_teammate,omitempty"`
+	Roots          []KataRoot               `json:"roots"`
+	Comments       []KataComment            `json:"comments"`
+	Issue          *KataIssue               `json:"issue,omitempty"`
+	SourceOutput   string                   `json:"source_output,omitempty"`
 	SourceDocument storage.StructuredOutput `json:"source_document,omitempty"`
-	Message       string        `json:"message,omitempty"`
+	Message        string                   `json:"message,omitempty"`
 }
 type KataPublicationInput struct {
-	JobID int64 `query:"job_id" minimum:"1"`
+	JobID      int64     `query:"job_id" minimum:"1"`
 	ReviewUUID uuid.UUID `query:"review_uuid"`
-	Issue string `query:"issue"`
-	Project string `query:"project"`
+	Issue      string    `query:"issue"`
+	Project    string    `query:"project"`
 }
 type KataPublicationRequest struct {
 	JobID    int64  `json:"job_id" minimum:"1"`
@@ -128,14 +128,22 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 }
 
 func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInput) (*KataPublicationOutput, error) {
-	if in.JobID <= 0 && in.ReviewUUID == uuid.Nil() && in.Issue == "" { return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue") }
-	if in.JobID > 0 && in.Issue != "" { return nil, huma.Error400BadRequest("select one publication target") }
+	if in.JobID <= 0 && in.ReviewUUID == uuid.Nil() && in.Issue == "" {
+		return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue")
+	}
+	if in.JobID > 0 && in.Issue != "" {
+		return nil, huma.Error400BadRequest("select one publication target")
+	}
 	if in.JobID == 0 && in.ReviewUUID != uuid.Nil() {
 		record, err := s.db.GetKataPublicationByUUID(ctx, in.ReviewUUID)
-		if err != nil { return nil, huma.Error404NotFound("review not found") }
+		if err != nil {
+			return nil, huma.Error404NotFound("review not found")
+		}
 		in.JobID = record.JobID
 	}
-	if in.Issue != "" { return nil, huma.Error400BadRequest("issue selectors require a publication job") }
+	if in.Issue != "" {
+		return nil, huma.Error400BadRequest("issue selectors require a publication job")
+	}
 	if s.hookRunner == nil || s.hookRunner.publisher == nil {
 		return nil, huma.Error503ServiceUnavailable("Kata publication unavailable")
 	}

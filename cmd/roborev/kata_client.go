@@ -220,10 +220,22 @@ type daemonKataClient struct {
 }
 
 type failedKataClient struct{ err error }
-func (c failedKataClient) Binding(context.Context) (kata.Binding, error) { return kata.Binding{}, c.err }
-func (c failedKataClient) List(context.Context, kata.ListOpts) ([]kata.Issue, error) { return nil, c.err }
-func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) { return kata.Issue{}, c.err }
-func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) { return kata.CreateResult{}, c.err }
+
+func (c failedKataClient) Binding(context.Context) (kata.Binding, error) {
+	return kata.Binding{}, c.err
+}
+
+func (c failedKataClient) List(context.Context, kata.ListOpts) ([]kata.Issue, error) {
+	return nil, c.err
+}
+
+func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) {
+	return kata.Issue{}, c.err
+}
+
+func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) {
+	return kata.CreateResult{}, c.err
+}
 
 var _ kata.Client = (*daemonKataClient)(nil)
 

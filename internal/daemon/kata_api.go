@@ -118,10 +118,10 @@ func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*Kata
 	return &KataStatusOutput{Body: KataStatusBody{
 		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
 		Teammate: cfg.ResolvedTeammate(),
-		State: string(status.State), Project: status.Project,
+		State:    string(status.State), Project: status.Project,
 		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
 		SupportsReplies: status.SupportsReplies(),
-		Message: status.Message, SecurityNote: status.SecurityNote,
+		Message:         status.Message, SecurityNote: status.SecurityNote,
 	}}, nil
 }
 
