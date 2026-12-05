@@ -19,9 +19,11 @@
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
-      : daemon.getReviewAgentsAvailable()
-        ? "Connected"
-        : "No review agent",
+      : !daemon.getReviewAgentsChecked()
+        ? "Checking review setup"
+        : daemon.getReviewAgentsAvailable()
+          ? "Connected"
+          : "Review setup needs attention",
   );
 
   function formatVersion(version: string): string {
@@ -35,7 +37,8 @@
     <span
       class="conn-indicator"
       class:connected={connection === "Connected"}
-      class:no-agent={connection === "No review agent"}
+      class:no-agent={connection === "Review setup needs attention" ||
+        connection === "Checking review setup"}
       title={connection}
     >
       <span class="conn-dot"></span>

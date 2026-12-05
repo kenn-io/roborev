@@ -26,6 +26,7 @@ export interface DaemonStatus {
   queued_jobs: number;
   rebased_jobs: number;
   review_agents_available: boolean;
+  review_agents_checked: boolean;
   running_jobs: number;
   skipped_jobs: number;
   update_drain_expires_at?: string;

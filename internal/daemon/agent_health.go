@@ -91,13 +91,18 @@ func (c *agentHealthCache) start(cfg *config.Config) {
 // finishes it reports that the check is still running, as healthy, so that
 // no request waits for an executable probe.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
+	health, _ := c.observeStatus(cfg)
+	return health
+}
+
+func (c *agentHealthCache) observeStatus(cfg *config.Config) (storage.ComponentHealth, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
+		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}, false
 	}
-	return c.latest
+	return c.latest, true
 }
 
 // wait blocks until a running background check finishes.

@@ -21,7 +21,10 @@ const state = vi.hoisted(() => ({
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
     getCapabilities: () => ({ rerunJob: state.local }),
-    roborevDaemon: { getReviewAgentsAvailable: () => state.ready },
+    roborevDaemon: {
+      getReviewAgentsAvailable: () => state.ready,
+      getReviewAgentsChecked: () => true,
+    },
     roborevJobs: { loadJobs: state.reload },
   }),
 }));
@@ -53,13 +56,48 @@ describe("first review", () => {
     state.ready = false;
     state.repos = [];
     render(FirstReview);
-    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
+    expect(screen.getByText("Review setup needs attention")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Install Codex" })).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "Install Claude Code" }),
     ).toBeTruthy();
     expect(
       await screen.findByRole("link", { name: "Add a repository" }),
+    ).toBeTruthy();
+  });
+  it("offers each repository when the default agent is unavailable", async () => {
+    state.ready = false;
+    state.repos = [
+      { name: "project", root_path: "/project", paused: true },
+      { name: "other", root_path: "/other", paused: false },
+    ];
+    render(FirstReview);
+    expect(screen.getByText("Review setup needs attention")).toBeTruthy();
+    expect(await screen.findByText("Automatic reviews paused")).toBeTruthy();
+    expect(screen.getByText("other")).toBeTruthy();
+    await fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: "Review latest commit" })
+      )[0],
+    );
+    await waitFor(() => expect(state.reload).toHaveBeenCalled());
+    expect(state.review).toHaveBeenCalledWith(
+      { root_path: "/project" },
+      expect.anything(),
+    );
+  });
+  it("shows an unavailable agent reason for a repository", async () => {
+    state.ready = false;
+    state.review.mockResolvedValue({
+      queued: false,
+      reason: "No configured agent available",
+    });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    expect(
+      await screen.findByText("No configured agent available"),
     ).toBeTruthy();
   });
   it("starts a review of the latest commit", async () => {

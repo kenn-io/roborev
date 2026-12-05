@@ -72,7 +72,7 @@ type SetWebRepositoryPausedBody = WebRepositoryPausedInputBody
 
 type RemoveWebRepositoryBody = WebRepositoryRemoveInputBody
 
-type ReviewWebRepositoryBody = WebRepositoryRemoveInputBody
+type ReviewWebRepositoryBody = WebRepositoryReviewInputBody
 
 type BootstrapWebSessionBody = WebBootstrapInputBody
 
