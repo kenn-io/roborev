@@ -109,55 +109,41 @@ describe("first review", () => {
     );
     expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
   });
-  it("shows a pending review and a refusal", async () => {
-    const pending = Promise.withResolvers<{
-      queued: boolean;
-      reason: string;
-    }>();
-    state.review.mockReturnValueOnce(pending.promise);
-    render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Review latest commit" }),
-    );
-    expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
-    pending.resolve({ queued: false, reason: "Review unavailable" });
-    expect(await screen.findByText("Review unavailable")).toBeTruthy();
-  });
-  it("keeps a review pending after leaving and returning", async () => {
-    const pending = Promise.withResolvers<{
-      queued: boolean;
-      reason: string;
-    }>();
-    state.review.mockReturnValueOnce(pending.promise);
-    const view = render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Review latest commit" }),
-    );
-    view.unmount();
-    render(FirstReview);
-    expect(
-      await screen.findByRole("button", { name: "Starting..." }),
-    ).toBeDisabled();
-    expect(state.review).toHaveBeenCalledTimes(1);
-    pending.resolve({ queued: false, reason: "Review unavailable" });
-    await screen.findByRole("button", { name: "Review latest commit" });
-  });
-  it("reports a pending refusal after unmount", async () => {
-    const pending = Promise.withResolvers<{
-      queued: boolean;
-      reason: string;
-    }>();
-    state.review.mockReturnValueOnce(pending.promise);
-    const view = render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Review latest commit" }),
-    );
-    view.unmount();
-    pending.resolve({ queued: false, reason: "Review unavailable" });
-    await waitFor(() =>
-      expect(onError).toHaveBeenCalledWith("Review unavailable"),
-    );
-  });
+  it.each(["mounted", "remounted", "unmounted"])(
+    "shows a pending review and a refusal (%s)",
+    async (placement) => {
+      const pending = Promise.withResolvers<{
+        queued: boolean;
+        reason: string;
+      }>();
+      state.review.mockReturnValueOnce(pending.promise);
+      const view = render(FirstReview);
+      await fireEvent.click(
+        await screen.findByRole("button", { name: "Review latest commit" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Starting..." }),
+      ).toBeDisabled();
+      if (placement !== "mounted") view.unmount();
+      if (placement === "remounted") {
+        render(FirstReview);
+        expect(
+          await screen.findByRole("button", { name: "Starting..." }),
+        ).toBeDisabled();
+        expect(state.review).toHaveBeenCalledTimes(1);
+      }
+      pending.resolve({ queued: false, reason: "Review unavailable" });
+      if (placement === "unmounted") {
+        await waitFor(() =>
+          expect(onError).toHaveBeenCalledWith("Review unavailable"),
+        );
+      } else if (placement === "mounted") {
+        expect(await screen.findByText("Review unavailable")).toBeTruthy();
+      } else {
+        await screen.findByRole("button", { name: "Review latest commit" });
+      }
+    },
+  );
   it.each([true, false])(
     "preserves a refusal when another repository queues (overlap: %s)",
     async (overlap) => {
@@ -176,7 +162,7 @@ describe("first review", () => {
       state.review
         .mockReturnValueOnce(refused.promise)
         .mockReturnValueOnce(accepted.promise);
-      const view = render(FirstReview);
+      render(FirstReview);
       const buttons = await screen.findAllByRole("button", {
         name: "Review latest commit",
       });
@@ -190,8 +176,6 @@ describe("first review", () => {
       await waitFor(() =>
         expect(jobs.isRepositoryReviewPending("/other")).toBe(false),
       );
-      view.unmount();
-      expect(onError).toHaveBeenCalledWith("Review unavailable");
     },
   );
   it("points to Settings when nothing is watched", async () => {

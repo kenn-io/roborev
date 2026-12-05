@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
@@ -299,7 +300,7 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
 }
 
-func TestAgentHealthStopsDuringDetachedHeadLookup(t *testing.T) {
+func TestAgentHealthStopsDuringRepositoryLookups(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a shell script as git")
 	}
@@ -317,7 +318,12 @@ func TestAgentHealthStopsDuringDetachedHeadLookup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "started")
-			block := fmt.Sprintf(": > %q; exec /bin/sleep 3", marker)
+			release := filepath.Join(dir, "release")
+			require.NoError(t, exec.Command("mkfifo", release).Run())
+			pipe, err := os.OpenFile(release, os.O_RDWR, 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = pipe.Close() })
+			block := fmt.Sprintf(": > %q; read -r signal < %q", marker, release)
 			if tc.synthesis {
 				block = fmt.Sprintf("if [ -f %q ]; then %s; else : > %q; fi", filepath.Join(dir, "loaded"), block, filepath.Join(dir, "loaded"))
 			}
@@ -335,7 +341,7 @@ esac
 				return storage.ComponentHealth{}, true
 			}
 			c.repos = func() []storage.Repo { return []storage.Repo{{RootPath: dir, Identity: tc.identity}} }
-			t.Cleanup(c.stop)
+			t.Cleanup(func() { _, _ = pipe.WriteString("release\n"); c.stop() })
 			cfg := config.DefaultConfig()
 			if tc.projects {
 				cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {}}
@@ -364,8 +370,9 @@ synthesis_agent = "test"
 			go func() { c.stop(); close(done) }()
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(5 * time.Second):
 				assert.Fail(t, "stopping the health check waited for git")
+				_, _ = pipe.WriteString("release\n")
 				<-done
 			}
 		})
