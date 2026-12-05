@@ -1054,7 +1054,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
@@ -1126,21 +1126,22 @@ A branchless compact job, made only by `--all-branches` or a detached HEAD,
 belongs to the whole repository. `roborev fix` finds it from any branch or
 detached HEAD, including a branch that lacks its original commits, but not with
 `fix --branch`. Compact prints every job it creates; with `--wait` it waits for
-each in turn and prints how to fix it. If one fails, compact reports the error
-and stops waiting, and the jobs it has not waited for keep running.
+each in turn and prints how to fix it. If one fails, compact keeps waiting for
+the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
-Reviews that cannot be read or have no usable findings are skipped, named in the
-output, and stay open. Compact records each source's content when it selects it.
-If a source's content changes or it closes before the compact finishes, for
-example because it was converted to a structured review, a sync replaced it, or
-another compact got there first, the job fails without replacing anything. It
-closes no source and saves no result, and you can run `roborev compact` again.
-If you ran compact from a linked worktree and that worktree is removed, or its
-path no longer holds a valid checkout, before the job starts, the job fails the
-same way instead of checking evidence against the main checkout. Run
-`roborev compact` again from a valid checkout.
+Reviews that cannot be read or have no usable findings are skipped and stay
+open; reviews skipped after fetching are named in the output unless `--quiet` is
+set. Compact records each source's content when it selects it. If a source's
+content changes or it closes before the compact finishes, for example because it
+was converted to a structured review, a sync replaced it, or another compact got
+there first, the job fails without replacing anything. It closes no source and
+saves no result, and you can run `roborev compact` again. If you ran compact
+from a linked worktree and that worktree is removed, or its path no longer holds
+a valid checkout, before the job starts, the job fails the same way instead of
+checking evidence against the main checkout. Run `roborev compact` again from a
+valid checkout.
 
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and

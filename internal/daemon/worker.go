@@ -1866,6 +1866,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt,
 			tools, *compactManifest, agentOutput,
 		)
+		if err == nil {
+			// Render for readers without treating review text as provider events.
+			_, _ = fmt.Fprintln(displayOutput, agentReview.Output)
+		}
 	} else if err == nil {
 		agentReview, err = review.RunAgentReview(
 			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, job.ReviewType,
