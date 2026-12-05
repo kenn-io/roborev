@@ -1492,6 +1492,12 @@ func (e ErrorModel) Validate() error {
 }
 
 func (s ErrorModel) Error() string {
+	if s.Detail != nil && *s.Detail != "" {
+		return *s.Detail
+	}
+	if s.Title != nil && *s.Title != "" {
+		return *s.Title
+	}
 	return "unmapped client error"
 }
 
