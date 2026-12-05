@@ -172,7 +172,9 @@ func selectedReviewArm(ctx context.Context, cfg *config.Config, repo storage.Rep
 	}
 	identity := repo.Identity
 	if identity == "" {
-		identity = config.ResolveRepoIdentity(repo.RootPath, nil)
+		identity = config.ResolveRepoIdentity(repo.RootPath, func(path, remote string) string {
+			return git.GetRemoteURLCtx(ctx, path, remote)
+		})
 	}
 	sel, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
 		Workflow: config.ExperimentWorkflowReview,
@@ -192,7 +194,7 @@ func selectedReviewArm(ctx context.Context, cfg *config.Config, repo storage.Rep
 // checked-out branch, or for a detached HEAD the one enqueue infers from the
 // commit.
 func reviewBranch(ctx context.Context, path string) string {
-	if branch := git.GetCurrentBranch(path); branch != "" {
+	if branch := git.GetCurrentBranchCtx(ctx, path); branch != "" {
 		return branch
 	}
 	sha, err := git.ResolveSHACtx(ctx, path, "HEAD")

@@ -390,7 +390,12 @@ func GetCommitInfoCtx(ctx context.Context, repoPath, sha string) (*CommitInfo, e
 // rev-parse --abbrev-ref and symbolic-ref --short can return "heads/branch" when the
 // name is ambiguous with another ref (remote tracking branch, tag, etc.).
 func GetCurrentBranch(repoPath string) string {
-	cmd := newGitCmd("symbolic-ref", "HEAD")
+	return GetCurrentBranchCtx(context.Background(), repoPath)
+}
+
+// GetCurrentBranchCtx is GetCurrentBranch with a cancellable context.
+func GetCurrentBranchCtx(ctx context.Context, repoPath string) string {
+	cmd := newGitCmdContext(ctx, "symbolic-ref", "HEAD")
 	cmd.Dir = repoPath
 
 	out, err := cmd.Output()
