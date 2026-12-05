@@ -369,7 +369,7 @@ func TestIntegrationPostgresMigrationRubricDigest25(t *testing.T) { //nolint:par
 	require.NoError(t, pool.EnsureSchema(ctx))
 	var version int
 	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version))
-	assert.Equal(t, 25, version)
+	assert.Equal(t, 27, version)
 	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'roborev' AND table_name = 'review_jobs' AND column_name = 'rubric_sha256' AND data_type = 'text' AND is_nullable = 'YES'`).Scan(&count))
 	assert.Equal(t, 1, count)
 }

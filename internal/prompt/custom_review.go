@@ -77,15 +77,6 @@ type customReviewTemplateData struct {
 	Includes   map[string]string
 }
 
-// resolveSystemPrompt keeps the legacy prompt-only helper for callers that do
-// not need the rendered rubric bytes. New builders use the rubric-aware form.
-func (b *Builder) resolveSystemPrompt(
-	agentName, reviewType, promptType string,
-) (string, bool, error) {
-	prompt, custom, _, err := b.resolveSystemPromptWithRubric(agentName, reviewType, promptType, nil)
-	return prompt, custom, err
-}
-
 func (b *Builder) resolveSystemPromptWithRubric(
 	agentName, reviewType, promptType string, result *BuildResult,
 ) (string, bool, []byte, error) {
