@@ -1038,6 +1038,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		return "", err
 	}
 	ctx.optional.KataContext = kataView
+	ctx.optional.SessionContext = b.resolveSessionContext([]sessionInput{{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body}})
 
 	currentView := currentCommitSectionView{
 		Commit:  shortSHA,
@@ -1123,6 +1124,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 
 	entries := make([]commitRangeEntryView, 0, len(commits))
 	var kataMessages []string
+	var sessionInputs []sessionInput
 	for _, commitSHA := range commits {
 		short := gitrepo.ShortSHA(commitSHA)
 		info, err := git.GetCommitInfoCtx(b.context(), b.repoPath, commitSHA)
@@ -1133,6 +1135,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 				Message: escapeXML(strings.TrimSpace(info.Body)),
 			})
 			kataMessages = append(kataMessages, info.Subject+"\n\n"+info.Body)
+			sessionInputs = append(sessionInputs, sessionInput{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body})
 			continue
 		}
 		entries = append(entries, commitRangeEntryView{Commit: short})
@@ -1142,6 +1145,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 		return "", err
 	}
 	ctx.optional.KataContext = kataView
+	ctx.optional.SessionContext = b.resolveSessionContext(sessionInputs)
 	currentView := commitRangeSectionView{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
 	diff, err := git.GetRangeDiffCtx(b.context(), b.repoPath, rangeRef, b.resolveExcludes(reviewType)...)
 	if err != nil {
