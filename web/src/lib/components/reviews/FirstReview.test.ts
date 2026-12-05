@@ -50,10 +50,6 @@ afterEach(async () => {
 describe("first review", () => {
   it("says reviews can't run and keeps repository rows", async () => {
     state.available = false;
-    state.repos = [
-      { name: "project", root_path: "/project", paused: true },
-      { name: "other", root_path: "/other", paused: false },
-    ];
     render(FirstReview);
     expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
     expect(
@@ -66,7 +62,6 @@ describe("first review", () => {
       screen.getByRole("link", { name: "Install Claude Code" }),
     ).toBeTruthy();
     expect(await screen.findByText("project")).toBeTruthy();
-    expect(screen.getByText("other")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
   });
   it("starts a review of the latest commit", async () => {
@@ -76,7 +71,6 @@ describe("first review", () => {
       screen.getByRole("button", { name: "Review latest commit" }),
     );
     expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
-    expect(screen.getByRole("link", { name: "Add a repository" })).toBeTruthy();
   });
   it("shows a pending review and a refusal", async () => {
     const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();

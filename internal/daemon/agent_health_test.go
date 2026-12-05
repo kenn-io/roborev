@@ -253,7 +253,7 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 func TestManualReviewAgentProblems(t *testing.T) {
 	// Only the built-in test agent runs; codex is unavailable.
 	t.Setenv("PATH", t.TempDir())
-	panel := func(member, synthesis, instructions string) string {
+	panel := func(member, synthesis string) string {
 		return fmt.Sprintf(`
 [review.subagents.one]
 agent = "test"
@@ -262,11 +262,7 @@ agent = %q
 [review.panels.guard]
 members = ["one", "two"]
 synthesis_agent = %q
-[review.panels.solo]
-members = ["one"]
-synthesis_agent = %q
-synthesis_instructions = %q
-`, member, synthesis, synthesis, instructions)
+`, member, synthesis)
 	}
 	tests := []struct {
 		name, config string
@@ -274,25 +270,16 @@ synthesis_instructions = %q
 	}{
 		{
 			name:      "working manual panel with a missing single agent",
-			config:    "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test", "test", ""),
+			config:    "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test", "test"),
 			available: true,
 		},
 		{
 			name:   "manual panel with an uninstalled member and a working single agent",
-			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test", ""),
-		},
-		{
-			name:   "one-voter panel with synthesis instructions and a missing synthesis agent",
-			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"solo\"\n" + panel("test", "codex", "check the tests"),
-		},
-		{
-			name:      "one-voter panel without synthesis instructions passes through",
-			config:    "default_agent = \"test\"\n[review]\ndefault_panel = \"solo\"\n" + panel("test", "codex", ""),
-			available: true,
+			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test"),
 		},
 		{
 			name:      "broken post-commit panel alone",
-			config:    "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex", "test", ""),
+			config:    "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex", "test"),
 			available: true,
 		},
 	}

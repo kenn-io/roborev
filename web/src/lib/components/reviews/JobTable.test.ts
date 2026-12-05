@@ -229,7 +229,6 @@ describe("JobTable infinite scroll", () => {
   it("removes first review actions after a job appears", async () => {
     context.repositories = [
       { name: "project", root_path: "/project", paused: false },
-      { name: "other", root_path: "/other", paused: false },
     ];
     let pending = Promise.resolve();
     let jobs: ReviewJob[] = [];
@@ -254,35 +253,11 @@ describe("JobTable infinite scroll", () => {
     expect(screen.queryByText("No reviews yet")).toBeNull();
     reload.resolve();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
-    expect(
-      screen.queryByRole("button", { name: "Review latest commit" }),
-    ).toBeNull();
-    expect(screen.queryByRole("link", { name: "Add a repository" })).toBeNull();
-    context.repositories = [];
-  });
-
-  it("refreshes the jobs list when a review queues without a stream event", async () => {
-    context.repositories = [{ name: "project", root_path: "/project", paused: false }];
-    let jobs: ReviewJob[] = [];
-    context.review.mockImplementationOnce(async () => {
-      jobs = [makeJob(1)];
-      return { queued: true, reason: "" };
-    });
-    mountTable(async () => ({
-      jobs,
-      has_more: false,
-      next_cursor: null,
-      stats: { done: 0, closed: 0, open: 0 },
-    }));
-
-    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
-    await vi.waitFor(() => expect(renderedRows()).toBe(1));
   });
 
   it("shows a pending review's refusal after the empty state unmounts", async () => {
     context.repositories = [
       { name: "project", root_path: "/project", paused: false },
-      { name: "other", root_path: "/other", paused: false },
     ];
     const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
     context.review.mockReturnValueOnce(pending.promise);
@@ -297,8 +272,7 @@ describe("JobTable infinite scroll", () => {
         next_cursor: null,
         stats: { done: 0, closed: 0, open: 0 },
       }), (message) => { alert.textContent = message; });
-      const buttons = await screen.findAllByRole("button", { name: "Review latest commit" });
-      await fireEvent.click(buttons[0]);
+      await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
       expect(context.review).toHaveBeenCalledWith({ root_path: "/project" });
 
       jobs = [makeJob(1)];

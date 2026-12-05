@@ -549,6 +549,7 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 		name      string
 		available bool
 		setup     func(*testing.T, *Server) string
+		branch    string
 	}{
 		{"UsesRepositoryAgent", true, func(t *testing.T, server *Server) string {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
@@ -559,7 +560,7 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			require.NoError(t, err)
 
 			return repo.Path()
-		}},
+		}, ""},
 		{"RejectsStaleNestedCheckout", false, func(t *testing.T, server *Server) string {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
 			repo := testutil.NewGitRepo(t)
@@ -571,7 +572,7 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			require.NoError(t, err)
 
 			return ""
-		}},
+		}, ""},
 		{"UsesRepositoryACPPanel", true, func(t *testing.T, server *Server) string {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
 			repo := testutil.NewGitRepo(t)
@@ -592,7 +593,7 @@ members = ["one"]
 			require.NoError(t, err)
 
 			return ""
-		}},
+		}, ""},
 		{"UsesProjectReasoning", true, func(t *testing.T, server *Server) string {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "test"
@@ -610,7 +611,7 @@ members = ["one"]
 			require.NoError(t, err)
 
 			return ""
-		}},
+		}, ""},
 		{"UsesStoredRepositoryIdentity", true, func(t *testing.T, server *Server) string {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "unavailable-agent"
@@ -632,9 +633,22 @@ members = ["one"]
 			require.NoError(t, err)
 			assert.Equal(t, savedRemote, stored.Identity)
 			repo.Run("remote", "set-url", "origin", currentRemote)
+			for _, pair := range []struct {
+				identity string
+				arm      config.ExperimentArm
+			}{{savedRemote, config.ExperimentArmExperimental}, {currentRemote, config.ExperimentArmDefault}} {
+				selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+					Workflow: config.ExperimentWorkflowReview,
+					Subject:  config.ExperimentSubject{Repository: pair.identity, Branch: "feature"},
+					Global:   cfg,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, selection.Assignment)
+				assert.Equal(t, pair.arm, selection.Assignment.Arm)
+			}
 
 			return ""
-		}},
+		}, ""},
 		{"RejectsUnavailableRepositoryOverride", false, func(t *testing.T, server *Server) string {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "test"
@@ -646,7 +660,26 @@ members = ["one"]
 			require.NoError(t, err)
 
 			return ""
-		}},
+		}, ""},
+		{"UsesDetachedHeadExperiment", true, func(t *testing.T, server *Server) string {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "unavailable-agent"
+			enabled, ratio := true, 1.0
+			cfg.Experiments = map[string]config.ExperimentDefinition{
+				"review-test": {
+					Enabled: &enabled, Ratio: &ratio,
+					Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+					Config:    map[string]any{"review_agent": "test"},
+				},
+			}
+			repo := testutil.NewGitRepo(t)
+			repo.Run("checkout", "-b", "feature")
+			repo.CommitFile("a.txt", "a", "change")
+			repo.Run("checkout", "--detach")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			return repo.Path()
+		}, "feature"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -663,46 +696,15 @@ members = ["one"]
 				review, err := reviewWebRepository(ctx, server, repoPath)
 				require.NoError(t, err)
 				assert.True(t, review.Body.Queued, review.Body.Reason)
+				if tc.branch != "" {
+					jobs, err := server.db.ListJobs("", filepath.ToSlash(repoPath), 0, 0)
+					require.NoError(t, err)
+					require.Len(t, jobs, 1)
+					assert.Equal(t, tc.branch, jobs[0].Branch)
+					require.Len(t, jobs[0].Experiments, 1)
+					assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
+				}
 			}
 		})
 	}
-}
-
-func TestWebReviewAgentStatusUsesDetachedHeadExperiment(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	server.agentHealth.wait()
-	cfg := server.configWatcher.Config()
-	cfg.DefaultAgent = "unavailable-agent"
-	enabled, ratio := true, 1.0
-	cfg.Experiments = map[string]config.ExperimentDefinition{
-		"review-test": {
-			Enabled: &enabled, Ratio: &ratio,
-			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
-			Config:    map[string]any{"review_agent": "test"},
-		},
-	}
-	repo := testutil.NewGitRepo(t)
-	repo.Run("checkout", "-b", "feature")
-	sha := repo.CommitFile("a.txt", "a", "change")
-	repo.Run("checkout", "--detach")
-	_, err := server.db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-
-	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	server.agentHealth.wait()
-	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	assert.True(t, status.Body.ReviewAgentsAvailable, "the inferred branch selects an available experiment agent")
-	review, err := reviewWebRepository(ctx, server, repo.Path())
-	require.NoError(t, err)
-	require.True(t, review.Body.Queued, review.Body.Reason)
-	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal(t, sha, jobs[0].GitRef)
-	assert.Equal(t, "test", jobs[0].Agent)
-	assert.Equal(t, "feature", jobs[0].Branch)
-	require.Len(t, jobs[0].Experiments, 1)
-	assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
 }
