@@ -206,9 +206,9 @@ func TestKataClientCommittedBindingUsesRegisteredAliasThroughDaemon(t *testing.T
 	for _, request := range fake.Requests() {
 		paths = append(paths, request.Method+" "+request.Path)
 	}
-	// Each complete issue read verifies the selected project's stable UID first.
+	// Daemon-owned reads resolve the registered alias and verify the selected
+	// project's stable UID without contacting Kata directly for project listing.
 	assert.Equal(t, []string{
-		"GET /api/v1/projects",
 		"POST /api/v1/projects/resolve",
 		"POST /api/v1/projects/resolve",
 		"POST /api/v1/projects/resolve", "GET /api/v1/projects/8/issues/abc4",
