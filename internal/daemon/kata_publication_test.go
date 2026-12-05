@@ -37,40 +37,55 @@ type kataLatencyTransport struct {
 	started chan struct{}
 }
 
-type kataCancellationTransport func(*http.Request) (*http.Response, error)
-
-func (f kataCancellationTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
-	fake := katafake.New(t)
-	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJob(t, "synced-review", "worker")
-	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail}))
-	// Sync-only repositories store their remote identity as the root path.
-	identity := "https://example.invalid/team/synthetic.git"
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, identity, identity, tc.Repo.ID)
-	require.NoError(t, err)
-	before, err := tc.DB.GetKataPublication(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Nil(t, before.Marker)
-
-	publisher := newKataPublisher(tc.DB, NewStaticConfig(kataConnectionConfig(fake)))
-	status, err := publisher.Inspect(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, status)
-	assert.Equal(t, "missing", status.State)
-	assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
-	for _, req := range fake.AllRequests() {
-		assert.Equal(t, http.MethodGet, req.Method)
+	for _, size := range []string{"normal", "oversized"} {
+		t.Run(size, func(t *testing.T) {
+			fake := katafake.New(t)
+			tc := newWorkerTestContext(t, 1)
+			job := tc.createAndClaimJob(t, "synced-review", "worker")
+			finding := structuredreview.Finding{Severity: "high", Problem: "problem", Fix: "fix"}
+			if size == "oversized" {
+				finding.Problem = strings.Repeat("x", kata.PublicationMaxRequestBytes)
+			}
+			doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{finding}}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail}))
+			identity := "https://example.invalid/team/synthetic.git"
+			_, err = tc.DB.ExecContext(t.Context(), `UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, identity, identity, tc.Repo.ID)
+			require.NoError(t, err)
+			before, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Nil(t, before.Marker)
+			review, err := tc.DB.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			publisher := newKataPublisher(tc.DB, NewStaticConfig(kataConnectionConfig(fake)))
+			status, err := publisher.Inspect(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "missing", status.State)
+			assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
+			issue := fake.AddIssue(7, "synthetic", "findings", "body")
+			issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": before.ReviewUUID.String(), "roborev.document_hash": before.DocumentHash, "roborev.policy": "comments", "roborev.completed_at": review.CreatedAt.In(time.FixedZone("offset", 3600)).Format(time.RFC3339Nano), "roborev.finding_count": 1}
+			text := (structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}}).MarkdownFrom("", 1)
+			digest := sha256.Sum256([]byte(text))
+			body := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, before.ReviewUUID, digest)
+			issue.Comments = []gen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: body, Author: "service"}}
+			status, err = publisher.Inspect(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "complete", status.State)
+			issue.Out.Metadata["roborev.version"] = 2
+			status, err = publisher.Inspect(t.Context(), job.ID)
+			require.ErrorIs(t, err, kata.ErrUnsupportedPublicationVersion)
+			assert.Equal(t, "ambiguous", status.State)
+			assert.Nil(t, status.Issue)
+			for _, req := range fake.AllRequests() {
+				assert.Equal(t, http.MethodGet, req.Method)
+			}
+			after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
 	}
-	after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
 }
 
 func (tr kataLatencyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -142,6 +157,7 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 				runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
 				defer runner.Stop()
 				start := time.Now()
+				var published *KataPublicationStatus
 				switch entry {
 				case "direct":
 					_, err = publisher.Publish(t.Context(), job.ID)
@@ -149,13 +165,18 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 					tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID})
 					runner.WaitUntilIdle()
 				case "manual":
-					_, err = runner.publishKataManual(t.Context(), job.ID, "")
+					published, err = runner.publishKataManual(t.Context(), job.ID, "")
 				case "startup":
 					runner.startKataRecovery()
 					<-started // The startup goroutine has entered the transport.
 					runner.WaitUntilIdle()
 				}
 				require.NoError(t, err)
+				if entry == "manual" {
+					require.NotNil(t, published)
+					body := kataPublicationBody(published)
+					assert.NotEmpty(t, body.DestinationID)
+				}
 				assert.Greater(t, time.Since(start), 30*time.Second)
 				record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 				require.NoError(t, err)
@@ -187,6 +208,8 @@ func TestKataPublicationExpiredNeverCreatesIssue(t *testing.T) {
 	review, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+	_, err = publisher.inspectSelected(t.Context(), job.ID, "other", *review.UUID)
+	require.ErrorIs(t, err, errKataPinnedProject)
 	publisher.now = func() time.Time { return review.CreatedAt.Add(7*24*time.Hour - kata.DefaultRequestTimeout) }
 	status, err := publisher.Publish(t.Context(), job.ID)
 	require.ErrorContains(t, err, "expired")
@@ -216,6 +239,26 @@ func TestKataPublicationLockIsCancelable(t *testing.T) {
 	cancel()
 	_, err = publisher.lock(ctx, id)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestKataPublicationInspectDoesNotWaitForPublisherLock(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "inspect-lock", "worker")
+	raw, err := json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictPass})
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictPass}))
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		publisher := newKataPublisher(tc.DB, NewStaticConfig(&config.Config{}))
+		unlock, err := publisher.lock(t.Context(), record.ReviewUUID)
+		require.NoError(t, err)
+		defer unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err = publisher.Inspect(ctx, job.ID)
+		require.ErrorContains(t, err, "kata integration disabled")
+	})
 }
 
 func TestKataPublicationRecoversLostResponses(t *testing.T) {
@@ -276,18 +319,14 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	cfg.Integrations.Kata.APIKey = "rotated-token"
 	_, err = publisher.Publish(t.Context(), job.ID)
 	require.Error(t, err)
-	// A fresh daemon startup recovers the accepted root whose response was lost.
+	// A fresh runner's startup pass recovers the accepted root whose response
+	// was lost. The fake uses a socket, so wait for its request barrier.
+	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
+	t.Cleanup(runner.Stop)
 	watchStartup.Store(true)
-	cfg.ServerAddr = "127.0.0.1:0"
-	cfg.Web.Enabled = false
-	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
-	errCh, _ := startServerAndWaitForRuntime(t, server)
-	// Server.Start requests recovery only after publishing readiness. Wait for
-	// that request before joining the daemon and inspecting its persisted result.
+	runner.startKataRecovery()
 	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-	server.hookRunner.WaitUntilIdle()
-	require.NoError(t, server.Stop())
-	require.NoError(t, <-errCh)
+	runner.WaitUntilIdle()
 	recovered, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "complete", recovered.Marker.State)
@@ -296,6 +335,17 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	assert.Equal(t, "complete", status.State)
 	require.Len(t, status.Roots, 1)
 	assert.Equal(t, "service", status.Roots[0].Comment.Author)
+	reviewAtCompletion, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	publisher.now = func() time.Time { return reviewAtCompletion.CreatedAt.Add(8 * 24 * time.Hour) }
+	beforeExpired := len(fake.AllRequests())
+	status, err = publisher.Publish(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "complete", status.State)
+	for _, req := range fake.AllRequests()[beforeExpired:] {
+		assert.NotEqual(t, http.MethodPost, req.Method)
+	}
+	publisher.now = time.Now
 	var posts int
 	for _, req := range fake.AllRequests() {
 		if req.Method == http.MethodPost {
@@ -315,7 +365,9 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	require.NoError(t, err)
 	beforeVersion := len(fake.AllRequests())
 	_, err = publisher.Publish(t.Context(), job.ID)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "unsupported kata publication marker version 2")
+	_, err = publisher.Inspect(t.Context(), job.ID)
+	require.ErrorContains(t, err, "unsupported kata publication marker version 2")
 	for _, req := range fake.AllRequests()[beforeVersion:] {
 		assert.NotEqual(t, http.MethodPost, req.Method)
 	}
@@ -456,17 +508,15 @@ func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {
 	}()
 	for attempt := range 2 {
 		watchStartup.Store(true)
-		cfg.ServerAddr = "127.0.0.1:0"
-		cfg.Web.Enabled = false
-		server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
-		errCh, _ := startServerAndWaitForRuntime(t, server)
-		// Server.Start requests recovery only after it publishes readiness. The
-		// fake server uses a socket, so wait for that startup request before
-		// joining the daemon and inspecting its persisted result.
+		runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
+		var stopOnce sync.Once
+		stop := func() { stopOnce.Do(runner.Stop) }
+		t.Cleanup(stop)
+		runner.startKataRecovery()
+		// The fake server uses a socket, so wait for its startup request.
 		testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-		server.hookRunner.WaitUntilIdle()
-		require.NoError(t, server.Stop())
-		require.NoError(t, <-errCh)
+		runner.WaitUntilIdle()
+		stop()
 		record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 		require.NoError(t, err)
 		if attempt == 0 {
@@ -496,43 +546,37 @@ func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {
 }
 
 func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
-	const endpoint = "http://127.0.0.1:12345"
+	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "shutdown-review", "worker")
-	cfg := config.DefaultConfig()
-	cfg.Integrations.Kata = config.KataIntegrationConfig{
-		Enabled: true, Endpoint: endpoint, APIKey: "synthetic-kata-credential",
-		DefaultProject: "reviews", Teammate: "roborev",
-	}
+	cfg := kataConnectionConfig(fake)
 	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
-	seed := storage.KataPublicationSeed{Endpoint: endpoint, Project: "reviews", Policy: "comments"}
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
 	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	started, canceled := make(chan struct{}), make(chan struct{})
-	requestErr := make(chan error, 1)
-	previous := http.DefaultTransport
-	http.DefaultTransport = kataCancellationTransport(func(r *http.Request) (*http.Response, error) {
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/health" {
+			return false
+		}
 		close(started)
 		<-r.Context().Done()
-		err := r.Context().Err()
-		requestErr <- err
 		close(canceled)
-		return nil, err
-	})
-	t.Cleanup(func() { http.DefaultTransport = previous })
+		return true
+	}
 	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
 	var stopOnce sync.Once
 	stop := func() { stopOnce.Do(runner.Stop) }
 	t.Cleanup(stop)
 	runner.startKataRecovery()
-	<-started
+	// The fake server uses an external socket, so the test waits on its barriers.
+	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
 	done := make(chan struct{})
 	go func() { stop(); close(done) }()
-	<-canceled
-	<-done
-	require.ErrorIs(t, <-requestErr, context.Canceled)
+	testutil.ReceiveWithTimeout(t, done, 10*time.Second)
+	testutil.ReceiveWithTimeout(t, canceled, 10*time.Second)
 }
 
 func TestKataCheckoutHonorsCancellation(t *testing.T) {
@@ -561,12 +605,10 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	attempt := &kataPreparedAttempt{}
-	record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+	record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
-	_, _, _, client, _, again, err := p.current(t.Context(), job.ID, attempt)
+	_, _, _, _, _, again, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
 	assert.Same(t, prepared, again)
 	originalTime := review.CreatedAt.UTC().Format(time.RFC3339Nano)
 	changedDoc := doc
@@ -580,10 +622,6 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 		{"teammate", func() { cfg.Integrations.Kata.Teammate = "other" }, func() { cfg.Integrations.Kata.Teammate = "roborev" }},
 		{"label mutation", func() { cfg.Hooks[0].Labels[0] = "other" }, func() { cfg.Hooks[0].Labels[0] = "one" }},
 		{"priority mutation", func() { priority = 3 }, func() { priority = 2 }},
-		{"policy", func() { cfg.Hooks[0].Findings = "summary" }, func() { cfg.Hooks[0].Findings = "comments" }},
-		{"hook removed", func() { cfg.Hooks[0].Event = "review.failed" }, func() { cfg.Hooks[0].Event = "review.completed" }},
-		{"project", func() { cfg.Hooks[0].Project = "other" }, func() { cfg.Hooks[0].Project = "reviews" }},
-		{"endpoint", func() { cfg.Integrations.Kata.Endpoint = "https://other.example.test" }, func() { cfg.Integrations.Kata.Endpoint = fake.URL() }},
 		{"completion", func() {
 			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, review.CreatedAt.Add(time.Second).UTC().Format(time.RFC3339Nano), job.ID)
 			require.NoError(t, err)
@@ -591,19 +629,12 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, originalTime, job.ID)
 			require.NoError(t, err)
 		}},
-		{"source", func() {
-			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(changedRaw), job.ID)
-			require.NoError(t, err)
-		}, func() {
-			_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, string(raw), job.ID)
-			require.NoError(t, err)
-		}},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply()
 			defer change.restore()
 			_, _, _, _, _, _, err := p.current(t.Context(), job.ID, attempt)
-			require.Error(t, err)
+			require.ErrorContains(t, err, "destination or request changed")
 		})
 	}
 	// Recheck inputs after the pre-write read, inside the attempt lock.
@@ -647,7 +678,11 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 				sent = true
 				return nil
 			})
-			require.Error(t, err)
+			if change.name == "completion" || change.name == "source" {
+				require.ErrorContains(t, err, "kata publication request changed")
+			} else {
+				require.ErrorIs(t, err, errKataSelectionChanged)
+			}
 			assert.False(t, sent)
 		})
 	}
@@ -681,9 +716,8 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 		}
 		p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 		attempt := &kataPreparedAttempt{}
-		record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+		record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 		require.NoError(t, err)
-		client.CloseIdleConnections()
 		other, err := tc.DB.GetOrCreateRepo(t.TempDir())
 		require.NoError(t, err)
 		block.Store(true)
@@ -721,7 +755,7 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 			}
 			return cfg
 		})
-		_, err = p.run(t.Context(), job.ID)
+		_, err = p.run(t.Context(), job.ID, record.ReviewUUID)
 		require.ErrorContains(t, err, "conflicting")
 		for _, request := range fake.Requests() {
 			if strings.Contains(request.Path, "/issues") {
@@ -764,9 +798,8 @@ func TestKataPublicationPostDeadlineBoundary(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	attempt := &kataPreparedAttempt{}
-	record, review, _, client, project, publication, err := p.current(t.Context(), job.ID, attempt)
+	record, review, _, _, project, publication, err := p.current(t.Context(), job.ID, attempt)
 	require.NoError(t, err)
-	client.CloseIdleConnections()
 	boundary := review.CreatedAt.Add(7*24*time.Hour - kata.DefaultRequestTimeout)
 	for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
 		p.now = func() time.Time { return boundary.Add(delta) }
@@ -873,6 +906,12 @@ func TestPassingKataReviewDoesNotSchedulePublication(t *testing.T) {
 	runner.WaitUntilIdle()
 	assert.Empty(t, fake.AllRequests())
 	assert.NotContains(t, logs.String(), "authorization")
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID, SuppressKataHooks: true})
+	runner.WaitUntilIdle()
+	assert.NotContains(t, logs.String(), "authorization")
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Verdict: "F", JobID: job.ID})
+	runner.WaitUntilIdle()
+	assert.Contains(t, logs.String(), "authorization")
 	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	_, err := publisher.Publish(t.Context(), job.ID)
 	require.ErrorContains(t, err, "no local publication authorization")
@@ -880,7 +919,7 @@ func TestPassingKataReviewDoesNotSchedulePublication(t *testing.T) {
 }
 
 func TestKataPublicationRechecksRemoteAfterRoot(t *testing.T) {
-	for _, change := range []string{"edited", "duplicate", "closed", "truncated"} {
+	for _, change := range []string{"edited", "duplicate", "closed", "truncated", "disappeared"} {
 		t.Run(change, func(t *testing.T) {
 			fake := katafake.New(t)
 			tc := newWorkerTestContext(t, 1)
@@ -900,6 +939,10 @@ func TestKataPublicationRechecksRemoteAfterRoot(t *testing.T) {
 			issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": record.ReviewUUID.String(), "roborev.document_hash": record.DocumentHash, "roborev.policy": "comments", "roborev.completed_at": review.CreatedAt.UTC().Format(time.RFC3339Nano), "roborev.finding_count": 2}
 			posts := 0
 			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				if change == "disappeared" && posts > 0 && r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/7/issues" {
+					fake.Reply(w, gen.ListIssuesResponseBody{Issues: []gen.IssueOut{}, Complete: true})
+					return true
+				}
 				if change == "truncated" && posts > 0 && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+issue.Out.UID) {
 					fake.Reply(w, map[string]any{"issue": issue.Out, "comments": issue.Comments, "comments_truncated": true})
 					return true
@@ -913,7 +956,8 @@ func TestKataPublicationRechecksRemoteAfterRoot(t *testing.T) {
 					return true
 				}
 				body := req.Body
-				issue.Comments = append(issue.Comments, gen.CommentOut{UID: "root-1", Handle: new("c:first"), Body: body, Author: "service"})
+				uid := fmt.Sprintf("root-%d", posts)
+				issue.Comments = append(issue.Comments, gen.CommentOut{UID: uid, Handle: new("c:first"), Body: body, Author: "service"})
 				switch change {
 				case "edited":
 					issue.Comments[0].Body = "edited"
@@ -922,13 +966,23 @@ func TestKataPublicationRechecksRemoteAfterRoot(t *testing.T) {
 				case "closed":
 					issue.Out.Status = "closed"
 				}
-				fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": "root-1", "body": body}})
+				fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": uid, "body": body}})
 				return true
 			}
 			publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
-			_, err = publisher.Publish(t.Context(), job.ID)
+			status, err := publisher.Publish(t.Context(), job.ID)
 			require.Error(t, err)
 			assert.Equal(t, 1, posts)
+			if change == "disappeared" {
+				assert.Equal(t, "missing", status.State)
+				assert.Nil(t, status.Issue)
+				// A later attempt can observe the issue again and resume recovery.
+				change = ""
+				status, err = publisher.Publish(t.Context(), job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "complete", status.State)
+				assert.Equal(t, 2, posts)
+			}
 		})
 	}
 }
@@ -966,9 +1020,8 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 			attempt := &kataPreparedAttempt{}
 			writeHint("renamed")
-			record, review, _, client, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+			record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
 			require.NoError(t, err)
-			client.CloseIdleConnections()
 			calls := 0
 			p.cfg = kataConfigFunc(func() *config.Config {
 				calls++
@@ -1000,8 +1053,6 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			}{
 				{"alias identity", func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/other.git") }, func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/original.git") }},
 				{"alias kind", func() { tc.GitRepo.RunGit("remote", "remove", "origin") }, func() { tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/original.git") }},
-				{"endpoint", func() { cfg.Integrations.Kata.Endpoint = "https://other.example.test" }, func() { cfg.Integrations.Kata.Endpoint = fake.URL() }},
-				{"policy", func() { cfg.Hooks[0].Findings = "summary" }, func() { cfg.Hooks[0].Findings = "comments" }},
 			} {
 				t.Run(change.name, func(t *testing.T) {
 					p.cfg = NewStaticConfig(cfg)
@@ -1029,4 +1080,103 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKataPublicationAcknowledgedWritesRequireProgress(t *testing.T) {
+	for _, missing := range []string{"issue", "root"} {
+		t.Run(missing, func(t *testing.T) {
+			fake := katafake.New(t)
+			tc := newWorkerTestContext(t, 1)
+			job := tc.createAndClaimJob(t, "acknowledged-review", "worker")
+			cfg := kataConnectionConfig(fake)
+			cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+			seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+			doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+			var issue *katafake.Issue
+			var pending gen.CommentOut
+			visible := false
+			fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPost {
+					return false
+				}
+				if issue == nil {
+					var req gen.CreateIssueRequestBody
+					if err := json.UnmarshalRead(r.Body, &req); err != nil {
+						fake.Fail(w, 400, "bad", "bad request")
+						return true
+					}
+					if missing == "root" || visible {
+						issue = fake.AddIssue(7, "synthetic", req.Title, *req.Body, req.Labels...)
+						issue.Out.Metadata = req.Metadata
+					}
+					fake.Reply(w, map[string]any{"issue": map[string]any{"uid": "issue-uid", "project_id": 7, "metadata": req.Metadata}})
+					return true
+				}
+				var req gen.CommentRequestBody
+				if err := json.UnmarshalRead(r.Body, &req); err != nil {
+					fake.Fail(w, 400, "bad", "bad request")
+					return true
+				}
+				pending = gen.CommentOut{UID: "root-uid", Handle: new("c:root"), Body: req.Body, Author: "service"}
+				if visible {
+					issue.Comments = append(issue.Comments, pending)
+				}
+				fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": pending.UID, "body": pending.Body}})
+				return true
+			}
+			publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+			_, err = publisher.Publish(t.Context(), job.ID)
+			require.ErrorContains(t, err, "is not visible")
+			posts := 0
+			for _, req := range fake.AllRequests() {
+				if req.Method == http.MethodPost {
+					posts++
+				}
+			}
+			if missing == "issue" {
+				assert.Equal(t, 1, posts)
+			} else {
+				assert.Equal(t, 2, posts)
+			}
+			visible = true
+			if issue != nil {
+				issue.Comments = append(issue.Comments, pending)
+			}
+			status, err := publisher.Publish(t.Context(), job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "complete", status.State)
+		})
+	}
+}
+
+func TestKataPublicationRejectsRerunAtEntry(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "rerun-review", "worker")
+	cfg := kataConnectionConfig(fake)
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	completion := storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", completion))
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+	unlock, err := publisher.lock(t.Context(), record.ReviewUUID)
+	require.NoError(t, err)
+	defer unlock()
+	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	_, err = tc.DB.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", completion))
+	replacement, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, record.ReviewUUID, replacement.ReviewUUID)
+	_, err = publisher.run(t.Context(), job.ID, record.ReviewUUID)
+	require.ErrorIs(t, err, storage.ErrReviewChanged)
+	assert.Empty(t, fake.AllRequests())
 }

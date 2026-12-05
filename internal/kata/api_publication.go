@@ -15,16 +15,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	gen "go.kenn.io/kata/pkg/client/generated"
+	"golang.org/x/net/http/httpguts"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-// PublicationMaxRequestBytes is the pinned Kata v0.19.0 Huma v2.37.3
-// default request-body limit. Huma rejects a body of this size or larger.
+// PublicationMaxRequestBytes is the default request-body limit in Kata
+// v0.19.0 (Huma v2.37.3) and v0.24.0 (Huma v2.41.0). The older
+// Huma readBody rejects bodies at the limit; the newer version accepts them.
+// Keep requests below the limit for compatibility with both.
 const (
 	PublicationMaxRequestBytes  = 1 << 20
 	PublicationAPISchemaVersion = "0.28.0"
@@ -58,7 +62,6 @@ type Publication struct {
 	issue        gen.CreateIssueRequestBody
 	roots        []gen.CommentRequestBody
 	digests      []string
-	reviewID     uuid.UUID
 	fingerprint  string
 }
 
@@ -150,6 +153,9 @@ func (c *APIClient) SearchPublicationIssues(ctx context.Context, project Publica
 	return c.listAllIssuePages(ctx, path, url.Values{"meta": {publicationReviewKey + "=" + id.String()}}, true)
 }
 
+// ErrPublicationIdentityMismatch signals a resolved reference outside the pinned identity.
+var ErrPublicationIdentityMismatch = errors.New("publication issue identity mismatch")
+
 // ShowPublicationIssue reads the unfiltered issue and every comment. Truncated
 // or absent comment arrays remain visible but never establish completeness.
 func (c *APIClient) ShowPublicationIssue(ctx context.Context, project PublicationProject, ref string) (PublicationIssue, error) {
@@ -170,8 +176,8 @@ func (c *APIClient) ShowPublicationIssue(ctx context.Context, project Publicatio
 	if _, err := c.tr.do(ctx, http.MethodGet, path+"/"+ref, nil, nil, nil, &response, http.StatusOK); err != nil {
 		return PublicationIssue{}, err
 	}
-	if response.Issue.UID == "" || (!strings.EqualFold(response.Issue.UID, ref) && !strings.EqualFold(response.Issue.ShortID, ref)) || response.Issue.ProjectID != project.ID {
-		return PublicationIssue{}, fmt.Errorf("%w: issue identity mismatch", ErrInvalidResponse)
+	if response.Issue.UID == "" || (!strings.EqualFold(response.Issue.UID, ref) && !strings.EqualFold(response.Issue.ShortID, ref)) || response.Issue.ProjectID != project.ID || (response.Issue.ProjectUID != nil && *response.Issue.ProjectUID != project.UID) {
+		return PublicationIssue{}, fmt.Errorf("%w: %w", ErrInvalidResponse, ErrPublicationIdentityMismatch)
 	}
 	legacy, err := mapShownIssue(project.Name, response.Issue, response.Labels, response.Links)
 	if err != nil {
@@ -197,18 +203,15 @@ func publicationMarker(id uuid.UUID, position int, digest string) string {
 
 // PublicationOptions are hook-specific issue settings included in preflight.
 type PublicationOptions struct {
-	Labels     []string
-	Priority   *int
-	Repository string
-	Revision   string
-	Inspection string
+	Labels   []string
+	Priority *int
 }
 
 // PreparePublicationWithOptions renders and preflights every issue and root
 // request. Summary mode excludes review text, paths, sources, diagnostics, and
 // fixes. The selected hook options are included in the preflight fingerprint.
 func PreparePublicationWithOptions(id uuid.UUID, hash string, completed time.Time, doc structuredreview.Document, policy, teammate string, options PublicationOptions) (*Publication, error) {
-	p, err := PublicationFromSourceWithOptions(id, hash, completed, doc, policy, options)
+	p, err := PublicationFromSource(id, hash, completed, doc, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -250,33 +253,12 @@ func PreparePublicationWithOptions(id uuid.UUID, hash string, completed time.Tim
 // PublicationFromSource constructs expected roots for inspection without
 // authorizing or preflighting writes.
 func PublicationFromSource(id uuid.UUID, hash string, completed time.Time, doc structuredreview.Document, policy string) (*Publication, error) {
-	return PublicationFromSourceWithOptions(id, hash, completed, doc, policy, PublicationOptions{})
-}
-
-func PublicationFromSourceWithOptions(id uuid.UUID, hash string, completed time.Time, doc structuredreview.Document, policy string, options PublicationOptions) (*Publication, error) {
 	if id == uuid.Nil() || len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" || completed.IsZero() || doc.Legacy != nil || (policy != "comments" && policy != "summary") {
 		return nil, fmt.Errorf("%w: invalid publication identity or policy", ErrRequestRejected)
 	}
-	p := &Publication{ReviewUUID: id, reviewID: id, DocumentHash: hash, Policy: policy, CompletedAt: completed.UTC()}
+	p := &Publication{ReviewUUID: id, DocumentHash: hash, Policy: policy, CompletedAt: completed.UTC()}
 	body := "A roborev review reported findings. Each finding has a separate comment."
-	if options.Repository != "" || options.Revision != "" || options.Inspection != "" {
-		var lines []string
-		if options.Repository != "" {
-			lines = append(lines, "Repository: "+options.Repository)
-		}
-		if options.Revision != "" {
-			lines = append(lines, "Revision: "+options.Revision)
-		}
-		if options.Inspection != "" {
-			lines = append(lines, "Inspect: "+options.Inspection)
-		}
-		body = strings.Join(lines, "\n") + "\n\n" + body
-	}
-	title := "Roborev review findings"
-	if options.Repository != "" && options.Revision != "" {
-		title = fmt.Sprintf("Roborev findings for %s (%s)", options.Repository, gitShort(options.Revision))
-	}
-	p.issue = gen.CreateIssueRequestBody{Title: title, Body: &body, Labels: []string{RoborevLabel}, ForceNew: new(true), Metadata: map[string]any{
+	p.issue = gen.CreateIssueRequestBody{Title: "Roborev review findings", Body: &body, Labels: []string{RoborevLabel}, ForceNew: new(true), Metadata: map[string]any{
 		publicationVersionKey: 1, publicationReviewKey: id.String(), publicationHashKey: hash,
 		publicationPolicyKey: policy, publicationTimeKey: p.CompletedAt.Format(time.RFC3339Nano), publicationCountKey: len(doc.Findings),
 	}}
@@ -284,21 +266,13 @@ func PublicationFromSourceWithOptions(id uuid.UUID, hash string, completed time.
 		text := fmt.Sprintf("Finding %d from a roborev review.", i+1)
 		if policy == "comments" {
 			one := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}, SourceLabels: doc.SourceLabels}
-			text = strings.Replace(one.Markdown(""), "### 1. ", fmt.Sprintf("### %d. ", i+1), 1)
+			text = one.MarkdownFrom("", i+1)
 		}
 		digest := publicationDigest([]byte(text))
 		p.digests = append(p.digests, digest)
 		p.roots = append(p.roots, gen.CommentRequestBody{Body: text + "\n\n" + publicationMarker(id, i, digest)})
 	}
 	return p, nil
-}
-
-func gitShort(revision string) string {
-	revision = strings.TrimSpace(revision)
-	if len(revision) > 12 {
-		return revision[:12]
-	}
-	return revision
 }
 
 // IssueKey and RootKey use the review UUID rather than the mutable job UUID.
@@ -312,7 +286,7 @@ func (p *Publication) RootKey(position int) (string, error) {
 }
 
 func (p *Publication) ready() bool {
-	return p != nil && p.fingerprint != "" && p.Fingerprint == p.fingerprint && p.ReviewUUID == p.reviewID &&
+	return p != nil && p.fingerprint != "" && p.Fingerprint == p.fingerprint &&
 		p.issue.Metadata[publicationReviewKey] == p.ReviewUUID.String() &&
 		p.issue.Metadata[publicationHashKey] == p.DocumentHash &&
 		p.issue.Metadata[publicationPolicyKey] == p.Policy &&
@@ -397,7 +371,7 @@ func (c *APIClient) CreatePublicationRoot(ctx context.Context, project Publicati
 	if err != nil {
 		return out, err
 	}
-	_, err = c.tr.do(ctx, http.MethodPost, path+"/"+issueUID+"/comments", nil, p.roots[position], http.Header{"Idempotency-Key": {key}}, &out, http.StatusOK, http.StatusCreated)
+	out, err = c.postComment(ctx, path, issueUID, p.roots[position], key)
 	if err == nil && (out.Comment.UID == "" || out.Comment.Body != p.roots[position].Body || out.Comment.ReplyToUID != nil || !strings.EqualFold(out.Issue.UID, issueUID)) {
 		return gen.CommentResponseBody{}, fmt.Errorf("%w: created comment identity or body mismatch", ErrInvalidResponse)
 	}
@@ -414,13 +388,38 @@ type PublicationEnvelope struct {
 	FindingCount int       `json:"finding_count"`
 }
 
+// ErrUnsupportedPublicationVersion marks a recognized roborev envelope whose
+// version this build cannot read. It is not a legacy or malformed envelope.
+var ErrUnsupportedPublicationVersion = errors.New("unsupported publication envelope version")
+
 // ReadPublicationEnvelope validates every field of a v1 correlation envelope.
+// A newer recognized version returns ErrUnsupportedPublicationVersion.
 func ReadPublicationEnvelope(metadata map[string]any) (PublicationEnvelope, error) {
-	var out PublicationEnvelope
 	raw, err := json.Marshal(metadata)
 	if err != nil {
-		return out, err
+		return PublicationEnvelope{}, err
 	}
+	if err := rejectFuturePublicationVersion(raw); err != nil {
+		return PublicationEnvelope{}, err
+	}
+	return decodePublicationEnvelopeV1(raw)
+}
+
+// rejectFuturePublicationVersion reads only the version discriminator, so a
+// future envelope that changes other field types is still recognized. A
+// missing, non-integer, or non-future version is left to the v1 decoder.
+func rejectFuturePublicationVersion(raw []byte) error {
+	var head struct {
+		Version *int `json:"roborev.version"`
+	}
+	if json.Unmarshal(raw, &head) != nil || head.Version == nil || *head.Version <= 1 {
+		return nil
+	}
+	return fmt.Errorf("%w: %d", ErrUnsupportedPublicationVersion, *head.Version)
+}
+
+func decodePublicationEnvelopeV1(raw []byte) (PublicationEnvelope, error) {
+	var out PublicationEnvelope
 	var wire struct {
 		Version   int    `json:"roborev.version"`
 		Review    string `json:"roborev.review_uuid"`
@@ -529,4 +528,155 @@ func ReadPublicationRoots(envelope PublicationEnvelope, issue PublicationIssue) 
 	}
 	addMissing(next, envelope.FindingCount-1)
 	return roots
+}
+
+// ResolvePublicationTarget selects a comment in a verified finding thread in
+// the complete issue. Correlation markers do not establish author trust.
+func ResolvePublicationTarget(project PublicationProject, issue PublicationIssue, target string) (string, error) {
+	if issue.Truncated || issue.Issue.UID == "" || issue.Issue.ID <= 0 || project.ID <= 0 || project.UID == "" || project.Name == "" || issue.Issue.ProjectID != project.ID {
+		return "", fmt.Errorf("%w: incomplete issue identity or comments", ErrRequestRejected)
+	}
+	envelope, err := ReadPublicationEnvelope(issue.Issue.Metadata)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRequestRejected, err)
+	}
+	roots := ReadPublicationRoots(envelope, issue)
+	byUID := make(map[string]gen.CommentOut, len(issue.Comments))
+	var matches []gen.CommentOut
+	for _, comment := range issue.Comments {
+		if comment.UID == "" {
+			return "", fmt.Errorf("%w: comment missing UID", ErrInvalidResponse)
+		}
+		key := strings.ToLower(comment.UID)
+		if _, exists := byUID[key]; exists {
+			return "", fmt.Errorf("%w: duplicate comment UID", ErrInvalidResponse)
+		}
+		byUID[key] = comment
+		if strings.EqualFold(comment.UID, target) || (len(target) >= 8 && strings.EqualFold(target[:2], "c:") && strings.HasSuffix(key, strings.ToLower(target[2:]))) {
+			matches = append(matches, comment)
+		}
+	}
+	if len(matches) == 0 {
+		return "", fmt.Errorf("%w: target comment not found", ErrNotFound)
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("%w: ambiguous target comment", ErrConflict)
+	}
+	selected := matches[0].UID
+	seen := make(map[string]bool)
+	current := matches[0]
+	for {
+		key := strings.ToLower(current.UID)
+		if seen[key] {
+			return "", fmt.Errorf("%w: cyclic comment ancestry", ErrRequestRejected)
+		}
+		seen[key] = true
+		if current.IssueID != issue.Issue.ID || (current.IssueUID != nil && !strings.EqualFold(*current.IssueUID, issue.Issue.UID)) || (current.ProjectID != nil && *current.ProjectID != project.ID) || (current.ProjectUID != nil && *current.ProjectUID != project.UID) || (current.ProjectName != nil && *current.ProjectName != project.Name) {
+			return "", fmt.Errorf("%w: foreign comment", ErrRequestRejected)
+		}
+		if current.ReplyToUID == nil {
+			for _, root := range roots {
+				if root.State == "complete" && root.Comment != nil && strings.EqualFold(root.Comment.UID, current.UID) {
+					return selected, nil
+				}
+			}
+			return "", fmt.Errorf("%w: target is not in a complete finding thread", ErrRequestRejected)
+		}
+		parent, ok := byUID[strings.ToLower(*current.ReplyToUID)]
+		if !ok {
+			return "", fmt.Errorf("%w: missing comment ancestor", ErrRequestRejected)
+		}
+		current = parent
+	}
+}
+
+// SelectPublicationTarget resolves a user selector against a set of comment
+// UIDs, rejecting missing, duplicate, and ambiguous suffix matches.
+func SelectPublicationTarget(uids []string, target string) (string, error) {
+	if target == "" {
+		return "", ErrNotFound
+	}
+	var matches []string
+	for _, uid := range uids {
+		if uid == "" {
+			return "", ErrInvalidResponse
+		}
+		for _, other := range uids {
+			if other != uid && strings.EqualFold(other, uid) {
+				return "", ErrInvalidResponse
+			}
+		}
+		if strings.EqualFold(uid, target) || (len(target) >= 8 && strings.HasPrefix(strings.ToLower(target), "c:") && strings.HasSuffix(strings.ToLower(uid), strings.ToLower(target[2:]))) {
+			matches = append(matches, uid)
+		}
+	}
+	if len(matches) == 0 {
+		return "", ErrNotFound
+	}
+	if len(matches) > 1 {
+		return "", ErrConflict
+	}
+	return matches[0], nil
+}
+
+// ValidateReply checks the producer's evidence and idempotency constraints.
+func ValidateReply(kind, body, key string) error {
+	switch gen.CommentRequestBodyKind(kind) {
+	case gen.Reply, gen.Confirm, gen.Refute, gen.Supersede:
+	default:
+		return fmt.Errorf("%w: invalid reply kind", ErrRequestRejected)
+	}
+	normalized := strings.Join(strings.Fields(body), " ")
+	if normalized == "" || ((kind == "confirm" || kind == "refute") && utf8.RuneCountInString(normalized) < 40) {
+		return fmt.Errorf("%w: insufficient reply evidence", ErrRequestRejected)
+	}
+	if key == "" || !httpguts.ValidHeaderFieldValue(key) || strings.TrimSpace(key) != key {
+		return fmt.Errorf("%w: invalid idempotency key", ErrRequestRejected)
+	}
+	return nil
+}
+
+// ValidateReplyKey validates only the idempotency key for callers that have
+// already validated the typed body.
+func ValidateReplyKey(key string) error {
+	return ValidateReply("reply", "x", key)
+}
+
+func (c *APIClient) postComment(ctx context.Context, path, issueUID string, request gen.CommentRequestBody, key string) (gen.CommentResponseBody, error) {
+	var out gen.CommentResponseBody
+	_, err := c.tr.do(ctx, http.MethodPost, path+"/"+issueUID+"/comments", nil, request, http.Header{"Idempotency-Key": {key}}, &out, http.StatusOK, http.StatusCreated)
+	return out, err
+}
+
+// Comment submits a typed response. The caller resolves and validates its target
+// against a complete issue immediately before calling it.
+func (c *APIClient) Comment(ctx context.Context, project PublicationProject, issueUID, target, kind, body, key, teammate string) (gen.CommentResponseBody, error) {
+	var out gen.CommentResponseBody
+	path, err := publicationPath(project)
+	if err != nil {
+		return out, err
+	}
+	if err = validatePathSegment(issueUID); err != nil {
+		return out, err
+	}
+	if err = validatePathSegment(target); err != nil {
+		return out, err
+	}
+	if err = ValidateReply(kind, body, key); err != nil {
+		return out, err
+	}
+	if err = config.ValidateKataTeammate(teammate); err != nil {
+		return out, fmt.Errorf("%w: invalid teammate", ErrRequestRejected)
+	}
+	k := gen.CommentRequestBodyKind(kind)
+	request := gen.CommentRequestBody{Actor: new(WriteActor), Teammate: &teammate, Body: body, ReplyTo: &target, Kind: &k}
+	out, err = c.postComment(ctx, path, issueUID, request, key)
+	if err != nil {
+		return out, err
+	}
+	comment := out.Comment
+	if !strings.EqualFold(out.Issue.UID, issueUID) || out.Issue.ProjectID != project.ID || (out.Issue.ProjectUID != nil && *out.Issue.ProjectUID != project.UID) || out.Issue.ID <= 0 || comment.IssueID != out.Issue.ID || comment.UID == "" || comment.Author == "" || comment.Body != body || comment.EditedAt != nil || comment.ReplyToUID == nil || *comment.ReplyToUID != target || comment.ReplyKind == nil || *comment.ReplyKind != kind || comment.Teammate == nil || *comment.Teammate != teammate {
+		return gen.CommentResponseBody{}, fmt.Errorf("%w: comment receipt mismatch", ErrInvalidResponse)
+	}
+	return out, nil
 }

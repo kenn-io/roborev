@@ -10,8 +10,7 @@ import (
 // State is the condition of the daemon's Kata connection.
 type State string
 
-// Connection states. Ready needs a compatible API schema and the project;
-// typed replies need a newer schema, reported by Status.SupportsReplies.
+// Connection states. Ready needs a compatible API schema and the project.
 const (
 	StateDisabled               State = "disabled"
 	StateUnreachable            State = "unreachable"
@@ -35,14 +34,9 @@ type Status struct {
 	SecurityNote     string `json:"security_note,omitempty"`
 }
 
-// RepliesAPISchemaVersion is the first API schema that stores typed comment
-// replies (reply, confirm, refute, supersede).
-const RepliesAPISchemaVersion = "0.28.0"
-
-// SupportsReplies reports whether the connection is ready and the server
-// stores typed replies.
+// SupportsReplies reports the server capability after a successful connection check.
 func (s Status) SupportsReplies() bool {
-	return s.State == StateReady && schemaAtLeast(s.APISchemaVersion, RepliesAPISchemaVersion)
+	return s.State == StateReady && schemaAtLeast(s.APISchemaVersion, PublicationAPISchemaVersion)
 }
 
 // EvaluateWith checks the connection without writing anything: the server's
@@ -57,7 +51,6 @@ func EvaluateWith(ctx context.Context, workdir string, cfg config.KataIntegratio
 	if err != nil {
 		return statusForError(err, project)
 	}
-	defer c.CloseIdleConnections()
 	return c.EvaluateProject(ctx, project)
 }
 
@@ -66,6 +59,14 @@ func EvaluateWith(ctx context.Context, workdir string, cfg config.KataIntegratio
 func (c *APIClient) EvaluateProject(ctx context.Context, project string) Status {
 	result := Status{SecurityNote: c.SecurityNote()}
 	_, project, info, err := c.selectProject(ctx, project)
+	if errors.Is(err, ErrNoBinding) {
+		// Diagnostics still check the connection when no project is selected.
+		var serverErr error
+		info, serverErr = c.Info(ctx)
+		if serverErr != nil {
+			err = serverErr
+		}
+	}
 	result.ServerVersion, result.APISchemaVersion = info.Version, info.APISchemaVersion
 	result.Project = project
 	if err != nil {
@@ -106,7 +107,7 @@ func statusForError(err error, project string) Status {
 		s.Message = "Kata rejected the credential, or no usable credential is configured."
 	case errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrNoBinding):
 		s.State = StateProjectNotFound
-		s.Message = "The Kata project was not found on the server."
+		s.Message = "The Kata project could not be selected. Check the project name or workspace binding."
 	case errors.Is(err, ErrIncompatible), errors.Is(err, ErrInvalidResponse),
 		errors.Is(err, ErrRedirect), errors.Is(err, ErrRequestRejected), errors.Is(err, ErrNotFound):
 		s.State = StateIncompatible

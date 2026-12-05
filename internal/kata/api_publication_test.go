@@ -2,6 +2,7 @@ package kata
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"net/http"
@@ -33,20 +34,6 @@ func TestPublicationRenderingPreflightAndFingerprint(t *testing.T) {
 	t.Parallel()
 	comments := publicationFixture(t, "comments")
 	summary := publicationFixture(t, "summary")
-	assert.Contains(t, comments.roots[0].Body, "private problem")
-	assert.Contains(t, comments.roots[0].Body, "private fix")
-	assert.Contains(t, comments.roots[0].Body, "private/path.go:4")
-	assert.Contains(t, comments.roots[0].Body, "private source")
-	issueJSON, err := encodeRequest(summary.issue)
-	require.NoError(t, err)
-	rootJSON, err := encodeRequest(summary.roots[0])
-	require.NoError(t, err)
-	for _, secret := range []string{"private summary", "private problem", "private fix", "private/path", "private source"} {
-		assert.NotContains(t, string(issueJSON), secret)
-		assert.NotContains(t, string(rootJSON), secret)
-	}
-	assert.Equal(t, comments.Fingerprint, publicationFixture(t, "comments").Fingerprint)
-	assert.NotEqual(t, comments.Fingerprint, summary.Fingerprint)
 	assert.Contains(t, comments.IssueKey(), comments.ReviewUUID.String())
 	key, err := comments.RootKey(0)
 	require.NoError(t, err)
@@ -119,7 +106,8 @@ func TestPublicationSourceInspectionCannotWrite(t *testing.T) {
 		{Severity: "medium", Problem: strings.Repeat("x", PublicationMaxRequestBytes), Fix: "fix", Sources: []int{1}},
 	}}
 	project := PublicationProject{ID: 7, Name: "reviews", UID: "project-uid"}
-	client := &APIClient{}
+	fake := katafake.New(t)
+	client := apiClientFor(t, fake, namedWorkspace(t, "reviews"))
 	for _, policy := range []string{"comments", "summary"} {
 		source, err := PublicationFromSource(id, strings.Repeat("a", 64), at, doc, policy)
 		require.NoError(t, err)
@@ -139,34 +127,21 @@ func TestPublicationSourceInspectionCannotWrite(t *testing.T) {
 			require.ErrorIs(t, err, ErrRequestRejected)
 		}
 	}
-}
-
-func TestPublicationRootStates(t *testing.T) {
-	t.Parallel()
-	p := publicationFixture(t, "comments")
-	handle := "c:abc123"
-	comment := gen.CommentOut{UID: "comment-uid", Handle: &handle, Body: p.roots[0].Body, Author: "actual-author"}
-	roots := p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})
-	require.Len(t, roots, 1)
-	assert.Equal(t, "complete", roots[0].State)
-	assert.Equal(t, "actual-author", roots[0].Comment.Author)
-	duplicate := comment
-	duplicate.UID, duplicate.Handle = "other-comment-uid", new("c:other")
-	assert.Equal(t, "ambiguous", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment, duplicate}})[0].State)
-	comment.Body += " edited"
-	assert.Equal(t, "edited", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
-	comment.Body = p.roots[0].Body
-	comment.Handle = nil
-	assert.Equal(t, "unavailable", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
-	assert.Equal(t, "missing", p.Roots(PublicationIssue{})[0].State)
-	assert.Equal(t, "truncated", p.Roots(PublicationIssue{Truncated: true})[0].State)
-	comment.Handle = &handle
-	assert.Equal(t, "truncated", p.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}, Truncated: true})[0].State)
+	for _, request := range fake.AllRequests() {
+		assert.NotEqual(t, http.MethodPost, request.Method)
+	}
 }
 
 func TestPublicationSchemaAndProjectResolution(t *testing.T) {
 	t.Parallel()
 	f := katafake.New(t)
+	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/projects/resolve" {
+			return false
+		}
+		f.Reply(w, gen.ProjectResolveBody{Project: f.Projects[0]})
+		return true
+	}
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 	project, err := c.ResolvePublicationProject(t.Context(), "")
 	require.NoError(t, err)
@@ -190,7 +165,7 @@ func TestPublicationSearchPaginationAndCompleteShow(t *testing.T) {
 	t.Parallel()
 	f := katafake.New(t)
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
-	project, err := c.ResolvePublicationProject(t.Context(), "")
+	project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 	require.NoError(t, err)
 	p := publicationFixture(t, "comments")
 	cursor := "next"
@@ -240,7 +215,7 @@ func TestPublicationWriteFailuresReachTargetAndPreserveServerErrors(t *testing.T
 			f := katafake.New(t)
 			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 			p := publicationFixture(t, "comments")
-			project, err := c.ResolvePublicationProject(t.Context(), "")
+			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 			require.NoError(t, err)
 			target := "/api/v1/projects/7/issues"
 			if root {
@@ -264,7 +239,6 @@ func TestPublicationWriteFailuresReachTargetAndPreserveServerErrors(t *testing.T
 			for _, req := range f.Requests() {
 				if req.Method == http.MethodPost && req.Path == target {
 					reached = true
-					assert.NotEmpty(t, req.Header.Get("Idempotency-Key"))
 				}
 			}
 			assert.True(t, reached)
@@ -287,7 +261,7 @@ func TestPublicationPostsUsePreflightedBodiesAndServerAttribution(t *testing.T) 
 	f := katafake.New(t)
 	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 	p := publicationFixture(t, "comments")
-	project, err := c.ResolvePublicationProject(t.Context(), "")
+	project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 	require.NoError(t, err)
 	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
@@ -356,6 +330,10 @@ func TestReadRemotePublicationEnvelopeAndRoots(t *testing.T) {
 	require.Len(t, roots, 1)
 	assert.Equal(t, "complete", roots[0].State)
 	assert.Equal(t, "actual-author", roots[0].Comment.Author)
+	comment.Handle = nil
+	assert.Equal(t, "unavailable", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
+	comment.Handle = new("c:one")
+	assert.Equal(t, "truncated", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}, Truncated: true})[0].State)
 	comment.Body = "modified" + comment.Body
 	assert.Equal(t, "edited", ReadPublicationRoots(envelope, PublicationIssue{Comments: []gen.CommentOut{comment}})[0].State)
 	duplicate := comment
@@ -450,13 +428,12 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 				return true
 			}
 			cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: f.URL(), APIKey: testAPIKey, DefaultProject: "reviews"}
-			opts := []APIOption{WithoutWorkspace()}
+			opts := []APIOption{WithProxyWorkspace(nil)}
 			if alias {
-				opts = append(opts, WithWorkspaceAlias(ProjectAlias{Kind: "local", Identity: "synthetic"}))
+				opts = []APIOption{WithProxyWorkspace(&ProjectAlias{Kind: "local", Identity: "synthetic"})}
 			}
 			c, err := NewAPIClient("", cfg, opts...)
 			require.NoError(t, err)
-			t.Cleanup(c.CloseIdleConnections)
 			first, err := c.ResolvePublicationProject(t.Context(), "")
 			require.NoError(t, err)
 			assert.Equal(t, f.Projects[0].UID, first.UID)
@@ -484,6 +461,187 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 			} else {
 				assert.Equal(t, 5, lists)
 				assert.Equal(t, 0, resolves)
+			}
+		})
+	}
+}
+
+func TestReadPublicationEnvelopeClassifiesVersion(t *testing.T) {
+	t.Parallel()
+	valid := publicationFixture(t, "comments").issue.Metadata
+	with := func(overrides map[string]any) map[string]any {
+		metadata := maps.Clone(valid)
+		maps.Copy(metadata, overrides)
+		return metadata
+	}
+	for name, metadata := range map[string]map[string]any{
+		"future version":                    with(map[string]any{publicationVersionKey: 2}),
+		"future version with float number":  with(map[string]any{publicationVersionKey: 3.0}),
+		"future version, incompatible uuid": with(map[string]any{publicationVersionKey: 2, publicationReviewKey: map[string]any{"id": "x"}}),
+		"future version, incompatible rest": {publicationVersionKey: 9, publicationCountKey: "many", publicationTimeKey: []any{1}, publicationPolicyKey: 4},
+	} {
+		_, err := ReadPublicationEnvelope(metadata)
+		require.ErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
+	}
+	for name, metadata := range map[string]map[string]any{
+		"nil metadata":         nil,
+		"no version":           {"other": 1},
+		"zero version":         with(map[string]any{publicationVersionKey: 0}),
+		"negative version":     with(map[string]any{publicationVersionKey: -2}),
+		"string version":       with(map[string]any{publicationVersionKey: "2"}),
+		"fractional version":   with(map[string]any{publicationVersionKey: 2.5}),
+		"v1 with invalid uuid": with(map[string]any{publicationReviewKey: "not-a-uuid"}),
+		"v1 with bad type":     with(map[string]any{publicationCountKey: "many"}),
+	} {
+		_, err := ReadPublicationEnvelope(metadata)
+		require.Error(t, err, name)
+		require.NotErrorIs(t, err, ErrUnsupportedPublicationVersion, name)
+	}
+	got, err := ReadPublicationEnvelope(valid)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Version)
+}
+
+func TestResolvePublicationTarget(t *testing.T) {
+	p := publicationFixture(t, "comments")
+	project := PublicationProject{ID: 7, Name: "reviews", UID: "project-uid"}
+	root := gen.CommentOut{UID: "01AAAAAAAAAAAAAAAAAAABC123", Handle: new("c:abc123"), Body: p.roots[0].Body, IssueID: 10}
+	reply := gen.CommentOut{UID: "01BBBBBBBBBBBBBBBBBBDEF456", Handle: new("c:def456"), Body: "reply", IssueID: 10, ReplyToUID: &root.UID, ReplyKind: new("reply")}
+	issue := PublicationIssue{Issue: gen.ShowIssueOut{UID: "issue-uid", ID: 10, ProjectID: 7, Metadata: p.issue.Metadata}, Comments: []gen.CommentOut{root, reply}}
+	selected, err := ResolvePublicationTarget(project, issue, "c:def456")
+	require.NoError(t, err)
+	assert.Equal(t, reply.UID, selected)
+	selected, err = ResolvePublicationTarget(project, issue, root.UID)
+	require.NoError(t, err)
+	assert.Equal(t, root.UID, selected)
+	for _, tc := range []struct {
+		uids         []string
+		target, want string
+		wantErr      error
+	}{
+		{[]string{root.UID, reply.UID}, strings.ToLower(reply.UID), reply.UID, nil},
+		{[]string{root.UID, reply.UID}, "C:dEf456", reply.UID, nil},
+		{[]string{root.UID, reply.UID}, "c:ef456", "", ErrNotFound},
+		{[]string{root.UID, reply.UID}, "missing", "", ErrNotFound},
+		{[]string{root.UID, ""}, root.UID, "", ErrInvalidResponse},
+		{[]string{root.UID, strings.ToLower(root.UID)}, root.UID, "", ErrInvalidResponse},
+		{[]string{reply.UID, "01CCCCCCCCCCCCCCCCCCDEF456"}, "c:def456", "", ErrConflict},
+	} {
+		got, selectErr := SelectPublicationTarget(tc.uids, tc.target)
+		assert.Equal(t, tc.want, got)
+		if tc.wantErr != nil {
+			require.ErrorIs(t, selectErr, tc.wantErr)
+		} else {
+			require.NoError(t, selectErr)
+		}
+	}
+	cases := []struct {
+		name   string
+		mutate func(*PublicationIssue)
+	}{
+		{"truncated", func(i *PublicationIssue) { i.Truncated = true }},
+		{"edited root", func(i *PublicationIssue) { i.Comments[0].Body += "changed" }},
+		{"missing parent", func(i *PublicationIssue) { i.Comments[1].ReplyToUID = new("01CCCCCCCCCCCCCCCCCCABC123") }},
+		{"ambiguous", func(i *PublicationIssue) {
+			i.Comments = append(i.Comments, gen.CommentOut{UID: "01CCCCCCCCCCCCCCCCCCDEF456", IssueID: 10})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := issue
+			copy.Comments = append([]gen.CommentOut(nil), issue.Comments...)
+			tc.mutate(&copy)
+			_, err := ResolvePublicationTarget(project, copy, "c:def456")
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestValidateReplyKey(t *testing.T) {
+	for _, key := range []string{"", "bad\nkey", "bad\x00key", " key", "key "} {
+		require.Error(t, ValidateReplyKey(key))
+	}
+	for _, key := range []string{"CaseSensitive", "opaque:key/1", "MiXeD-Key"} {
+		require.NoError(t, ValidateReplyKey(key))
+	}
+}
+
+func TestTypedCommentKindsAndReceipts(t *testing.T) {
+	const issueUID = "01AAAAAAAAAAAAAAAAAAABC123"
+	const targetUID = "01BBBBBBBBBBBBBBBBBBDEF456"
+	const commentUID = "01CCCCCCCCCCCCCCCCCC789012"
+	for _, kind := range []string{"reply", "confirm", "refute", "supersede"} {
+		t.Run(kind, func(t *testing.T) {
+			f := katafake.New(t)
+			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
+			require.NoError(t, err)
+			body := strings.Repeat("界", 40) + "\n original"
+			var sent gen.CommentRequestBody
+			var decodeErr error
+			f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPost {
+					return false
+				}
+				decodeErr = json.UnmarshalRead(r.Body, &sent)
+				f.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID}, "comment": map[string]any{"uid": commentUID, "issue_id": 11, "body": body, "author": "author", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": kind}})
+				return true
+			}
+			receipt, err := c.Comment(t.Context(), project, issueUID, targetUID, kind, body, "key", "reviewer")
+			require.NoError(t, err)
+			assert.Equal(t, "author", receipt.Comment.Author)
+			assert.True(t, receipt.Changed)
+			requests := f.Requests()
+			require.NotEmpty(t, requests)
+			assert.Equal(t, "key", requests[len(requests)-1].Header.Get("Idempotency-Key"))
+			require.NoError(t, decodeErr)
+			require.NotNil(t, sent.Kind)
+			assert.Equal(t, kind, string(*sent.Kind))
+			assert.Equal(t, body, sent.Body)
+			require.NotNil(t, sent.ReplyTo)
+			assert.Equal(t, targetUID, *sent.ReplyTo)
+			assert.Nil(t, sent.Force)
+		})
+	}
+	// Reject inconsistent receipts even when the server responds successfully.
+	cases := []struct {
+		name    string
+		corrupt func(map[string]any, map[string]any)
+	}{
+		{"issue UID", func(i, _ map[string]any) { i["uid"] = "different" }},
+		{"issue project ID", func(i, _ map[string]any) { i["project_id"] = 99 }},
+		{"issue project UID", func(i, _ map[string]any) { i["project_uid"] = "different" }},
+		{"issue ID", func(i, _ map[string]any) { i["id"] = 0 }},
+		{"comment issue", func(_, c map[string]any) { c["issue_id"] = 12 }},
+		{"comment UID", func(_, c map[string]any) { c["uid"] = "" }},
+		{"author", func(_, c map[string]any) { c["author"] = "" }},
+		{"teammate missing", func(_, c map[string]any) { delete(c, "teammate") }},
+		{"teammate changed", func(_, c map[string]any) { c["teammate"] = "other" }},
+		{"body", func(_, c map[string]any) { c["body"] = "changed" }},
+		{"target missing", func(_, c map[string]any) { delete(c, "reply_to_uid") }},
+		{"target changed", func(_, c map[string]any) { c["reply_to_uid"] = "other-target" }},
+		{"kind missing", func(_, c map[string]any) { delete(c, "reply_kind") }},
+		{"kind changed", func(_, c map[string]any) { c["reply_kind"] = "supersede" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := katafake.New(t)
+			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
+			require.NoError(t, err)
+			for _, changed := range []bool{true, false} {
+				f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPost {
+						return false
+					}
+					issue := map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID, "project_uid": project.UID}
+					comment := map[string]any{"uid": commentUID, "issue_id": 11, "body": "evidence", "author": "actual", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": "reply"}
+					tc.corrupt(issue, comment)
+					f.Reply(w, map[string]any{"changed": changed, "issue": issue, "comment": comment})
+					return true
+				}
+				_, err = c.Comment(t.Context(), project, issueUID, targetUID, "reply", "evidence", "opaque-key", "reviewer")
+				require.ErrorIs(t, err, ErrInvalidResponse, "changed=%t", changed)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 )
 
@@ -18,6 +19,7 @@ import (
 
 // KataStatusInput holds query parameters for GET /api/kata/status.
 type KataStatusInput struct {
+	ConnectionOnly         bool   `query:"connection_only" doc:"Return connection configuration without contacting Kata"`
 	Project                string `query:"project" doc:"Project to check instead of the default project"`
 	WorkspaceAliasIdentity string `query:"workspace_alias_identity" doc:"Registered workspace alias identity; use with workspace_alias_kind instead of project"`
 	WorkspaceAliasKind     string `query:"workspace_alias_kind" doc:"Registered workspace alias kind: git or local"`
@@ -32,7 +34,7 @@ type KataStatusBody struct {
 	Teammate         string `json:"teammate,omitempty" doc:"Teammate name for roborev's own Kata writes"`
 	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
 	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
-	SupportsReplies  bool   `json:"supports_replies" doc:"Whether the server stores typed comment replies (API schema 0.28.0 or later)"`
+	SupportsReplies  bool   `json:"supports_replies" doc:"Whether the server stores typed comment replies"`
 	Message          string `json:"message" doc:"Plain description of the state"`
 	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
 }
@@ -53,6 +55,8 @@ type KataIssue struct {
 	UID              string                    `json:"uid,omitempty"`
 	Author           string                    `json:"author,omitempty"`
 	Teammate         *string                   `json:"teammate,omitempty"`
+	Project          string                    `json:"project,omitempty"`
+	ReplyTeammate    string                    `json:"reply_teammate,omitempty"`
 	ProjectUID       string                    `json:"project_uid,omitempty"`
 	DestinationID    string                    `json:"destination_id,omitempty"`
 	Metadata         map[string]any            `json:"metadata,omitempty"`
@@ -99,48 +103,40 @@ type KataIssueInput struct {
 // KataIssueOutput is the response for GET /api/kata/issue.
 type KataIssueOutput struct{ Body KataIssue }
 
-// kataStatus evaluates the connection for an explicit project or alias.
-// It never fails: a broken connection is a state.
-func (s *Server) kataStatus(ctx context.Context, project string, alias *kata.ProjectAlias) KataStatusBody {
-	cfg := s.configWatcher.Config().Integrations.Kata
-	body := KataStatusBody{Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject, Teammate: cfg.ResolvedTeammate()}
-	opts := []kata.APIOption{kata.WithoutWorkspace()}
-	if alias != nil {
-		opts = append(opts, kata.WithWorkspaceAlias(*alias))
-	}
-	status := kata.EvaluateWith(ctx, "", cfg, project, opts...)
-	body.State = string(status.State)
-	body.Project = status.Project
-	body.ServerVersion = status.ServerVersion
-	body.APISchemaVersion = status.APISchemaVersion
-	body.SupportsReplies = status.SupportsReplies()
-	body.Message = status.Message
-	body.SecurityNote = status.SecurityNote
-	return body
-}
-
 func (s *Server) humaKataStatus(ctx context.Context, in *KataStatusInput) (*KataStatusOutput, error) {
+	if in.ConnectionOnly {
+		cfg := s.configWatcher.Config().Integrations.Kata
+		return &KataStatusOutput{Body: KataStatusBody{Enabled: cfg.Enabled}}, nil
+	}
 	project := strings.TrimSpace(in.Project)
 	alias, err := kataWorkspaceAlias(in.WorkspaceAliasIdentity, in.WorkspaceAliasKind, project)
 	if err != nil {
 		return nil, err
 	}
-	return &KataStatusOutput{Body: s.kataStatus(ctx, project, alias)}, nil
+	cfg := s.configWatcher.Config().Integrations.Kata
+	status := kata.EvaluateWith(ctx, "", cfg, project, kata.WithProxyWorkspace(alias))
+	return &KataStatusOutput{Body: KataStatusBody{
+		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
+		Teammate: cfg.ResolvedTeammate(),
+		State: string(status.State), Project: status.Project,
+		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
+		SupportsReplies: status.SupportsReplies(),
+		Message: status.Message, SecurityNote: status.SecurityNote,
+	}}, nil
 }
 
 // kataProxyClient builds the API client for a proxied call. It ignores the
 // daemon's own directory and uses the caller's project name, workspace alias,
 // or the configured default.
 func (s *Server) kataProxyClient(alias *kata.ProjectAlias) (*kata.APIClient, error) {
-	cfg := s.configWatcher.Config().Integrations.Kata
+	return kataProxyClientFor(s.configWatcher.Config().Integrations.Kata, alias)
+}
+
+func kataProxyClientFor(cfg config.KataIntegrationConfig, alias *kata.ProjectAlias) (*kata.APIClient, error) {
 	if !cfg.Enabled {
 		return nil, huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
 	}
-	opts := []kata.APIOption{kata.WithoutWorkspace()}
-	if alias != nil {
-		opts = append(opts, kata.WithWorkspaceAlias(*alias))
-	}
-	client, err := kata.NewAPIClient("", cfg, opts...)
+	client, err := kata.NewAPIClient("", cfg, kata.WithProxyWorkspace(alias))
 	if err != nil {
 		return nil, huma.NewError(http.StatusBadGateway, "the Kata connection is misconfigured: "+err.Error())
 	}
@@ -163,9 +159,7 @@ func kataWorkspaceAlias(identity, kind, project string) (*kata.ProjectAlias, err
 	return &kata.ProjectAlias{Identity: identity, Kind: kind}, nil
 }
 
-// kataProxyError turns a Kata failure into the daemon's response. Kata's own
-// error code stays in the message so a caller can tell a replayed key from a
-// rejected one.
+// kataProxyError turns a Kata failure into the daemon's response.
 func kataProxyError(err error) error {
 	switch {
 	case errors.Is(err, kata.ErrNoBinding):
@@ -174,8 +168,6 @@ func kataProxyError(err error) error {
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, kata.ErrRequestRejected):
 		return huma.Error400BadRequest(err.Error())
-	case errors.Is(err, kata.ErrConflict):
-		return huma.Error409Conflict(err.Error())
 	}
 	return huma.NewError(http.StatusBadGateway, "the daemon could not complete the Kata request: "+err.Error())
 }
@@ -240,10 +232,14 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if alias != nil && strings.Contains(ref, "#") {
 		return nil, huma.Error400BadRequest("a qualified issue ref and workspace alias cannot be provided together")
 	}
+	if refProject, _, qualified := strings.Cut(ref, "#"); qualified && project != "" && refProject != project {
+		return nil, huma.Error400BadRequest("qualified issue ref and project disagree")
+	}
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
 	}
-	client, err := s.kataProxyClient(alias)
+	cfg := s.configWatcher.kataSnapshot()
+	client, err := kataProxyClientFor(cfg, alias)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +252,11 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 		projectName, issueRef = named, rest
 	}
 	destination, err := client.ResolvePublicationProject(ctx, projectName)
-	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) {
+	var full kata.PublicationIssue
+	if err == nil {
+		full, err = client.ShowPublicationIssue(ctx, destination, issueRef)
+	}
+	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) || errors.Is(err, kata.ErrPublicationIdentityMismatch) {
 		issue, showErr := client.Show(ctx, ref)
 		if showErr != nil {
 			return nil, kataProxyError(showErr)
@@ -266,12 +266,10 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if err != nil {
 		return nil, kataProxyError(err)
 	}
-	full, err := client.ShowPublicationIssue(ctx, destination, issueRef)
-	if err != nil {
-		return nil, kataProxyError(err)
-	}
 	result := kataIssueFromClient(full.Legacy)
 	result.UID = full.Issue.UID
+	result.Project = destination.Name
+	result.ReplyTeammate = cfg.ResolvedTeammate()
 	result.Author, result.Teammate = full.Issue.Author, full.Issue.Teammate
 	result.ProjectUID = destination.UID
 	result.DestinationID = kataDestinationID(client.PublicationEndpoint(), destination.UID)
@@ -280,16 +278,31 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	for _, comment := range full.Comments {
 		result.Comments = append(result.Comments, kataComment(comment))
 	}
-	if envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata); err == nil {
-		result.Envelope = &envelope
-		for _, root := range kata.ReadPublicationRoots(envelope, full) {
-			item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
-			if root.Comment != nil {
-				comment := kataComment(*root.Comment)
-				item.Comment = &comment
-			}
-			result.Roots = append(result.Roots, item)
-		}
+	if err := presentKataEnvelope(&result, full); err != nil {
+		return nil, kataProxyError(err)
 	}
 	return &KataIssueOutput{Body: result}, nil
+}
+
+// presentKataEnvelope adds a readable v1 envelope and its roots to the issue.
+// Ordinary or malformed metadata leaves the issue unannotated, but a
+// recognized future version is refused so its roots are not misreported.
+func presentKataEnvelope(result *KataIssue, full kata.PublicationIssue) error {
+	envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata)
+	if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
+		return err
+	}
+	if err != nil {
+		return nil
+	}
+	result.Envelope = &envelope
+	for _, root := range kata.ReadPublicationRoots(envelope, full) {
+		item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
+		if root.Comment != nil {
+			comment := kataComment(*root.Comment)
+			item.Comment = &comment
+		}
+		result.Roots = append(result.Roots, item)
+	}
+	return nil
 }

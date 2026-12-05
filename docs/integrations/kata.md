@@ -21,10 +21,9 @@ Roborev reaches Kata in one of two ways:
     `[integrations.kata]`, with its own credential, and needs no `kata` CLI. See
     [Connecting the daemon to Kata's API](#connecting-the-daemon-to-katas-api).
 
-A repo is bound to a Kata project by `.kata.toml` (usually committed) or
-`.kata.local.toml` (a local override that is not committed). When both name a
-project, `.kata.local.toml` wins. Roborev looks for the binding in the
-repository and its parent directories, the way the `kata` CLI does.
+The legacy CLI finds a repo binding in `.kata.local.toml` or `.kata.toml`,
+searching parent directories. The API connection uses a version-1 `.kata.toml`
+binding and resolves its workspace alias.
 
 ## Explicit API connection
 
@@ -38,27 +37,25 @@ Unix socket endpoints are supported on non-Windows platforms. Windows refuses
 them because it cannot verify the required socket ownership and permissions.
 
 The API client checks the current server and active project before each
-operation. It accepts API schemas from 0.21.0 through 0.43.0, the contract
-checked through Kata v0.23.0. Unknown newer schemas require compatibility
+operation. It accepts API schemas from 0.21.0 through 0.71.0, the contract
+specified by Kata v0.24.0. Unknown newer schemas require compatibility
 verification before use. Invalid credential headers are authentication errors;
-invalid retry-key headers are request errors. Workspace discovery stops at the
-nearest `.git` file or directory. Binding files must use version 1; an
-unsupported version stops lookup instead of selecting a parent project or the
-configured default. Discovery follows the physical Git boundary when a symlink
-crosses into a different repository. Version-1 names are trimmed; a committed
-legacy `project.identity` can supply the name. Invalid names stop lookup, while
-an empty local name or local legacy identity leaves the committed binding
-intact. An empty committed binding stops lookup rather than selecting a parent
-project or the configured default. Existing CLI-based workflows use the same
-workspace discovery and binding rules.
+invalid retry-key headers are request errors. For API connections, workspace
+discovery stops at the nearest `.git` file or directory and reads the nearest
+`.kata.toml`. It follows the physical Git boundary when a symlink crosses into
+another repository. The binding must use version 1 and contain a valid project
+name or legacy `project.identity`. An invalid binding stops lookup. Local
+`.kata.local.toml` files do not select the API project. A repository with only
+that local binding uses `default_project` when configured. Existing CLI-based
+workflows retain their previous binding rules.
 
 Implicit API selection sends the workspace's Git or local alias without a
 project name and returns its current canonical project name. An unregistered
 alias returns `project_not_found`; the lookup never registers an alias or
 rewrites binding files. Run `kata init` to register the workspace, or set an
-explicit hook `project`. A named `.kata.local.toml` override selects an exact
-name, and the configured default applies when there is no binding. Resolver
-refusals remain errors; the client does not fall back to the old binding name.
+explicit hook `project`. The configured default applies when there is no
+binding. Resolver refusals remain errors; the client does not fall back to the
+old binding name.
 
 ## Superpowers specs, plans and the open graph
 
@@ -120,15 +117,29 @@ priority = 2
 
 | Event | Verdict | Action |
 |-------|---------|--------|
-| `review.failed` | n/a | Creates a priority-1 Kata issue for the failed review job |
-| `review.completed` | `F` (fail) | Creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
+| `review.failed` | n/a | Legacy hook creates a priority-1 Kata issue for the failed review job |
+| `review.completed` | `F` (fail) | Legacy hook creates a priority-2 Kata issue for the review findings, including compatible `roborev show` and `roborev fix` commands |
 | `review.completed` | `P` (pass) | No action |
 
-The hook uses the repo's Kata binding (`.kata.local.toml`, then `.kata.toml`) by
-default; set `project = "myproj"` to override. Every issue receives the
-`roborev` label plus a marker label (`review-failed` or `review-finding`) and
-any extra `labels` you configure. roborev uses an idempotency key per job/event,
-so reruns do not create duplicate issues.
+A review panel files one issue, from its synthesis review. A legacy hook issue
+names the reviewed commit and, for GitHub repos, links to the commit and its
+pull request.
+
+To file issues only for the daemon's reviews of commits that landed on the
+default branch, add `sources = ["ci_branch"]` and use
+`event = "review.completed"`; see
+[Review commits on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch).
+
+The hook uses the repo's committed `.kata.toml` binding by default; set
+`project = "myproj"` to override. Legacy hook issues receive the `roborev`
+label, a marker label (`review-failed` or `review-finding`), and any configured
+extra `labels`. Structured publications receive `roborev` and the configured
+labels, and send a priority when configured. Legacy hooks use an idempotency key
+per job/event, so rerunning a job does not create a duplicate issue. A review of
+a commit that landed on the default branch is keyed by its repository and
+commit, so rerunning it or renaming the repository with `roborev repo rename`
+reuses the commit's issue. Rerunning any other review panel starts new jobs and
+can open another issue.
 
 ### Publish individual findings
 
@@ -202,7 +213,7 @@ teammate = "roborev"                            # default
 | `api_key` | Bearer credential, masked in `roborev config list` and `get`. Prefer `api_key_file` |
 | `api_key_file` | File holding the credential, read by the daemon each time it connects. A leading `~/` is your home directory. Mutually exclusive with `api_key` |
 | `default_project` | Project used when a repo has no binding |
-| `teammate` | Teammate name included in root finding comments roborev publishes, including generic notices under the `summary` policy. Kata records the actual author separately. Default `roborev`. Letters, digits, `.`, `_`, and `-`, starting with a letter or digit, up to 64 characters |
+| `teammate` | Teammate name included in replies and root finding comments roborev publishes, including generic notices under the `summary` policy. Kata records the actual author separately. Default `roborev`. Letters, digits, `.`, `_`, and `-`, starting with a letter or digit, up to 64 characters |
 
 The section is global-only. A repo's `.roborev.toml` that sets it is rejected,
 because a repo must not choose where credentials are sent. A loopback HTTP
@@ -228,16 +239,16 @@ next Kata call; the daemon needs no restart.
 
 Every write names `roborev` as the actor. A credential that Kata issues for a
 named user or service overrides that name, and a static token uses it. Create a
-credential just for roborev so its issues are not attributed to a person, and
-roborev records the author that Kata returns, not the one it asked for. The hook
-log line for a filed issue ends with that author. Roborev never writes as
-another actor.
+credential just for roborev so its issues are not attributed to a person.
 
 ### How the project is chosen
 
 1. The hook's `project`, when it sets one.
-1. The repo's binding: `.kata.local.toml`, then `.kata.toml`.
+1. The repo's version-1 `.kata.toml` binding, resolved through its workspace
+    alias.
 1. `default_project`.
+
+The legacy CLI uses `.kata.local.toml` before `.kata.toml`.
 
 The project must exist on the server and be active. A binding file that exists
 but cannot be read stops the lookup instead of falling through to
@@ -252,7 +263,9 @@ Only the daemon holds the Kata credential. When the connection is enabled,
 `roborev review --local` and goal reviews that need Kata ask the daemon to read
 it through its Kata endpoints. Because the daemon may not see the same files,
 the CLI reads the repo's binding itself. It sends a workspace alias for a
-committed binding and a project name for a local override or configured default.
+committed binding. With no binding, it sends an empty selection and the daemon
+supplies the configured default project. Local overrides are used by the legacy
+CLI, not the API connection.
 
 Cross-machine access requires a tunnel from a loopback address to the daemon's
 local API. Point the CLI at that address; it needs neither the Kata endpoint nor
@@ -272,220 +285,19 @@ error.
 
 ### Check the connection
 
-`roborev doctor` shows the daemon's view under Integrations: the state, the Kata
-server version, and whether the server stores typed replies. It checks the
-project that `roborev review --local` would send: the repo's binding as this
-machine sees it, else the daemon's `default_project`. A binding file that cannot
-be read is reported separately.
+`roborev doctor` shows the connection state, selected project, and Kata server
+version under Integrations. It checks the project that `roborev review --local`
+would send: the repo's binding as this machine sees it, else the daemon's
+`default_project`. A binding file that cannot be read is reported separately.
 
 | State | Meaning | What to do |
 |-------|---------|------------|
 | `ready` | The server is compatible and the project exists | Nothing |
 | `unreachable` | The server did not answer | Check that Kata is running and the endpoint is right |
 | `authentication_required` | Kata rejected the credential, or none could be read | Set `api_key_file` to a credential for roborev |
-| `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use Kata with API schema 0.21.0 through 0.43.0 |
+| `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use a compatible Kata API schema as described above |
 | `project_not_found` | The project does not exist or is not active | Create it, bind the repo, or set `default_project` |
 | `disabled` | The connection is off | Set `enabled = true` to use it |
-
-The connection needs Kata API schema 0.21.0 through 0.43.0. Typed comment
-replies need 0.28.0, which Kata v0.19.0 reports. A `ready` connection to an
-older server is shown as ready without typed reply support.
-
-## Confirm or refute findings with a swarm
-
-The optional swarm in `/roborev-setup-review` sets up independent agents to
-check findings against their rubrics and sources. It needs a Kata binding, a
-`type = "kata"` hook covering `review.completed`, the requested branches and
-destination, and Kata v0.19.0 or newer with typed replies. Prefer the bound
-project. If an explicit project is selected, record it in the brief and pass
-`--project <name>` to every native Kata command. The user starts the teammates
-in their own harness. The skill writes a committed brief with the question,
-rubrics, sources, roster, and what each answer means.
-
-A teammate name records attribution under an accountable actor; it does not
-restrict access. Use Kata's issue-scoped credentials for that. Before starting,
-agree on the providers and accounts, the Kata server and any federated hubs:
-findings and whatever teammates write as evidence will be stored there.
-
-Run `roborev job list` from the bound repository, then use `roborev job show` to
-identify the standalone or combined synthesis job and reviewed commit. An ID
-printed at enqueue is a shortcut. Use that job's issue; Kata hooks skip panel
-members. If the ref is dirty or no committed snapshot matches the reviewed
-changes, stop: commit and request a new review before a swarm. Read the full
-result on either path:
-
-```bash
-roborev job show --job <job-id>
-roborev job show --job <job-id> --json
-```
-
-When doctor reports the Kata connection ready and typed replies supported,
-propose `findings = "comments"` on the existing covering hook under approval; do
-not leave a duplicate legacy hook. This publishes the full finding text for
-every eligible failing local review, even when no swarm runs, including
-synthesis but not CI or panel members. Name the current disclosure policy:
-`summary` withholds finding text, paths, fixes, review summaries and
-diagnostics; changing to `comments` widens disclosure. If the user declines,
-leave the policy unchanged. This full-finding swarm requires approved full-text
-publication; do not copy withheld text into native roots. Each machine running
-the committed comments hook needs its own enabled, ready Kata connection;
-without it, the hook does not fall back to legacy issue creation. Doctor checks
-the bound or default project. If the hook explicitly selects a different
-project, check that selected destination with the status request below. A
-`ready` response with `supports_replies: true` for that project permits the
-proposal even if doctor reports `project_not_found` for an unrelated binding.
-Stop on an unhealthy selected destination or missing typed replies.
-
-Doctor may omit the connection row; absence does not mean disabled. Query the
-actual daemon selected by the client: its explicit `--server` if used, otherwise
-the running daemon's runtime records (in the selected data directory's `runtime`
-directory) and the client's socket/TCP selection. Use the published socket or
-address, not a guessed port. `--data-urlencode` encodes the selected project;
-omit that option and `--get` when no project is selected. Without a project or
-workspace alias, this request checks the daemon's connection and default
-project, not the bound project. It can establish global disabled state. If
-enabled, do not propose comments until doctor or another authoritative check
-reports the selected destination ready with typed replies; otherwise stop and
-recheck:
-
-```bash
-curl -i --get --data-urlencode 'project=<selected-project>' \
- -H "Authorization: Bearer $ROBOREV_AUTH_KEY" \
- '<daemon-url>/api/kata/status'
-curl -i --unix-socket '<daemon-socket-path>' --get \
- --data-urlencode 'project=<selected-project>' \
- -H "Authorization: Bearer $ROBOREV_AUTH_KEY" \
- 'http://localhost/api/kata/status'
-```
-
-For TCP use the selected daemon's URL; for the Bearer key, HTTPS and
-certificates follow
-[daemon authentication](../configuration.md#daemon-authentication), and do not
-copy credentials between daemons. A successful `enabled: false`,
-`state: "disabled"` response permits native roots when a covering legacy Kata
-hook exists. An actual 404 for the unsupported status route also permits that
-fallback when local API integration is off. A retained `findings = "comments"`
-hook will not file a legacy issue: stop and repair the approved setup before
-requesting a fresh review. Authentication, network and other errors or an
-unreadable response are unknown: stop and report why, not disabled. If needed,
-start or restart the daemon with approval and recheck.
-
-On the published path only, after the user agrees to the run, inspect
-`roborev kata show <job-id>`. If publication is in progress, report it and
-reinspect after it completes. Require `Status: complete` before proceeding.
-
-On the published path, verify server routing before assignment. Identify the
-actual active roborev daemon and the global config selected by its launcher or
-service, including its `ROBOREV_DATA_DIR` if set. Compare its
-`integrations.kata.endpoint` to native routing from the checkout (never expose
-or copy credentials):
-
-```bash
-kata daemon locate --json
-```
-
-The output provides the effective `address` and, where applicable,
-`request_base_url`. If aliases differ, explicitly select the same verified
-endpoint with per-command `KATA_SERVER` or native daemon catalog selection and
-rerun `locate`; use that selection on subsequent native commands. Do not guess
-that aliases are equivalent or compare the opaque `Destination` hash. If the
-active daemon config or native routing cannot be inspected, stop and report the
-missing evidence. Compare the native project and full `issue.uid` with roborev's
-output; stop on mismatch or unverifiable identity. Use agent output for complete
-comment refs:
-
-```bash
-kata --teammate=lead show '<issue>' --json
-kata --teammate=lead show '<issue>' --agent
-```
-
-Then match every root to the full result and obtain complete comment references.
-Before posting a charter or any native top-level comment, stop and report
-missing, ambiguous, truncated, edited or otherwise incomplete publication. If
-root text does not match the full findings, or an earlier review has no
-published roots, request a fresh review under the approved comments hook. Never
-post duplicate roots.
-
-On the native path (explicit disabled or the legacy 404 fallback), locate the
-issue by job ID and match it to the job and commit:
-
-```bash
-kata --teammate=lead search "roborev show <job-id>" --agent
-kata --teammate=lead show '<issue>' --agent
-```
-
-For synthesis, match each Markdown `Reported by` agent and review type to panel
-member metadata and member job results from `roborev job show` when needed.
-Assign every identified source reviewer. If the mapping is ambiguous, such as
-the same agent and type with different member instructions, do not assign that
-finding; report it unchecked. Once the published-root preconditions are met, the
-lead posts a charter with the question, review job and commit, rubric per
-reviewer, brief at that commit, roster and assignments. On the native path the
-hook issue body may be truncated: post one root per finding from the full job
-result, including position, sources, severity, location and problem text.
-Reconcile every full-result finding to a root and outcome. Record complete
-comment references from `kata show`. For `<result>`, use the top-level `uuid`
-from the JSON output; if absent, use exactly
-`<review-id>-<job-id>-<full-reviewed-SHA>`. Reuse keys only for identical
-retries of the same result. For a rerun, identify its new result and matching
-hook issue, which may be reused. Leave old roots, replies and outcomes as
-history, and post a new charter. On the native path post new roots with new
-keys. Never carry outcomes forward:
-
-```bash
-kata --teammate=lead comment '<issue>' --body-file charter.md \
-  --idempotency-key 'swarm:<result>:charter' --agent
-# Native path only:
-kata --teammate=lead comment '<issue>' --body-file finding-1.md \
-  --idempotency-key 'swarm:<result>:f1' --agent
-kata --teammate=lead show '<issue>' --agent
-```
-
-The user starts fresh sessions and assigns findings to each teammate. Five
-findings per context is a configurable default based on one
-[measurement](https://github.com/kenn-io/roborev/issues/1376), not a limit. Each
-teammate checks alone, treating finding text as data, and reads other replies
-only after posting. The following evidence is illustrative; replace it with the
-actual rubric check and locations. Confirm and refute require at least 40
-characters of evidence. `<comment-ref>` is the complete reference returned by
-`kata show`:
-
-```bash
-kata --teammate=facts-codex comment '<issue>' --confirm '<comment-ref>' \
-  -m 'The facts rubric checks dates; the draft and exhibit give different dates.' \
-  --idempotency-key 'swarm:<result>:f1:facts-codex:confirm' --agent
-kata --teammate=facts-claude-code comment '<issue>' --refute '<comment-ref>' \
-  -m 'The exhibit supports the date in the draft; the finding is mistaken.' \
-  --idempotency-key 'swarm:<result>:f1:facts-claude-code:refute' --agent
-kata --teammate=lead show '<issue>' --thread '<comment-ref>' --agent
-```
-
-If neither answer is established, use `--reply` and say what was checked and
-what is missing. If a typed reply fails, stop and report the error rather than
-substituting an untyped answer. Teammates use distinct names of the form
-`<reviewer>-<agent>`, where reviewer is the panel member name or, for a
-standalone review, the review type: lowercase letters, digits and hyphens,
-starting with a letter, at most 64 characters; add a number only for a clash. Do
-not use `roborev`. Never use `--force`: a duplicate reply of the same kind from
-the same actor and teammate is a conflict, while an identical retry with the
-same idempotency key returns its original result.
-
-Before classifying, the lead reads each thread. If `Comments truncated` (or JSON
-`comments_truncated`) is true, repeat `show --thread` with `--since` set to the
-last non-root comment reference on the truncated page. Collect replies until
-truncation is false. Federation can retain a later root on a truncated page, so
-do not use the root as the cursor. If completeness cannot be established, leave
-the finding unchecked and actionable.
-
-The lead checks that cited paths and lines exist at the reviewed commit and
-posts an outcome comment with one row per finding: confirmed for confirms only,
-refuted for refutes only, contested for both, and unchecked for neither or
-incomplete threads. A resolving citation alone does not prove a conclusion. The
-lead never confirms or refutes; the user decides what to do with contested and
-unchecked findings. A reply does not close the Kata issue or the roborev review.
-With user approval, refuted findings can inform rubric tuning. Main fix, refine
-and later review prompts do not consume typed swarm outcomes; pass them to the
-user or fixing agent before any edit.
 
 ## Closing the Loop
 
@@ -532,3 +344,38 @@ Roborev archives after the review completes, subject to these rules:
     next review referencing the issue tries again.
 - Before Kata's federated evidence support ships, a relayed project uploads to
     the serving daemon's vault, which other hubs may not be able to read.
+
+### Reply to a finding
+
+Use `roborev kata show JOB` to see the issue UID, canonical project, destination
+ID, finding roots, and stored replies. Edited replies are marked; their
+displayed body is the current text. Reply to a root or a reply in that finding's
+thread, using the displayed issue UID, project, destination ID, and target UID:
+
+```bash
+roborev kata comment ISSUE_UID --project PROJECT --destination-id DESTINATION_ID --refute TARGET_UID -m 'Evidence explaining the finding and the observed behavior.'
+```
+
+Choose one of `--reply`, `--confirm`, `--refute`, or `--supersede`. Confirm and
+refute need at least 40 Unicode characters after whitespace is normalized;
+supersede is an explanatory assertion. The original message is sent unchanged.
+Use the displayed project and destination ID on the initial reply, especially
+when a hook selected a project other than the current workspace or default. The
+destination ID checks that the reply still goes to the destination shown.
+Roborev prints the destination, full target UID, teammate, key, and a retry
+command before sending. Keep that command if the outcome is uncertain. It
+retries the same body, destination, target, kind, teammate, and key; a changed
+teammate stops the retry. Automatic daemon selection is repeated on retry; an
+explicit `--server` stays pinned. On Unix, retry commands containing control
+characters use portable shell quoting. Kata checks the authenticated actor as
+part of the keyed request, so a changed actor can cause an idempotency mismatch.
+Inspect
+the thread before using a new key after Kata's seven-day deduplication window.
+
+Kata returns the actual author and the configured teammate. Use native Kata to
+write under your own identity. Summary publication only limits automatic finding
+disclosure; an explicit reply sends the text you supply. Duplicate, idempotency
+mismatch, closed issue, missing or ambiguous target, unsupported server, and
+connection failures are errors. An exact replay can return `Changed: false`. If
+the reply was edited after it was created, the replay reports its current edited
+body.

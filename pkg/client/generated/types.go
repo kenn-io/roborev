@@ -3076,19 +3076,47 @@ func (j JobWithReview) Validate() error {
 }
 
 type KataComment struct {
-	Author     string     `json:"author" validate:"required"`
-	Body       string     `json:"body" validate:"required"`
-	EditedAt   *time.Time `json:"edited_at,omitempty"`
-	Handle     *string    `json:"handle,omitempty"`
-	ReplyKind  *string    `json:"reply_kind,omitempty"`
-	ReplyToUID *string    `json:"reply_to_uid,omitempty"`
-	Teammate   *string    `json:"teammate,omitempty"`
-	UID        string     `json:"uid" validate:"required"`
+	Reply              *CommentLink `json:"reply,omitempty"`
+	Backlinks          []CommentLink `json:"backlinks,omitempty"`
+	BacklinksTruncated *bool `json:"backlinks_truncated,omitempty"`
+	Author      string     `json:"author" validate:"required"`
+	Body        string     `json:"body" validate:"required"`
+	EditedAt    *time.Time `json:"edited_at,omitempty"`
+	Handle      *string    `json:"handle,omitempty"`
+	IssueID     int64      `json:"issue_id"`
+	IssueUID    *string    `json:"issue_uid,omitempty"`
+	ProjectID   *int64     `json:"project_id,omitempty"`
+	ProjectName *string    `json:"project_name,omitempty"`
+	ProjectUID  *string    `json:"project_uid,omitempty"`
+	ReplyKind   *string    `json:"reply_kind,omitempty"`
+	ReplyToUID  *string    `json:"reply_to_uid,omitempty"`
+	Teammate    *string    `json:"teammate,omitempty"`
+	UID         string     `json:"uid" validate:"required"`
+	Lineage     *string    `json:"lineage,omitempty"`
+	History     *string    `json:"history,omitempty"`
 }
 
 func (k KataComment) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(k))
 }
+
+type CommentLink struct {
+	Author *string `json:"author,omitempty"`
+	Body *string `json:"body,omitempty"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	EditedAt *time.Time `json:"edited_at,omitempty"`
+	Handle *string `json:"handle,omitempty"`
+	IssueShortID *string `json:"issue_short_id,omitempty"`
+	IssueUID *string `json:"issue_uid,omitempty"`
+	Kind string `json:"kind" validate:"required"`
+	ProjectID *int64 `json:"project_id,omitempty"`
+	ProjectUID *string `json:"project_uid,omitempty"`
+	Status *string `json:"status,omitempty"`
+	TargetEdited *bool `json:"target_edited,omitempty"`
+	Teammate *string `json:"teammate,omitempty"`
+	UID *string `json:"uid,omitempty"`
+}
+func (c CommentLink) Validate() error { return runtime.ConvertValidatorError(typesValidator.Struct(c)) }
 
 type KataIssue struct {
 	// Schema A URL to the JSON Schema for this object.
@@ -3103,10 +3131,12 @@ type KataIssue struct {
 	Labels              []string             `json:"labels" validate:"required"`
 	Metadata            jsontext.Value       `json:"metadata,omitempty"`
 	Parent              *KataLinkPeer        `json:"parent,omitempty"`
+	Project             *string              `json:"project,omitempty"`
 	ProjectUID          *string              `json:"project_uid,omitempty"`
 	PublicationEnvelope *PublicationEnvelope `json:"publication_envelope,omitempty"`
 	QualifiedID         string               `json:"qualified_id" validate:"required"`
 	Related             []KataLinkPeer       `json:"related,omitempty"`
+	ReplyTeammate       *string              `json:"reply_teammate,omitempty"`
 	Roots               []KataRoot           `json:"roots,omitempty"`
 	ShortID             string               `json:"short_id" validate:"required"`
 	Status              string               `json:"status" validate:"required"`
@@ -3241,6 +3271,7 @@ type KataPublicationBody struct {
 	IssueShortID  *string       `json:"issue_short_id,omitempty"`
 	IssueTeammate *string       `json:"issue_teammate,omitempty"`
 	IssueUID      *string       `json:"issue_uid,omitempty"`
+	Issue          *KataIssue    `json:"issue,omitempty"`
 	Message       *string       `json:"message,omitempty"`
 	Policy        *string       `json:"policy,omitempty"`
 	Project       *string       `json:"project,omitempty"`
@@ -3248,6 +3279,8 @@ type KataPublicationBody struct {
 	ReviewUUID    string        `json:"review_uuid" validate:"required"`
 	Roots         []KataRoot    `json:"roots" validate:"required"`
 	State         string        `json:"state" validate:"required"`
+	SourceOutput  *string       `json:"source_output,omitempty"`
+	SourceDocument map[string]any `json:"source_document,omitempty"`
 }
 
 func (k KataPublicationBody) Validate() error {
@@ -3295,6 +3328,38 @@ type KataPublicationRequest struct {
 }
 
 func (k KataPublicationRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataReplyReceipt struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string    `json:"$schema,omitempty"`
+	Author   string     `json:"author" validate:"required"`
+	Body     string     `json:"body" validate:"required"`
+	Changed  bool       `json:"changed"`
+	EditedAt *time.Time `json:"edited_at,omitempty"`
+	Teammate string     `json:"teammate" validate:"required"`
+	UID      string     `json:"uid" validate:"required"`
+}
+
+func (k KataReplyReceipt) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataResponseRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema         *string `json:"$schema,omitempty"`
+	Body           string  `json:"body" validate:"required"`
+	DestinationID  string  `json:"destination_id" validate:"required"`
+	IdempotencyKey string  `json:"idempotency_key" validate:"required"`
+	IssueUID       string  `json:"issue_uid" validate:"required"`
+	Kind           string  `json:"kind" validate:"required"`
+	Project        string  `json:"project" validate:"required"`
+	TargetUID      string  `json:"target_uid" validate:"required"`
+	Teammate       string  `json:"teammate" validate:"required"`
+}
+
+func (k KataResponseRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(k))
 }
 
@@ -3350,12 +3415,8 @@ type KataStatusBody struct {
 
 	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
 	State string `json:"state" validate:"required"`
-
-	// SupportsReplies Whether the server stores typed comment replies (API schema 0.28.0 or later)
-	SupportsReplies bool `json:"supports_replies"`
-
-	// Teammate Teammate name for roborev's own Kata writes
 	Teammate *string `json:"teammate,omitempty"`
+	SupportsReplies bool `json:"supports_replies"`
 }
 
 func (k KataStatusBody) Validate() error {
