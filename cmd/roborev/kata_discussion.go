@@ -1,0 +1,81 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"go.kenn.io/roborev/pkg/client/generated"
+)
+
+// showKataDiscussion prints stored replies and the backlinks of every
+// comment, including finding roots that have no reply header of their own.
+func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
+	// Kata reports in-issue replies both as comments and as backlinks; show
+	// each reply once, but keep any backlink whose source is not displayed.
+	displayed := make(map[string]bool, len(comments))
+	for _, comment := range comments {
+		if comment.ReplyToUID != nil && comment.UID != "" {
+			displayed[comment.UID] = true
+		}
+	}
+	for _, comment := range comments {
+		if comment.ReplyToUID != nil {
+			showKataReply(out, comment)
+		}
+		for _, link := range comment.Backlinks {
+			if link.UID != nil && displayed[*link.UID] {
+				continue
+			}
+			showKataLink(out, comment.UID, link)
+		}
+		if comment.BacklinksTruncated != nil && *comment.BacklinksTruncated {
+			fmt.Fprintf(out, "Backlinks truncated for %s\n", sanitizeSearchSingleLine(comment.UID))
+		}
+	}
+}
+
+func showKataReply(out io.Writer, comment generated.KataComment) {
+	kind := sanitizeSearchSingleLine(deref(comment.ReplyKind))
+	if kind != "" {
+		kind = "; " + kind
+	}
+	fmt.Fprintf(out, "Reply %s (%s%s) by %s to %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), kind, sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.ReplyToUID))
+	if comment.Teammate != nil {
+		fmt.Fprintf(out, " (%s)", sanitizeSearchSingleLine(*comment.Teammate))
+	}
+	if comment.EditedAt != nil {
+		fmt.Fprint(out, " [edited]")
+	}
+	fmt.Fprintf(out, ":\n%s\n", sanitizeSearchExcerpt(comment.Body))
+}
+
+func showKataLink(out io.Writer, enclosingUID string, link generated.CommentLink) {
+	fmt.Fprintf(out, "Backlink for %s: %s (%s; %s)", sanitizeSearchSingleLine(enclosingUID), sanitizeSearchSingleLine(deref(link.Handle)), sanitizeSearchSingleLine(deref(link.UID)), sanitizeSearchSingleLine(link.Kind))
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"author", link.Author}, {"teammate", link.Teammate}, {"issue", link.IssueShortID}, {"issue UID", link.IssueUID}, {"project UID", link.ProjectUID}, {"status", link.Status},
+	} {
+		if field.value != nil {
+			fmt.Fprintf(out, "; %s: %s", field.name, sanitizeSearchSingleLine(*field.value))
+		}
+	}
+	if link.ProjectID != nil {
+		fmt.Fprintf(out, "; project ID: %d", *link.ProjectID)
+	}
+	if link.CreatedAt != nil {
+		fmt.Fprintf(out, "; created: %s", link.CreatedAt.Format(time.RFC3339Nano))
+	}
+	if link.EditedAt != nil {
+		fmt.Fprintf(out, "; edited: %s", link.EditedAt.Format(time.RFC3339Nano))
+	}
+	if link.TargetEdited != nil {
+		fmt.Fprintf(out, "; target edited: %t", *link.TargetEdited)
+	}
+	if link.Body != nil {
+		fmt.Fprintf(out, ":\n%s", sanitizeSearchExcerpt(*link.Body))
+	}
+	fmt.Fprintln(out)
+}

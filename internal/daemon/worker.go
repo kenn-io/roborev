@@ -905,7 +905,7 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 		WithStructuredOutput(reviewJobUsesStructuredOutput(job))
 	if !job.IsCIReview() {
 		builder = builder.WithKataClient(
-			kata.NewCLIClient(checkout.resolvedConfigRepoPath()),
+			kata.NewFromConfig(checkout.resolvedConfigRepoPath(), cfg),
 		)
 	}
 	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
@@ -1973,6 +1973,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		tokenUsage = &collected
 	}
 
+	var kataSeed *storage.KataPublicationSeed
+	if !job.IsFixJob() {
+		kataSeed = wp.prepareKataPublication(ctx, workerID, job, checkout.resolvedConfigRepoPath())
+	}
 	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
 		// Store the result (use actual agent name, not requested).
@@ -2013,23 +2017,23 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			}
 		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
-			if err := wp.db.CompleteJobResult(
-				job.ID, agentName, storage.ReviewCompletion{
+			if err := wp.completeReviewResult(
+				job, agentName, storage.ReviewCompletion{
 					Output:           output,
 					Verdict:          agentReview.Verdict,
 					StructuredOutput: agentReview.StructuredOutput,
 					MinSeverity:      effectiveMinSeverity,
 					FileCoverage:     fileCoverage,
-				},
+				}, kataSeed,
 			); err != nil {
 				log.Printf("[%s] Error storing review verdict: %v", workerID, err)
 				storeFailed(fmt.Sprintf("store review: %v", err))
 				return
 			}
-		} else if err := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
+		} else if err := wp.completeReviewResult(job, agentName, storage.ReviewCompletion{
 			Output:       output,
 			FileCoverage: fileCoverage,
-		}); err != nil {
+		}, kataSeed); err != nil {
 			log.Printf("[%s] Error storing review: %v", workerID, err)
 			storeFailed(fmt.Sprintf("store review: %v", err))
 			return
