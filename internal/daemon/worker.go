@@ -1394,7 +1394,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if storedPromptValue == "" {
 			err = fmt.Errorf("rebuttal job has no stored prompt")
 		} else {
-			reviewPrompt = storedPromptValue
+			reviewPrompt, promptToPersist = rebuttal.AssessmentPrompt(storedPromptValue), storedPromptValue
 		}
 	} else if job.PromptPrebuilt && storedPromptValue != "" {
 		// CI-enqueued review with prebuilt prompt (includes PR
@@ -1836,7 +1836,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		workerID, agentName, rtTag, job.ID)
 	var agentReview review.ReviewResult
 	if err == nil && job.Source == storage.JobSourceRebuttal {
-		agentReview.Output, err = rebuttal.RunAgentAssessment(
+		agentReview.Output, err = runRebuttalAssessment(
 			ctx, a, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
 		)
 	} else if err == nil && (job.IsTaskJob() || job.IsFixJob()) {
