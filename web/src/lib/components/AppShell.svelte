@@ -255,6 +255,10 @@
     display: flex;
   }
 
+  :global(:root.dark) .settings-container :global(.kit-settings__sidebar) {
+    background: var(--bg-sidebar, var(--bg-surface));
+  }
+
   .action-error {
     position: fixed;
     right: 16px;

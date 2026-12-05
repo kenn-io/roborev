@@ -34,5 +34,10 @@ for (const hosted of [false, true]) {
         "rgb(20, 21, 26)",
       );
     }
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.locator(".kit-settings__sidebar")).toHaveCSS(
+      "background-color",
+      "rgb(12, 13, 16)",
+    );
   });
 }
