@@ -73,7 +73,7 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	require.NoError(t, target.SetRepoIdentity(peerRepo.ID, identity))
 	clone := createRepo(t, target, "/tmp/another-clone")
 	require.NoError(t, target.SetRepoIdentity(clone.ID, identity))
-	placeholderID, err := target.GetOrCreateRepoByIdentity(identity)
+	placeholderID, err := target.GetOrCreateRepoByIdentity(identity, "")
 	require.NoError(t, err)
 	otherRepo := createRepo(t, target, "/tmp/other-repo")
 	require.NoError(t, target.SetRepoIdentity(otherRepo.ID, "example/other"))
