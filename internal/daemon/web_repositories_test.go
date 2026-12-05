@@ -169,6 +169,26 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	assert.False(row.Paused)
 }
 
+func TestWebRepositoriesHead(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "a\n", "latest change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	missing := filepath.Join(t.TempDir(), "missing")
+	_, err = server.db.GetOrCreateRepo(missing)
+	require.NoError(t, err)
+	out, err := server.humaGetWebRepositories(ctx, nil)
+	require.NoError(t, err)
+	row, found := listedWebRepository(out, repo.Path())
+	require.True(t, found)
+	assert.Equal(t, sha, row.HeadSHA)
+	assert.Equal(t, "latest change", row.HeadSubject)
+	row, found = listedWebRepository(out, missing)
+	require.True(t, found)
+	assert.Empty(t, row.HeadSHA)
+}
+
 func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test hook uses a shell script")

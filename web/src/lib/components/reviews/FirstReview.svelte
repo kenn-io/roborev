@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { Button, CopyButton, EmptyState, Notice } from "@kenn-io/kit-ui";
+  import { Button, CopyButton, Notice } from "@kenn-io/kit-ui";
+  import FolderIcon from "@lucide/svelte/icons/folder";
+  import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
+  import PlusIcon from "@lucide/svelte/icons/plus";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
@@ -101,182 +104,240 @@
 </script>
 
 <div class="first-review">
-  <EmptyState title={noAgent ? "Reviews can't run yet" : "No reviews yet"}>
-    <div class="content">
-      {#if noAgent}
-        <Notice tone="warning" variant="inline" live={false}>
-          <p>
-            Roborev can't run a manual review with the current agent settings.
-            Install and sign in to Codex or Claude Code, then reload this page.
-            If Roborev was already running when you installed it, run <code
-              >roborev daemon restart</code
-            > first.
-          </p>
-          <p class="links">
-            <a
-              href="https://learn.chatgpt.com/docs/codex/cli"
-              target="_blank"
-              rel="noopener">Install Codex</a
-            >
-            <a
-              href="https://code.claude.com/docs/en/quickstart"
-              target="_blank"
-              rel="noopener">Install Claude Code</a
-            >
-          </p>
-          <p>
-            <code>roborev config set review_agent claude-code --global</code>
-            makes Claude Code the global default. If a panel, a repository, or another
-            setting still fails, run <code>roborev doctor</code> on the computer hosting
-            this page.
-          </p>
-        </Notice>
-      {/if}
-      {#each [...reviewErrors] as [rootPath, message] (rootPath)}
-        <Notice tone="error" variant="inline" {message} />
-      {/each}
-      {#if loadError}
-        <Notice
-          tone="error"
-          variant="inline"
-          message="Could not load repositories."
-          actionLabel="Retry"
-          onaction={load}
-        />
-      {:else if repositories !== null}
-        {#if repositories.length === 0}
-          {#if local}
-            <p class="description">
-              Add a repository and Roborev reviews each commit you make there.
-              Open <a href={appPath("/settings")}>Settings</a> and choose Repositories.
-            </p>
-          {/if}
-        {:else}
-          <ul class="repositories">
-            {#each repositories as repo (repo.root_path)}
-              {@const busy = stores.roborevJobs.isRepositoryReviewPending(
-                repo.root_path,
-              )}
-              <li>
-                <div class="row">
-                  <div class="details">
-                    <span class="name">{repo.name}</span>
-                    <span class="path">{repo.root_path}</span>
-                  </div>
-                  {#if local && !noAgent}
-                    <Button
-                      label={busy ? "Starting..." : "Review latest commit"}
-                      disabled={busy}
-                      onclick={() => review(repo.root_path)}
-                    />
-                  {/if}
-                </div>
-              </li>
-            {/each}
-            {#if local}
-              <li>
-                <a href={appPath("/settings")}>Add a repository</a>
-              </li>
-            {/if}
-          </ul>
-        {/if}
-      {/if}
-      {#if !local}
-        <p class="description">
-          To review the latest commit, run this in the repository on the
-          computer hosting this page:
+  {#if noAgent}
+    <div class="warning">
+      <TriangleAlertIcon size={18} aria-hidden="true" />
+      <div class="warning-copy">
+        <strong>Reviews can't run yet</strong>
+        <p>
+          Roborev asks an AI coding agent to read each change. Install one, then
+          sign in to it once in a terminal.
         </p>
-        <span class="command"
-          ><code>roborev review</code><CopyButton
-            text="roborev review"
-            ariaLabel="Copy command"
-            title="Copy command"
-          /></span
+      </div>
+      <div class="links">
+        <a
+          href="https://learn.chatgpt.com/docs/codex/cli"
+          target="_blank"
+          rel="noopener">Install Codex <span aria-hidden="true">↗</span></a
         >
-      {/if}
+        <a
+          href="https://code.claude.com/docs/en/quickstart"
+          target="_blank"
+          rel="noopener"
+          >Install Claude Code <span aria-hidden="true">↗</span></a
+        >
+      </div>
     </div>
-  </EmptyState>
+    <details>
+      <summary>Still not working?</summary>
+      <p>
+        If Roborev was already running when you installed the agent, run <code
+          >roborev daemon restart</code
+        >. To make Claude Code the global default, run
+        <code>roborev config set review_agent claude-code --global</code>. For
+        other agent settings, run <code>roborev doctor</code> on the computer hosting
+        this page.
+      </p>
+    </details>
+  {:else}
+    <h2>No reviews yet</h2>
+    <p class="description">
+      New commits in these repositories are reviewed as you make them. Start
+      with the latest one.
+    </p>
+  {/if}
+  {#each [...reviewErrors] as [rootPath, message] (rootPath)}
+    <Notice tone="error" variant="inline" {message} />
+  {/each}
+  {#if loadError}
+    <Notice
+      tone="error"
+      variant="inline"
+      message="Could not load repositories."
+      actionLabel="Retry"
+      onaction={load}
+    />
+  {:else if repositories !== null}
+    {#if repositories.length === 0 && local}
+      <p class="description">
+        Add a repository and Roborev reviews each commit you make there. Open <a
+          href={appPath("/settings")}>Settings</a
+        > and choose Repositories.
+      </p>
+    {/if}
+    {#if repositories.length > 0 || local}
+      <ul class="repositories">
+        {#each repositories as repo, index (repo.root_path)}
+          {@const busy = stores.roborevJobs.isRepositoryReviewPending(
+            repo.root_path,
+          )}
+          <li class="row">
+            <FolderIcon size={18} aria-hidden="true" />
+            <div class="details">
+              <span class="name">{repo.name}</span>
+              <span class="path"
+                >{#if !noAgent && repo.head_sha}{repo.head_sha.slice(0, 7)}
+                  {repo.head_subject}{:else}{repo.root_path}{/if}</span
+              >
+            </div>
+            {#if local}
+              <Button
+                size="sm"
+                tone={index === 0 && !noAgent ? "info" : "neutral"}
+                surface={index === 0 && !noAgent ? "solid" : "outline"}
+                label={busy ? "Starting..." : "Review latest commit"}
+                disabled={busy || noAgent}
+                onclick={() => review(repo.root_path)}
+              />
+            {/if}
+          </li>
+        {/each}
+        {#if local && !noAgent}
+          <li class="row add-row">
+            <PlusIcon size={18} aria-hidden="true" />
+            <a href={appPath("/settings")}>Add a repository</a>
+            <a class="add-action" href={appPath("/settings")}>Add</a>
+          </li>
+        {/if}
+      </ul>
+    {/if}
+  {/if}
+  {#if !local}
+    <p class="description">
+      To review the latest commit, run this in the repository on the computer
+      hosting this page:
+    </p>
+    <span class="command"
+      ><code>roborev review</code><CopyButton
+        text="roborev review"
+        ariaLabel="Copy command"
+        title="Copy command"
+      /></span
+    >
+  {/if}
 </div>
 
 <style>
-  /* Contributes no box, so EmptyState still centers in the table host. */
   .first-review {
-    display: contents;
-  }
-  .content {
+    width: min(760px, calc(100% - 2rem));
+    margin: 28px auto;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    width: min(100%, 36rem);
-    gap: var(--space-4);
+    gap: 14px;
   }
-  .content p {
+  h2,
+  p {
     margin: 0;
   }
-  .content :global(.kit-notice) {
-    align-self: stretch;
-    text-align: left;
+  h2 {
+    color: var(--text-primary);
+    font-size: var(--font-size-lg);
   }
-  .content code {
-    font-family: var(--font-mono);
+  h2 + .description {
+    margin-top: -10px;
   }
-  .description {
+  .description,
+  details {
     color: var(--text-muted);
     font-size: var(--font-size-sm);
     line-height: 1.45;
-    text-wrap: balance;
   }
-  .content .links {
+  .warning {
     display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid
+      color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
+    color: var(--accent-amber);
+  }
+  .warning-copy {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+  }
+  .warning-copy strong {
+    color: var(--text-primary);
+  }
+  .warning-copy p {
+    color: var(--text-muted);
+  }
+  .links {
+    display: flex;
+    gap: 12px;
     flex-wrap: wrap;
-    gap: var(--space-4);
+    font-size: var(--font-size-sm);
+  }
+  a {
+    color: var(--accent-blue);
+    text-decoration: none;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  details summary {
+    cursor: pointer;
+  }
+  details p {
     margin-top: var(--space-2);
   }
+  code,
+  .path {
+    font-family: var(--font-mono);
+  }
   .repositories {
-    display: flex;
-    flex-direction: column;
-    align-self: stretch;
-    gap: var(--space-4);
+    list-style: none;
     margin: 0;
     padding: 0;
-    list-style: none;
-    text-align: left;
-    max-height: 40vh;
-    overflow-y: auto;
-  }
-  .repositories li {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--border-muted);
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-md);
+    overflow: hidden;
   }
   .row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--space-6);
+    gap: 14px;
+    padding: 12px 14px;
+    color: var(--text-muted);
+  }
+  .row + .row {
+    border-top: 1px solid var(--border-muted);
   }
   .details {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    gap: var(--space-1);
     min-width: 0;
+    gap: 2px;
   }
   .name {
     color: var(--text-primary);
     font-size: var(--font-size-sm);
-    font-weight: 500;
+    font-weight: 600;
   }
   .path {
     color: var(--text-muted);
-    font-family: var(--font-mono);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
+  }
+  .add-row > a:first-of-type {
+    flex: 1;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+  }
+  .add-action {
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-sm);
+    padding: 4px 10px;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
   }
   .command {
     display: inline-flex;
     align-items: center;
+    align-self: flex-start;
     gap: var(--space-2);
     padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
     border: 1px solid var(--border-muted);
@@ -286,10 +347,17 @@
     font-size: var(--font-size-xs);
   }
   @media (max-width: 640px) {
+    .warning {
+      flex-wrap: wrap;
+    }
+    .links {
+      width: 100%;
+    }
     .row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: var(--space-3);
+      flex-wrap: wrap;
+    }
+    .details {
+      flex-basis: calc(100% - 40px);
     }
   }
 </style>

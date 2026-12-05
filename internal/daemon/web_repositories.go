@@ -13,14 +13,17 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 type WebRepository struct {
-	Name     string `json:"name"`
-	RootPath string `json:"root_path"`
-	Paused   bool   `json:"paused"`
+	Name        string `json:"name"`
+	RootPath    string `json:"root_path"`
+	Paused      bool   `json:"paused"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	HeadSubject string `json:"head_subject,omitempty"`
 }
 
 type WebRepositories struct {
@@ -65,7 +68,18 @@ func requireLocalPrincipal(ctx context.Context) error {
 }
 
 func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebRepositoriesOutput, error) {
-	return s.webRepositories(ctx)
+	out, err := s.webRepositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out.Body.Repositories {
+		repo := &out.Body.Repositories[i]
+		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
+			repo.HeadSHA = head.SHA
+			repo.HeadSubject = head.Subject
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {

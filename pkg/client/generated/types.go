@@ -4918,9 +4918,11 @@ func (w WebRepositories) Validate() error {
 }
 
 type WebRepository struct {
-	Name     string `json:"name" validate:"required"`
-	Paused   bool   `json:"paused"`
-	RootPath string `json:"root_path" validate:"required"`
+	HeadSha     *string `json:"head_sha,omitempty"`
+	HeadSubject *string `json:"head_subject,omitempty"`
+	Name        string  `json:"name" validate:"required"`
+	Paused      bool    `json:"paused"`
+	RootPath    string  `json:"root_path" validate:"required"`
 }
 
 func (w WebRepository) Validate() error {

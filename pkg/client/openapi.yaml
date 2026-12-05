@@ -5336,6 +5336,10 @@ components:
     WebRepository:
       additionalProperties: false
       properties:
+        head_sha:
+          type: string
+        head_subject:
+          type: string
         name:
           type: string
         paused:

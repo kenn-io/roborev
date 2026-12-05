@@ -14,7 +14,15 @@ import FirstReview from "./FirstReview.svelte";
 const state = vi.hoisted(() => ({
   available: true,
   local: true,
-  repos: [{ name: "project", root_path: "/project", paused: false }],
+  repos: [
+    {
+      name: "project",
+      root_path: "/project",
+      paused: false,
+      head_sha: "abc123456789",
+      head_subject: "latest change",
+    },
+  ],
   load: vi.fn(),
   review: vi.fn(),
 }));
@@ -49,7 +57,15 @@ beforeEach(() => {
   });
   state.available = true;
   state.local = true;
-  state.repos = [{ name: "project", root_path: "/project", paused: false }];
+  state.repos = [
+    {
+      name: "project",
+      root_path: "/project",
+      paused: false,
+      head_sha: "abc123456789",
+      head_subject: "latest change",
+    },
+  ];
   state.load
     .mockReset()
     .mockImplementation(async () => ({ repositories: state.repos }));
@@ -67,8 +83,9 @@ describe("first review", () => {
     render(FirstReview);
     expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
     expect(
-      screen.getByText(/can't run a manual review with the current agent/),
+      screen.getByText(/Roborev asks an AI coding agent to read each change/),
     ).toBeTruthy();
+    await fireEvent.click(screen.getByText("Still not working?"));
     expect(screen.getByText("roborev daemon restart")).toBeTruthy();
     expect(screen.getByText("roborev doctor")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Install Codex" })).toBeTruthy();
@@ -77,12 +94,13 @@ describe("first review", () => {
     ).toBeTruthy();
     expect(await screen.findByText("project")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Review latest commit" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Review latest commit" }),
+    ).toBeDisabled();
   });
   it("starts a review of the latest commit", async () => {
     render(FirstReview);
     await screen.findByText("project");
+    expect(screen.getByText("abc1234 latest change")).toBeTruthy();
     await fireEvent.click(
       screen.getByRole("button", { name: "Review latest commit" }),
     );

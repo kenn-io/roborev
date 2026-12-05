@@ -3,6 +3,8 @@
  */
 
 export interface WebRepository {
+  head_sha?: string;
+  head_subject?: string;
   name: string;
   paused: boolean;
   root_path: string;
