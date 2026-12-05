@@ -126,8 +126,8 @@ cannot enable the feature.
 
 Roborev archives after the review completes, subject to these rules:
 
-- It attaches `roborev-rubric.<type>.<digest>.md` to up to ten referenced issues
-    in the bound project. The name uses the first 16 SHA-256 characters; the
+- It attaches `roborev-rubric.<type>.<digest>.md` to every referenced issue in
+    the bound project. The name uses the first 16 SHA-256 characters; the
     review records the full digest. A moved issue is skipped if it now belongs
     to another project. A move between the last check and the attachment write
     can still change the destination.
@@ -138,7 +138,7 @@ Roborev archives after the review completes, subject to these rules:
     resolve inside the repository, including through symlinks. Untracked and
     ignored files are eligible. Global types are operator-owned and can use
     external sources.
-- Rubrics larger than 1 MiB are skipped. Built-in types, supplied prompts or
+- The full rendered rubric is preserved. Built-in types, supplied prompts or
     settings, dirty reviews, CI reviews and synthesis are excluded.
 - Archiving is best effort. Failures are logged without a durable retry; the
     next review referencing the issue tries again.

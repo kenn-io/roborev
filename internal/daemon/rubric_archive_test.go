@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,14 +61,14 @@ func TestArchiveRubricStopsForGlobalFailure(t *testing.T) {
 	}
 }
 
-func TestArchiveRubricRefsAndLimit(t *testing.T) {
+func TestArchiveRubricRefs(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		messages []string
 		refs     []string
 	}{
 		{"deduplicate across messages", []string{"kata#abc4 demo#def5", "kata#abc4"}, []string{"abc4", "def5"}},
-		{"issue cap", []string{"kata#0001 kata#0002 kata#0003 kata#0004 kata#0005 kata#0006 kata#0007 kata#0008 kata#0009 kata#0010 kata#0011"}, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}},
+		{"all issues", []string{"kata#0001 kata#0002 kata#0003 kata#0004 kata#0005 kata#0006 kata#0007 kata#0008 kata#0009 kata#0010 kata#0011"}, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &recordingArchiveClient{FakeClient: &katatest.FakeClient{}}
@@ -102,10 +101,10 @@ func TestPrepareRubricArchiveEligibility(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, prepareRubricArchive(&tc.job, tc.enabled, tc.data)) })
 	}
-	large := []byte(strings.Repeat("x", rubricArchiveMaxBytes+1))
+	large := make([]byte, 1<<20+1)
 	largeDigest := fmt.Sprintf("%x", sha256.Sum256(large))
 	base.RubricSHA256 = &largeDigest
-	assert.False(t, prepareRubricArchive(&base, true, large))
+	assert.True(t, prepareRubricArchive(&base, true, large))
 }
 
 func TestArchiveRubricCommitAndRange(t *testing.T) {
