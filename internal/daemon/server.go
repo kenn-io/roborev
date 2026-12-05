@@ -3303,6 +3303,13 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
+	// Keep the test seam outside the lifecycle lock. The hook deliberately
+	// performs a repository state update to exercise the post-commit race, and
+	// that update takes the same lock.
+	if req.Source == storage.JobSourcePostCommit && s.testBeforePostCommitCheck != nil {
+		s.testBeforePostCommitCheck()
+	}
+
 	if _, locked := ctx.Value(scheduledEnqueueLockKey{}).(bool); !locked {
 		s.scheduledRepoMu.Lock()
 		defer s.scheduledRepoMu.Unlock()
@@ -3462,9 +3469,6 @@ func (s *Server) humaEnqueue(
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
 	}
 	if req.Source == storage.JobSourcePostCommit {
-		if s.testBeforePostCommitCheck != nil {
-			s.testBeforePostCommitCheck()
-		}
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
 		state, err := s.db.RepoReviewState(ctx, repoRoot)
