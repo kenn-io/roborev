@@ -653,3 +653,29 @@ func TestWebRepositoryReviewRefreshesSelectedIdentitySource(t *testing.T) {
 	assert.Equal(t, repo.ID, refreshed.ID)
 	assert.Equal(t, "explicit", refreshed.IdentitySource)
 }
+
+func TestLockWebReviewRepoDatabaseFailure(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo, err := server.db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, err)
+	require.NoError(t, server.db.Close())
+	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
+
+	unlock, out := server.lockWebReviewRepo(ctx)
+	require.Nil(t, unlock)
+	require.NotNil(t, out)
+	assert.Equal(t, http.StatusInternalServerError, out.Status)
+}
+
+func TestLockWebReviewRepoRemoved(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo, err := server.db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, err)
+	require.NoError(t, server.db.SetRepoReviewState(ctx, repo.RootPath, storage.RepoReviewsRemoved))
+	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
+
+	unlock, out := server.lockWebReviewRepo(ctx)
+	require.Nil(t, unlock)
+	require.NotNil(t, out)
+	assert.Equal(t, http.StatusNotFound, out.Status)
+}
