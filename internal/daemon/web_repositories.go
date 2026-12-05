@@ -239,6 +239,18 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
 	}
+	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if state == storage.RepoReviewsRemoved {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	// A nested checkout that lost its .git resolves to its parent, which
+	// enqueue would then review in its place.
+	if root, err := gitrepo.Root(ctx, repo.RootPath); err != nil || !samePath(root, repo.RootPath) {
+		return nil, huma.Error404NotFound("checkout not found")
+	}
 	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
 	if err != nil {
 		return nil, err
@@ -260,4 +272,14 @@ type WebReviewOutput struct {
 		Queued bool   `json:"queued"`
 		Reason string `json:"reason"`
 	}
+}
+
+func samePath(a, b string) bool {
+	if resolved, err := filepath.EvalSymlinks(a); err == nil {
+		a = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(b); err == nil {
+		b = resolved
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
