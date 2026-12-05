@@ -1242,7 +1242,7 @@ func TestSetKataRubricsModeRoundTrip(t *testing.T) {
 	require.NoError(t, setConfigKey(local, "agent", "test", false))
 	repoCfg, err := config.LoadRepoConfig(dir)
 	require.NoError(t, err)
-	assert.Equal(t, "", repoCfg.KataRubrics.Mode)
+	assert.Empty(t, repoCfg.KataRubrics.Mode)
 	for _, mode := range []string{"", "current", "open"} {
 		require.Error(t, setConfigKey(local, "kata_rubrics.mode", mode, false))
 	}
