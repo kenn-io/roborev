@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -13,12 +12,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// These operator privacy and best-effort policy limits are not provider maxima.
-const (
-	rubricArchiveTimeout   = 30 * time.Second
-	rubricArchiveMaxBytes  = 1 << 20
-	rubricArchiveMaxIssues = 10
-)
+const rubricArchiveTimeout = 30 * time.Second
 
 func archiveRubricMessages(ctx context.Context, client kata.Client, project string, messages []string, name string, data []byte, report func(error)) {
 	seen := map[string]bool{}
@@ -37,9 +31,6 @@ func archiveRubricMessages(ctx context.Context, client kata.Client, project stri
 			}
 			if seen[issue.UID] {
 				continue
-			}
-			if len(seen) == rubricArchiveMaxIssues {
-				return
 			}
 			seen[issue.UID] = true
 			if err := client.ArchiveRubric(ctx, project, issue.UID, name, data); err != nil {
@@ -85,10 +76,6 @@ func archiveRubric(ctx context.Context, client kata.Client, job storage.ReviewJo
 
 func prepareRubricArchive(job *storage.ReviewJob, enabled bool, data []byte) bool {
 	if !enabled || job.IsCIReview() || job.Source == "ci_branch" || job.IsDirtyJob() || !job.IsReviewJob() || job.IsGoalReviewJob() || job.PromptPrebuilt || job.Source == storage.JobSourceReviewPrompt {
-		return false
-	}
-	if len(data) > rubricArchiveMaxBytes {
-		log.Printf("rubric archive for job %d skipped: rubric exceeds 1 MiB", job.ID)
 		return false
 	}
 	return true

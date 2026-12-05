@@ -70,6 +70,11 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 			err := SetConfigValue(cfg, "kata_rubrics.mode", tc.mode)
 			if tc.valid {
 				require.NoError(t, err)
+				if tc.global {
+					assert.Equal(t, tc.mode, cfg.(*Config).KataRubrics.Mode)
+				} else {
+					assert.Equal(t, tc.mode, cfg.(*RepoConfig).KataRubrics.Mode)
+				}
 			} else {
 				require.ErrorContains(t, err, "kata_rubrics.mode")
 			}
@@ -77,12 +82,24 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".roborev.toml")
+	globalPath := filepath.Join(dir, "config.toml")
 	require.NoError(t, SaveRepoConfigToWithExplicitKeys(path, &RepoConfig{Agent: "test"}, "agent"))
 	cfg, err := LoadRepoConfig(dir)
 	require.NoError(t, err)
 	assert.Empty(t, cfg.KataRubrics.Mode)
-	assert.Equal(t, "current", ResolveKataRubricsMode(cfg, &Config{KataRubrics: KataRubricsConfig{Mode: "current"}}))
-	require.Error(t, SaveRepoConfigToWithExplicitKeys(path, cfg, "kata_rubrics.mode"))
+	globalCfg := DefaultConfig()
+	globalCfg.KataRubrics.Mode = "current"
+	require.NoError(t, SaveGlobalTo(globalPath, globalCfg))
+	reloadedGlobal, err := LoadGlobalFrom(globalPath)
+	require.NoError(t, err)
+	assert.Equal(t, "current", reloadedGlobal.KataRubrics.Mode)
+
+	repoCfg := &RepoConfig{KataRubrics: KataRubricsConfig{Mode: "off"}}
+	require.NoError(t, SaveRepoConfigToWithExplicitKeys(path, repoCfg, "kata_rubrics.mode"))
+	reloadedRepo, err := LoadRepoConfig(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "off", reloadedRepo.KataRubrics.Mode)
+	assert.Equal(t, "off", ResolveKataRubricsMode(reloadedRepo, reloadedGlobal))
 }
 
 func TestLoadRepoKataRubricsFromRef(t *testing.T) {
