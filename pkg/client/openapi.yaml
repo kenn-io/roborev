@@ -1128,6 +1128,8 @@ components:
         rebased_jobs:
           format: int64
           type: integer
+        review_agents_available:
+          type: boolean
         running_jobs:
           format: int64
           type: integer
@@ -1147,6 +1149,7 @@ components:
             type: string
           type: array
       required:
+        - review_agents_available
         - active_snoozes
         - version
         - queued_jobs
@@ -5392,6 +5395,24 @@ components:
       required:
         - root_path
       type: object
+    WebReviewOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebReviewOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        queued:
+          type: boolean
+        reason:
+          type: string
+      required:
+        - queued
+        - reason
+      type: object
     WebSessionCapabilities:
       additionalProperties: false
       properties:
@@ -8248,6 +8269,31 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: Stop automatic reviews for a repository and hide it, keeping its reviews
+      tags:
+        - web-ui
+  /api/ui/repositories/review:
+    post:
+      operationId: review-web-repository
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebRepositoryRemoveInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebReviewOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Review the latest commit in a watched repository
       tags:
         - web-ui
   /api/ui/review-projection:

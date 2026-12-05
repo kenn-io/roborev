@@ -45,6 +45,7 @@ describe("native daemon store", () => {
   it("publishes direct daemon status as one authority", async () => {
     runtime = makeTestAppRuntime();
     const get = vi.fn().mockResolvedValue({
+      review_agents_available: false,
       active_workers: 1,
       canceled_jobs: 2,
       completed_jobs: 3,
@@ -59,6 +60,7 @@ describe("native daemon store", () => {
     store.checkHealth();
 
     await vi.waitFor(() => expect(store.isAvailable()).toBe(true));
+    expect(store.getReviewAgentsAvailable()).toBe(false);
     expect(store.getVersion()).toBe("test-version");
     expect(store.getEndpoint()).toBe(window.location.origin);
     expect(store.getQueuedJobs()).toBe(6);

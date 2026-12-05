@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -490,4 +491,45 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	handler.ServeHTTP(recorder, req)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Contains(t, filepath.ToSlash(recorder.Body.String()), filepath.ToSlash(repo.Path()))
+}
+
+func TestWebRepositoryReviewLatest(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "hello\n", "first")
+	input := &WebRepositoryRemoveInput{}
+	input.Body.RootPath = repo.Path()
+	_, err := server.humaReviewWebRepository(ctx, input)
+	require.Equal(t, http.StatusNotFound, errorStatus(err))
+	_, err = server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	_, err = server.humaReviewWebRepository(t.Context(), input)
+	require.Equal(t, http.StatusForbidden, errorStatus(err))
+	out, err := server.humaReviewWebRepository(ctx, input)
+	require.NoError(t, err)
+	assert.True(t, out.Body.Queued)
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+	_, err = server.humaRemoveWebRepository(ctx, input)
+	require.NoError(t, err)
+	_, err = server.humaReviewWebRepository(ctx, input)
+	require.Equal(t, http.StatusNotFound, errorStatus(err))
+}
+
+func TestWebReviewAgentStatus(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	server.agentHealth.mu.Lock()
+	server.agentHealth.checked = true
+	server.agentHealth.latest = storage.ComponentHealth{Name: "agents", Healthy: false}
+	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
+		return storage.ComponentHealth{Name: "agents", Healthy: false}
+	}
+	server.agentHealth.mu.Unlock()
+	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.False(t, out.Body.ReviewAgentsAvailable)
+	server.agentHealth.wait()
 }

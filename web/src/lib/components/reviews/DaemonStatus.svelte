@@ -26,11 +26,22 @@
   <div class="daemon-status">
     <span
       class="conn-indicator"
-      class:connected={daemon.isAvailable()}
-      title={daemon.isAvailable() ? "Connected" : "Disconnected"}
+      class:connected={daemon.isAvailable() &&
+        daemon.getReviewAgentsAvailable()}
+      class:no-agent={daemon.isAvailable() &&
+        !daemon.getReviewAgentsAvailable()}
+      title={!daemon.isAvailable()
+        ? "Disconnected"
+        : daemon.getReviewAgentsAvailable()
+          ? "Connected"
+          : "No review agent"}
     >
       <span class="conn-dot"></span>
-      {daemon.isAvailable() ? "Connected" : "Disconnected"}
+      {!daemon.isAvailable()
+        ? "Disconnected"
+        : daemon.getReviewAgentsAvailable()
+          ? "Connected"
+          : "No review agent"}
     </span>
 
     {#if daemon.isAvailable()}
@@ -101,6 +112,10 @@
 
   .connected .conn-dot {
     background: var(--review-done);
+  }
+
+  .no-agent .conn-dot {
+    background: var(--review-queued);
   }
 
   .separator {

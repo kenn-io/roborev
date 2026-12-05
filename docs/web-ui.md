@@ -235,6 +235,8 @@ refresh for the current filters fails, the page labels the existing snapshot as
 stale and offers a retry. It never displays results from old filters under a new
 filter selection.
 
+When no review agent is available, the Reviews page shows how to install one. If there are no reviews yet, use **Review latest commit** beside a watched repository to start one.
+
 ## Settings
 
 Open **Settings** in the application shell, or navigate directly to `/settings`

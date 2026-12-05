@@ -916,31 +916,32 @@ type CostEnvelope struct {
 
 type DaemonStatus struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema               *string           `json:"$schema,omitempty"`
-	ActiveSnoozes        []AgentHookSnooze `json:"active_snoozes" validate:"required"`
-	ActiveWorkers        int64             `json:"active_workers"`
-	Address              *string           `json:"address,omitempty"`
-	AppliedJobs          int64             `json:"applied_jobs"`
-	AutoDesign           *AutoDesignStatus `json:"auto_design,omitempty"`
-	CanceledJobs         int64             `json:"canceled_jobs"`
-	CompletedJobs        int64             `json:"completed_jobs"`
-	ConfigReloadCounter  *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
-	ConfigReloadedAt     *string           `json:"config_reloaded_at,omitempty"`
-	FailedJobs           int64             `json:"failed_jobs"`
-	MachineID            *uuid.UUID        `json:"machine_id,omitempty"`
-	MaxWorkers           int64             `json:"max_workers"`
-	Network              *string           `json:"network,omitempty"`
-	Port                 *int64            `json:"port,omitempty"`
-	QueuePaused          bool              `json:"queue_paused"`
-	QueuedJobs           int64             `json:"queued_jobs"`
-	RebasedJobs          int64             `json:"rebased_jobs"`
-	RunningJobs          int64             `json:"running_jobs"`
-	SkippedJobs          int64             `json:"skipped_jobs"`
-	UpdateDrainExpiresAt *string           `json:"update_drain_expires_at,omitempty"`
-	UpdateDrainPolicy    *string           `json:"update_drain_policy,omitempty"`
-	UpdateDraining       bool              `json:"update_draining"`
-	Version              string            `json:"version" validate:"required"`
-	WebCapabilities      []string          `json:"web_capabilities" validate:"required"`
+	Schema                *string           `json:"$schema,omitempty"`
+	ActiveSnoozes         []AgentHookSnooze `json:"active_snoozes" validate:"required"`
+	ActiveWorkers         int64             `json:"active_workers"`
+	Address               *string           `json:"address,omitempty"`
+	AppliedJobs           int64             `json:"applied_jobs"`
+	AutoDesign            *AutoDesignStatus `json:"auto_design,omitempty"`
+	CanceledJobs          int64             `json:"canceled_jobs"`
+	CompletedJobs         int64             `json:"completed_jobs"`
+	ConfigReloadCounter   *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
+	ConfigReloadedAt      *string           `json:"config_reloaded_at,omitempty"`
+	FailedJobs            int64             `json:"failed_jobs"`
+	MachineID             *uuid.UUID        `json:"machine_id,omitempty"`
+	MaxWorkers            int64             `json:"max_workers"`
+	Network               *string           `json:"network,omitempty"`
+	Port                  *int64            `json:"port,omitempty"`
+	QueuePaused           bool              `json:"queue_paused"`
+	QueuedJobs            int64             `json:"queued_jobs"`
+	RebasedJobs           int64             `json:"rebased_jobs"`
+	ReviewAgentsAvailable bool              `json:"review_agents_available"`
+	RunningJobs           int64             `json:"running_jobs"`
+	SkippedJobs           int64             `json:"skipped_jobs"`
+	UpdateDrainExpiresAt  *string           `json:"update_drain_expires_at,omitempty"`
+	UpdateDrainPolicy     *string           `json:"update_drain_policy,omitempty"`
+	UpdateDraining        bool              `json:"update_draining"`
+	Version               string            `json:"version" validate:"required"`
+	WebCapabilities       []string          `json:"web_capabilities" validate:"required"`
 }
 
 func (d DaemonStatus) Validate() error {
@@ -4954,6 +4955,17 @@ type WebRepositoryRemoveInputBody struct {
 }
 
 func (w WebRepositoryRemoveInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebReviewOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Queued bool    `json:"queued"`
+	Reason string  `json:"reason" validate:"required"`
+}
+
+func (w WebReviewOutputBody) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 

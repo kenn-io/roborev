@@ -22,7 +22,16 @@ const context = vi.hoisted(() => ({
 }));
 
 vi.mock("../../stores/context", () => ({
-  getReviewStores: () => ({ roborevJobs: context.jobs }),
+  getReviewStores: () => ({
+    roborevJobs: context.jobs,
+    getCapabilities: () => ({ rerunJob: true }),
+  }),
+}));
+
+vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
+vi.mock("../../api/generated/web-ui/web-ui", () => ({
+  getWebRepositories: vi.fn(async () => ({ repositories: [] })),
+  reviewWebRepository: vi.fn(),
 }));
 
 // jsdom has no layout, so this observer models the table's scroll area: the
@@ -223,8 +232,8 @@ describe("JobTable infinite scroll", () => {
     });
     await screen.findByText("No reviews yet");
     expect(
-      screen.getByText(/Your next commit starts a review/),
-    ).toHaveTextContent("To review the current commit now, run");
+      await screen.findByRole("link", { name: "Add a repository" }),
+    ).toBeTruthy();
     jobs = [makeJob(1)];
     const reload = Promise.withResolvers<void>();
     pending = reload.promise;

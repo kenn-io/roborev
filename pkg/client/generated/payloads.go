@@ -72,6 +72,8 @@ type SetWebRepositoryPausedBody = WebRepositoryPausedInputBody
 
 type RemoveWebRepositoryBody = WebRepositoryRemoveInputBody
 
+type ReviewWebRepositoryBody = WebRepositoryRemoveInputBody
+
 type BootstrapWebSessionBody = WebBootstrapInputBody
 
 type LoginWebSessionBody = WebLoginRequest
