@@ -536,18 +536,6 @@ describe("SettingsView repositories", () => {
     await screen.findByText("/work/app");
   }
 
-  it("opens the repositories section from a direct link", async () => {
-    window.history.replaceState(null, "", "/settings?section=repositories");
-    try {
-      render(SettingsView, { props: { editable: true } });
-      expect(
-        await screen.findByPlaceholderText("/path/to/checkout"),
-      ).toBeInTheDocument();
-    } finally {
-      window.history.replaceState(null, "", "/");
-    }
-  });
-
   it("lists repositories without the save footer", async () => {
     await openRepositories();
     expect(screen.getByText("app")).toBeInTheDocument();

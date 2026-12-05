@@ -18,16 +18,17 @@ import (
 // rejects a review whose agents cannot run, and a post-commit hook has no
 // terminal to report that on, so the daemon reports it here instead. Repo
 // configs can select other agents; `roborev doctor` checks those per repo.
-func reviewAgentHealth(ctx context.Context, cfg *config.Config) storage.ComponentHealth {
-	problems := reviewAgentProblems(ctx, cfg)
+// It also reports whether a manual review alone can run.
+func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, bool) {
+	problems, manual := reviewAgentProblems(ctx, cfg)
 	if len(problems) == 0 {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, true
 	}
 	return storage.ComponentHealth{
 		Name:    "agents",
 		Healthy: false,
 		Message: fmt.Sprintf("%s (daemon PATH=%s)", strings.Join(problems, "; "), os.Getenv("PATH")),
-	}
+	}, len(manual) == 0
 }
 
 // agentHealthCache serves the agents health component without running the
@@ -41,8 +42,7 @@ type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
 	// run performs one check; it is a field so tests can control it.
-	run       func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
-	runManual func(ctx context.Context, cfg *config.Config) bool
+	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, bool)
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
 
@@ -56,9 +56,7 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, runManual: func(ctx context.Context, cfg *config.Config) bool {
-		return len(reviewAgentProblemsForSources(ctx, cfg, doctorPanelSources[1:2])) == 0
-	}}
+	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth}
 }
 
 // refreshLocked starts a background check unless one is running or the cache is
@@ -69,8 +67,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	}
 	c.refreshing = true
 	c.wg.Go(func() {
-		health := c.run(c.ctx, cfg)
-		manualAvailable := c.runManual(c.ctx, cfg)
+		health, manualAvailable := c.run(c.ctx, cfg)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -96,21 +93,18 @@ func (c *agentHealthCache) start(cfg *config.Config) {
 // finishes it reports that the check is still running, as healthy, so that
 // no request waits for an executable probe.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
-	health, _ := c.observeStatus(cfg)
-	return health
-}
-
-func (c *agentHealthCache) observeStatus(cfg *config.Config) (storage.ComponentHealth, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}, false
+		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
 	}
-	return c.latest, true
+	return c.latest
 }
 
-func (c *agentHealthCache) observeManualStatus(cfg *config.Config) (bool, bool) {
+// observeManual reports whether a manual review can run and whether the first
+// check has finished, and starts a refresh. Until then it reports available.
+func (c *agentHealthCache) observeManual(cfg *config.Config) (available, checked bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
@@ -133,46 +127,47 @@ func (c *agentHealthCache) stop() {
 // reviewAgentProblems checks every kind of review the global config can start:
 // post-commit and manual reviews, in the default arm and in the experimental
 // arm of an enabled review experiment. Each one runs the panel it selects, or
-// else the single review agent, the way enqueue resolves them.
-func reviewAgentProblems(ctx context.Context, cfg *config.Config) []string {
-	return reviewAgentProblemsForSources(ctx, cfg, doctorPanelSources)
-}
-
-func reviewAgentProblemsForSources(ctx context.Context, cfg *config.Config, sources []struct{ use, source string }) []string {
+// else the single review agent, the way enqueue resolves them. It returns the
+// problems for all of them and, separately, those a manual review meets.
+func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual []string) {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
 	if err != nil {
-		return []string{firstLine(err.Error())}
+		problem := []string{firstLine(err.Error())}
+		return problem, problem
 	}
-	var problems []string
-	add := func(problem string) {
-		if !slices.Contains(problems, problem) {
-			problems = append(problems, problem)
+	add := func(list *[]string, problem string) {
+		if !slices.Contains(*list, problem) {
+			*list = append(*list, problem)
 		}
 	}
 	for _, arm := range arms {
 		if !arm.Assignable {
 			continue
 		}
-		for _, src := range sources {
+		for _, src := range doctorPanelSources {
 			if ctx.Err() != nil {
-				return problems
+				return problems, manual
 			}
-			name := arm.PanelName(src.source)
-			if name == "" {
+			problem := ""
+			if name := arm.PanelName(src.source); name == "" {
 				if err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
-					add(firstLine(err.Error()))
+					problem = firstLine(err.Error())
 				}
+			} else if p := planDoctorPanel("", name, arm.RepoConfig, cfg); p.Error != "" {
+				problem = fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
+			} else if p.Synthesis.Error != "" {
+				problem = fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
+			}
+			if problem == "" {
 				continue
 			}
-			p := planDoctorPanel("", name, arm.RepoConfig, cfg)
-			if p.Error != "" {
-				add(fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error)))
-			} else if p.Synthesis.Error != "" {
-				add(fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error)))
+			add(&problems, problem)
+			if src.source == "" {
+				add(&manual, problem)
 			}
 		}
 	}
-	return problems
+	return problems, manual
 }
 
 // singleReviewAgentError reports why the single review agent cannot run. It

@@ -2631,33 +2631,31 @@ func (s *Server) humaGetStatus(
 	ep := s.endpoint
 	s.endpointMu.Unlock()
 
-	agentsAvailable, agentsChecked := s.agentHealth.observeManualStatus(s.configWatcher.Config())
 	resp := &GetStatusOutput{}
 	resp.Body = storage.DaemonStatus{
-		ReviewAgentsChecked:   agentsChecked,
-		ReviewAgentsAvailable: agentsAvailable,
-		ActiveSnoozes:         activeSnoozes,
-		Version:               version.Version,
-		QueuedJobs:            queued,
-		RunningJobs:           running,
-		CompletedJobs:         done,
-		FailedJobs:            failed,
-		CanceledJobs:          canceled,
-		AppliedJobs:           applied,
-		RebasedJobs:           rebased,
-		SkippedJobs:           skipped,
-		AutoDesign:            s.autoDesignStatusForResponse(),
-		ActiveWorkers:         s.workerPool.ActiveWorkers(),
-		MaxWorkers:            s.workerPool.MaxWorkers(),
-		QueuePaused:           queuePaused,
-		Network:               ep.Network,
-		Address:               ep.Address,
-		Port:                  ep.Port(),
-		MachineID:             s.getMachineID(),
-		ConfigReloadedAt:      configReloadedAt,
-		ConfigReloadCounter:   configReloadCounter,
-		WebCapabilities:       []string{"review-projection-v1", "analytics-v1"},
+		ActiveSnoozes:       activeSnoozes,
+		Version:             version.Version,
+		QueuedJobs:          queued,
+		RunningJobs:         running,
+		CompletedJobs:       done,
+		FailedJobs:          failed,
+		CanceledJobs:        canceled,
+		AppliedJobs:         applied,
+		RebasedJobs:         rebased,
+		SkippedJobs:         skipped,
+		AutoDesign:          s.autoDesignStatusForResponse(),
+		ActiveWorkers:       s.workerPool.ActiveWorkers(),
+		MaxWorkers:          s.workerPool.MaxWorkers(),
+		QueuePaused:         queuePaused,
+		Network:             ep.Network,
+		Address:             ep.Address,
+		Port:                ep.Port(),
+		MachineID:           s.getMachineID(),
+		ConfigReloadedAt:    configReloadedAt,
+		ConfigReloadCounter: configReloadCounter,
+		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
+	resp.Body.ReviewAgentsAvailable, resp.Body.ReviewAgentsChecked = s.agentHealth.observeManual(s.configWatcher.Config())
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -3303,17 +3301,23 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
+	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	var repo *storage.Repo
-	if selected, ok := ctx.Value(webReviewRepoKey{}).(*storage.Repo); ok {
-		if filepath.Clean(checkoutRoot) != filepath.Clean(selected.RootPath) || filepath.Clean(repoRoot) != filepath.Clean(selected.RootPath) {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "repository checkout is no longer available"})
+	if target, ok := ctx.Value(webReviewRepoKey{}).(webReviewTarget); ok {
+		if filepath.Clean(checkoutRoot) != filepath.Clean(target.repo.RootPath) || filepath.Clean(repoRoot) != filepath.Clean(target.repo.RootPath) {
+			return webReviewRepoGone()
 		}
-		repo, err = s.db.GetRepoByID(selected.ID)
-		if err == nil && filepath.Clean(repo.RootPath) != filepath.Clean(selected.RootPath) {
-			err = sql.ErrNoRows
+		// The selected row is written only under the final enqueue lock, so
+		// a deleted repository is never recreated. Until then, use the
+		// identity that write will store.
+		selected := *target.repo
+		if selected.Identity == "" {
+			selected.Identity = repoIdentity
 		}
+		repo = &selected
+		target.identity, target.source = repoIdentity, source
+		ctx = context.WithValue(ctx, webReviewRepoKey{}, target)
 	} else {
-		repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 		repo, err = s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	}
 	if err != nil {
@@ -3716,7 +3720,12 @@ func (s *Server) enqueueSingleAgent(
 	if in.req.Source == storage.JobSourcePostCommit {
 		job, duplicate, err = s.db.EnqueuePostCommitJob(ctx, o)
 	} else {
+		unlock, gone := s.lockWebReviewRepo(ctx)
+		if gone != nil {
+			return gone, nil
+		}
 		job, err = s.db.EnqueueJob(o)
+		unlock()
 	}
 	if err != nil {
 		return rawJSONOutput(

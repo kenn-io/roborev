@@ -1151,8 +1151,6 @@ components:
             type: string
           type: array
       required:
-        - review_agents_checked
-        - review_agents_available
         - active_snoozes
         - version
         - queued_jobs
@@ -1168,6 +1166,8 @@ components:
         - queue_paused
         - update_draining
         - web_capabilities
+        - review_agents_available
+        - review_agents_checked
       type: object
     DeleteRepoInputBody:
       additionalProperties: false

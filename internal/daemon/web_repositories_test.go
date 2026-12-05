@@ -494,50 +494,74 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	assert.Contains(t, filepath.ToSlash(recorder.Body.String()), filepath.ToSlash(repo.Path()))
 }
 
+func reviewWebRepository(ctx context.Context, server *Server, path string) (*WebReviewOutput, error) {
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath = path
+	return server.humaReviewWebRepository(ctx, input)
+}
+
 func TestWebRepositoryReviewLatest(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("a.txt", "hello\n", "first")
-	input := &WebRepositoryReviewInput{}
-	input.Body.RootPath = repo.Path()
-	_, err := server.humaReviewWebRepository(ctx, input)
+	_, err := reviewWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusNotFound, errorStatus(err))
 	_, err = server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	_, err = server.humaReviewWebRepository(t.Context(), input)
+	_, err = reviewWebRepository(t.Context(), server, repo.Path())
 	require.Equal(t, http.StatusForbidden, errorStatus(err))
-	out, err := server.humaReviewWebRepository(ctx, input)
+	out, err := reviewWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
-	assert.True(t, out.Body.Queued)
+	assert.True(t, out.Body.Queued, out.Body.Reason)
+	reply, err := json.Marshal(out.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"queued":true,"reason":""}`, string(reply), "the reply carries no job fields")
 	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, sha, jobs[0].GitRef)
+
 	remove := &WebRepositoryRemoveInput{}
 	remove.Body.RootPath = repo.Path()
 	_, err = server.humaRemoveWebRepository(ctx, remove)
 	require.NoError(t, err)
-	_, err = server.humaReviewWebRepository(ctx, input)
+	_, err = reviewWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusNotFound, errorStatus(err))
+}
+
+func TestWebRepositoryReviewQueuesPausedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	require.NoError(t, server.db.SetRepoReviewState(ctx, repo.Path(), storage.RepoReviewsPaused))
+	out, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.True(t, out.Body.Queued, out.Body.Reason)
 }
 
 func TestWebReviewAgentStatus(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
-	server.agentHealth.wait()
-	server.agentHealth.mu.Lock()
-	server.agentHealth.checked = true
-	server.agentHealth.latest = storage.ComponentHealth{Name: "agents", Healthy: false}
-	server.agentHealth.manualAvailable = false
-	server.agentHealth.runManual = func(context.Context, *config.Config) bool { return false }
-	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
-		return storage.ComponentHealth{Name: "agents", Healthy: false}
+	server.agentHealth.stop()
+	server.agentHealth = newAgentHealthCache()
+	t.Cleanup(server.agentHealth.stop)
+	release := make(chan struct{})
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, bool) {
+		<-release
+		return storage.ComponentHealth{Name: "agents"}, false
 	}
-	server.agentHealth.mu.Unlock()
 	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.False(t, out.Body.ReviewAgentsChecked)
+	assert.True(t, out.Body.ReviewAgentsAvailable, "available while the first check runs")
+
+	close(release)
+	server.agentHealth.wait()
+	out, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
 	assert.True(t, out.Body.ReviewAgentsChecked)
 	assert.False(t, out.Body.ReviewAgentsAvailable)
-	server.agentHealth.wait()
 }
 
 func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
@@ -547,9 +571,7 @@ func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
 	repo.CommitFile("a.txt", "a", "skipme: change")
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	input := &WebRepositoryReviewInput{}
-	input.Body.RootPath = repo.Path()
-	out, err := server.humaReviewWebRepository(ctx, input)
+	out, err := reviewWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	assert.False(t, out.Body.Queued)
 	assert.Contains(t, out.Body.Reason, "excluded pattern")
@@ -558,7 +580,7 @@ func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
 	server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
 	repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
 	repo.CommitFile("a.txt", "b", "change")
-	out, err = server.humaReviewWebRepository(ctx, input)
+	out, err = reviewWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	assert.False(t, out.Body.Queued)
 	assert.Contains(t, out.Body.Reason, "no review agent available")
@@ -573,30 +595,9 @@ func TestWebRepositoryReviewUsesRepositoryAgent(t *testing.T) {
 	repo.CommitFile("a.txt", "a", "change")
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
-	input := &WebRepositoryReviewInput{}
-	input.Body.RootPath = repo.Path()
-	out, err := server.humaReviewWebRepository(ctx, input)
+	out, err := reviewWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	assert.True(t, out.Body.Queued, out.Body.Reason)
-}
-
-func TestWebReviewAgentStatusPending(t *testing.T) {
-	server, _ := repositoriesTestServer(t)
-	server.agentHealth.stop()
-	server.agentHealth = newAgentHealthCache()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
-		close(started)
-		<-release
-		return storage.ComponentHealth{Name: "agents", Healthy: false}
-	}
-	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	assert.False(t, out.Body.ReviewAgentsChecked)
-	<-started
-	close(release)
-	server.agentHealth.wait()
 }
 
 func TestWebRepositoryReviewRejectsStaleNestedCheckout(t *testing.T) {
@@ -607,12 +608,8 @@ func TestWebRepositoryReviewRejectsStaleNestedCheckout(t *testing.T) {
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	_, err := server.db.GetOrCreateRepo(nested)
 	require.NoError(t, err)
-	input := &WebRepositoryReviewInput{}
-	input.Body.RootPath = nested
-	out, err := server.humaReviewWebRepository(ctx, input)
-	require.NoError(t, err)
-	assert.False(t, out.Body.Queued)
-	assert.Contains(t, out.Body.Reason, "checkout is no longer available")
+	_, err = reviewWebRepository(ctx, server, nested)
+	require.Equal(t, http.StatusNotFound, errorStatus(err))
 	jobs, err := server.db.ListJobs("", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
@@ -624,14 +621,35 @@ func TestWebRepositoryReviewDoesNotRecreateDeletedRepository(t *testing.T) {
 	checkout.CommitFile("a.txt", "a", "change")
 	repo, err := server.db.GetOrCreateRepo(checkout.Path())
 	require.NoError(t, err)
+	// The repository is deleted after the route's lookup and before the job write.
 	deleteInput := &DeleteRepoInput{}
 	deleteInput.Body.RepoID = repo.ID
 	_, err = server.humaDeleteRepo(ctx, deleteInput)
 	require.NoError(t, err)
-	ctx = context.WithValue(ctx, webReviewRepoKey{}, repo)
+	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
 	out, err := server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
 	require.NoError(t, err)
-	assert.NotEqual(t, http.StatusCreated, out.Status)
+	assert.Equal(t, http.StatusNotFound, out.Status)
 	_, err = server.db.GetRepoByPath(checkout.Path())
 	require.ErrorIs(t, err, sql.ErrNoRows)
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
+
+func TestWebRepositoryReviewRefreshesSelectedIdentitySource(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	checkout := testutil.NewGitRepo(t)
+	checkout.CommitFile("a.txt", "a", "change")
+	repo, err := server.db.GetOrCreateRepo(checkout.Path(), "acme/app")
+	require.NoError(t, err)
+	require.Empty(t, repo.IdentitySource)
+	checkout.WriteFile(".roborev-id", "acme/app\n")
+	out, err := reviewWebRepository(ctx, server, checkout.Path())
+	require.NoError(t, err)
+	assert.True(t, out.Body.Queued, out.Body.Reason)
+	refreshed, err := server.db.GetOrCreateRepo(checkout.Path())
+	require.NoError(t, err)
+	assert.Equal(t, repo.ID, refreshed.ID)
+	assert.Equal(t, "explicit", refreshed.IdentitySource)
 }

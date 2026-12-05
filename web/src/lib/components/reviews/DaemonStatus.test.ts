@@ -78,9 +78,7 @@ describe("DaemonStatus", () => {
       getReviewAgentsAvailable: () => false,
     };
     render(DaemonStatus);
-    expect(
-      screen.getByTitle("Manual review setup needs attention"),
-    ).toHaveClass("no-agent");
+    expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

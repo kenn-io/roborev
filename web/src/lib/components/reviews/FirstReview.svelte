@@ -2,45 +2,37 @@
   import { Button, CopyButton, EmptyState, Notice } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
-  import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
+  import { executeRoborevRequest } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
-  import {
-    getWebRepositories,
-    reviewWebRepository,
-  } from "../../api/generated/web-ui/web-ui";
+  import { getWebRepositories } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
   const stores = getReviewStores();
   const runtime = getAppRuntime();
-  const requests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
   let repositories = $state<WebRepository[] | null>(null);
   let loadError = $state(false);
-  let pending = $state<Record<string, boolean>>({});
-  let errors = $state<Record<string, string>>({});
-  let reviewQueued = false;
+  let request: ReturnType<typeof runtime.runCommand> | undefined;
   const local = $derived(stores.getCapabilities().rerunJob);
-  const agentReady = $derived(
-    !stores.roborevDaemon?.getReviewAgentsChecked() ||
-      stores.roborevDaemon.getReviewAgentsAvailable(),
+  const noAgent = $derived(
+    !!stores.roborevDaemon?.getReviewAgentsChecked() &&
+      !stores.roborevDaemon.getReviewAgentsAvailable(),
+  );
+  const ready = $derived(
+    !!stores.roborevDaemon?.getReviewAgentsChecked() && !noAgent,
   );
 
   function load(): void {
     loadError = false;
-    const request = runtime.runCommand(
+    request?.interrupt();
+    request = runtime.runCommand(
       executeRoborevRequest("load repositories", (signal) =>
         getWebRepositories({ signal }),
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
             repositories = result.repositories;
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            requests.delete(request);
           }),
         ),
       ),
@@ -52,69 +44,23 @@
         },
       },
     );
-    requests.add(request);
-  }
-
-  function review(repo: WebRepository): void {
-    const path = repo.root_path;
-    if (pending[path]) return;
-    pending[path] = true;
-    delete errors[path];
-    runtime.runCommand(
-      executeRoborevRequest("review latest commit", (signal) =>
-        reviewWebRepository({ root_path: path }, { signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            if (result.queued) reviewQueued = true;
-            else errors[path] = result.reason;
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            delete pending[path];
-            if (reviewQueued && Object.keys(pending).length === 0) {
-              reviewQueued = false;
-              stores.roborevJobs?.loadJobs();
-            }
-          }),
-        ),
-      ),
-      {
-        operation: "review latest commit",
-        safeContext: {},
-        onFailure: (error) => {
-          errors[path] =
-            error instanceof RoborevHTTPError && error.detail
-              ? error.detail
-              : "Could not start the review.";
-        },
-      },
-    );
   }
 
   load();
-  onDestroy(() => {
-    for (const request of requests) request.interrupt();
-  });
+  onDestroy(() => request?.interrupt());
 </script>
 
 <div class="first-review">
-  <EmptyState
-    title={agentReady
-      ? "No reviews yet"
-      : "Manual review setup needs attention"}
-  >
+  <EmptyState title={noAgent ? "Reviews can't run yet" : "No reviews yet"}>
     <div class="content">
-      {#if !agentReady}
+      {#if noAgent}
         <Notice tone="warning" variant="inline" live={false}>
           <p>
-            Some configured manual reviews cannot run on the computer hosting
-            this page. A repository may use a different agent. Check the review
-            settings and sign in to the configured agents. To select Claude Code
-            for reviews, run <code
-              >roborev config set review_agent claude-code --global</code
-            >.
+            Roborev can't run a manual review with the current agent settings.
+            Install and sign in to Codex or Claude Code, then reload this page.
+            If Roborev was already running when you installed it, run <code
+              >roborev daemon restart</code
+            > first.
           </p>
           <p class="links">
             <a
@@ -128,6 +74,12 @@
               rel="noopener">Install Claude Code</a
             >
           </p>
+          <p>
+            <code>roborev config set review_agent claude-code --global</code>
+            makes Claude Code the global default. If a panel, a repository, or another
+            setting still fails, run <code>roborev doctor</code> on the computer hosting
+            this page.
+          </p>
         </Notice>
       {/if}
       {#if loadError}
@@ -139,16 +91,22 @@
           onaction={load}
         />
       {:else if repositories !== null}
-        {@const rows = repositories}
-        {@const canAdd = local}
-        {#if agentReady && repositories.length === 0 && local}
-          <p class="description">
-            Add a repository and Roborev reviews each commit you make there.
-          </p>
-        {/if}
-        {#if rows.length > 0 || canAdd}
+        {#if repositories.length === 0}
+          {#if local && (ready || noAgent)}
+            <p class="description">
+              Add a repository and Roborev reviews each commit you make there.
+              Open <a href={appPath("/settings")}>Settings</a> and choose Repositories.
+            </p>
+          {/if}
+        {:else}
+          {#if ready && local}
+            <p class="description">Start with the latest commit.</p>
+          {/if}
           <ul class="repositories">
-            {#each rows as repo (repo.root_path)}
+            {#each repositories as repo (repo.root_path)}
+              {@const busy = !!stores.roborevJobs?.isReviewingRepo(
+                repo.root_path,
+              )}
               <li>
                 <div class="row">
                   <div class="details">
@@ -160,28 +118,18 @@
                   </div>
                   {#if local}
                     <Button
-                      label={pending[repo.root_path]
-                        ? "Starting..."
-                        : "Review latest commit"}
-                      disabled={pending[repo.root_path]}
-                      onclick={() => review(repo)}
+                      label={busy ? "Starting..." : "Review latest commit"}
+                      disabled={busy}
+                      onclick={() =>
+                        stores.roborevJobs?.reviewLatestCommit(repo.root_path)}
                     />
                   {/if}
                 </div>
-                {#if errors[repo.root_path]}
-                  <Notice
-                    tone="error"
-                    variant="inline"
-                    message={errors[repo.root_path]}
-                  />
-                {/if}
               </li>
             {/each}
-            {#if canAdd}
+            {#if local}
               <li>
-                <a href={appPath("/settings") + "?section=repositories"}
-                  >Add a repository</a
-                >
+                <a href={appPath("/settings")}>Add a repository</a>
               </li>
             {/if}
           </ul>

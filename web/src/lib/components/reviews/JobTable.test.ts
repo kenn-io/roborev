@@ -150,6 +150,7 @@ let runtime: OwnedAppRuntime;
 
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
+  onError?: (message: string) => void,
 ): ReturnType<typeof vi.fn> {
   const api = vi.fn(async (query: ListJobsParams) => {
     const page = await listJobs(query);
@@ -170,6 +171,7 @@ function mountTable(
     runtime,
     owner: "job-table-test",
     navigate: vi.fn(),
+    onError,
   });
   context.jobs = store;
   render(JobTable);
@@ -269,32 +271,64 @@ describe("JobTable infinite scroll", () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
     let jobs: ReviewJob[] = [];
-    const api = mountTable(async () => ({
-      jobs,
-      has_more: false,
-      next_cursor: null,
-      stats: { done: 0, closed: 0, open: 0 },
-    }));
+    const onError = vi.fn();
+    mountTable(
+      async () => ({
+        jobs,
+        has_more: false,
+        next_cursor: null,
+        stats: { done: 0, closed: 0, open: 0 },
+      }),
+      onError,
+    );
     const buttons = await screen.findAllByRole("button", {
       name: "Review latest commit",
     });
     await fireEvent.click(buttons[0]);
     await fireEvent.click(buttons[1]);
-    const options = (
-      context.review.mock.calls as unknown as [unknown, RequestInit][]
-    )[1][1];
+    context.jobs?.reviewLatestCommit("/other");
+    expect(context.review).toHaveBeenCalledTimes(2);
     first.resolve({ queued: true, reason: "" });
     jobs = [makeJob(1)];
-    context.jobs?.loadJobs();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
-    expect(options.signal?.aborted).toBe(false);
-    const calls = api.mock.calls.length;
-    second.resolve({ queued: true, reason: "" });
+    expect(context.jobs?.isReviewingRepo("/other")).toBe(true);
+    second.resolve({ queued: false, reason: "No configured agent available" });
     await vi.waitFor(() =>
-      expect(api.mock.calls.length).toBeGreaterThan(calls),
+      expect(onError).toHaveBeenCalledWith("No configured agent available"),
     );
+    expect(context.jobs?.isReviewingRepo("/other")).toBe(false);
     context.repositories = [];
-    context.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
+  });
+
+  it("keeps a pending review across an empty-state remount", async () => {
+    context.repositories = [
+      { name: "project", root_path: "/project", paused: false },
+    ];
+    const request = Promise.withResolvers<{
+      queued: boolean;
+      reason: string;
+    }>();
+    context.review.mockReset().mockReturnValueOnce(request.promise);
+    mountTable(async () => ({
+      jobs: [],
+      has_more: false,
+      next_cursor: null,
+      stats: { done: 0, closed: 0, open: 0 },
+    }));
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    cleanup();
+    render(JobTable);
+    const button = await screen.findByRole("button", { name: "Starting..." });
+    expect(button).toBeDisabled();
+    await fireEvent.click(button);
+    expect(context.review).toHaveBeenCalledTimes(1);
+    request.resolve({ queued: true, reason: "" });
+    expect(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    ).toBeTruthy();
+    context.repositories = [];
   });
 
   it("hides first-review guidance before the first load", () => {
