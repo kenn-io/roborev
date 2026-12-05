@@ -618,6 +618,40 @@ func TestWebReviewAgentStatusUsesRepositoryAgent(t *testing.T) {
 	assert.True(t, review.Body.Queued, review.Body.Reason)
 }
 
+func TestWebReviewAgentStatusUsesProjectReasoning(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	cfg := server.configWatcher.Config()
+	cfg.DefaultAgent = "test"
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+	cfg.ReviewReasoning = "thorough"
+	cfg.ReviewAgentThorough = "codex"
+	cfg.ReviewAgentFast = "test"
+	cfg.Projects = map[string]config.ProjectConfig{
+		"example.com/team/project-a": {ReviewReasoning: "fast"},
+	}
+	repo := testutil.NewGitRepo(t)
+	repo.AddRemote("origin", "https://example.com/team/project-a.git")
+	sha := repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	server.agentHealth.wait()
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.True(t, status.Body.ReviewAgentsAvailable, "project reasoning selects the available test agent")
+	review, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	require.True(t, review.Body.Queued, review.Body.Reason)
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+	assert.Equal(t, "test", jobs[0].Agent)
+}
+
 func TestWebRepositoryReviewRefreshesSelectedIdentitySource(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	checkout := testutil.NewGitRepo(t)
