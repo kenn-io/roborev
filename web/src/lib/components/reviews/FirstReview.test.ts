@@ -11,10 +11,8 @@ import { makeTestAppRuntime } from "../../testing/runtime";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
-  checked: true,
   available: true,
   local: true,
-  busy: new Set<string>(),
   repos: [{ name: "project", root_path: "/project", paused: false }],
   load: vi.fn(),
   review: vi.fn(),
@@ -24,31 +22,25 @@ vi.mock("../../stores/context", () => ({
     getCapabilities: () => ({ rerunJob: state.local }),
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.available,
-      getReviewAgentsChecked: () => state.checked,
-    },
-    roborevJobs: {
-      reviewLatestCommit: state.review,
-      isReviewingRepo: (path: string) => state.busy.has(path),
     },
   }),
 }));
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebRepositories: state.load,
+  reviewWebRepository: state.review,
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 
 beforeEach(() => {
   runtime = makeTestAppRuntime();
-  state.checked = true;
   state.available = true;
   state.local = true;
-  state.busy = new Set();
   state.repos = [{ name: "project", root_path: "/project", paused: false }];
   state.load
     .mockReset()
     .mockImplementation(async () => ({ repositories: state.repos }));
-  state.review.mockReset();
+  state.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
 });
 afterEach(async () => {
   cleanup();
@@ -73,43 +65,37 @@ describe("first review", () => {
     expect(
       screen.getByRole("link", { name: "Install Claude Code" }),
     ).toBeTruthy();
-    expect(await screen.findByText("Automatic reviews paused")).toBeTruthy();
+    expect(await screen.findByText("project")).toBeTruthy();
     expect(screen.getByText("other")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
-  });
-  it("shows rows without a warning while the agent check runs", async () => {
-    state.checked = false;
-    state.available = true;
-    render(FirstReview);
-    expect(await screen.findByText("project")).toBeTruthy();
-    expect(screen.getByText("No reviews yet")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Install Codex" })).toBeNull();
-  });
-  it("hides a pending repository action when no review agent is available", async () => {
-    state.available = false;
-    state.busy = new Set(["/project"]);
-    render(FirstReview);
-    expect(await screen.findByText("project")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Starting..." })).toBeNull();
     expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
   });
   it("starts a review of the latest commit", async () => {
     render(FirstReview);
-    expect(
-      await screen.findByText("Start with the latest commit."),
-    ).toBeTruthy();
+    await screen.findByText("project");
     await fireEvent.click(
       screen.getByRole("button", { name: "Review latest commit" }),
     );
-    expect(state.review).toHaveBeenCalledWith("/project");
+    expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
     expect(screen.getByRole("link", { name: "Add a repository" })).toBeTruthy();
   });
-  it("shows a pending review from the jobs store", async () => {
-    state.busy = new Set(["/project"]);
+  it("shows a pending review and a refusal", async () => {
+    const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    state.review.mockReturnValueOnce(pending.promise);
     render(FirstReview);
-    expect(
-      await screen.findByRole("button", { name: "Starting..." }),
-    ).toBeDisabled();
+    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
+    expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
+    pending.resolve({ queued: false, reason: "Review unavailable" });
+    expect(await screen.findByText("Review unavailable")).toBeTruthy();
+  });
+  it("keeps a submitted review running after unmount", async () => {
+    const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    state.review.mockReturnValueOnce(pending.promise);
+    const view = render(FirstReview);
+    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
+    expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
+    view.unmount();
+    pending.resolve({ queued: true, reason: "" });
+    await expect(pending.promise).resolves.toEqual({ queued: true, reason: "" });
   });
   it("points to Settings when nothing is watched", async () => {
     state.repos = [];

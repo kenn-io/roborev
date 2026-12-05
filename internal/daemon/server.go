@@ -30,7 +30,6 @@ import (
 	"github.com/google/go-github/v93/github"
 	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
-	"go.kenn.io/kit/pathresolve"
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -2657,7 +2656,7 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
-	resp.Body.ReviewAgentsAvailable, resp.Body.ReviewAgentsChecked = s.agentHealth.observeManual(s.configWatcher.Config())
+	resp.Body.ReviewAgentsAvailable = s.agentHealth.observeManual(s.configWatcher.Config())
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -3304,27 +3303,7 @@ func (s *Server) humaEnqueue(
 	}
 
 	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
-	var repo *storage.Repo
-	if target, ok := ctx.Value(webReviewRepoKey{}).(webReviewTarget); ok {
-		selectedRoot, selectedErr := pathresolve.EvalSymlinks(target.repo.RootPath)
-		checkoutPath, checkoutErr := pathresolve.EvalSymlinks(checkoutRoot)
-		repoPath, repoErr := pathresolve.EvalSymlinks(repoRoot)
-		if selectedErr != nil || checkoutErr != nil || repoErr != nil || filepath.Clean(checkoutPath) != filepath.Clean(selectedRoot) || filepath.Clean(repoPath) != filepath.Clean(selectedRoot) {
-			return webReviewRepoGone()
-		}
-		// The selected row is written only under the final enqueue lock, so
-		// a deleted repository is never recreated. Until then, use the
-		// identity that write will store.
-		selected := *target.repo
-		if selected.Identity == "" {
-			selected.Identity = repoIdentity
-		}
-		repo = &selected
-		target.identity, target.source = repoIdentity, source
-		ctx = context.WithValue(ctx, webReviewRepoKey{}, target)
-	} else {
-		repo, err = s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
-	}
+	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError(
@@ -3725,12 +3704,7 @@ func (s *Server) enqueueSingleAgent(
 	if in.req.Source == storage.JobSourcePostCommit {
 		job, duplicate, err = s.db.EnqueuePostCommitJob(ctx, o)
 	} else {
-		unlock, gone := s.lockWebReviewRepo(ctx)
-		if gone != nil {
-			return gone, nil
-		}
 		job, err = s.db.EnqueueJob(o)
-		unlock()
 	}
 	if err != nil {
 		return rawJSONOutput(

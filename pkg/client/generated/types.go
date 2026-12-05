@@ -935,7 +935,6 @@ type DaemonStatus struct {
 	QueuedJobs            int64             `json:"queued_jobs"`
 	RebasedJobs           int64             `json:"rebased_jobs"`
 	ReviewAgentsAvailable bool              `json:"review_agents_available"`
-	ReviewAgentsChecked   bool              `json:"review_agents_checked"`
 	RunningJobs           int64             `json:"running_jobs"`
 	SkippedJobs           int64             `json:"skipped_jobs"`
 	UpdateDrainExpiresAt  *string           `json:"update_drain_expires_at,omitempty"`

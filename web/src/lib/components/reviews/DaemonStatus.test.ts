@@ -6,7 +6,6 @@ import DaemonStatus from "./DaemonStatus.svelte";
 type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
-  getReviewAgentsChecked: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -39,7 +38,6 @@ function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
-    getReviewAgentsChecked: () => true,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -61,15 +59,6 @@ describe("DaemonStatus", () => {
     state.daemon = null;
     state.filteredCounts = undefined;
     state.filteredScope = false;
-  });
-
-  it("shows the agent check while it is pending", () => {
-    state.daemon = {
-      ...createDaemonStore("v1"),
-      getReviewAgentsChecked: () => false,
-    };
-    render(DaemonStatus);
-    expect(screen.getByTitle("Checking review setup")).toHaveClass("no-agent");
   });
 
   it("shows when no review agent is available", () => {

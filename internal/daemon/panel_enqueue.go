@@ -674,12 +674,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 			ctx, memberOpts, synthOpts,
 		)
 	} else {
-		unlock, gone := s.lockWebReviewRepo(ctx)
-		if gone != nil {
-			return gone, nil
-		}
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
-		unlock()
 	}
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError,

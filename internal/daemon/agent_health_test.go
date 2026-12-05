@@ -203,9 +203,7 @@ func TestAgentHealthCache(t *testing.T) {
 			pending := c.observe(cfg)
 			assert.True(t, pending.Healthy)
 			assert.Contains(t, pending.Message, "still running")
-			available, checked := c.observeManual(cfg)
-			assert.True(t, available, "manual reviews read as available until the first check ends")
-			assert.False(t, checked)
+			assert.True(t, c.observeManual(cfg), "manual reviews read as available until the first check ends")
 		}
 		<-started
 		assert.EqualValues(t, 1, runs.Load(), "concurrent requests start one check")
@@ -213,9 +211,7 @@ func TestAgentHealthCache(t *testing.T) {
 		close(release)
 		c.wait()
 		assert.Equal(t, unhealthy, c.observe(cfg))
-		available, checked := c.observeManual(cfg)
-		assert.False(t, available)
-		assert.True(t, checked)
+		assert.False(t, c.observeManual(cfg))
 		c.wait()
 		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
 	})
@@ -284,10 +280,6 @@ synthesis_instructions = %q
 		{
 			name:   "manual panel with an uninstalled member and a working single agent",
 			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test", ""),
-		},
-		{
-			name:   "one-voter panel with synthesis instructions and a missing synthesis agent",
-			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"solo\"\n" + panel("test", "codex", "check the tests"),
 		},
 		{
 			name:      "one-voter panel without synthesis instructions passes through",

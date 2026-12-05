@@ -2,10 +2,11 @@
   import { Button, CopyButton, EmptyState, Notice } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
-  import { executeRoborevRequest } from "../../api/client";
+  import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
-  import { getWebRepositories } from "../../api/generated/web-ui/web-ui";
+  import { getWebRepositories, reviewWebRepository } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
@@ -15,13 +16,35 @@
   let loadError = $state(false);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   const local = $derived(stores.getCapabilities().rerunJob);
-  const noAgent = $derived(
-    !!stores.roborevDaemon?.getReviewAgentsChecked() &&
-      !stores.roborevDaemon.getReviewAgentsAvailable(),
-  );
-  const ready = $derived(
-    !!stores.roborevDaemon?.getReviewAgentsChecked() && !noAgent,
-  );
+  const noAgent = $derived(stores.roborevDaemon?.getReviewAgentsAvailable() === false);
+  const pending = new SvelteSet<string>();
+  let reviewError = $state("");
+
+  function review(rootPath: string): void {
+    if (pending.has(rootPath)) return;
+    pending.add(rootPath);
+    reviewError = "";
+    runtime.runCommand(
+      executeRoborevRequest("review latest commit", () =>
+        reviewWebRepository({ root_path: rootPath }),
+      ).pipe(
+        Effect.tap((result) => Effect.sync(() => {
+          if (!result.queued) reviewError = result.reason;
+        })),
+        Effect.ensuring(Effect.sync(() => {
+          pending.delete(rootPath);
+        })),
+      ),
+      {
+        operation: "review latest commit",
+        safeContext: {},
+        onFailure: (failure) => {
+          reviewError = failure instanceof RoborevHTTPError && failure.detail
+            ? failure.detail : "Could not start the review.";
+        },
+      },
+    );
+  }
 
   function load(): void {
     loadError = false;
@@ -82,6 +105,9 @@
           </p>
         </Notice>
       {/if}
+      {#if reviewError}
+        <Notice tone="error" variant="inline" message={reviewError} />
+      {/if}
       {#if loadError}
         <Notice
           tone="error"
@@ -92,36 +118,27 @@
         />
       {:else if repositories !== null}
         {#if repositories.length === 0}
-          {#if local && (ready || noAgent)}
+          {#if local}
             <p class="description">
               Add a repository and Roborev reviews each commit you make there.
               Open <a href={appPath("/settings")}>Settings</a> and choose Repositories.
             </p>
           {/if}
         {:else}
-          {#if ready && local}
-            <p class="description">Start with the latest commit.</p>
-          {/if}
           <ul class="repositories">
             {#each repositories as repo (repo.root_path)}
-              {@const busy = !!stores.roborevJobs?.isReviewingRepo(
-                repo.root_path,
-              )}
+              {@const busy = pending.has(repo.root_path)}
               <li>
                 <div class="row">
                   <div class="details">
                     <span class="name">{repo.name}</span>
                     <span class="path">{repo.root_path}</span>
-                    {#if repo.paused}<span class="path"
-                        >Automatic reviews paused</span
-                      >{/if}
                   </div>
                   {#if local && !noAgent}
                     <Button
                       label={busy ? "Starting..." : "Review latest commit"}
                       disabled={busy}
-                      onclick={() =>
-                        stores.roborevJobs?.reviewLatestCommit(repo.root_path)}
+                      onclick={() => review(repo.root_path)}
                     />
                   {/if}
                 </div>
