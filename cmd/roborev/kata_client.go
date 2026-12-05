@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -148,6 +149,12 @@ func daemonAnswerStatus(err error) (int, bool) {
 	if decode, ok := errors.AsType[*runtime.ResponseDecodeError](err); ok {
 		return decode.StatusCode, true
 	}
+	if apiErr, ok := errors.AsType[*runtime.ClientAPIError](err); ok {
+		return apiErr.StatusCode(), apiErr.StatusCode() != 0
+	}
+	if apiErr, ok := errors.AsType[*runtime.ClientAPIError](err); ok && apiErr.StatusCode() != 0 {
+		return fmt.Errorf("%s: daemon answered Kata status request with HTTP %d", action, apiErr.StatusCode())
+	}
 	return 0, false
 }
 
@@ -174,7 +181,12 @@ func (c *lazyKataClient) Show(ctx context.Context, ref string) (kata.Issue, erro
 
 func (c *lazyKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
 	client := c.resolve(ctx)
-	return client.Show(ctx, ref)
+	if selected, ok := client.(interface {
+		ShowInProject(context.Context, string, string) (kata.Issue, error)
+	}); ok {
+		return selected.ShowInProject(ctx, project, ref)
+	}
+	return client.Show(ctx, project+"#"+ref)
 }
 
 func (c *lazyKataClient) Create(ctx context.Context, req kata.CreateReq) (kata.CreateResult, error) {
@@ -249,9 +261,9 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 	if err != nil {
 		return b, err
 	}
-	_, aliasIdentity, aliasKind := kataSelectionFields(b)
+	project, aliasIdentity, aliasKind := kataSelectionFields(b)
 	status, err := c.api.KataStatus(ctx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{
-		WorkspaceAliasIdentity: aliasIdentity, WorkspaceAliasKind: aliasKind,
+		Project: project, WorkspaceAliasIdentity: aliasIdentity, WorkspaceAliasKind: aliasKind,
 	}})
 	if err != nil {
 		return kata.Binding{}, kataDaemonError("resolve the Kata workspace binding through the daemon", err)
@@ -389,6 +401,14 @@ func kataSelectionFields(binding kata.Binding) (project, aliasIdentity, aliasKin
 // Kata's own error code, and marks a missing issue or project.
 func kataDaemonError(action string, err error) error {
 	wrapped := daemonRequestError(action, err)
+	if decode, ok := errors.AsType[*runtime.ResponseDecodeError](err); ok {
+		var body struct {
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(decode.Body, &body) == nil && body.Detail != "" {
+			return fmt.Errorf("%s: %s", action, body.Detail)
+		}
+	}
 	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Status != nil && *problem.Status == 404 {
 		if problem.Detail != nil && strings.Contains(*problem.Detail, "no Kata project is selected") {
 			return fmt.Errorf("%w: %w", kata.ErrNoBinding, wrapped)
