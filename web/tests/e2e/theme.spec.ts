@@ -24,16 +24,15 @@ for (const hosted of [false, true]) {
             getComputedStyle(element).getPropertyValue("--text-primary").trim(),
           ),
       ).toBe("#f2f2f4");
-    } else {
-      await expect(page.locator("body")).toHaveCSS(
-        "background-color",
-        "rgb(12, 13, 16)",
-      );
-      await expect(page.locator(".table-frame")).toHaveCSS(
-        "background-color",
-        "rgb(20, 21, 26)",
-      );
     }
+    await expect(page.locator("body")).toHaveCSS(
+      "background-color",
+      "rgb(12, 13, 16)",
+    );
+    await expect(page.locator(".table-frame")).toHaveCSS(
+      "background-color",
+      "rgb(20, 21, 26)",
+    );
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.locator(".kit-settings__sidebar")).toHaveCSS(
       "background-color",
