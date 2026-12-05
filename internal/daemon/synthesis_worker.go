@@ -336,6 +336,12 @@ func (wp *WorkerPool) failSynthesisWithoutReviewLocked(
 		event.Error = errorMsg
 		event.SuppressHooks = true
 		event.PanelFailureSummary = true
+		// A landed default-branch panel has no PR status or review comment to
+		// carry a failure. Let its aggregate failure hook create the single
+		// configured issue, while fork PR panels remain publication-suppressed.
+		if job.Source == storage.JobSourceCIBranch {
+			event.SuppressKataHooks = false
+		}
 		wp.broadcaster.Broadcast(event)
 		if wp.errorLog != nil {
 			wp.errorLog.LogError("worker",
