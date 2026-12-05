@@ -62,7 +62,9 @@ describe("first review", () => {
       screen.getByRole("link", { name: "Install Claude Code" }),
     ).toBeTruthy();
     expect(await screen.findByText("project")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
   });
   it("starts a review of the latest commit", async () => {
     render(FirstReview);
@@ -73,10 +75,15 @@ describe("first review", () => {
     expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
   });
   it("shows a pending review and a refusal", async () => {
-    const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    const pending = Promise.withResolvers<{
+      queued: boolean;
+      reason: string;
+    }>();
     state.review.mockReturnValueOnce(pending.promise);
     render(FirstReview);
-    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
     expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
     pending.resolve({ queued: false, reason: "Review unavailable" });
     expect(await screen.findByText("Review unavailable")).toBeTruthy();
