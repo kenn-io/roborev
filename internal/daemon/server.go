@@ -30,6 +30,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -3304,7 +3305,10 @@ func (s *Server) humaEnqueue(
 	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	var repo *storage.Repo
 	if target, ok := ctx.Value(webReviewRepoKey{}).(webReviewTarget); ok {
-		if filepath.Clean(checkoutRoot) != filepath.Clean(target.repo.RootPath) || filepath.Clean(repoRoot) != filepath.Clean(target.repo.RootPath) {
+		selectedRoot, selectedErr := pathresolve.EvalSymlinks(target.repo.RootPath)
+		checkoutPath, checkoutErr := pathresolve.EvalSymlinks(checkoutRoot)
+		repoPath, repoErr := pathresolve.EvalSymlinks(repoRoot)
+		if selectedErr != nil || checkoutErr != nil || repoErr != nil || filepath.Clean(checkoutPath) != filepath.Clean(selectedRoot) || filepath.Clean(repoPath) != filepath.Clean(selectedRoot) {
 			return webReviewRepoGone()
 		}
 		// The selected row is written only under the final enqueue lock, so
