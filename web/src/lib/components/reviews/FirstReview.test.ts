@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import { makeTestAppRuntime } from "../../testing/runtime";
+import { createJobsStore } from "../../stores/roborev/jobs.svelte";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.available,
     },
+    roborevJobs: jobs,
   }),
 }));
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
@@ -31,9 +33,20 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
   reviewWebRepository: state.review,
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
+let jobs: ReturnType<typeof createJobsStore>;
 
 beforeEach(() => {
   runtime = makeTestAppRuntime();
+  jobs = createJobsStore({
+    runtime,
+    owner: "first-review-test",
+    navigate: vi.fn(),
+    api: {
+      listJobs: vi
+        .fn()
+        .mockResolvedValue({ jobs: [], has_more: false, stats: {} }),
+    } as never,
+  });
   state.available = true;
   state.local = true;
   state.repos = [{ name: "project", root_path: "/project", paused: false }];
@@ -44,6 +57,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  jobs.dispose();
   await Effect.runPromise(runtime.disposeEffect);
 });
 
@@ -87,6 +101,25 @@ describe("first review", () => {
     expect(screen.getByRole("button", { name: "Starting..." })).toBeDisabled();
     pending.resolve({ queued: false, reason: "Review unavailable" });
     expect(await screen.findByText("Review unavailable")).toBeTruthy();
+  });
+  it("keeps a review pending after leaving and returning", async () => {
+    const pending = Promise.withResolvers<{
+      queued: boolean;
+      reason: string;
+    }>();
+    state.review.mockReturnValueOnce(pending.promise);
+    const view = render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    view.unmount();
+    render(FirstReview);
+    expect(
+      await screen.findByRole("button", { name: "Starting..." }),
+    ).toBeDisabled();
+    expect(state.review).toHaveBeenCalledTimes(1);
+    pending.resolve({ queued: false, reason: "Review unavailable" });
+    await screen.findByRole("button", { name: "Review latest commit" });
   });
   it("points to Settings when nothing is watched", async () => {
     state.repos = [];
