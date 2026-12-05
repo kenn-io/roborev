@@ -698,3 +698,40 @@ func TestLockWebReviewRepoRemoved(t *testing.T) {
 	require.NotNil(t, out)
 	assert.Equal(t, http.StatusNotFound, out.Status)
 }
+func TestWebReviewAgentStatusUsesExperimentAgent(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	cfg := server.configWatcher.Config()
+	cfg.DefaultAgent = "unavailable-agent"
+	enabled, ratio := true, 1.0
+	cfg.Experiments = map[string]config.ExperimentDefinition{
+		"review-test": {
+			Enabled: &enabled, Ratio: &ratio,
+			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+			Config: map[string]any{"review_agent": "test"},
+		},
+	}
+	repo := testutil.NewGitRepo(t)
+	repo.Run("checkout", "-b", "feature")
+	sha := repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	server.agentHealth.wait()
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.True(t, status.Body.ReviewAgentsAvailable, "the experiment's test agent can run manual reviews")
+
+	review, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	require.True(t, review.Body.Queued, review.Body.Reason)
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+	assert.Equal(t, "test", jobs[0].Agent)
+	require.Len(t, jobs[0].Experiments, 1)
+	assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
+}
