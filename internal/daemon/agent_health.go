@@ -149,7 +149,7 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, repos []
 		if root, err := gitrepo.Root(ctx, repo.RootPath); err != nil || !samePath(root, repo.RootPath) {
 			continue
 		}
-		scoped := cfg.ForRepo(repo.RootPath)
+		scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 		arm, err := selectedReviewArm(ctx, scoped, repo)
 		if err != nil {
 			continue
@@ -166,7 +166,7 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, repos []
 // the repository, or the one it resolves when none is stored yet. cfg is
 // already scoped to the checkout's project.
 func selectedReviewArm(ctx context.Context, cfg *config.Config, repo storage.Repo) (config.ExperimentArmConfig, error) {
-	repoCfg, raw, err := config.LoadRepoConfigWithRaw(repo.RootPath)
+	repoCfg, raw, err := config.LoadRepoConfigWithRawCtx(ctx, repo.RootPath)
 	if err != nil {
 		return config.ExperimentArmConfig{}, err
 	}

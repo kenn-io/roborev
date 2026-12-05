@@ -305,10 +305,13 @@ func TestAgentHealthStopsDuringDetachedHeadLookup(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, command, identity string
+		projects                bool
 	}{
-		{"branch", "symbolic-ref HEAD", "test"},
-		{"detached HEAD", "rev-parse HEAD", "test"},
-		{"identity", "remote get-url origin", ""},
+		{"branch", "symbolic-ref HEAD", "test", false},
+		{"detached HEAD", "rev-parse HEAD", "test", false},
+		{"identity", "remote get-url origin", "", false},
+		{"project settings", "remote get-url origin", "test", true},
+		{"worktree settings", "rev-parse --git-dir", "test", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -328,7 +331,11 @@ esac
 			}
 			c.repos = func() []storage.Repo { return []storage.Repo{{RootPath: dir, Identity: tc.identity}} }
 			t.Cleanup(c.stop)
-			c.start(config.DefaultConfig())
+			cfg := config.DefaultConfig()
+			if tc.projects {
+				cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {}}
+			}
+			c.start(cfg)
 			// The marker comes from the external git process.
 			require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 10*time.Millisecond)
 			done := make(chan struct{})

@@ -1560,6 +1560,11 @@ func (c *Config) migrateSearchEmbeddingsAPIKeyEnv(path string, md toml.MetaData)
 // All per-repo config loaders (decoded and raw) route through this so they
 // agree on which file is authoritative.
 func RepoConfigPath(repoPath string) string {
+	return RepoConfigPathCtx(context.Background(), repoPath)
+}
+
+// RepoConfigPathCtx resolves the repo config path using ctx for git lookups.
+func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 	local := filepath.Join(repoPath, ".roborev.toml")
 	if _, err := os.Stat(local); err == nil {
 		return local
@@ -1571,7 +1576,7 @@ func RepoConfigPath(repoPath string) string {
 	// Not present (or unreadable) at repoPath. If repoPath is a worktree, the
 	// config may live only in the main checkout. Any resolution failure (not a
 	// git repo, etc.) falls through to the local path.
-	mainRoot, err := git.GetMainRepoRoot(repoPath)
+	mainRoot, err := git.GetMainRepoRootCtx(ctx, repoPath)
 	if err != nil || mainRoot == "" || mainRoot == repoPath {
 		return local
 	}
@@ -1581,7 +1586,7 @@ func RepoConfigPath(repoPath string) string {
 	}
 	// Only inherit an untracked (gitignored/machine-local) main config. A
 	// tracked file belongs to the main checkout's branch, not this worktree.
-	tracked, err := git.HasTrackedFilesUnder(mainRoot, mainPath)
+	tracked, err := git.HasTrackedFilesUnderCtx(ctx, mainRoot, mainPath)
 	if err != nil || tracked {
 		return local
 	}
@@ -1599,7 +1604,12 @@ func LoadRepoConfig(repoPath string) (*RepoConfig, error) {
 // same file contents. The raw map is authoritative for explicit zero-value
 // presence when experiment overlays are merged.
 func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error) {
-	path := RepoConfigPath(repoPath)
+	return LoadRepoConfigWithRawCtx(context.Background(), repoPath)
+}
+
+// LoadRepoConfigWithRawCtx loads repository configuration using ctx for git lookups.
+func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
+	path := RepoConfigPathCtx(ctx, repoPath)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil // No repo config

@@ -629,6 +629,11 @@ func EnsureLocalExcludePattern(repoPath, pattern string) error {
 
 // HasTrackedFilesUnder reports whether git tracks any file at or under path.
 func HasTrackedFilesUnder(repoPath, path string) (bool, error) {
+	return HasTrackedFilesUnderCtx(context.Background(), repoPath, path)
+}
+
+// HasTrackedFilesUnderCtx reports whether git tracks any file at or under path.
+func HasTrackedFilesUnderCtx(ctx context.Context, repoPath, path string) (bool, error) {
 	rel, err := filepath.Rel(repoPath, path)
 	if err != nil {
 		return false, err
@@ -637,7 +642,7 @@ func HasTrackedFilesUnder(repoPath, path string) (bool, error) {
 	if rel == "." || !filepath.IsLocal(rel) {
 		return false, fmt.Errorf("path must be under the repo root: %s", path)
 	}
-	cmd := newGitCmd("-C", repoPath, "ls-files", "--", filepath.ToSlash(rel))
+	cmd := newGitCmdContext(ctx, "-C", repoPath, "ls-files", "--", filepath.ToSlash(rel))
 	out, err := gitOutput(cmd)
 	if err != nil {
 		return false, fmt.Errorf("git ls-files: %w", err)
@@ -1269,6 +1274,11 @@ func isFullObjectID(ref string) bool {
 
 // GetRepoRoot returns the root directory of the git repository
 func GetRepoRoot(path string) (string, error) {
+	return GetRepoRootCtx(context.Background(), path)
+}
+
+// GetRepoRootCtx returns the root directory of the git repository.
+func GetRepoRootCtx(ctx context.Context, path string) (string, error) {
 	// A linked worktree has a .git file that names its worktree-specific
 	// administrative directory. Prefer that local binding over
 	// --show-toplevel: a shared core.worktree setting can make Git report a
@@ -1281,7 +1291,7 @@ func GetRepoRoot(path string) (string, error) {
 		return root, nil
 	}
 
-	cmd := newGitCmd("rev-parse", "--show-toplevel")
+	cmd := newGitCmdContext(ctx, "rev-parse", "--show-toplevel")
 	cmd.Dir = path
 
 	out, err := gitOutput(cmd)
@@ -1410,11 +1420,16 @@ func ResolveGitCommonDir(repoPath string) (string, error) {
 // For a regular repository or submodule, this returns the same as GetRepoRoot.
 // For a worktree, this returns the main repository's root path.
 func GetMainRepoRoot(path string) (string, error) {
+	return GetMainRepoRootCtx(context.Background(), path)
+}
+
+// GetMainRepoRootCtx returns the main repository root, resolving through worktrees.
+func GetMainRepoRootCtx(ctx context.Context, path string) (string, error) {
 	// Get both --git-dir and --git-common-dir to detect worktrees
 	// For regular repos: both return ".git" (or absolute path)
 	// For submodules: both return the same path (e.g., "../.git/modules/sub")
 	// For worktrees: --git-dir returns worktree-specific dir, --git-common-dir returns main repo's .git
-	gitDirCmd := newGitCmd("rev-parse", "--git-dir")
+	gitDirCmd := newGitCmdContext(ctx, "rev-parse", "--git-dir")
 	gitDirCmd.Dir = path
 	gitDirOut, err := gitOutput(gitDirCmd)
 	if err != nil {
@@ -1422,7 +1437,7 @@ func GetMainRepoRoot(path string) (string, error) {
 	}
 	gitDir := normalizeMSYSPath(string(gitDirOut))
 
-	commonDirCmd := newGitCmd("rev-parse", "--git-common-dir")
+	commonDirCmd := newGitCmdContext(ctx, "rev-parse", "--git-common-dir")
 	commonDirCmd.Dir = path
 	commonDirOut, err := gitOutput(commonDirCmd)
 	if err != nil {
@@ -1453,10 +1468,10 @@ func GetMainRepoRoot(path string) (string, error) {
 		// stable repo-local path to register and use for config resolution.
 		// Ask git itself rather than reading <commonDir>/config directly, so a
 		// core.bare kept in config.worktree (extensions.worktreeConfig) counts.
-		bareCmd := newGitCmd("--git-dir="+commonDir, "rev-parse", "--is-bare-repository")
+		bareCmd := newGitCmdContext(ctx, "--git-dir="+commonDir, "rev-parse", "--is-bare-repository")
 		bareCmd.Dir = path
 		if out, err := bareCmd.Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
-			return GetRepoRoot(path)
+			return GetRepoRootCtx(ctx, path)
 		}
 
 		if filepath.Base(commonDir) == ".git" {
@@ -1465,7 +1480,7 @@ func GetMainRepoRoot(path string) (string, error) {
 		}
 
 		// Submodule worktree - read core.worktree from config
-		cmd := newGitCmd("config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
+		cmd := newGitCmdContext(ctx, "config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
 		out, err := gitOutput(cmd)
 		if err != nil {
 			return "", fmt.Errorf("git config core.worktree for submodule worktree: %w", err)
@@ -1478,7 +1493,7 @@ func GetMainRepoRoot(path string) (string, error) {
 	}
 
 	// Regular repo or submodule - use standard resolution
-	return GetRepoRoot(path)
+	return GetRepoRootCtx(ctx, path)
 }
 
 // ReadFile reads a file at a specific commit
