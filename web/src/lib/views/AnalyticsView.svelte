@@ -650,6 +650,10 @@
 </div>
 
 <style>
+  :global(:root.dark[data-kit-theme="quiet"]) .chart-grid {
+    --bg-card-raised: var(--bg-surface);
+  }
+
   .analytics-frame {
     position: relative;
     display: flex;

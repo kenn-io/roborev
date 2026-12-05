@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { openReviews } from "./support";
+import { openAnalytics, openReviews } from "./support";
 
 for (const hosted of [false, true]) {
   test(`uses shared dark surfaces ${hosted ? "with Quiet" : "standalone"}`, async ({
@@ -33,6 +33,16 @@ for (const hosted of [false, true]) {
       "background-color",
       "rgb(20, 21, 26)",
     );
+    if (hosted) {
+      await expect(
+        page.getByRole("button", { name: "Release notes" }),
+      ).toHaveCSS("box-shadow", "none");
+      await openAnalytics(page);
+      await expect(page.locator(".chart-grid .kit-card").first()).toHaveCSS(
+        "background-color",
+        "rgb(20, 21, 26)",
+      );
+    }
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.locator(".kit-settings__sidebar")).toHaveCSS(
       "background-color",

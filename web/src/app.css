@@ -24,6 +24,10 @@
   color-scheme: dark;
 }
 
+:root.dark[data-kit-theme="quiet"] .kit-icon-button {
+  --shadow-raised: none;
+}
+
 ::selection {
   background: color-mix(in srgb, var(--accent-blue) 24%, transparent);
 }
