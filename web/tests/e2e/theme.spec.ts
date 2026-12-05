@@ -42,12 +42,12 @@ for (const hosted of [false, true]) {
         "box-shadow",
         "none",
       );
-      await openAnalytics(page);
-      await expect(page.locator(".chart-grid .kit-card").first()).toHaveCSS(
-        "background-color",
-        "rgb(20, 21, 26)",
-      );
     }
+    await openAnalytics(page);
+    await expect(page.locator(".chart-grid .kit-card").first()).toHaveCSS(
+      "background-color",
+      "rgb(20, 21, 26)",
+    );
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.locator(".kit-settings__sidebar")).toHaveCSS(
       "background-color",

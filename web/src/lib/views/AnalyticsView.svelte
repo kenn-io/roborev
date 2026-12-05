@@ -650,7 +650,7 @@
 </div>
 
 <style>
-  :global(:root.dark[data-kit-theme="quiet"]) .chart-grid {
+  :global(:root.dark) .chart-grid {
     --bg-card-raised: var(--bg-surface);
   }
 
