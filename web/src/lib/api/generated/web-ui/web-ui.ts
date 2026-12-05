@@ -10,6 +10,7 @@ import type {
   WebRepositoryAddInputBody,
   WebRepositoryPausedInputBody,
   WebRepositoryRemoveInputBody,
+  WebRepositoryReviewInputBody,
   WebReviewOutputBody,
   WebSettings,
   WebSettingsUpdate,
@@ -236,7 +237,7 @@ export const getReviewWebRepositoryUrl = () => {
  * @summary Review the latest commit in a watched repository
  */
 export const reviewWebRepository = async (
-  webRepositoryRemoveInputBody: NonReadonly<WebRepositoryRemoveInputBody>,
+  webRepositoryReviewInputBody: NonReadonly<WebRepositoryReviewInputBody>,
   options?: RequestInit,
 ): Promise<WebReviewOutputBody> => {
   const getHeaders = (
@@ -267,7 +268,7 @@ export const reviewWebRepository = async (
       "Content-Type": "application/json",
       ...getHeaders(options?.headers),
     },
-    body: JSON.stringify(webRepositoryRemoveInputBody),
+    body: JSON.stringify(webRepositoryReviewInputBody),
   });
 };
 

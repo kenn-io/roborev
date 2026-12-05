@@ -1130,6 +1130,8 @@ components:
           type: integer
         review_agents_available:
           type: boolean
+        review_agents_checked:
+          type: boolean
         running_jobs:
           format: int64
           type: integer
@@ -1149,6 +1151,7 @@ components:
             type: string
           type: array
       required:
+        - review_agents_checked
         - review_agents_available
         - active_snoozes
         - version
@@ -5395,6 +5398,21 @@ components:
       required:
         - root_path
       type: object
+    WebRepositoryReviewInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/WebRepositoryReviewInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        root_path:
+          type: string
+      required:
+        - root_path
+      type: object
     WebReviewOutputBody:
       additionalProperties: false
       properties:
@@ -8278,7 +8296,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/WebRepositoryRemoveInputBody"
+              $ref: "#/components/schemas/WebRepositoryReviewInputBody"
         required: true
       responses:
         "200":

@@ -6,6 +6,7 @@ import DaemonStatus from "./DaemonStatus.svelte";
 type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
+  getReviewAgentsChecked: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -38,6 +39,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
+    getReviewAgentsChecked: () => true,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -61,13 +63,24 @@ describe("DaemonStatus", () => {
     state.filteredScope = false;
   });
 
+  it("shows the agent check while it is pending", () => {
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsChecked: () => false,
+    };
+    render(DaemonStatus);
+    expect(screen.getByTitle("Checking review setup")).toHaveClass("no-agent");
+  });
+
   it("shows when no review agent is available", () => {
     state.daemon = {
       ...createDaemonStore("v1"),
       getReviewAgentsAvailable: () => false,
     };
     render(DaemonStatus);
-    expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
+    expect(screen.getByTitle("Review setup needs attention")).toHaveClass(
+      "no-agent",
+    );
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

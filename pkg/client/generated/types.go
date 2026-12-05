@@ -935,6 +935,7 @@ type DaemonStatus struct {
 	QueuedJobs            int64             `json:"queued_jobs"`
 	RebasedJobs           int64             `json:"rebased_jobs"`
 	ReviewAgentsAvailable bool              `json:"review_agents_available"`
+	ReviewAgentsChecked   bool              `json:"review_agents_checked"`
 	RunningJobs           int64             `json:"running_jobs"`
 	SkippedJobs           int64             `json:"skipped_jobs"`
 	UpdateDrainExpiresAt  *string           `json:"update_drain_expires_at,omitempty"`
@@ -4955,6 +4956,16 @@ type WebRepositoryRemoveInputBody struct {
 }
 
 func (w WebRepositoryRemoveInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryReviewInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryReviewInputBody) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 

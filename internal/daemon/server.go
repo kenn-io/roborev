@@ -2631,9 +2631,11 @@ func (s *Server) humaGetStatus(
 	ep := s.endpoint
 	s.endpointMu.Unlock()
 
+	agentHealth, agentsChecked := s.agentHealth.observeStatus(s.configWatcher.Config())
 	resp := &GetStatusOutput{}
 	resp.Body = storage.DaemonStatus{
-		ReviewAgentsAvailable: s.agentHealth.observe(s.configWatcher.Config()).Healthy,
+		ReviewAgentsChecked:   agentsChecked,
+		ReviewAgentsAvailable: agentHealth.Healthy,
 		ActiveSnoozes:         activeSnoozes,
 		Version:               version.Version,
 		QueuedJobs:            queued,

@@ -19,6 +19,8 @@ import JobTable from "./JobTable.svelte";
 
 const context = vi.hoisted(() => ({
   jobs: undefined as JobsStore | undefined,
+  repositories: [] as { name: string; root_path: string; paused: boolean }[],
+  review: vi.fn(async () => ({ queued: true, reason: "" })),
 }));
 
 vi.mock("../../stores/context", () => ({
@@ -30,8 +32,10 @@ vi.mock("../../stores/context", () => ({
 
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
-  getWebRepositories: vi.fn(async () => ({ repositories: [] })),
-  reviewWebRepository: vi.fn(),
+  getWebRepositories: vi.fn(async () => ({
+    repositories: context.repositories,
+  })),
+  reviewWebRepository: context.review,
 }));
 
 // jsdom has no layout, so this observer models the table's scroll area: the
@@ -218,7 +222,11 @@ describe("JobTable infinite scroll", () => {
     expect(pageRequests(api)[0]?.cursor).toBe("1");
   });
 
-  it("shows the first review command after loading and replaces it with a job", async () => {
+  it("keeps repository review actions after a job appears", async () => {
+    context.repositories = [
+      { name: "project", root_path: "/project", paused: false },
+      { name: "other", root_path: "/other", paused: false },
+    ];
     let pending = Promise.resolve();
     let jobs: ReviewJob[] = [];
     mountTable(async () => {
@@ -242,6 +250,18 @@ describe("JobTable infinite scroll", () => {
     expect(screen.queryByText("No reviews yet")).toBeNull();
     reload.resolve();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
+    const buttons = await screen.findAllByRole("button", {
+      name: "Review latest commit",
+    });
+    expect(buttons).toHaveLength(2);
+    await fireEvent.click(buttons[1]);
+    await vi.waitFor(() =>
+      expect(context.review).toHaveBeenCalledWith(
+        { root_path: "/other" },
+        expect.anything(),
+      ),
+    );
+    context.repositories = [];
   });
 
   it("hides first-review guidance before the first load", () => {

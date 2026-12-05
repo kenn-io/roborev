@@ -44,6 +44,12 @@ type WebRepositoryPausedInput struct {
 	}
 }
 
+type WebRepositoryReviewInput struct {
+	Body struct {
+		RootPath string `json:"root_path"`
+	}
+}
+
 type WebRepositoryRemoveInput struct {
 	Body struct {
 		RootPath string `json:"root_path"`
@@ -208,27 +214,33 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 }
 
 // humaReviewWebRepository queues a foreground review for a watched checkout.
-func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryRemoveInput) (*WebReviewOutput, error) {
+func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryReviewInput) (*WebReviewOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
-	s.scheduledRepoMu.Lock()
-	defer s.scheduledRepoMu.Unlock()
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	repo, err := s.db.GetRepoByPath(input.Body.RootPath)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, huma.Error404NotFound("repository not found")
-	}
+	repo, err := func() (*storage.Repo, error) {
+		s.scheduledRepoMu.Lock()
+		defer s.scheduledRepoMu.Unlock()
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+		repo, err := s.db.GetRepoByPath(input.Body.RootPath)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, huma.Error404NotFound("repository not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
+		}
+		state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		if state == storage.RepoReviewsRemoved {
+			return nil, huma.Error404NotFound("repository not found")
+		}
+		return repo, nil
+	}()
 	if err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
-	}
-	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	if state == storage.RepoReviewsRemoved {
-		return nil, huma.Error404NotFound("repository not found")
+		return nil, err
 	}
 	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
 	if err != nil {

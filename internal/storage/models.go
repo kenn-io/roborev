@@ -481,6 +481,7 @@ type AutoDesignStatus struct {
 }
 
 type DaemonStatus struct {
+	ReviewAgentsChecked   bool              `json:"review_agents_checked"`
 	ReviewAgentsAvailable bool              `json:"review_agents_available"`
 	ActiveSnoozes         []AgentHookSnooze `json:"active_snoozes"`
 	Version               string            `json:"version"`

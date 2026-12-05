@@ -200,7 +200,8 @@ func TestAgentHealthCache(t *testing.T) {
 		c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
 
 		for range 5 {
-			pending := c.observe(cfg)
+			pending, checked := c.observeStatus(cfg)
+			assert.False(t, checked)
 			assert.True(t, pending.Healthy)
 			assert.Contains(t, pending.Message, "still running")
 		}
@@ -209,7 +210,9 @@ func TestAgentHealthCache(t *testing.T) {
 
 		close(release)
 		c.wait()
-		assert.Equal(t, unhealthy, c.observe(cfg))
+		observed, checked := c.observeStatus(cfg)
+		assert.True(t, checked)
+		assert.Equal(t, unhealthy, observed)
 		c.wait()
 		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
 	})

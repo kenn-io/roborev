@@ -497,7 +497,7 @@ func TestWebRepositoryReviewLatest(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFile("a.txt", "hello\n", "first")
-	input := &WebRepositoryRemoveInput{}
+	input := &WebRepositoryReviewInput{}
 	input.Body.RootPath = repo.Path()
 	_, err := server.humaReviewWebRepository(ctx, input)
 	require.Equal(t, http.StatusNotFound, errorStatus(err))
@@ -512,7 +512,9 @@ func TestWebRepositoryReviewLatest(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, sha, jobs[0].GitRef)
-	_, err = server.humaRemoveWebRepository(ctx, input)
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
 	require.NoError(t, err)
 	_, err = server.humaReviewWebRepository(ctx, input)
 	require.Equal(t, http.StatusNotFound, errorStatus(err))
@@ -530,6 +532,66 @@ func TestWebReviewAgentStatus(t *testing.T) {
 	server.agentHealth.mu.Unlock()
 	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
+	assert.True(t, out.Body.ReviewAgentsChecked)
 	assert.False(t, out.Body.ReviewAgentsAvailable)
+	server.agentHealth.wait()
+}
+
+func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
+	repo.CommitFile("a.txt", "a", "skipme: change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath = repo.Path()
+	out, err := server.humaReviewWebRepository(ctx, input)
+	require.NoError(t, err)
+	assert.False(t, out.Body.Queued)
+	assert.Contains(t, out.Body.Reason, "excluded pattern")
+
+	server.agentHealth.wait()
+	server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+	repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+	repo.CommitFile("a.txt", "b", "change")
+	out, err = server.humaReviewWebRepository(ctx, input)
+	require.NoError(t, err)
+	assert.False(t, out.Body.Queued)
+	assert.Contains(t, out.Body.Reason, "no review agent available")
+}
+
+func TestWebRepositoryReviewUsesRepositoryAgent(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	server.configWatcher.Config().DefaultAgent = "unavailable-agent"
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath = repo.Path()
+	out, err := server.humaReviewWebRepository(ctx, input)
+	require.NoError(t, err)
+	assert.True(t, out.Body.Queued, out.Body.Reason)
+}
+
+func TestWebReviewAgentStatusPending(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	server.agentHealth.stop()
+	server.agentHealth = newAgentHealthCache()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
+		close(started)
+		<-release
+		return storage.ComponentHealth{Name: "agents", Healthy: false}
+	}
+	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.False(t, out.Body.ReviewAgentsChecked)
+	<-started
+	close(release)
 	server.agentHealth.wait()
 }
