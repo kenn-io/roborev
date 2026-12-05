@@ -182,7 +182,8 @@ a:hover {
   right: 0;
   display: flex;
   flex-direction: column;
-  min-width: 9rem;
+  /* Narrow below 9rem only when enlarged text would push it off screen. */
+  min-width: min(9rem, 100vw - 3rem);
   padding: 0.4rem 0;
   border: 1px solid var(--rule);
   border-radius: 4px;
@@ -1008,7 +1009,9 @@ dialog img {
     gap: 0.75rem;
   }
 
+  /* Stay right-aligned when wrapped so the menu panel opens on screen. */
   .site-header nav {
+    margin-left: auto;
     gap: 0.75rem;
   }
 
