@@ -672,3 +672,107 @@ func TestWebReviewAgentStatusUsesExperimentAgent(t *testing.T) {
 	require.Len(t, jobs[0].Experiments, 1)
 	assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
 }
+
+func TestWebReviewAgentStatusRejectsUnavailableRepositoryOverride(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	cfg := server.configWatcher.Config()
+	cfg.DefaultAgent = "test"
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	server.agentHealth.wait()
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.False(t, status.Body.ReviewAgentsAvailable, "the watched repository cannot use the global agent")
+	review, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.False(t, review.Body.Queued)
+	assert.Contains(t, review.Body.Reason, "no review agent available")
+}
+
+func TestWebReviewAgentStatusUsesDetachedHeadExperiment(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	cfg := server.configWatcher.Config()
+	cfg.DefaultAgent = "unavailable-agent"
+	enabled, ratio := true, 1.0
+	cfg.Experiments = map[string]config.ExperimentDefinition{
+		"review-test": {
+			Enabled: &enabled, Ratio: &ratio,
+			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+			Config:    map[string]any{"review_agent": "test"},
+		},
+	}
+	repo := testutil.NewGitRepo(t)
+	repo.Run("checkout", "-b", "feature")
+	sha := repo.CommitFile("a.txt", "a", "change")
+	repo.Run("checkout", "--detach")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	server.agentHealth.wait()
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	assert.True(t, status.Body.ReviewAgentsAvailable, "the inferred branch selects an available experiment agent")
+	review, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	require.True(t, review.Body.Queued, review.Body.Reason)
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+	assert.Equal(t, "test", jobs[0].Agent)
+	assert.Equal(t, "feature", jobs[0].Branch)
+	require.Len(t, jobs[0].Experiments, 1)
+	assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
+}
+
+func TestWebRepositoryReviewRejectsMissingNestedGitDirectory(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	parent := testutil.NewGitRepo(t)
+	parent.CommitFile("parent.txt", "parent", "parent")
+	child := testutil.NewGitRepo(t)
+	child.CommitFile("child.txt", "child", "child")
+	nested := filepath.Join(parent.Path(), "nested")
+	require.NoError(t, os.Rename(child.Path(), nested))
+	_, err := server.db.GetOrCreateRepo(parent.Path())
+	require.NoError(t, err)
+	_, err = server.db.GetOrCreateRepo(nested)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(nested, ".git"), filepath.Join(t.TempDir(), "child-git")))
+
+	review, err := reviewWebRepository(ctx, server, nested)
+	if err == nil {
+		assert.False(t, review.Body.Queued, "a missing nested checkout must not review its parent")
+	}
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs, "neither the parent nor the missing checkout should be queued")
+}
+
+func TestWebRepositoryReviewRejectsRemovedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
+	require.NoError(t, err)
+
+	_, err = reviewWebRepository(ctx, server, repo.Path())
+	assert.Equal(t, http.StatusNotFound, errorStatus(err))
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
