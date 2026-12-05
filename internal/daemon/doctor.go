@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -131,13 +130,6 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 	}
 	for _, o := range plan.memberOpts {
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		job := &storage.ReviewJob{RepoPath: repo, Agent: o.Agent, BackupAgent: o.BackupAgent}
-		if _, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent); err != nil && p.Error == "" {
-			p.Error = fmt.Sprintf("member %s: %v", o.PanelMemberName, err)
-		}
-	}
-	if p.Error != "" {
-		return p
 	}
 	voting := 0
 	for _, o := range plan.memberOpts {
