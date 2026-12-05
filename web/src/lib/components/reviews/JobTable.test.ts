@@ -19,8 +19,6 @@ import JobTable from "./JobTable.svelte";
 
 const context = vi.hoisted(() => ({
   jobs: undefined as JobsStore | undefined,
-  repositories: [] as { name: string; root_path: string; paused: boolean }[],
-  review: vi.fn(async () => ({ queued: true, reason: "" })),
 }));
 
 vi.mock("../../stores/context", () => ({
@@ -31,13 +29,6 @@ vi.mock("../../stores/context", () => ({
 }));
 
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
-vi.mock("../../api/generated/web-ui/web-ui", () => ({
-  getWebRepositories: vi.fn(async () => ({
-    repositories: context.repositories,
-  })),
-  reviewWebRepository: context.review,
-}));
-
 // jsdom has no layout, so this observer models the table's scroll area: the
 // end sentinel is in view while fewer rows than `rowsThatFit` are rendered, or
 // when the user has scrolled to the end and no rows have been added since.
@@ -150,7 +141,6 @@ let runtime: OwnedAppRuntime;
 
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
-  onError?: (message: string) => void,
 ): ReturnType<typeof vi.fn> {
   const api = vi.fn(async (query: ListJobsParams) => {
     const page = await listJobs(query);
@@ -171,7 +161,6 @@ function mountTable(
     runtime,
     owner: "job-table-test",
     navigate: vi.fn(),
-    onError,
   });
   context.jobs = store;
   render(JobTable);
@@ -202,8 +191,6 @@ describe("JobTable infinite scroll", () => {
     cleanup();
     context.jobs?.dispose();
     context.jobs = undefined;
-    context.repositories = [];
-    context.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
     observers.clear();
     vi.unstubAllGlobals();
     await Effect.runPromise(runtime.disposeEffect);
@@ -227,9 +214,6 @@ describe("JobTable infinite scroll", () => {
   });
 
   it("removes first review actions after a job appears", async () => {
-    context.repositories = [
-      { name: "project", root_path: "/project", paused: false },
-    ];
     let pending = Promise.resolve();
     let jobs: ReviewJob[] = [];
     mountTable(async () => {
@@ -242,9 +226,6 @@ describe("JobTable infinite scroll", () => {
       };
     });
     await screen.findByText("No reviews yet");
-    expect(
-      await screen.findByRole("link", { name: "Add a repository" }),
-    ).toBeTruthy();
     jobs = [makeJob(1)];
     const reload = Promise.withResolvers<void>();
     pending = reload.promise;
@@ -253,100 +234,10 @@ describe("JobTable infinite scroll", () => {
     expect(screen.queryByText("No reviews yet")).toBeNull();
     reload.resolve();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
   });
-
-  it("shows a pending review's refusal after the empty state unmounts", async () => {
-    context.repositories = [
-      { name: "project", root_path: "/project", paused: false },
-    ];
-    const pending = Promise.withResolvers<{
-      queued: boolean;
-      reason: string;
-    }>();
-    context.review.mockReturnValueOnce(pending.promise);
-    let jobs: ReviewJob[] = [];
-    const alert = document.createElement("div");
-    alert.setAttribute("role", "alert");
-    document.body.append(alert);
-    try {
-      mountTable(
-        async () => ({
-          jobs,
-          has_more: false,
-          next_cursor: null,
-          stats: { done: 0, closed: 0, open: 0 },
-        }),
-        (message) => {
-          alert.textContent = message;
-        },
-      );
-      await fireEvent.click(
-        await screen.findByRole("button", { name: "Review latest commit" }),
-      );
-      expect(context.review).toHaveBeenCalledWith({ root_path: "/project" });
-
-      jobs = [makeJob(1)];
-      context.jobs?.loadJobs();
-      await vi.waitFor(() => expect(renderedRows()).toBe(1));
-      expect(screen.queryByText("No reviews yet")).toBeNull();
-      pending.resolve({ queued: false, reason: "Review unavailable" });
-      expect(await screen.findByText("Review unavailable")).toBeVisible();
-    } finally {
-      alert.remove();
-    }
-  });
-
-  it.each([true, false])(
-    "keeps an earlier refusal visible after another review queues (overlap: %s)",
-    async (overlap) => {
-      context.repositories = [
-        { name: "project", root_path: "/project", paused: false },
-        { name: "other", root_path: "/other", paused: false },
-      ];
-      const refused = Promise.withResolvers<{
-        queued: boolean;
-        reason: string;
-      }>();
-      const accepted = Promise.withResolvers<{
-        queued: boolean;
-        reason: string;
-      }>();
-      context.review
-        .mockReturnValueOnce(refused.promise)
-        .mockReturnValueOnce(accepted.promise);
-      let jobs: ReviewJob[] = [];
-      const alert = document.createElement("div");
-      alert.setAttribute("role", "alert");
-      document.body.append(alert);
-      try {
-        mountTable(
-          async () => ({
-            jobs,
-            has_more: false,
-            next_cursor: null,
-            stats: { done: 0, closed: 0, open: 0 },
-          }),
-          (message) => {
-            alert.textContent = message;
-          },
-        );
-        const buttons = await screen.findAllByRole("button", {
-          name: "Review latest commit",
-        });
-        await fireEvent.click(buttons[0]);
-        if (overlap) await fireEvent.click(buttons[1]);
-        refused.resolve({ queued: false, reason: "Review unavailable" });
-        expect(await screen.findByText("Review unavailable")).toBeVisible();
-        if (!overlap) await fireEvent.click(buttons[1]);
-        jobs = [makeJob(1)];
-        accepted.resolve({ queued: true, reason: "" });
-        await vi.waitFor(() => expect(renderedRows()).toBe(1));
-        expect(screen.getByText("Review unavailable")).toBeVisible();
-      } finally {
-        alert.remove();
-      }
-    },
-  );
 
   it("hides first-review guidance before the first load", () => {
     context.jobs = createJobsStore({

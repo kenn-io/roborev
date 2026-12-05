@@ -200,48 +200,6 @@ synthesis_agent = "test"
 		"queueing selects every member's agent, so allow_failure does not help")
 }
 
-func TestResolveDoctorPanelsSingleVoterSynthesis(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	for _, tc := range []struct {
-		name         string
-		instructions string
-		wantsError   bool
-	}{
-		{name: "pass through without instructions"},
-		{name: "synthesis instructions require an agent", instructions: "Check the findings", wantsError: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := t.TempDir()
-			contents := fmt.Sprintf(`
-[review]
-default_panel = "solo"
-
-[review.subagents.one]
-agent = "test"
-
-[review.panels.solo]
-members = ["one"]
-synthesis_agent = "codex"
-synthesis_instructions = %q
-`, tc.instructions)
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
-			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
-			require.NoError(t, err)
-			panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
-			require.NoError(t, err)
-			require.Len(t, panels, 1)
-			assert.Empty(t, panels[0].Error)
-			if tc.wantsError {
-				assert.Equal(t, "codex", panels[0].Synthesis.Name)
-				assert.NotEmpty(t, panels[0].Synthesis.Error)
-			} else {
-				assert.Empty(t, panels[0].Synthesis.Name)
-				assert.Empty(t, panels[0].Synthesis.Error)
-			}
-		})
-	}
-}
-
 func TestDoctorAgentsUsageProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -317,20 +275,23 @@ non_voting = true
 [review.panels.guard]
 members = %s
 synthesis_agent = "codex"
+synthesis_instructions = %q
 `
 	for _, tt := range []struct {
 		name          string
 		members       string
+		instructions  string
 		synthesisName string
 		available     bool
 	}{
-		{"one voting member passes its result through", `["one"]`, "", false},
-		{"one voting member with an observer", `["one", "watcher"]`, "", false},
-		{"several voting members need synthesis", `["one", "two"]`, "codex", false},
+		{"one voting member passes its result through", `["one"]`, "", "", false},
+		{"one voting member with an observer", `["one", "watcher"]`, "", "", false},
+		{"several voting members need synthesis", `["one", "two"]`, "", "codex", false},
+		{"synthesis instructions require an agent", `["one"]`, "Check the findings", "codex", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(fmt.Sprintf(panel, tt.members)), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(fmt.Sprintf(panel, tt.members, tt.instructions)), 0o600))
 			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 			require.NoError(t, err)
 
@@ -340,6 +301,9 @@ synthesis_agent = "codex"
 			assert.Empty(t, panels[0].Error)
 			assert.Equal(t, tt.synthesisName, panels[0].Synthesis.Name)
 			assert.Equal(t, tt.available, panels[0].Synthesis.Available)
+			if tt.instructions != "" {
+				assert.NotEmpty(t, panels[0].Synthesis.Error)
+			}
 		})
 	}
 }

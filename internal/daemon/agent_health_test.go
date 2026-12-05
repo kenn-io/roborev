@@ -36,10 +36,23 @@ workflows = ["review"]
 [experiments.try.config]
 agent = "codex"
 `
+	panel := func(member string) string {
+		return fmt.Sprintf(`
+[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = %q
+[review.panels.guard]
+members = ["one", "two"]
+synthesis_agent = "test"
+`, member)
+	}
 	tests := []struct {
-		name    string
-		config  string
-		problem string
+		name        string
+		config      string
+		problem     string
+		manual      string
+		checkHealth bool
 	}{
 		{
 			name:   "single agent that runs",
@@ -49,12 +62,14 @@ agent = "codex"
 			name:    "single agent that cannot run",
 			config:  `default_agent = "codex"`,
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name: "agent chosen by the default reasoning level",
 			config: `default_agent = "test"
 review_agent_thorough = "codex"`,
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name: "agent chosen by another reasoning level is not used",
@@ -68,6 +83,7 @@ review_agent_fast = "codex"`,
 hook_review_panel = "guard"
 ` + panels,
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name: "manual panel does not hide a broken post-commit single agent",
@@ -86,9 +102,29 @@ hook_review_panel = "guard"
 ` + panels,
 		},
 		{
+			name:        "working manual panel with a missing single agent",
+			config:      "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test"),
+			problem:     `"codex"`,
+			checkHealth: true,
+		},
+		{
+			name:        "manual panel with an uninstalled member and a working single agent",
+			config:      "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex"),
+			problem:     "panel member",
+			manual:      "panel member",
+			checkHealth: true,
+		},
+		{
+			name:        "broken post-commit panel alone",
+			config:      "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex"),
+			problem:     "panel member",
+			checkHealth: true,
+		},
+		{
 			name:    "experiment arm with a broken single agent",
 			config:  `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name:   "experiment arm that no review is assigned to is not checked",
@@ -98,6 +134,7 @@ hook_review_panel = "guard"
 			name:    "experiment arm that every review is assigned to is checked",
 			config:  `default_agent = "test"` + fmt.Sprintf(experiment, "1"),
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name: "default arm is checked at ratio 1 because unenrolled reviews use it",
@@ -111,6 +148,7 @@ workflows = ["review"]
 agent = "test"
 `,
 			problem: `"codex"`,
+			manual:  `"codex"`,
 		},
 		{
 			name: "panel with one voting member needs no synthesis agent",
@@ -156,6 +194,7 @@ members = ["one", "two"]
 synthesis_agent = "codex"
 `,
 			problem: "synthesis",
+			manual:  "synthesis",
 		},
 	}
 	for _, tt := range tests {
@@ -165,13 +204,21 @@ synthesis_agent = "codex"
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 
-			problems, _ := reviewAgentProblems(t.Context(), cfg)
-			if tt.problem == "" {
-				assert.Empty(t, problems)
-				return
+			problems, manual := reviewAgentProblems(t.Context(), cfg)
+			for _, check := range []struct {
+				got  []string
+				want string
+			}{{problems, tt.problem}, {manual, tt.manual}} {
+				if check.want == "" {
+					assert.Empty(t, check.got)
+				} else if assert.NotEmpty(t, check.got) {
+					assert.Contains(t, check.got[0], check.want)
+				}
 			}
-			require.NotEmpty(t, problems)
-			assert.Contains(t, problems[0], tt.problem)
+			if tt.checkHealth {
+				_, available := reviewAgentHealth(t.Context(), cfg)
+				assert.Equal(t, tt.manual == "", available)
+			}
 		})
 	}
 }
@@ -248,49 +295,4 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	cancel()
 	problems, _ = reviewAgentProblems(ctx, cfg)
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
-}
-
-func TestManualReviewAgentProblems(t *testing.T) {
-	// Only the built-in test agent runs; codex is unavailable.
-	t.Setenv("PATH", t.TempDir())
-	panel := func(member, synthesis string) string {
-		return fmt.Sprintf(`
-[review.subagents.one]
-agent = "test"
-[review.subagents.two]
-agent = %q
-[review.panels.guard]
-members = ["one", "two"]
-synthesis_agent = %q
-`, member, synthesis)
-	}
-	tests := []struct {
-		name, config string
-		available    bool
-	}{
-		{
-			name:      "working manual panel with a missing single agent",
-			config:    "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test", "test"),
-			available: true,
-		},
-		{
-			name:   "manual panel with an uninstalled member and a working single agent",
-			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test"),
-		},
-		{
-			name:      "broken post-commit panel alone",
-			config:    "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex", "test"),
-			available: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(t, os.WriteFile(path, []byte(tt.config), 0o600))
-			cfg, err := config.LoadGlobalFrom(path)
-			require.NoError(t, err)
-			health, available := reviewAgentHealth(t.Context(), cfg)
-			assert.Equal(t, tt.available, available, health.Message)
-		})
-	}
 }

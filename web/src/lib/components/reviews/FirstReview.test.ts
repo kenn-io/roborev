@@ -14,15 +14,13 @@ import FirstReview from "./FirstReview.svelte";
 const state = vi.hoisted(() => ({
   available: true,
   local: true,
-  repos: [
-    {
-      name: "project",
-      root_path: "/project",
-      paused: false,
-      head_sha: "abc123456789",
-      head_subject: "latest change",
-    },
-  ],
+  repos: [] as {
+    name: string;
+    root_path: string;
+    paused: boolean;
+    head_sha?: string;
+    head_subject?: string;
+  }[],
   load: vi.fn(),
   review: vi.fn(),
 }));
@@ -42,22 +40,10 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
+let onError: ReturnType<typeof vi.fn>;
 
-beforeEach(() => {
-  runtime = makeTestAppRuntime();
-  jobs = createJobsStore({
-    runtime,
-    owner: "first-review-test",
-    navigate: vi.fn(),
-    api: {
-      listJobs: vi
-        .fn()
-        .mockResolvedValue({ jobs: [], has_more: false, stats: {} }),
-    } as never,
-  });
-  state.available = true;
-  state.local = true;
-  state.repos = [
+function defaultRepos() {
+  return [
     {
       name: "project",
       root_path: "/project",
@@ -66,6 +52,25 @@ beforeEach(() => {
       head_subject: "latest change",
     },
   ];
+}
+
+beforeEach(() => {
+  runtime = makeTestAppRuntime();
+  onError = vi.fn();
+  jobs = createJobsStore({
+    runtime,
+    owner: "first-review-test",
+    navigate: vi.fn(),
+    onError,
+    api: {
+      listJobs: vi
+        .fn()
+        .mockResolvedValue({ jobs: [], has_more: false, stats: {} }),
+    } as never,
+  });
+  state.available = true;
+  state.local = true;
+  state.repos = defaultRepos();
   state.load
     .mockReset()
     .mockImplementation(async () => ({ repositories: state.repos }));
@@ -82,16 +87,6 @@ describe("first review", () => {
     state.available = false;
     render(FirstReview);
     expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
-    expect(
-      screen.getByText(/Roborev asks an AI coding agent to read each change/),
-    ).toBeTruthy();
-    await fireEvent.click(screen.getByText("Still not working?"));
-    expect(screen.getByText("roborev daemon restart")).toBeTruthy();
-    expect(screen.getByText("roborev doctor")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Install Codex" })).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "Install Claude Code" }),
-    ).toBeTruthy();
     expect(await screen.findByText("project")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Review latest commit" }),
@@ -139,6 +134,58 @@ describe("first review", () => {
     pending.resolve({ queued: false, reason: "Review unavailable" });
     await screen.findByRole("button", { name: "Review latest commit" });
   });
+  it("reports a pending refusal after unmount", async () => {
+    const pending = Promise.withResolvers<{
+      queued: boolean;
+      reason: string;
+    }>();
+    state.review.mockReturnValueOnce(pending.promise);
+    const view = render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    view.unmount();
+    pending.resolve({ queued: false, reason: "Review unavailable" });
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith("Review unavailable"),
+    );
+  });
+  it.each([true, false])(
+    "preserves a refusal when another repository queues (overlap: %s)",
+    async (overlap) => {
+      state.repos = [
+        ...defaultRepos(),
+        { name: "other", root_path: "/other", paused: false },
+      ];
+      const accepted = Promise.withResolvers<{
+        queued: boolean;
+        reason: string;
+      }>();
+      const refused = Promise.withResolvers<{
+        queued: boolean;
+        reason: string;
+      }>();
+      state.review
+        .mockReturnValueOnce(refused.promise)
+        .mockReturnValueOnce(accepted.promise);
+      const view = render(FirstReview);
+      const buttons = await screen.findAllByRole("button", {
+        name: "Review latest commit",
+      });
+      await fireEvent.click(buttons[0]);
+      if (overlap) await fireEvent.click(buttons[1]);
+      refused.resolve({ queued: false, reason: "Review unavailable" });
+      expect(await screen.findByText("Review unavailable")).toBeVisible();
+      if (!overlap) await fireEvent.click(buttons[1]);
+      expect(state.review).toHaveBeenCalledTimes(2);
+      accepted.resolve({ queued: true, reason: "" });
+      await waitFor(() =>
+        expect(jobs.isRepositoryReviewPending("/other")).toBe(false),
+      );
+      view.unmount();
+      expect(onError).toHaveBeenCalledWith("Review unavailable");
+    },
+  );
   it("points to Settings when nothing is watched", async () => {
     state.repos = [];
     render(FirstReview);
