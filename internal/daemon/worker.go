@@ -1376,6 +1376,27 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			log.Printf("[%s] Warning: cleanup stale snapshots for job %d: %v", workerID, job.ID, err)
 		}
 	}
+	var compactManifest *review.CompactManifest
+	if job.JobType == storage.JobTypeCompact {
+		compactManifest, err = review.ParseCompactPrompt(storedPromptValue)
+		if err != nil {
+			wp.runAttemptTransition(workerID, job, func() {
+				wp.failNonRetryableJobLocked(workerID, job, job.Agent, fmt.Sprintf("read compact manifest: %v", err))
+			})
+			return
+		}
+		// Fail before the agent runs, so nothing closes. A prompt without a
+		// manifest was queued by an older roborev. A missing or invalid linked
+		// worktree must not fall back to the main checkout, whose code may differ.
+		if compactManifest == nil || (job.WorktreePath != "" && resolveEffectiveRepoPath(workerID, job) != job.WorktreePath) {
+			message := "compact prompt has no manifest because an older roborev queued it, so no reviews were closed; run roborev compact again"
+			if compactManifest != nil {
+				message = "compact checkout is gone: the worktree it was queued from was removed or is no longer a valid checkout, so no reviews were closed; run roborev compact again from a valid checkout"
+			}
+			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+			return
+		}
+	}
 	var reviewPrompt string
 	var fileCoverage *storage.ReviewFileCoverage
 	var promptToPersist string
@@ -1626,7 +1647,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	// Reconcile the actual agent's output contract before shared preparation.
-	if job.IsReviewJob() || job.JobType == storage.JobTypeCompact {
+	if job.IsReviewJob() {
 		reviewPrompt = prompt.ReconcileStructuredOutputInstruction(reviewPrompt, true)
 	}
 
@@ -1844,6 +1865,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			ctx, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
 		)
 		agentReview.RawOutput = agentReview.Output
+	} else if err == nil && compactManifest != nil {
+		agentReview, err = review.RunCompactReview(
+			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt,
+			tools, *compactManifest, agentOutput,
+		)
 	} else if err == nil {
 		agentReview, err = review.RunAgentReview(
 			ctx, a, reviewRepoPath, job.GitRef, reviewPrompt, job.ReviewType,
@@ -1967,7 +1993,21 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				storeFailed(fmt.Sprintf("store fix review: %v", err))
 				return
 			}
-		} else if (job.IsReviewJob() || job.JobType == storage.JobTypeCompact) &&
+		} else if job.JobType == storage.JobTypeCompact {
+			sources := make([]storage.CompactSourceIdentity, 0, len(compactManifest.Sources))
+			for _, source := range compactManifest.Sources {
+				sources = append(sources, storage.CompactSourceIdentity{JobID: source.JobID, ReviewUUID: source.ReviewUUID, ContentDigest: source.ContentDigest})
+			}
+			// Completion must finish after the review deadline; the running-status
+			// guard still honors cancellation.
+			if err := wp.db.CompleteCompactJobResult(context.WithoutCancel(ctx), job.ID, agentName, storage.ReviewCompletion{
+				Output: output, Verdict: agentReview.Verdict, StructuredOutput: agentReview.StructuredOutput,
+				MinSeverity: "low", FileCoverage: fileCoverage,
+			}, sources); err != nil {
+				storeFailed(fmt.Sprintf("store compact result: %v", err))
+				return
+			}
+		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
 			if err := wp.db.CompleteJobResult(
 				job.ID, agentName, storage.ReviewCompletion{
@@ -2010,9 +2050,15 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		// For compact jobs, mark source jobs as closed now that we've
 		// confirmed the compact job completed.
-		if job.JobType == "compact" {
-			if err := wp.markCompactSourceJobs(workerID, job.ID); err != nil {
-				log.Printf("[%s] Warning: failed to mark compact source jobs for job %d: %v", workerID, job.ID, err)
+		if job.JobType == storage.JobTypeCompact {
+			for _, source := range compactManifest.Sources {
+				sourceJob, err := wp.db.GetJobByIDContext(context.WithoutCancel(ctx), source.JobID)
+				if err != nil {
+					log.Printf("[%s] Load closed compact source job %d: %v", workerID, source.JobID, err)
+				}
+				event := eventForJob("review.closed", sourceJob, source.JobID)
+				event.SuppressHooks = true
+				wp.broadcaster.Broadcast(event)
 			}
 		}
 
@@ -3058,66 +3104,6 @@ func (wp *WorkerPool) logJobFailed(
 			"error":  errorMsg,
 		},
 	)
-}
-
-// markCompactSourceJobs marks all source jobs as closed for a completed compact job
-func (wp *WorkerPool) markCompactSourceJobs(workerID string, jobID int64) error {
-	// Read metadata file, retrying briefly in case the CLI hasn't finished
-	// writing it yet (the file is written after enqueue returns the job ID).
-	metadata, err := backoff.Retry(context.Background(), func() (*CompactMetadata, error) {
-		return ReadCompactMetadata(jobID)
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(500*time.Millisecond)),
-		backoff.WithMaxTries(3), backoff.WithMaxElapsedTime(0))
-	if err != nil {
-		log.Printf("[%s] No compact metadata found for job %d after retries: %v", workerID, jobID, backoff.AsRetryError(err).LastErr)
-		return nil
-	}
-
-	if len(metadata.SourceJobIDs) == 0 {
-		log.Printf("[%s] No source jobs to mark for compact job %d", workerID, jobID)
-		return nil
-	}
-
-	log.Printf("[%s] Marking %d source jobs as closed for compact job %d", workerID, len(metadata.SourceJobIDs), jobID)
-
-	// Mark each source job as closed
-	var failedIDs []int64
-	for _, srcJobID := range metadata.SourceJobIDs {
-		if err := wp.db.MarkReviewClosedByJobID(srcJobID, true); err != nil {
-			log.Printf("[%s] Failed to mark job %d as closed: %v", workerID, srcJobID, err)
-			failedIDs = append(failedIDs, srcJobID)
-			continue
-		}
-		source, err := wp.db.GetJobByID(srcJobID)
-		if err != nil {
-			log.Printf("[%s] Load closed compact source job %d: %v", workerID, srcJobID, err)
-		}
-		event := eventForJob("review.closed", source, srcJobID)
-		// Notify search and other subscribers without adding hook execution
-		// to automatic compaction bookkeeping.
-		event.SuppressHooks = true
-		wp.broadcaster.Broadcast(event)
-	}
-
-	successCount := len(metadata.SourceJobIDs) - len(failedIDs)
-	if successCount > 0 {
-		log.Printf("[%s] Marked %d/%d source jobs as closed", workerID, successCount, len(metadata.SourceJobIDs))
-	}
-
-	// Only delete metadata when all source jobs were marked.
-	// On partial failure, keep metadata so a re-run can retry.
-	if len(failedIDs) > 0 {
-		log.Printf("[%s] Keeping compact metadata for job %d (%d jobs failed)", workerID, jobID, len(failedIDs))
-		return nil
-	}
-
-	if err := DeleteCompactMetadata(jobID); err != nil {
-		log.Printf("[%s] Failed to delete compact metadata for job %d: %v", workerID, jobID, err)
-	} else {
-		log.Printf("[%s] Cleaned up compact metadata for job %d", workerID, jobID)
-	}
-
-	return nil
 }
 
 func (wp *WorkerPool) logJobStarted(workerID string, job *storage.ReviewJob) {

@@ -697,8 +697,11 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 // filterReachableJobs returns only those jobs relevant to the current worktree
 // by matching the job's stored Branch field against the current (or overridden)
 // branch. In the default current-branch path, branchless jobs are also included
-// when they are repo-scoped/dirty or their reviewed ref belongs to the current
-// branch lineage, matching the agent hook's actionable-review check.
+// when they are dirty or their reviewed ref belongs to the current branch
+// lineage, matching the agent hook's commit-scoped actionable-review check.
+// Branchless compact results are a broader exception the hook does not share:
+// they belong to the whole repository, so they are included on any branch and
+// on a detached HEAD.
 // branchOverride is the explicit --branch value for non-mutating flows (e.g.
 // --list). Mutating flows (fix, --batch) pass "" so that the current branch is
 // auto-detected. Callers that want all branches (--all-branches) skip this
@@ -764,6 +767,9 @@ func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches fu
 	if strings.TrimSpace(job.Branch) != "" {
 		return false
 	}
+	if job.JobType == storage.JobTypeCompact {
+		return true
+	}
 	ref := strings.TrimSpace(job.GitRef)
 	if ref == "" || ref == "dirty" {
 		return true
@@ -806,6 +812,9 @@ func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string
 }
 
 func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob) bool {
+	if job.JobType == storage.JobTypeCompact && job.Branch == "" {
+		return true
+	}
 	if job.GitRef == "" || job.GitRef == "dirty" {
 		return false
 	}
@@ -825,13 +834,27 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, nil)
+	if err != nil {
+		return nil, err
+	}
+	return filterFixCandidateJobs(jobs), nil
+}
+
+// queryOpenJobMetadata lists the open completed jobs without choosing among
+// them, so each command applies its own eligibility rule. A non-nil findings
+// value requests the existing per-job finding counts.
+func queryOpenJobMetadata(
+	ctx context.Context,
+	repoRoot, branch string, findings *generated.ListJobsQueryIncludeFindings,
+) ([]storage.ReviewJob, error) {
 	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
 		// omit_prompt: discovery only needs job metadata; prompts would add
 		// megabytes of JSON on repos with a long review history.
 		query := &generated.ListJobsQuery{
 			OmitStats: new(generated.ListJobsQueryOmitStatsTrue),
 			Status:    new("done"), Repo: []string{repoRoot}, Closed: new(generated.ListJobsQueryClosedFalse),
-			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue),
+			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), IncludeFindings: findings,
 		}
 		if branch != "" {
 			query.Branch = &branch
@@ -857,7 +880,7 @@ func queryOpenJobs(
 			return nil, fmt.Errorf("decode response: %w", err)
 		}
 
-		return filterFixCandidateJobs(jobsResp.Jobs), nil
+		return jobsResp.Jobs, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query jobs: %w", err)

@@ -188,17 +188,11 @@ func tidyFindings(findings []structuredreview.Finding) []structuredreview.Findin
 			kept = append(kept, finding)
 			continue
 		}
-		sources := mergeSources(kept[twin].Sources, finding.Sources)
-		unlikely := kept[twin].Unlikely && finding.Unlikely
-		nit := kept[twin].Nit && finding.Nit
-		security := kept[twin].Topic == "security" || finding.Topic == "security"
-		if better(finding, kept[twin]) {
-			kept[twin] = finding
+		current := kept[twin]
+		if better(finding, current) {
+			current, finding = finding, current
 		}
-		kept[twin].Sources, kept[twin].Unlikely, kept[twin].Nit = sources, unlikely, nit
-		if security {
-			kept[twin].Topic = "security"
-		}
+		kept[twin] = mergeFinding(current, finding)
 	}
 	slices.SortStableFunc(kept, func(a, b structuredreview.Finding) int {
 		return cmp.Or(
@@ -207,6 +201,33 @@ func tidyFindings(findings []structuredreview.Finding) []structuredreview.Findin
 			cmp.Compare(b.Confidence, a.Confidence),
 		)
 	})
+	return kept
+}
+
+func mergeFinding(kept, other structuredreview.Finding) structuredreview.Finding {
+	if config.SeverityRank(other.Severity) > config.SeverityRank(kept.Severity) {
+		kept.Severity = other.Severity
+	}
+	rank := func(k string) int {
+		switch k {
+		case structuredreview.KindDefect:
+			return 2
+		case structuredreview.KindImprovement:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(other.Kind) > rank(kept.Kind) {
+		kept.Kind = other.Kind
+	}
+	kept.Confidence = max(kept.Confidence, other.Confidence)
+	kept.Nit = kept.Nit && other.Nit
+	kept.Unlikely = kept.Unlikely && other.Unlikely
+	if other.Topic == "security" {
+		kept.Topic = "security"
+	}
+	kept.Sources = mergeSources(kept.Sources, other.Sources)
 	return kept
 }
 

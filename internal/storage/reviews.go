@@ -468,24 +468,10 @@ func (db *DB) MarkReviewClosedByJobIDIfReviewUUID(jobID int64, expectedUUID uuid
 }
 
 func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, closed bool) error {
-	val := 0
-	if closed {
-		val = 1
-	}
 	now := preciseTimestampAt(time.Now())
 	machineID, _ := db.GetMachineID()
-
-	query := `UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ?`
-	args := []any{val, machineID, now, jobID}
-	if expectedUUID != nil {
-		query += ` AND uuid = ?`
-		args = append(args, *expectedUUID)
-	}
-	result, err := db.Exec(query, args...)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
+	// This pre-context API has no caller context yet.
+	rows, err := updateReviewClosed(context.Background(), db, jobID, expectedUUID, closed, machineID, now)
 	if err != nil {
 		return err
 	}
@@ -496,6 +482,25 @@ func (db *DB) markReviewClosedByJobID(jobID int64, expectedUUID *uuid.UUID, clos
 		return db.reviewChangedOrMissing(jobID)
 	}
 	return nil
+}
+
+// updateReviewClosed shares the closure update with compact's completion transaction.
+func updateReviewClosed(ctx context.Context, ex execer, jobID int64, expectedUUID *uuid.UUID, closed bool, machineID uuid.UUID, now string) (int64, error) {
+	val := 0
+	if closed {
+		val = 1
+	}
+	query := `UPDATE reviews SET closed = ?, updated_by_machine_id = ?, updated_at = ?, synced_at = NULL WHERE job_id = ?`
+	args := []any{val, machineID, now, jobID}
+	if expectedUUID != nil {
+		query += ` AND uuid = ?`
+		args = append(args, *expectedUUID)
+	}
+	result, err := ex.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // reviewChangedOrMissing explains why a review-version-guarded write matched

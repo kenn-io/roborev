@@ -114,19 +114,17 @@ func TestReviewFileCoverageForUnsupportedCompletionStaysUnknown(t *testing.T) {
 	// The jobs name a real commit, so the worker could measure coverage for
 	// them; it must not, because their prompts are not that commit's diff.
 	sha := tc.GitRepo.CommitFile("coverage.go", "package coverage\n", "coverage input")
-	for _, jobType := range []string{storage.JobTypeTask, storage.JobTypeCompact} {
-		job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-			RepoID: tc.Repo.ID, GitRef: sha, Agent: "test", Prompt: jobType + " prompt", JobType: jobType,
-		})
-		require.NoError(t, err)
-		claimed, err := tc.DB.ClaimJob(testWorkerID)
-		require.NoError(t, err)
-		require.Equal(t, job.ID, claimed.ID)
-		tc.Pool.processJob(testWorkerID, claimed)
-		review, err := tc.DB.GetReviewByJobID(job.ID)
-		require.NoError(t, err, jobType)
-		assert.Nil(t, review.FileCoverage, jobType)
-	}
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: sha, Agent: "test", Prompt: "task prompt", JobType: storage.JobTypeTask,
+	})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	tc.Pool.processJob(testWorkerID, claimed)
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, review.FileCoverage)
 
 	fix, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, Agent: "test", GitRef: "fix", JobType: storage.JobTypeFix,

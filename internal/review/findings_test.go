@@ -142,6 +142,7 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	first.Problem = "The retry loop never stops when the server returns 503."
 	first.Fix = "Stop retrying on 503."
 	first.Severity = "medium"
+	first.Confidence = 0.9
 	first.Unlikely = true
 	first.Nit = true
 	first.Sources = []int{2}
@@ -149,6 +150,7 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	second.Problem = first.Problem
 	second.Fix = first.Fix
 	second.Severity = "high"
+	second.Confidence = 0.5
 	second.Sources = []int{1}
 	otherProblem := located("a.go", 10, 12)
 	otherProblem.Problem = "The new timeout setting is parsed and then ignored."
@@ -163,6 +165,7 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 	require.Len(t, got, 5, "only the two retry findings in a.go merge")
 	checks := assert.New(t)
 	checks.Equal("high", got[0].Severity, "the more severe copy is kept")
+	checks.InDelta(0.9, got[0].Confidence, 0.000001)
 	checks.Equal("Stop retrying on 503.", got[0].Fix)
 	checks.Equal([]int{1, 2}, got[0].Sources, "a merged finding keeps every source")
 	t.Run("marks require both copies in either order", func(t *testing.T) {
@@ -189,6 +192,15 @@ func TestTidyFindingsMergesTheSameProblemAtTheSamePlace(t *testing.T) {
 			assert.Equal("security", got[0].Topic)
 		}
 	})
+}
+
+func TestMergeFindingKind(t *testing.T) {
+	for _, tc := range []struct{ kept, other, want string }{{"improvement", "defect", "defect"}, {"defect", "improvement", "defect"}, {"", "improvement", "improvement"}, {"defect", "", "defect"}, {"", "", ""}} {
+		t.Run(tc.kept+"-"+tc.other, func(t *testing.T) {
+			got := mergeFinding(structuredreview.Finding{Kind: tc.kept}, structuredreview.Finding{Kind: tc.other})
+			assert.Equal(t, tc.want, got.Kind)
+		})
+	}
 }
 
 // Reviewers often report one problem per field or variable on neighboring

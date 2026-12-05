@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	stdjson "encoding/json"
@@ -1406,7 +1407,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	return db.completeJob(jobID, agent, ReviewCompletion{Output: output})
+	return db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
 }
 
 // ReviewCompletion is the canonical result persisted for one completed review.
@@ -1425,13 +1426,41 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	return db.completeJob(jobID, agent, result)
+	return db.completeJob(context.Background(), jobID, agent, result, nil)
+}
+
+// CompactSourceIdentity binds a source job to the review version reconciled by compact.
+type CompactSourceIdentity struct {
+	JobID         int64
+	ReviewUUID    uuid.UUID
+	ContentDigest string
+}
+
+// StructuredOutputDigest identifies the canonical JSON content of a review.
+func StructuredOutputDigest(value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	canonical := jsontext.Value(raw)
+	if err := canonical.Canonicalize(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
+}
+
+// CompleteCompactJobResult commits the result and matching open source closures
+// together. A canceled job remains unchanged.
+func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) error {
+	return db.completeJob(ctx, jobID, agent, result, sources)
 }
 
 func (db *DB) completeJob(
+	ctx context.Context,
 	jobID int64,
 	agent string,
 	completion ReviewCompletion,
+	sources []CompactSourceIdentity,
 ) error {
 	if err := validateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
 		return err
@@ -1445,7 +1474,6 @@ func (db *DB) completeJob(
 
 	// Use BEGIN IMMEDIATE to acquire write lock upfront, avoiding deadlocks
 	// when concurrent goroutines (workers, sync) try to upgrade from read to write.
-	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -1547,6 +1575,24 @@ func (db *DB) completeJob(
 		reviewUUID, machineID, now)
 	if err != nil {
 		return err
+	}
+
+	for _, source := range sources {
+		var raw sql.NullString
+		err := conn.QueryRowContext(ctx, `SELECT structured_output FROM reviews WHERE job_id=? AND uuid=? AND closed=0`, source.JobID, source.ReviewUUID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
+		if err != nil {
+			return err
+		}
+		digest, err := StructuredOutputDigest(jsontext.Value(raw.String))
+		if err != nil || digest != source.ContentDigest {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, preciseTimestampAt(finished)); err != nil {
+			return err
+		}
 	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
@@ -1714,6 +1760,10 @@ type ReenqueueOpts struct {
 	ScheduleRetry *AnalysisScheduleEntry
 }
 
+// ErrAccountableCompactRerun protects the sole saved compact result after its
+// sources may have closed and it is their only remaining actionable carrier.
+var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
+
 // ReenqueueJob resets a completed, failed, or canceled job back to queued status.
 // This allows manual re-running of jobs to get a fresh review.
 // For done jobs, the existing review is deleted to avoid unique constraint violations.
@@ -1771,9 +1821,18 @@ func (db *DB) ReenqueueJobWithRequest(
 	if db.attempts.active[jobID] != nil {
 		return 0, false, sql.ErrNoRows
 	}
-	var previousEnqueuedAt string
-	if err := conn.QueryRowContext(ctx, `SELECT enqueued_at FROM review_jobs WHERE id = ?`, jobID).Scan(&previousEnqueuedAt); err != nil {
+	var previousEnqueuedAt, jobType, jobStatus string
+	var hasReview bool
+	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
+		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
+		FROM review_jobs j
+		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &hasReview); err != nil {
 		return 0, false, err
+	}
+	// Reject under the same transaction lock as deletion/reset, including direct
+	// storage callers.
+	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
+		return 0, false, ErrAccountableCompactRerun
 	}
 	// Delete any existing review for this job (for done jobs being rerun)
 	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)

@@ -4179,45 +4179,6 @@ func TestAutoClosePassingReviews(t *testing.T) {
 	})
 }
 
-func TestProcessCompactJobStoresCompactVerdict(t *testing.T) {
-	setupTestEnv(t)
-	tc := newWorkerTestContext(t, 1)
-	const agentName = "compact-verdict-agent"
-	const output = `{"schema_version":4,"summary":"1 finding remains.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A record is lost.","fix":"Retain the record.","file":"file.go","start_line":12,"end_line":12}]}`
-
-	agent.RegisterForTest(t, &agent.FakeAgent{
-		NameStr: agentName,
-		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-			return output, nil
-		},
-	})
-
-	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID:  tc.Repo.ID,
-		GitRef:  "main",
-		Agent:   agentName,
-		JobType: storage.JobTypeCompact,
-		Prompt:  "Consolidate the open review findings.",
-	})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(
-		compactMetadataPath(job.ID), []byte(`{"source_job_ids":[]}`), 0o600,
-	))
-
-	claimed, err := tc.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	tc.Pool.processJob(testWorkerID, claimed)
-
-	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	var verdict sql.NullInt64
-	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
-		`SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID,
-	).Scan(&verdict))
-	require.True(t, verdict.Valid)
-	assert.Equal(t, int64(0), verdict.Int64)
-}
-
 func TestProcessJob_MinSeverityCascade(t *testing.T) {
 	t.Parallel()
 	tc := newWorkerTestContext(t, 1)
