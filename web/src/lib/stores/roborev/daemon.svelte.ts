@@ -18,7 +18,6 @@ export interface DaemonStoreOptions {
 export function createDaemonStore(opts: DaemonStoreOptions) {
   let available = $state(opts.initiallyAvailable ?? false);
   let reviewAgentsAvailable = $state(true);
-  let reviewAgentsChecked = $state(false);
   let wasEverAvailable = $state(false);
   let version = $state("");
   let endpoint = $state("");
@@ -45,7 +44,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
 
   function applyStatus(status: DaemonStatus): void {
     reviewAgentsAvailable = status.review_agents_available;
-    reviewAgentsChecked = status.review_agents_checked;
     queuedJobs = status.queued_jobs;
     runningJobs = status.running_jobs;
     completedJobs = status.completed_jobs;
@@ -97,9 +95,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     Schedule.addDelay(() =>
       Effect.succeed(
         Duration.millis(
-          available && reviewAgentsChecked
-            ? AVAILABLE_POLL_INTERVAL_MS
-            : UNAVAILABLE_POLL_INTERVAL_MS,
+          available ? AVAILABLE_POLL_INTERVAL_MS : UNAVAILABLE_POLL_INTERVAL_MS,
         ),
       ),
     ),
@@ -117,7 +113,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   return {
     isAvailable: () => available,
     getReviewAgentsAvailable: () => reviewAgentsAvailable,
-    getReviewAgentsChecked: () => reviewAgentsChecked,
     getVersion: () => version,
     getEndpoint: () => endpoint,
     isLoading: () => loading,

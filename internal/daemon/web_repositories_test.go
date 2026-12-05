@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -525,8 +524,6 @@ func TestWebRepositoryReviewLatest(t *testing.T) {
 	remove.Body.RootPath = repo.Path()
 	_, err = server.humaRemoveWebRepository(ctx, remove)
 	require.NoError(t, err)
-	_, err = reviewWebRepository(ctx, server, repo.Path())
-	require.Equal(t, http.StatusNotFound, errorStatus(err))
 }
 
 func TestWebRepositoryReviewQueuesPausedRepository(t *testing.T) {
@@ -541,25 +538,6 @@ func TestWebRepositoryReviewQueuesPausedRepository(t *testing.T) {
 	assert.True(t, out.Body.Queued, out.Body.Reason)
 }
 
-func TestWebRepositoryReviewSymlinkCheckout(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	sha := repo.CommitFile("a.txt", "hello\n", "first")
-	link := filepath.Join(t.TempDir(), "checkout")
-	if err := os.Symlink(repo.Path(), link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	_, err := server.db.GetOrCreateRepo(link)
-	require.NoError(t, err)
-	out, err := reviewWebRepository(ctx, server, link)
-	require.NoError(t, err)
-	require.True(t, out.Body.Queued, out.Body.Reason)
-	jobs, err := server.db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal(t, sha, jobs[0].GitRef)
-}
-
 func TestWebReviewAgentStatus(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	server.agentHealth.stop()
@@ -572,14 +550,12 @@ func TestWebReviewAgentStatus(t *testing.T) {
 	}
 	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
-	assert.False(t, out.Body.ReviewAgentsChecked)
 	assert.True(t, out.Body.ReviewAgentsAvailable, "available while the first check runs")
 
 	close(release)
 	server.agentHealth.wait()
 	out, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
-	assert.True(t, out.Body.ReviewAgentsChecked)
 	assert.False(t, out.Body.ReviewAgentsAvailable)
 }
 
@@ -635,49 +611,11 @@ func TestWebReviewAgentStatusUsesRepositoryAgent(t *testing.T) {
 	server.agentHealth.wait()
 	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
-	require.True(t, out.Body.ReviewAgentsChecked)
 	assert.True(t, out.Body.ReviewAgentsAvailable, "the repository's test agent can run manual reviews")
 
 	review, err := reviewWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	assert.True(t, review.Body.Queued, review.Body.Reason)
-}
-
-func TestWebRepositoryReviewRejectsStaleNestedCheckout(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	parent := testutil.NewGitRepo(t)
-	parent.CommitFile("parent.txt", "parent", "parent")
-	nested := filepath.Join(parent.Path(), "nested")
-	require.NoError(t, os.Mkdir(nested, 0o755))
-	_, err := server.db.GetOrCreateRepo(nested)
-	require.NoError(t, err)
-	_, err = reviewWebRepository(ctx, server, nested)
-	require.Equal(t, http.StatusNotFound, errorStatus(err))
-	jobs, err := server.db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
-}
-
-func TestWebRepositoryReviewDoesNotRecreateDeletedRepository(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	checkout := testutil.NewGitRepo(t)
-	checkout.CommitFile("a.txt", "a", "change")
-	repo, err := server.db.GetOrCreateRepo(checkout.Path())
-	require.NoError(t, err)
-	// The repository is deleted after the route's lookup and before the job write.
-	deleteInput := &DeleteRepoInput{}
-	deleteInput.Body.RepoID = repo.ID
-	_, err = server.humaDeleteRepo(ctx, deleteInput)
-	require.NoError(t, err)
-	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
-	out, err := server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusNotFound, out.Status)
-	_, err = server.db.GetRepoByPath(checkout.Path())
-	require.ErrorIs(t, err, sql.ErrNoRows)
-	jobs, err := server.db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
 }
 
 func TestWebRepositoryReviewRefreshesSelectedIdentitySource(t *testing.T) {
@@ -695,32 +633,6 @@ func TestWebRepositoryReviewRefreshesSelectedIdentitySource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, repo.ID, refreshed.ID)
 	assert.Equal(t, "explicit", refreshed.IdentitySource)
-}
-
-func TestLockWebReviewRepoDatabaseFailure(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo, err := server.db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	require.NoError(t, server.db.Close())
-	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
-
-	unlock, out := server.lockWebReviewRepo(ctx)
-	require.Nil(t, unlock)
-	require.NotNil(t, out)
-	assert.Equal(t, http.StatusInternalServerError, out.Status)
-}
-
-func TestLockWebReviewRepoRemoved(t *testing.T) {
-	server, ctx := repositoriesTestServer(t)
-	repo, err := server.db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	require.NoError(t, server.db.SetRepoReviewState(ctx, repo.RootPath, storage.RepoReviewsRemoved))
-	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
-
-	unlock, out := server.lockWebReviewRepo(ctx)
-	require.Nil(t, unlock)
-	require.NotNil(t, out)
-	assert.Equal(t, http.StatusNotFound, out.Status)
 }
 
 func TestWebReviewAgentStatusUsesExperimentAgent(t *testing.T) {

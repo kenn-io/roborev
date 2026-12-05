@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,60 +227,6 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	return s.webRepositories(ctx)
 }
 
-type webReviewRepoKey struct{}
-
-// webReviewTarget binds an enqueue to the watched row the web UI selected, with
-// the identity resolved for it, so the job never lands on another row.
-type webReviewTarget struct {
-	repo             *storage.Repo
-	identity, source string
-}
-
-func webReviewRepoGone() (*RawJSONOutput, error) {
-	return rawJSONOutput(http.StatusNotFound, ErrorResponse{Error: "repository not found"})
-}
-
-// lockWebReviewRepo holds scheduledRepoMu across the job write for a web
-// review, after confirming the selected row is still watched at its path and
-// refreshing its identity, so a deletion or move cannot leave an orphan job.
-// It does nothing for other enqueues.
-func (s *Server) lockWebReviewRepo(ctx context.Context) (func(), *RawJSONOutput) {
-	target, ok := ctx.Value(webReviewRepoKey{}).(webReviewTarget)
-	if !ok {
-		return func() {}, nil
-	}
-	s.scheduledRepoMu.Lock()
-	if err := s.checkWebReviewRepo(ctx, target); err != nil {
-		s.scheduledRepoMu.Unlock()
-		if errors.Is(err, sql.ErrNoRows) {
-			gone, _ := webReviewRepoGone()
-			return nil, gone
-		}
-		failure, _ := rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
-		return nil, failure
-	}
-	return s.scheduledRepoMu.Unlock, nil
-}
-
-func (s *Server) checkWebReviewRepo(ctx context.Context, target webReviewTarget) error {
-	repo, err := s.db.GetRepoByID(target.repo.ID)
-	if err != nil {
-		return err
-	}
-	if repo.RootPath != target.repo.RootPath {
-		return sql.ErrNoRows
-	}
-	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
-	if err != nil {
-		return err
-	}
-	if state == storage.RepoReviewsRemoved {
-		return sql.ErrNoRows
-	}
-	_, err = s.db.GetOrCreateRepo(repo.RootPath, target.identity, target.source)
-	return err
-}
-
 // humaReviewWebRepository queues a manual review of HEAD for a watched checkout.
 func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryReviewInput) (*WebReviewOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
@@ -294,20 +239,9 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
 	}
-	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
-	if err != nil {
-		return nil, huma.Error500InternalServerError(err.Error())
-	}
-	if state == storage.RepoReviewsRemoved {
-		return nil, huma.Error404NotFound("repository not found")
-	}
-	ctx = context.WithValue(ctx, webReviewRepoKey{}, webReviewTarget{repo: repo})
 	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
 	if err != nil {
 		return nil, err
-	}
-	if result.Status == http.StatusNotFound {
-		return nil, huma.Error404NotFound("repository not found")
 	}
 	out := &WebReviewOutput{}
 	switch body := result.Body.(type) {

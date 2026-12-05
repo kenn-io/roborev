@@ -1130,8 +1130,6 @@ components:
           type: integer
         review_agents_available:
           type: boolean
-        review_agents_checked:
-          type: boolean
         running_jobs:
           format: int64
           type: integer
@@ -1167,7 +1165,6 @@ components:
         - update_draining
         - web_capabilities
         - review_agents_available
-        - review_agents_checked
       type: object
     DeleteRepoInputBody:
       additionalProperties: false

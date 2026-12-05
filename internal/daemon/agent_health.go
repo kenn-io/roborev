@@ -109,16 +109,16 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	return c.latest
 }
 
-// observeManual reports whether a manual review can run and whether the first
-// check has finished, and starts a refresh. Until then it reports available.
-func (c *agentHealthCache) observeManual(cfg *config.Config) (available, checked bool) {
+// observeManual reports whether a manual review can run and starts a refresh.
+// Until the first check finishes it reports available.
+func (c *agentHealthCache) observeManual(cfg *config.Config) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		return true, false
+		return true
 	}
-	return c.manualAvailable, true
+	return c.manualAvailable
 }
 
 // wait blocks until a running background check finishes.

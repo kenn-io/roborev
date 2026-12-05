@@ -505,9 +505,8 @@ type DaemonStatus struct {
 	ConfigReloadCounter  uint64            `json:"config_reload_counter,omitempty"` // Monotonic reload counter (for sub-second detection)
 	WebCapabilities      []string          `json:"web_capabilities"`
 	// ReviewAgentsAvailable reports whether a manual review can run with the
-	// global config; ReviewAgentsChecked is false until the first check ends.
+	// global config.
 	ReviewAgentsAvailable bool `json:"review_agents_available"`
-	ReviewAgentsChecked   bool `json:"review_agents_checked"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }
