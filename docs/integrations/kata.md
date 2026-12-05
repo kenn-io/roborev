@@ -1,6 +1,6 @@
 ---
 title: Kata
-description: Pull Kata task context into review prompts and file review findings back as Kata issues
+description: Pull Kata task context into review prompts, file review findings back as Kata issues, and connect the daemon to Kata's API
 ---
 
 [Kata](https://katatracker.com/) is a local-first issue tracker for humans and
@@ -12,9 +12,50 @@ failed reviews and review findings back into Kata as issues.
 
 ## Prerequisites
 
-- The `kata` CLI must be on `PATH`. If it is missing, both directions are
-    skipped without failing the review.
-- The repo must be bound to a Kata project with a committed `.kata.toml`.
+Roborev reaches Kata in one of two ways:
+
+- **The `kata` CLI (default).** The `kata` CLI must be on `PATH`. If it is
+    missing, both directions are skipped without failing the review. Kata's own
+    routing applies: `KATA_SERVER`, the binding, or the local daemon.
+- **Kata's API.** The roborev daemon connects to a Kata server you name in
+    `[integrations.kata]`, with its own credential, and needs no `kata` CLI. See
+    [Connecting the daemon to Kata's API](#connecting-the-daemon-to-katas-api).
+
+The legacy CLI finds a repo binding in `.kata.local.toml` or `.kata.toml`,
+searching parent directories. The API connection uses a version-1 `.kata.toml`
+binding and resolves its workspace alias.
+
+## Explicit API connection
+
+The global `[integrations.kata]` settings and API client provide an explicit
+endpoint and credential. When the connection is enabled, review hooks, Kata task
+context in review prompts, and goal reviews use it through the daemon instead of
+running the `kata` CLI; see
+[Connecting the daemon to Kata's API](#connecting-the-daemon-to-katas-api).
+
+Unix socket endpoints are supported on non-Windows platforms. Windows refuses
+them because it cannot verify the required socket ownership and permissions.
+
+The API client checks the current server and active project before each
+operation. It accepts API schemas from 0.21.0 through 0.71.0, the contract
+specified by Kata v0.24.0. Unknown newer schemas require compatibility
+verification before use. Invalid credential headers are authentication errors;
+invalid retry-key headers are request errors. For API connections, workspace
+discovery stops at the nearest `.git` file or directory and reads the nearest
+`.kata.toml`. It follows the physical Git boundary when a symlink crosses into
+another repository. The binding must use version 1 and contain a valid project
+name or legacy `project.identity`. An invalid binding stops lookup. Local
+`.kata.local.toml` files do not select the API project. A repository with only
+that local binding uses `default_project` when configured. Existing CLI-based
+workflows retain their previous binding rules.
+
+Implicit API selection sends the workspace's Git or local alias without a
+project name and returns its current canonical project name. An unregistered
+alias returns `project_not_found`; the lookup never registers an alias or
+rewrites binding files. Run `kata init` to register the workspace, or set an
+explicit hook `project`. The configured default applies when there is no
+binding. Resolver refusals remain errors; the client does not fall back to the
+old binding name.
 
 ## Superpowers specs, plans and the open graph
 
@@ -99,6 +140,116 @@ Rerunning any other review panel starts new jobs and can open another issue.
 
 See [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration)
 in the review hooks guide for hook fields and event patterns.
+
+## Connecting the daemon to Kata's API
+
+By default roborev runs the `kata` CLI from the repository, and the CLI decides
+which Kata server to use and who is writing. The API connection replaces that
+with one explicit server and one identity that belongs to roborev. Enable it in
+the global config on the machine that runs the daemon:
+
+```toml
+# ~/.roborev/config.toml
+[integrations.kata]
+enabled = true
+endpoint = "https://kata.example.com"           # https, loopback http, or unix:///path
+api_key_file = "~/.config/roborev/kata-token"   # or api_key; masked in config output
+default_project = "reviews"                     # used when a repo has no binding
+teammate = "roborev"                            # default
+```
+
+| Key | Description |
+|-----|-------------|
+| `enabled` | Use the API connection instead of the `kata` CLI. Default `false` |
+| `endpoint` | Required when enabled: `https://host`, `http://localhost:port` (or another loopback address), or `unix:///path/to/socket`. Remote plaintext HTTP, userinfo, query strings, and fragments are rejected |
+| `api_key` | Bearer credential, masked in `roborev config list` and `get`. Prefer `api_key_file` |
+| `api_key_file` | File holding the credential, read by the daemon each time it connects. A leading `~/` is your home directory. Mutually exclusive with `api_key` |
+| `default_project` | Project used when a repo has no binding |
+| `teammate` | Teammate name Kata records on comments roborev posts. Default `roborev`. Letters, digits, `.`, `_`, and `-`, starting with a letter or digit, up to 64 characters. Roborev files issues, which carry no teammate, and does not post comments yet, so nothing uses it today |
+
+The section is global-only. A repo's `.roborev.toml` that sets it is rejected,
+because a repo must not choose where credentials are sent. A loopback HTTP
+endpoint needs a key; a Unix socket does not, and roborev uses one only when the
+socket and its directory are private to the daemon's user. Changes apply to the
+next Kata call; the daemon needs no restart.
+
+### What changes when it is enabled
+
+- Review hooks, Kata task context in review prompts, and Superpowers goal
+    reviews all use the connection. None of them runs the `kata` CLI.
+- Roborev ignores `KATA_SERVER`, `KATA_AUTHOR`, `KATA_TEAMMATE`, and the
+    `server` settings in `.kata.local.toml`. Only `[integrations.kata]` selects
+    the server and the writer.
+- The connection never follows redirects and uses Kata v0.19.0's five-second
+    non-streaming request budget.
+- If the connection is enabled but cannot be built, for example because the
+    endpoint is not allowed or the key file cannot be read, every Kata call
+    fails with that reason. Roborev never falls back to the `kata` CLI, which
+    would send the work to a different Kata than the one you configured.
+
+### Give roborev its own credential
+
+Every write names `roborev` as the actor. A credential that Kata issues for a
+named user or service overrides that name, and a static token uses it. Create a
+credential just for roborev so its issues are not attributed to a person.
+
+### How the project is chosen
+
+1. The hook's `project`, when it sets one.
+1. The repo's version-1 `.kata.toml` binding, resolved through its workspace
+    alias.
+1. `default_project`.
+
+The legacy CLI uses `.kata.local.toml` before `.kata.toml`.
+
+The project must exist on the server and be active. A binding file that exists
+but cannot be read stops the lookup instead of falling through to
+`default_project`. For an unbound repository, the default also selects the
+project used by task context, commit references, and goal review snapshots;
+those snapshots include the project's open issues. With no project at all, the
+hook is skipped, as it is with the CLI and no binding.
+
+### Commands and remote daemons
+
+Only the daemon holds the Kata credential. When the connection is enabled,
+`roborev review --local` and goal reviews that need Kata ask the daemon to read
+it through its Kata endpoints. Because the daemon may not see the same files,
+the CLI reads the repo's binding itself. It sends a workspace alias for a
+committed binding. With no binding, it sends an empty selection and the daemon
+supplies the configured default project. Local overrides are used by the legacy
+CLI, not the API connection.
+
+Cross-machine access requires a tunnel from a loopback address to the daemon's
+local API. Point the CLI at that address; it needs neither the Kata endpoint nor
+the Kata key. Signed HTTPS remote access does not support this workflow:
+`roborev review --local` and `roborev doctor` require the local daemon API, and
+the remote listener does not expose the `/api/kata/*` endpoints.
+
+A command asks the daemon on first use whether the connection is on, and it
+never starts the daemon. When local API config is off and no `--server` is
+selected, an unavailable daemon falls back to the `kata` CLI. With an explicit
+`--server`, including a loopback tunnel, a failed status probe reports an error
+instead of switching to local Kata credentials. If the daemon reports that the
+connection is disabled, or an older daemon returns 404 for the unsupported
+status route, the command still uses the CLI when local API config is off. When
+local config enables the connection, an unreachable or disabled daemon is an
+error.
+
+### Check the connection
+
+`roborev doctor` shows the connection state, selected project, and Kata server
+version under Integrations. It checks the project that `roborev review --local`
+would send: the repo's binding as this machine sees it, else the daemon's
+`default_project`. A binding file that cannot be read is reported separately.
+
+| State | Meaning | What to do |
+|-------|---------|------------|
+| `ready` | The server is compatible and the project exists | Nothing |
+| `unreachable` | The server did not answer | Check that Kata is running and the endpoint is right |
+| `authentication_required` | Kata rejected the credential, or none could be read | Set `api_key_file` to a credential for roborev |
+| `incompatible` | Not a Kata API, an old Kata, or an endpoint that is not allowed | Use a compatible Kata API schema as described above |
+| `project_not_found` | The project does not exist or is not active | Create it, bind the repo, or set `default_project` |
+| `disabled` | The connection is off | Set `enabled = true` to use it |
 
 ## Closing the Loop
 
