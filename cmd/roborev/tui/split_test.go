@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -205,6 +206,162 @@ func mouseWheelAt(x, y int, btn tea.MouseButton) tea.MouseMsg {
 		Y:      y,
 		Button: btn,
 	})
+}
+
+func mouseMotionAt(x, y int) tea.MouseMsg {
+	return tea.MouseMotionMsg(tea.Mouse{
+		X:      x,
+		Y:      y,
+		Button: tea.MouseLeft,
+	})
+}
+
+func mouseLeftReleaseAt(x, y int) tea.MouseMsg {
+	return tea.MouseReleaseMsg(tea.Mouse{
+		X:      x,
+		Y:      y,
+		Button: tea.MouseLeft,
+	})
+}
+
+func TestSplitDragResizesPanes(t *testing.T) {
+	t.Parallel()
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	require.Equal(t, 50, g.ListOuterW)
+
+	startX := g.ListOuterW - 1
+	startY := 5
+	prevSelected := m.selectedJobID
+	prevIdx := m.selectedIdx
+
+	res, _ := m.Update(mouseLeftClick(startX, startY))
+	m = res.(model)
+	require.True(t, m.splitDragging, "divider press should start a drag")
+	require.Equal(t, 0, m.splitListWidth,
+		"a press without motion must not create an override")
+
+	res, _ = m.Update(mouseMotionAt(startX+10, startY))
+	m = res.(model)
+	require.Equal(t, 60, m.splitListWidth)
+
+	res, _ = m.Update(mouseLeftReleaseAt(startX+10, startY))
+	m = res.(model)
+	assert.False(t, m.splitDragging)
+	assert.Equal(t, prevSelected, m.selectedJobID,
+		"dragging the divider must not change the selected job")
+	assert.Equal(t, prevIdx, m.selectedIdx,
+		"dragging the divider must not change the selected row")
+
+	g = m.splitGeometry(m.width, m.height, footerLines)
+	assert.Equal(t, 60, g.ListOuterW)
+	assert.Equal(t, 90, g.DetailOuterW)
+}
+
+func TestSplitDragPersistsWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	startX := g.ListOuterW - 1
+
+	res, _ := m.Update(mouseLeftClick(startX, 5))
+	m = res.(model)
+	res, _ = m.Update(mouseMotionAt(startX+12, 5))
+	m = res.(model)
+	require.Equal(t, 62, m.splitListWidth)
+
+	res, cmd := m.Update(mouseLeftReleaseAt(startX+12, 5))
+	m = res.(model)
+	require.NotNil(t, cmd, "a moved drag should persist on release")
+	for _, msg := range collectMsgs(cmd) {
+		if errMsg, ok := msg.(configSaveErrMsg); ok {
+			require.NoError(t, errMsg.err)
+		}
+	}
+
+	cfg, err := config.LoadGlobal()
+	require.NoError(t, err)
+	assert.Equal(t, 62, cfg.TUI.SplitListWidth,
+		"releasing the divider should persist the width")
+}
+
+func TestSplitDividerClickWithoutMotionDoesNotPersist(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	tmpDir := setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+
+	res, _ := m.Update(mouseLeftClick(g.ListOuterW-1, 5))
+	m = res.(model)
+	res, cmd := m.Update(mouseLeftReleaseAt(g.ListOuterW-1, 5))
+	m = res.(model)
+	assert.Nil(t, cmd, "a press without motion must not write config")
+	assert.Equal(t, 0, m.splitListWidth)
+
+	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
+	assert.True(t, os.IsNotExist(err),
+		"a press without motion must not create or rewrite the config file")
+}
+
+func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	tmpDir := setupTuiTestEnv(t)
+	_, m := mockServerModel(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Job-Status", "running")
+		w.Header().Set("X-Log-Offset", "0")
+	})
+	m.currentView = viewQueue
+	m.layout = splitlayout.Split
+	m.preferredLayout = splitlayout.Split
+	m.width, m.height = 150, 40
+	job := storage.ReviewJob{ID: 42, Status: storage.JobStatusRunning, Agent: "test"}
+	m.jobs = []storage.ReviewJob{job}
+	m.selectedIdx, m.selectedJobID = 0, job.ID
+
+	footerLines := len(convertAndReflowHelpRows(m.splitFooterRows(), m.width))
+	g := m.splitGeometry(m.width, m.height, footerLines)
+	startX := g.ListOuterW - 1
+
+	res, _ := m.Update(mouseLeftClick(startX, 5))
+	m = res.(model)
+	res, _ = m.Update(mouseMotionAt(startX-10, 5))
+	m = res.(model)
+	require.Equal(t, splitListMinWidth, m.splitListWidth)
+
+	// The selected job starts running while the drag is active, so
+	// splitReconcileDetail starts the live tail at the temporary width.
+	started, _ := m.startPaneLog(job)
+	m = started.(model)
+	m.paneLogLines = []logLine{{text: "temporary-width line"}}
+	m.paneLogOffset = 12
+	seq := m.paneLogSeq
+
+	res, _ = m.Update(mouseMotionAt(startX, 5))
+	m = res.(model)
+	require.Zero(t, m.splitListWidth,
+		"returning to the starting divider restores the automatic width")
+
+	res, cmd := m.Update(mouseLeftReleaseAt(startX, 5))
+	m = res.(model)
+	require.NotNil(t, cmd,
+		"releasing back at the starting position must still reconcile the pane log")
+	for _, msg := range collectMsgs(cmd) {
+		if errMsg, ok := msg.(configSaveErrMsg); ok {
+			require.NoError(t, errMsg.err)
+		}
+	}
+
+	assert.Greater(t, m.paneLogSeq, seq)
+	assert.Zero(t, m.paneLogOffset)
+	assert.Empty(t, m.paneLogLines)
+	require.NotNil(t, m.paneLogFmtr)
+	assert.Equal(t, m.paneLogWidth(), m.paneLogFmtr.Width(),
+		"the live log must be re-wrapped at the restored pane width")
+
+	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
+	assert.True(t, os.IsNotExist(err),
+		"returning to the starting position must not create or rewrite the config file")
 }
 
 // splitFirstDataRowY renders the split screen and locates the on-screen row

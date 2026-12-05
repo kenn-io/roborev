@@ -2292,7 +2292,7 @@ func (m model) handleReconnectMsg(msg reconnectMsg) (tea.Model, tea.Cmd) {
 // handleWindowSizeMsg processes terminal resize events.
 // maybeResizeRefill dispatches a jobs refetch when the (resized) terminal
 // can show more rows than are loaded and more data is available. In split
-// layout the list pane's row budget (splitLayoutConfig.Geometry) differs from
+// layout the list pane's row budget (splitGeometry) differs from
 // queueVisibleRows' full-screen chrome reservation, so use the pane's own
 // capacity there or a resize into a tall split pane can leave rows unfilled
 // even though more data is available (hasMore). Shared by

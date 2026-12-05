@@ -27,7 +27,7 @@ func (m *model) navigationBounds() (pageSize, maxScroll int) {
 			return m.mdCache.lastPromptVisibleLines, m.mdCache.lastPromptMaxScroll
 		}
 		if m.splitActive() {
-			g := splitLayoutConfig.Geometry(m.width, m.height, len(convertAndReflowHelpRows(m.splitFooterRows(), m.width)))
+			g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(m.splitFooterRows(), m.width)))
 			_ = m.renderReviewPaneBody(g.DetailInnerW, g.DetailInnerH)
 		} else {
 			_ = m.renderReviewView()

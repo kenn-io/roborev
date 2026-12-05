@@ -399,6 +399,16 @@ type model struct {
 	layoutLocked    bool             // true after a manual L toggle
 	preferredLayout splitlayout.Mode // the layout the user chose with L
 
+	// Split pane sizing. splitListWidth is the persisted queue-pane width;
+	// 0 keeps the automatic clamp in splitLayoutConfig. The remaining
+	// fields track an in-progress divider drag.
+	splitListWidth      int
+	splitDragging       bool
+	splitDragStartX     int
+	splitDragStartWidth int
+	splitDragPrevWidth  int
+	splitDragTouched    bool
+
 	// detailFollowGen is a generation guard for in-flight review fetches:
 	// responses are stamped at dispatch, and the response handlers
 	// (handleReviewMsg/handleReviewFollowErrMsg/handleReviewErrMsg) reject
@@ -812,6 +822,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 	tabWidth := 2
 	columnBorders := false
 	tasksEnabled := false
+	splitListWidth := 0
 	hiddenCols := parseHiddenColumns(nil)
 	colOrder := parseColumnOrder(nil)
 	taskColOrder := parseTaskColumnOrder(nil)
@@ -836,6 +847,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			}
 			columnBorders = cfg.ColumnBorders
 			tasksEnabled = cfg.Advanced.TasksEnabled
+			splitListWidth = cfg.TUI.SplitListWidth
 
 			if migrateColumnConfig(cfg) {
 				if err := config.SaveGlobal(cfg); err != nil {
@@ -947,6 +959,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		mdCache:             newMarkdownCache(tabWidth),
 		tasksEnabled:        tasksEnabled,
 		mouseEnabled:        mouseEnabled,
+		splitListWidth:      splitListWidth,
 		noQuit:              opt.noQuit,
 		ready:               make(chan struct{}),
 		sseCh:               sseCh,
