@@ -295,11 +295,11 @@ write your own beads command using template variables:
 ```toml
 [[hooks]]
 event = "review.failed"
-command = "bd create 'Agent error on {sha}: run roborev job show {job_id}' -p 1"
+command = "bd create 'Agent error on {sha}: run roborev job show {job_id} --all' -p 1"
 
 [[hooks]]
 event = "review.completed"
-command = "test {verdict} = F && bd create 'Review findings on {sha}: roborev job show {job_id}' -p 3"
+command = "test {verdict} = F && bd create 'Review findings on {sha}: roborev job show {job_id} --all' -p 3"
 ```
 
 ## Examples
@@ -330,7 +330,7 @@ environment:
 event = "review.failed"
 command = """curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id}` for details."}' \
+  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id} --all` for details."}' \
   $SLACK_WEBHOOK_URL"""
 ```
 
@@ -341,14 +341,14 @@ For both failures and findings, use two hooks:
 event = "review.completed"
 command = """test {verdict} = F && curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review findings in {repo_name} ({sha}). Run `roborev job show {job_id}`."}' \
+  -d '{"text":"roborev: review findings in {repo_name} ({sha}). Run `roborev job show {job_id} --all`."}' \
   $SLACK_WEBHOOK_URL"""
 
 [[hooks]]
 event = "review.failed"
 command = """curl -sf -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id}`."}' \
+  -d '{"text":"roborev: review failed for {repo_name} ({sha}). Run `roborev job show {job_id} --all`."}' \
   $SLACK_WEBHOOK_URL"""
 ```
 
@@ -359,7 +359,7 @@ Create a GitHub issue when a review finds problems. Requires the `gh` CLI:
 ```toml
 [[hooks]]
 event = "review.failed"
-command = "gh issue create --title 'roborev: review failed for {sha}' --body 'Review job {job_id} failed. Run `roborev job show {job_id}` for details.' --label bug"
+command = "gh issue create --title 'roborev: review failed for {sha}' --body 'Review job {job_id} failed. Run `roborev job show {job_id} --all` for details.' --label bug"
 ```
 
 ### Event Logging
@@ -394,7 +394,7 @@ command = "~/.roborev/hooks/on-review.sh {job_id} {verdict} {sha}"
 job_id=$1 verdict=$2 sha=$3
 
 if [ "$verdict" = "F" ]; then
-    roborev job show --job "$job_id" >> ~/reviews/findings.log
+    roborev job show --job "$job_id" --all >> ~/reviews/findings.log
 fi
 ```
 
