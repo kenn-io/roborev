@@ -317,10 +317,10 @@ cost metadata, and related review metadata.
 Exports include a stable `database_id` for the local review database and, when
 at least one review is emitted, an opaque `next_cursor`. Pass
 `--cursor <next_cursor>` to resume after the previous page; `--cursor` cannot
-be combined with `--since`. If a cursor belongs to a previous database
-generation, `roborev export reviews` exits with code `3`; discard the cursor
-and retry with a window backfill. Other cursor rejections also require
-discarding the cursor before backfilling.
+be combined with `--since`. If a cursor belongs to another database, or its
+review was rerun or removed, `roborev export reviews` exits with code `3`;
+discard the cursor and backfill with `--since`. A malformed or unsupported
+cursor exits with code `1`.
 
 Each exported review reports `closed` and `updated_at`. Closing or reopening a
 review does not move it past a `completed_at` cursor, so combine the cursor pull
@@ -336,8 +336,8 @@ panel's member/synthesis jobs — for external review turnaround tracking.
 `giveup_posted` is a historical outcome; exhausted retries now finish with
 `no_review_posted` and an error status without a PR comment. The export follows
 the same cursor contract as `roborev export reviews`, ordered by `posted_at`,
-and exits with code `3` when a cursor's `database_id` no longer matches so
-callers can discard the cursor and backfill.
+and exits with code `3` when a cursor belongs to another database or its panel
+was removed or changed, so callers can discard the cursor and backfill.
 
 Pass `--legacy` to export the frozen pre-panel CI era instead (rows with
 outcome `legacy_review`, one per reviewed PR head, from before panel runs
@@ -353,7 +353,7 @@ Jobs whose agent ran but whose model cannot be priced remain present with
 Cost rows are ordered by `(finished_at, job_id)` for stable pagination. A fresh
 export over an overlapping window returns the current price for every matching
 job, so idempotent consumers can pick up pricing recorded after an earlier
-export. The export follows the same database-reset and opaque-cursor contract
+export. The export follows the same opaque-cursor contract and exit codes
 as the other exports. `--legacy` selects the structurally identified pre-panel
 CI era for a one-time historical backfill; regular and legacy cost cursors
 cannot be mixed.

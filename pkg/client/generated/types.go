@@ -3391,6 +3391,7 @@ type RepoStats struct {
 	PassedReviews int64   `json:"passed_reviews"`
 	QueuedJobs    int64   `json:"queued_jobs"`
 	Repo          Repo    `json:"repo"`
+	ReviewCounts  *bool   `json:"review_counts,omitempty"`
 	RunningJobs   int64   `json:"running_jobs"`
 	TotalJobs     int64   `json:"total_jobs"`
 }
@@ -3422,10 +3423,11 @@ func (r RepoSummary) Validate() error {
 }
 
 type RepoWithCount struct {
-	Count    int64   `json:"count"`
-	Identity *string `json:"identity,omitempty"`
-	Name     string  `json:"name" validate:"required"`
-	RootPath string  `json:"root_path" validate:"required"`
+	Count       int64   `json:"count"`
+	Identity    *string `json:"identity,omitempty"`
+	Name        string  `json:"name" validate:"required"`
+	ReviewCount *int64  `json:"review_count,omitempty"`
+	RootPath    string  `json:"root_path" validate:"required"`
 }
 
 func (r RepoWithCount) Validate() error {
@@ -4873,6 +4875,13 @@ type WebBootstrapInputBody struct {
 	Schema *string `json:"$schema,omitempty"`
 }
 
+type WebBudgetSettings struct {
+	AgentCosts        map[string]int64 `json:"agent_costs"`
+	DailyLimitCents   int64            `json:"daily_limit_cents"`
+	Enabled           bool             `json:"enabled"`
+	ReserveFloorCents int64            `json:"reserve_floor_cents"`
+}
+
 type WebLoginRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
@@ -4880,6 +4889,71 @@ type WebLoginRequest struct {
 }
 
 func (w WebLoginRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositories struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema       *string         `json:"$schema,omitempty"`
+	Repositories []WebRepository `json:"repositories" validate:"required"`
+}
+
+func (w WebRepositories) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(w.Repositories, "required"); err != nil {
+		errors = errors.Append("Repositories", err)
+	}
+	for i, item := range w.Repositories {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Repositories[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type WebRepository struct {
+	Name     string `json:"name" validate:"required"`
+	Paused   bool   `json:"paused"`
+	RootPath string `json:"root_path" validate:"required"`
+}
+
+func (w WebRepository) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryAddInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+	Path   string  `json:"path" validate:"required"`
+}
+
+func (w WebRepositoryAddInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryPausedInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	Paused   bool    `json:"paused"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryPausedInputBody) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+}
+
+type WebRepositoryRemoveInputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema   *string `json:"$schema,omitempty"`
+	RootPath string  `json:"root_path" validate:"required"`
+}
+
+func (w WebRepositoryRemoveInputBody) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(w))
 }
 
@@ -4966,18 +5040,32 @@ func (w WebSessionStatus) Validate() error {
 
 type WebSettings struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                  *string               `json:"$schema,omitempty"`
-	Agents                  []WebSettingsAgent    `json:"agents" validate:"required"`
-	Analysis                WebWorkflowSettings   `json:"analysis"`
-	AutoClosePassingReviews bool                  `json:"auto_close_passing_reviews"`
-	Backup                  WebBackupSettings     `json:"backup"`
-	ExcludePatterns         []string              `json:"exclude_patterns" validate:"required"`
-	Fix                     WebWorkflowSettings   `json:"fix"`
-	Overrides               []WebSettingsOverride `json:"overrides" validate:"required"`
-	Review                  WebWorkflowSettings   `json:"review"`
-	ReviewGuidelines        string                `json:"review_guidelines" validate:"required"`
-	ReviewMinSeverity       string                `json:"review_min_severity" validate:"required"`
-	Revision                string                `json:"revision" validate:"required"`
+	Schema                  *string             `json:"$schema,omitempty"`
+	Agents                  []WebSettingsAgent  `json:"agents" validate:"required"`
+	Analysis                WebWorkflowSettings `json:"analysis"`
+	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
+	Backup                  WebBackupSettings   `json:"backup"`
+	Budget                  WebBudgetSettings   `json:"budget"`
+	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
+	Fix                     WebWorkflowSettings `json:"fix"`
+
+	// JobLogRetentionDays Days to keep job logs; zero keeps them forever.
+	JobLogRetentionDays int64 `json:"job_log_retention_days"`
+
+	// JobTimeoutMinutes Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+	JobTimeoutMinutes int64 `json:"job_timeout_minutes"`
+
+	// MaxWorkers Changed values must be at least 1.
+	MaxWorkers       int64                 `json:"max_workers"`
+	Overrides        []WebSettingsOverride `json:"overrides" validate:"required"`
+	PinnedMaxWorkers int64                 `json:"pinned_max_workers"`
+
+	// PromptRetentionDays Days to keep prompts; zero keeps them forever.
+	PromptRetentionDays int64               `json:"prompt_retention_days"`
+	Review              WebWorkflowSettings `json:"review"`
+	ReviewGuidelines    string              `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity   string              `json:"review_min_severity" validate:"required"`
+	Revision            string              `json:"revision" validate:"required"`
 }
 
 func (w WebSettings) Validate() error {
@@ -5000,6 +5088,11 @@ func (w WebSettings) Validate() error {
 	if v, ok := any(w.Backup).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Backup", err)
+		}
+	}
+	if v, ok := any(w.Budget).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Budget", err)
 		}
 	}
 	if err := typesValidator.Var(w.ExcludePatterns, "required"); err != nil {
@@ -5061,17 +5154,30 @@ func (w WebSettingsOverride) Validate() error {
 
 type WebSettingsUpdate struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                  *string               `json:"$schema,omitempty"`
-	Analysis                WebWorkflowSettings   `json:"analysis"`
-	AutoClosePassingReviews bool                  `json:"auto_close_passing_reviews"`
-	Backup                  WebBackupSettings     `json:"backup"`
-	ExcludePatterns         []string              `json:"exclude_patterns" validate:"required"`
-	Fix                     WebWorkflowSettings   `json:"fix"`
-	Overrides               []WebSettingsOverride `json:"overrides" validate:"required"`
-	Review                  WebWorkflowSettings   `json:"review"`
-	ReviewGuidelines        string                `json:"review_guidelines" validate:"required"`
-	ReviewMinSeverity       string                `json:"review_min_severity" validate:"required"`
-	Revision                string                `json:"revision" validate:"required"`
+	Schema                  *string             `json:"$schema,omitempty"`
+	Analysis                WebWorkflowSettings `json:"analysis"`
+	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
+	Backup                  WebBackupSettings   `json:"backup"`
+	Budget                  WebBudgetSettings   `json:"budget"`
+	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
+	Fix                     WebWorkflowSettings `json:"fix"`
+
+	// JobLogRetentionDays Days to keep job logs; zero keeps them forever.
+	JobLogRetentionDays int64 `json:"job_log_retention_days"`
+
+	// JobTimeoutMinutes Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged.
+	JobTimeoutMinutes int64 `json:"job_timeout_minutes"`
+
+	// MaxWorkers Changed values must be at least 1.
+	MaxWorkers int64                 `json:"max_workers"`
+	Overrides  []WebSettingsOverride `json:"overrides" validate:"required"`
+
+	// PromptRetentionDays Days to keep prompts; zero keeps them forever.
+	PromptRetentionDays int64               `json:"prompt_retention_days"`
+	Review              WebWorkflowSettings `json:"review"`
+	ReviewGuidelines    string              `json:"review_guidelines" validate:"required"`
+	ReviewMinSeverity   string              `json:"review_min_severity" validate:"required"`
+	Revision            string              `json:"revision" validate:"required"`
 }
 
 func (w WebSettingsUpdate) Validate() error {
@@ -5084,6 +5190,11 @@ func (w WebSettingsUpdate) Validate() error {
 	if v, ok := any(w.Backup).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Backup", err)
+		}
+	}
+	if v, ok := any(w.Budget).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Budget", err)
 		}
 	}
 	if err := typesValidator.Var(w.ExcludePatterns, "required"); err != nil {

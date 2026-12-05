@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -127,6 +128,9 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 	counts := map[string]int{}
 	total := 0
 	lastForRepo := ""
+	lastSkip := ""
+	lastSkipTime := cutoff
+	queued := false
 	r := bufio.NewReader(f)
 	for {
 		line, readErr := r.ReadBytes('\n')
@@ -142,6 +146,15 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 						total++
 						counts[truncateString(doctorFirstLine(e.Message), 200)]++
 					}
+					if !ts.After(time.Now()) {
+						if e.Outcome == "skip" && !ts.Before(lastSkipTime) {
+							lastSkip = truncateString(doctorFirstLine(e.Message), 200)
+							lastSkipTime = ts
+						}
+						if e.Outcome == "ok" && strings.HasPrefix(e.Message, "enqueued ") {
+							queued = true
+						}
+					}
 				}
 			}
 		}
@@ -156,10 +169,20 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 		}
 	}
 
+	skipSummary := ""
+	if !queued && lastSkip != "" {
+		skipSummary = "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: " + lastSkip
+	}
 	if total == 0 {
+		if skipSummary != "" {
+			return []doctorCheck{{
+				ID: "jobs.enqueue_failures", Category: "jobs", Status: doctorInfo,
+				Summary: skipSummary,
+			}}
+		}
 		return []doctorCheck{{
 			ID: "jobs.enqueue_failures", Category: "jobs", Status: doctorOK,
-			Summary: "post-commit hook queued every review in the last 7 days",
+			Summary: "post-commit hook log recorded no failed enqueues in the last 7 days",
 		}}
 	}
 	status := doctorInfo
@@ -168,6 +191,9 @@ func checkDoctorEnqueueFailures(env *doctorEnv) []doctorCheck {
 	}
 	msg, n := mostCommon(counts)
 	details := []string{fmt.Sprintf("most common (%dx): %s", n, msg)}
+	if skipSummary != "" {
+		details = append(details, skipSummary)
+	}
 	if lastForRepo == "fail" {
 		details = append(details, "the most recent commit in this repository was not queued")
 	}

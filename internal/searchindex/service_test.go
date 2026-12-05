@@ -346,7 +346,8 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 func TestServiceSemanticCandidateCeiling(t *testing.T) {
 	ctx := t.Context()
 	index := openQueryTestIndex(t)
-	const count = semanticDeepLimit + 1
+	const deepLimit = 5
+	const count = deepLimit + 1
 	docs := make([]searchdoc.Document, 0, count)
 	for i := range count {
 		docs = append(docs, queryTestDocument(int64(i+1), "one-panel", "candidate", queryDocOptions{}))
@@ -361,6 +362,7 @@ func TestServiceSemanticCandidateCeiling(t *testing.T) {
 	seedActiveGeneration(t, index, model, vectors)
 	service := NewService(newServiceStore(docs...), index,
 		&serviceEmbedder{space: model, query: vector.Vector{1, 0}}, activeServiceRuntime(model))
+	service.semanticDeepLimit = deepLimit
 
 	t.Run("explicit mode errors", func(t *testing.T) {
 		_, err := service.Search(t.Context(), SearchParams{Query: "unseen paraphrase", Mode: ModeSemantic, Limit: 2})

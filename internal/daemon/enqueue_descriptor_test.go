@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -209,6 +210,24 @@ func TestEnqueuePromptJobUnchanged(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	assert.Equal("P", claimed.OutputPrefix)
 	assert.False(claimed.PromptPrebuilt, "humaEnqueue never marks prompts prebuilt")
+}
+
+func TestCompactEnqueuePreservesBranchlessLineage(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "add a")
+	for _, tc := range []struct{ name, kind, branch, want string }{
+		{"branchless compact", storage.JobTypeCompact, "", ""},
+		{"named compact", storage.JobTypeCompact, "feature", "feature"},
+		{"ordinary prompt", storage.JobTypeTask, "", gitrepo.CurrentBranch(t.Context(), repo.Path())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: tc.name, Agent: "test", CustomPrompt: "fixture", JobType: tc.kind, Branch: tc.branch})
+			stored, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.Branch)
+		})
+	}
 }
 
 // TestEnqueueResponseUnchanged pins the HTTP response shape: a bare JSON

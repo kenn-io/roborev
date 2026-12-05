@@ -166,7 +166,7 @@ func TestIntegration_SyncFailedTelemetry(t *testing.T) { //nolint:paralleltest /
 	require.NoError(t, err)
 	require.NoError(t, db.CancelJob(job.ID))
 	_, err = worker.SyncNow()
-	require.NoError(t, err, "rejected uploads do not fail the pass")
+	require.EqualError(t, err, "PostgreSQL authentication or permission denied; some work wasn't uploaded")
 	assert.Equal(t, []string{"sync_failed"}, client.recordedEvents())
 	assert.Equal(t, []map[string]any{{"sync_source": "postgres", "reason": "auth"}}, client.recordedProperties())
 }

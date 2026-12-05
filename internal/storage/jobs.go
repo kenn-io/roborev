@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	stdjson "encoding/json"
@@ -1406,7 +1407,7 @@ func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	return db.completeJob(jobID, agent, ReviewCompletion{Output: output})
+	return db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
 }
 
 // ReviewCompletion is the canonical result persisted for one completed review.
@@ -1425,13 +1426,41 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	return db.completeJob(jobID, agent, result)
+	return db.completeJob(context.Background(), jobID, agent, result, nil)
+}
+
+// CompactSourceIdentity binds a source job to the review version reconciled by compact.
+type CompactSourceIdentity struct {
+	JobID         int64
+	ReviewUUID    uuid.UUID
+	ContentDigest string
+}
+
+// StructuredOutputDigest identifies the canonical JSON content of a review.
+func StructuredOutputDigest(value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	canonical := jsontext.Value(raw)
+	if err := canonical.Canonicalize(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
+}
+
+// CompleteCompactJobResult commits the result and matching open source closures
+// together. A canceled job remains unchanged.
+func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) error {
+	return db.completeJob(ctx, jobID, agent, result, sources)
 }
 
 func (db *DB) completeJob(
+	ctx context.Context,
 	jobID int64,
 	agent string,
 	completion ReviewCompletion,
+	sources []CompactSourceIdentity,
 ) error {
 	if err := validateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
 		return err
@@ -1445,7 +1474,6 @@ func (db *DB) completeJob(
 
 	// Use BEGIN IMMEDIATE to acquire write lock upfront, avoiding deadlocks
 	// when concurrent goroutines (workers, sync) try to upgrade from read to write.
-	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -1547,6 +1575,24 @@ func (db *DB) completeJob(
 		reviewUUID, machineID, now)
 	if err != nil {
 		return err
+	}
+
+	for _, source := range sources {
+		var raw sql.NullString
+		err := conn.QueryRowContext(ctx, `SELECT structured_output FROM reviews WHERE job_id=? AND uuid=? AND closed=0`, source.JobID, source.ReviewUUID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
+		if err != nil {
+			return err
+		}
+		digest, err := StructuredOutputDigest(jsontext.Value(raw.String))
+		if err != nil || digest != source.ContentDigest {
+			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+		}
+		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, preciseTimestampAt(finished)); err != nil {
+			return err
+		}
 	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
@@ -1714,6 +1760,10 @@ type ReenqueueOpts struct {
 	ScheduleRetry *AnalysisScheduleEntry
 }
 
+// ErrAccountableCompactRerun protects the sole saved compact result after its
+// sources may have closed and it is their only remaining actionable carrier.
+var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
+
 // ReenqueueJob resets a completed, failed, or canceled job back to queued status.
 // This allows manual re-running of jobs to get a fresh review.
 // For done jobs, the existing review is deleted to avoid unique constraint violations.
@@ -1771,9 +1821,18 @@ func (db *DB) ReenqueueJobWithRequest(
 	if db.attempts.active[jobID] != nil {
 		return 0, false, sql.ErrNoRows
 	}
-	var previousEnqueuedAt string
-	if err := conn.QueryRowContext(ctx, `SELECT enqueued_at FROM review_jobs WHERE id = ?`, jobID).Scan(&previousEnqueuedAt); err != nil {
+	var previousEnqueuedAt, jobType, jobStatus string
+	var hasReview bool
+	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
+		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
+		FROM review_jobs j
+		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &hasReview); err != nil {
 		return 0, false, err
+	}
+	// Reject under the same transaction lock as deletion/reset, including direct
+	// storage callers.
+	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
+		return 0, false, ErrAccountableCompactRerun
 	}
 	// Delete any existing review for this job (for done jobs being rerun)
 	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)
@@ -3008,11 +3067,16 @@ func truncateSkipReasonRunes(s string, n int) string {
 	return s
 }
 
-// InsertSkippedDesignJob inserts a review_job row with status=skipped,
-// review_type='design', and source='auto_design'. The auto_design source
-// means it participates in the partial unique dedup index; ON CONFLICT
-// DO NOTHING makes this a no-op when another auto-design producer already
-// recorded the outcome.
+// autoDesignSlotAvailable keeps local producers from creating duplicate jobs.
+const autoDesignSlotAvailable = `NOT EXISTS (
+	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
+	AND commit_id = ?
+) AND NOT EXISTS (
+	SELECT 1 FROM review_jobs WHERE repo_id = ? AND review_type = ? AND source = 'auto_design'
+	AND git_ref = ?
+)`
+
+// InsertSkippedDesignJob records a skipped automatic design review if its slot is free.
 func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 	machineID, err := db.GetMachineID()
 	if err != nil {
@@ -3024,12 +3088,11 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
 		   skip_reason, job_type, source, uuid, source_machine_id,
 		   enqueued_at, finished_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ?)
-		ON CONFLICT DO NOTHING
+		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
+		        ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now)
+		uuid.New(), machineID, now, now, now, p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
 	}
@@ -3060,12 +3123,12 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
 		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?)
-		ON CONFLICT DO NOTHING
+		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?
+		WHERE `+autoDesignSlotAvailable+`
 		RETURNING id
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now).Scan(&id)
+		uuid.New(), machineID, now, now, p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -3073,8 +3136,7 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 }
 
 // PromoteClassifyToDesignReview converts a classify row into a queued
-// design review via UPDATE (not INSERT), so the follow-up does not collide
-// with the partial unique index that already covers the classify row's slot.
+// design review via UPDATE (not INSERT), retaining the classify row's slot.
 //
 // agent and model must resolve to a real registered agent at the moment
 // of promotion: the row was inserted with the AutoDesignAgentSentinel,
@@ -3487,16 +3549,8 @@ func (db *DB) GetPanelSummaries(runUUIDs []uuid.UUID) (map[uuid.UUID]PanelSummar
 // queued classify jobs, queued/running/done design reviews, and skipped
 // design rows.
 //
-// Commitless auto-design rows (commit_id IS NULL, inserted when commit
-// metadata lookup failed at dispatch time) also count as occupying the
-// slot when their git_ref matches the SHA. Otherwise a later dispatch
-// that successfully resolves the commit would create a duplicate row
-// for the same change — the partial unique index on (repo_id, commit_id,
-// review_type) only catches duplicates where commit_id matches, and
-// SQL's NULL != NULL semantics let (NULL, ...) coexist with (123, ...).
-//
-// This is a performance shortcut; the partial unique index enforces
-// correctness for commit-backed inserts.
+// Commitless rows also occupy the slot when their git_ref matches the SHA.
+// The insert statements check the slot again when creating a job.
 func (db *DB) HasAutoDesignSlotForCommit(repoID int64, sha string) (bool, error) {
 	var n int
 	err := db.QueryRow(`

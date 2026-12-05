@@ -128,21 +128,28 @@ Shows the display name, path, and number of reviews for each repository.`,
 				return err
 			}
 
-			result, err := api.ListRepos(cmd.Context(), &generated.ListReposRequestOptions{})
+			result, err := api.ListRepos(cmd.Context(), &generated.ListReposRequestOptions{Query: &generated.ListReposQuery{ReviewCounts: new(true)}})
 			if err != nil {
 				return daemonRequestError("list repos", err)
 			}
 
-			repos, total := result.Repos, result.TotalCount
+			repos := result.Repos
+			var total int64
 			if len(repos) == 0 {
 				fmt.Println("No repositories found")
 				return nil
+			}
+			for _, r := range repos {
+				if r.ReviewCount == nil {
+					return fmt.Errorf("daemon did not return review counts; upgrade the daemon")
+				}
 			}
 
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintf(w, "NAME\tPATH\tREVIEWS\n")
 			for _, r := range repos {
-				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, r.Count)
+				fmt.Fprintf(w, "%s\t%s\t%d\n", r.Name, r.RootPath, *r.ReviewCount)
+				total += *r.ReviewCount
 			}
 			w.Flush()
 
@@ -182,6 +189,10 @@ Examples:
 				return daemonRequestError("get repository", err)
 			}
 
+			// Remove this check once the oldest supported --server daemon provides review counts.
+			if stats.ReviewCounts == nil {
+				return fmt.Errorf("daemon did not return review counts; upgrade the daemon")
+			}
 			fmt.Printf("Repository: %s\n", stats.Repo.Name)
 			fmt.Printf("Path:       %s\n", stats.Repo.RootPath)
 			fmt.Printf("Created:    %s\n", stats.Repo.CreatedAt.Format("2006-01-02 15:04:05"))

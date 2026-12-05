@@ -163,7 +163,7 @@ output.
 | 0 | Success, including displaying a completed FAIL review with `show`. |
 | 1 | Runtime failure, failed diagnosis, or a completed FAIL verdict from a waiting review command. |
 | 2 | Invocation error, such as unknown flags, missing arguments, or incompatible flags. |
-| 3 | Export cursor belongs to another database; discard the cursor and backfill. |
+| 3 | Export cursor can no longer be resumed; discard the cursor and backfill. |
 | 4 | Invalid user-supplied value. |
 
 ### Environment
@@ -332,6 +332,11 @@ triggered the review. A single job shows its review, folding low-severity and
 unlikely findings by default. Use `--all` to show every finding. Multiple jobs
 report status only. For interactive workflows, use `roborev tui` to browse
 completed reviews.
+
+`job wait`, `review --wait`, and `review --type goal --wait` keep waiting when a
+status check temporarily fails or the daemon restarts on the same address. If
+the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
+job may still be running.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
@@ -552,8 +557,8 @@ A `document` has these members:
 | `summary` | string | The reviewer's summary |
 | `verdict` | string | The agent's own assessment: `pass`, `fail`, or `unable_to_review`. Omitted when the review stated none, as in some converted historical reviews. The exported top-level `verdict` comes from the findings, not from this value |
 | `findings` | array | Zero or more findings |
-| `source_labels` | array of strings | Only on combined panel reviews. Names the member reviews that findings cite |
-| `check` | object | Only when the [CI checker](/docs/integrations/github/#checking-findings-before-posting) ran on the review. Records what it kept and dropped, and why |
+| `source_labels` | array of strings | Only on combined panel reviews and compact reviews. Names the member or source reviews that findings cite |
+| `check` | object | Only when the [CI checker](/docs/integrations/github/#checking-findings-before-posting) ran on the review, and on every [compact review](#consolidating-reviews). Records what it kept and dropped, and why |
 
 Each finding has `severity` (`critical`, `high`, `medium`, or `low`), `problem`,
 `fix`, and `location`. `location` is always present and is `null` when the
@@ -581,23 +586,25 @@ A `check` has these members:
 
 | Member | Type | Meaning |
 |--------|------|---------|
-| `status` | string | `completed` when the checker returned verdicts. `failed` when it ran but failed or timed out, so the review was stored unchecked |
-| `findings` | array | One entry per finding the checker received, in that order. Empty when `status` is `failed` |
+| `status` | string | `completed` when the checker returned verdicts, and always on a compact review. `failed` when it ran but failed or timed out, so the review was stored unchecked |
+| `findings` | array | One entry per finding the checker received, in that order. On a compact review, one entry per original finding of its sources. Empty when `status` is `failed` |
 
 Each entry in `check.findings` has these members:
 
 | Member | Type | Meaning |
 |--------|------|---------|
-| `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings` |
+| `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
-| `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted |
+| `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
 
-A finding drops only when exactly one verdict has `keep` set to `false` and both
-`evidence` and `reason` set. Every other finding is kept, including one with no
-verdict. Kept entries appear in the same order as `findings`, so the second kept
-entry is the second finding. A rewrite can change the wording of a kept finding
-in `findings`; `check.findings` keeps the text the checker tried. The Markdown
-in `content` does not include the check.
+With the CI checker, a finding drops only when exactly one verdict has `keep`
+set to `false` and both `evidence` and `reason` set. Every other finding is
+kept, including one with no verdict. Kept entries appear in the same order as
+`findings`, so the second kept entry is the second finding. A rewrite can change
+the wording of a kept finding in `findings`; `check.findings` keeps the text the
+checker tried. In a compact review, a dropped duplicate is merged into a kept
+finding rather than lost, and `check.findings` keeps both originals unmerged.
+The Markdown in `content` does not include the check.
 
 Other Go modules can import `go.kenn.io/roborev/pkg/structuredreview` to read a
 `document`. `structuredreview.Decode` validates strictly against the imported
@@ -643,7 +650,7 @@ stable `database_id` for the local review database. `database_id` did not bump
 
 Within a `schema_version`, export evolution is strictly additive: existing
 fields are never removed, renamed, or changed in type or nullability, and
-existing CLI flag semantics and exit code `3` (cursor database reset) stay
+existing CLI flag semantics and exit code `3` (cursor cannot resume) stay
 stable. Consumers must ignore unknown fields on the document header, reviews,
 subagents, and nested objects (including `document` and its findings). Export
 `schema_version: 2` emits structured `document` objects in document version `3`
@@ -674,12 +681,16 @@ resolvable or reject them clearly. Every non-empty export includes a
 matching rows are available immediately. `--cursor <opaque>` resumes strictly
 after the cursor position, cannot be combined with `--since`, and still honors
 `--until`, `--limit`, `--profile`, `--closed-only`, `--updated-since`, `--repo`,
-and `--project`. A malformed, corrupt, stale, or no-longer-resolvable cursor
-fails instead of silently producing a full or empty export. Consumers should
-treat any cursor rejection as a signal to discard the cursor and retry with a
-completed-at window backfill. A cursor from a different `database_id` is
-rejected distinctly as a database reset, and the CLI exits with code `3` for
-that case so shell callers can branch without parsing stderr.
+and `--project`. A rejected cursor fails instead of silently producing a full or
+empty export.
+
+- **Exit code `3`:** the cursor cannot resume. It belongs to a different
+    `database_id`, or its review was rerun or removed. Discard it and backfill
+    with `--since`. A `database_id` change between pages of one export also
+    exits `3`.
+- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
+    cursor rejected on a later page was created by this export, so it also exits
+    `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -756,10 +767,11 @@ remains exportable with outcome `unknown` and unavailable fields set to `null`.
 Export documents use `schema_version: 1` and the same stable `database_id`
 contract as review exports. Rows are ordered by `(posted_at, panel_id)`
 ascending. Every non-empty export includes an opaque `next_cursor`; pass it to
-`--cursor` to resume strictly after the last panel. A cursor from a recreated
-database is rejected with exit code `3`, so callers can discard it and backfill
-from a time window. Other cursor rejections also require discarding the cursor.
-Date-only `--until` bounds include the full named UTC day.
+`--cursor` to resume strictly after the last panel. A cursor from a different
+database, or one whose panel was removed or changed, exits with code `3`;
+discard it and backfill with `--since`. Other cursor rejections exit with code
+`1`, as in review exports. Date-only `--until` bounds include the full named UTC
+day.
 
 `--legacy` exports the frozen pre-panel CI era as `legacy_review` pseudopanels,
 grouped from related completed review jobs before the database's first panel
@@ -801,10 +813,11 @@ Rows are ordered by `(finished_at, job_id)` ascending for stable pagination. A
 fresh export over an overlapping window returns current pricing for every
 matching job, so an idempotent consumer can pick up prices stored or backfilled
 after an earlier export. Documents use the same stable `database_id`, opaque
-cursor, and exit-code `3` database-reset behavior as the other exports. Without
-`--limit`, the CLI follows cursors and emits all matching rows in one document.
-With `--limit`, it stops after the requested number and preserves the daemon's
-`truncated` and `next_cursor` fields for resumption.
+cursor, and cursor exit codes as the other exports; exit code `3` also covers a
+cursor whose job was rerun or removed. Without `--limit`, the CLI follows
+cursors and emits all matching rows in one document. With `--limit`, it stops
+after the requested number and preserves the daemon's `truncated` and
+`next_cursor` fields for resumption.
 
 `--legacy` exports structurally identified CI review jobs from the frozen
 pre-panel era. It is intended for a one-time historical backfill. Legacy and
@@ -945,6 +958,10 @@ original branch is restored. The flag has no effect with `--list` or
 [Repeated finding files](/docs/guides/auto-fixing/#repeated-finding-files) for
 location matching and independent streak resets.
 
+Refine waits for re-reviews the same way as [`job wait`](#waiting-for-reviews).
+If the daemon stays unreachable for 10 minutes, refine stops, including with
+`--all-branches`, and restores the original branch.
+
 `refine` creates its own fix commits, so `fix_commit_author` and
 `fix_commit_co_authored_by` are applied directly with Git's `--author` and
 `--trailer` options. See
@@ -1037,40 +1054,115 @@ roborev job compact --wait                       # Wait for completion
 roborev job compact --branch main                # Compact jobs on main branch
 roborev job compact --all-branches               # Compact jobs across all branches
 roborev job compact --dry-run                    # Show what would be done
-roborev job compact --limit 10                   # Process at most 10 jobs
+roborev job compact --limit 10                   # Compact at most 10 reviews
 roborev job compact --agent claude-code          # Use specific agent for verification
 roborev job compact --reasoning thorough         # Use thorough reasoning level
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--wait` | Block until consolidation completes |
+| `--wait` | Block until every enqueued compact job completes, even after one fails |
 | `--branch <name>` | Filter by branch (default: current branch) |
-| `--all-branches` | Compact jobs across all branches |
-| `--dry-run` | Preview what would be done without running |
-| `--limit <n>` | Maximum number of jobs to process (default: 20) |
+| `--all-branches` | Compact jobs across all branches, one compact job per source branch plus one for reviews with no branch |
+| `--dry-run` | Count open reviews without fetching or compacting them |
+| `--limit <n>` | Maximum number of reviews with usable findings to compact, across all compact jobs (default: 20) |
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
 | `--quiet` | Suppress progress output |
 
-Compact discovers open completed reviews, sends them to an agent for
-verification against the current codebase, and consolidates related findings
-into a single review job. Original jobs are automatically closed when
-consolidation finishes. This adds a quality layer between `review` and `fix` to
-reduce false positives.
+Compact discovers open completed reviews, including earlier compact reviews, and
+asks an agent to check each of their findings against the current codebase. This
+adds a quality layer between `review` and `fix` to reduce false positives. Each
+original finding gets one outcome:
 
-If the verification reports that findings remain, `compact` requires each one to
-be repeated with actionable detail (severity, file/line, description). Outputs
-that mention remaining findings only as counts or summaries are rejected and the
-job fails, rather than producing a review that cannot be acted on. A clean
-verification with no remaining findings is still recorded as a review.
+| Outcome | Meaning | Kept in the compact review |
+|---------|---------|----------------------------|
+| Valid | The finding still applies | Yes |
+| Fixed | The current code no longer has the problem | No |
+| False positive | The finding was wrong | No |
+| Duplicate | Another original finding reports the same problem | Merged into that finding |
+| Unresolved | The agent could not decide, or its decision was rejected | Yes |
 
-!!! note
+The agent returns only decisions, so it never rewrites a finding, and one it
+leaves out stays unresolved. roborev copies each kept finding's text, severity,
+location, original job and reviewers from its source review. Only a merged
+duplicate, described below, can raise its severity, kind or confidence, add
+original jobs and reviewers, or append text.
 
-    Avoid running multiple compact commands concurrently on the same branch. The
-    operation is not atomic and concurrent runs can produce inconsistent state.
+The compact review's summary starts with finding counts and the agent's
+commentary. It then has one line per original finding with its id, original job,
+finding number, severity, location, outcome, reason, and the file and lines of
+each accepted evidence reference. The review's `check` member is the only place
+that keeps every original finding's full problem and fix text, with its outcome,
+reason and quoted evidence, so a dismissed finding survives even if its source
+review is later rerun.
+
+`roborev fix` reads the Markdown review. Its findings section holds only the
+kept findings. `fix` also reads the whole summary, with the audit lines and the
+agent's commentary and reasons, including those for dismissed findings. The
+prompt asks the agent not to repeat dismissed finding text there; roborev does
+not filter what it writes.
+
+A fixed or false-positive decision must cite a file, a line range and an exact
+quote. After the agent answers, roborev reads the file from the checkout
+`roborev compact` ran in, including uncommitted changes. A matching quote shows
+the agent read that code but does not prove its conclusion is right. The check
+ignores CRLF and LF line-ending differences, and evidence on any other decision
+is checked the same way. A decision with no reason, a missing or mismatched
+quote, an unknown outcome, a malformed entry, or more than one decision for the
+same finding leaves that finding unresolved; other decisions in the same
+response still apply. A rejected decision's evidence is discarded, so the
+summary and `check` never cite a reference that did not resolve.
+
+A duplicate must name a valid or unresolved original as its survivor; a
+duplicate of itself, of another duplicate, or of a dismissed finding stays
+unresolved. The survivor takes the higher severity and confidence and both
+original jobs. When the duplicate's wording differs, its problem and fix are
+appended under "Also reported (job N)".
+
+Each compact review lists every kept finding whatever your review severity
+threshold, so `roborev fix` can find it after its source closes; `fix` still
+applies its own threshold when it runs.
+
+`--limit` counts reviews with usable findings, newest first. Reviews that are
+skipped do not count against it. Compact then creates compact jobs for the
+selected reviews:
+
+- On a branch, a default run creates one compact job on the current branch, and
+    `--branch` creates one on the named branch. Selected reviews with no branch
+    go into that job too.
+- `--all-branches` creates one compact job per source branch, plus one
+    branchless job for reviews with no branch.
+- From a detached HEAD, a default run creates one branchless compact job.
+
+A branchless compact job, made only by `--all-branches` or a detached HEAD,
+belongs to the whole repository. `roborev fix` finds it from any branch or
+detached HEAD, including a branch that lacks its original commits, but not with
+`fix --branch`. Compact prints every job it creates; with `--wait` it waits for
+each in turn and prints how to fix it. If one fails, compact keeps waiting for
+the rest and reports every failure at the end.
+
+Each compact review replaces its sources. They close in the same database
+transaction that saves it, so a failed or canceled compact closes nothing.
+Reviews that cannot be read or have no usable findings are skipped and stay
+open; reviews skipped after fetching are named in the output unless `--quiet` is
+set. Compact records each source's content when it selects it. If a source's
+content changes or it closes before the compact finishes, for example because it
+was converted to a structured review, a sync replaced it, or another compact got
+there first, the job fails without replacing anything. It closes no source and
+saves no result, and you can run `roborev compact` again. If you ran compact
+from a linked worktree and that worktree is removed, or its path no longer holds
+a valid checkout, before the job starts, the job fails the same way instead of
+checking evidence against the main checkout. Run `roborev compact` again from a
+valid checkout.
+
+A compact review stays open like any other review, so a later `roborev compact`
+can select it as a source, recheck its findings against the newer code, and
+replace it. A failed or canceled compact can be rerun; a completed one cannot,
+because rerunning would delete the only copy of the findings its closed sources
+handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
 
@@ -1701,7 +1793,7 @@ and daemon. Doctor reports the daemon's state before and after those checks.
 | Configuration | Global and repo config load and validate; unknown (usually misspelled) keys; `.roborev.toml` on the default branch parses |
 | Daemon | Running, same version as the CLI, queue not paused, healthy components, recent daemon errors |
 | Agents | Agents the daemon can run; agents found in your shell but not on the daemon's `PATH`; what runs post-commit and manual reviews (the selected review panel's members and synthesis agent, planned by the same code that queues a review, including a review experiment's experimental arm, or the single review agent and its backup); every agent named in config or an experiment's experimental arm. The daemon resolves each agent itself |
-| Recent failures | Failed jobs queued in the last 7 days, grouped by agent; post-commit hook runs that failed to queue a review |
+| Recent failures | Failed jobs queued in the last 7 days, grouped by agent; post-commit hook runs that failed to queue a review. If the hook log records skips but no queued reviews, doctor reports the most recent skip as information |
 | Repository | Registered with the daemon; git hooks installed and current; `snapshot_dir` usable |
 | Review guidelines | `review_guidelines` or `REVIEW.md` exist; when security reviews are enabled, the guidelines describe security or a threat model |
 | Integrations | `[[hooks]]` entries that can never fire or whose `kata` or `bd` CLI is missing from the daemon's `PATH`, `[sync]` problems, and CI poller settings and per-PR CI run bursts |

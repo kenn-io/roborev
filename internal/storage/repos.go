@@ -8,7 +8,16 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"uuid"
 )
+
+const jobIdentitySourceBackfill = "job_identity_sources_backfilled"
+
+func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
+	_, err := tx.Exec(`INSERT INTO sync_state (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, jobIdentitySourceBackfill, uuid.New().String()+":")
+	return err
+}
 
 func normalizeRepoPath(rootPath string) (string, error) {
 	if isWindowsAbsPath(rootPath) {
@@ -66,9 +75,12 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	}
 
 	// Extract optional identity
-	var repoIdentity string
+	var repoIdentity, identitySource string
 	if len(identity) > 0 {
 		repoIdentity = identity[0]
+	}
+	if len(identity) > 1 {
+		identitySource = identity[1]
 	}
 
 	basename := filepath.Base(absPath)
@@ -81,8 +93,8 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err == nil {
 		repo.Identity = identityNullable.String
 		repo.CreatedAt = parseSQLiteTime(createdAt)
@@ -99,6 +111,9 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 				repo.Name = name
 			}
 		}
+		if err := db.updateRepoIdentitySource(&repo, repoIdentity, identitySource); err != nil {
+			return nil, err
+		}
 		return &repo, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -108,7 +123,11 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	// Create new — use INSERT OR IGNORE to handle concurrent inserts on the
 	// same root_path (UNIQUE constraint). If the row already exists, re-read it.
 	if repoIdentity != "" {
-		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity) VALUES (?, ?, ?)`, absPath, name, repoIdentity)
+		source := ""
+		if identitySource == "explicit" || identitySource == "remote" {
+			source = identitySource
+		}
+		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name, identity, identity_source) VALUES (?, ?, ?, ?)`, absPath, name, repoIdentity, source)
 	} else {
 		_, err = db.Exec(`INSERT OR IGNORE INTO repos (root_path, name) VALUES (?, ?)`, absPath, name)
 	}
@@ -121,8 +140,8 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 	var created Repo
 	var createdAtStr string
 	var idNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&created.ID, &created.RootPath, &created.Name, &idNullable, &createdAtStr, &created.IdentitySource)
 	if err != nil {
 		return nil, fmt.Errorf("re-read repo after insert: %w", err)
 	}
@@ -142,7 +161,39 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 		}
 	}
 
+	if err := db.updateRepoIdentitySource(&created, repoIdentity, identitySource); err != nil {
+		return nil, err
+	}
 	return &created, nil
+}
+
+func (db *DB) updateRepoIdentitySource(repo *Repo, identity, source string) error {
+	if identity == "" || source == repo.IdentitySource || (source != "explicit" && source != "remote") {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var updated string
+	err = tx.QueryRow(`UPDATE repos SET identity_source = ?
+		WHERE id = ? AND identity = ? AND (identity_source = '' OR ? = 'explicit') AND identity_source != ?
+		RETURNING identity_source`, source, repo.ID, identity, source, source).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := invalidateJobIdentitySourceBackfill(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	repo.IdentitySource = updated
+	return nil
 }
 
 // GetRepoByPath returns a repo by its path
@@ -155,8 +206,8 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 	var repo Repo
 	var createdAt string
 	var identityNullable sql.NullString
-	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at FROM repos WHERE root_path = ?`, absPath).
-		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt)
+	err = db.QueryRow(`SELECT id, root_path, name, identity, created_at, identity_source FROM repos WHERE root_path = ?`, absPath).
+		Scan(&repo.ID, &repo.RootPath, &repo.Name, &identityNullable, &createdAt, &repo.IdentitySource)
 	if err != nil {
 		return nil, err
 	}
@@ -167,18 +218,25 @@ func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
 
 // RepoWithCount represents a repo with its total job count
 type RepoWithCount struct {
-	Name     string `json:"name"`
-	RootPath string `json:"root_path"`
-	Identity string `json:"identity,omitempty"`
-	Count    int    `json:"count"`
+	Name        string `json:"name"`
+	RootPath    string `json:"root_path"`
+	Identity    string `json:"identity,omitempty"`
+	Count       int    `json:"count"`
+	ReviewCount *int   `json:"review_count,omitempty"`
 }
 
 // ListReposOption configures filtering for ListReposWithReviewCounts.
 type ListReposOption func(*listReposOptions)
 
 type listReposOptions struct {
-	prefix string
-	branch string
+	prefix       string
+	branch       string
+	reviewCounts bool
+}
+
+// WithRepoReviewCounts includes completed review counts in the result.
+func WithRepoReviewCounts() ListReposOption {
+	return func(o *listReposOptions) { o.reviewCounts = true }
 }
 
 // WithRepoPathPrefix filters repos whose root_path starts with the given prefix.
@@ -209,11 +267,18 @@ func (db *DB) ListReposWithReviewCounts(opts ...ListReposOption) ([]RepoWithCoun
 		joinType = "INNER"
 	}
 
+	reviewCount := "0"
+	reviewJoin := ""
+	if o.reviewCounts {
+		reviewCount = "SUM(CASE WHEN " + exportableReviewExpr + " THEN 1 ELSE 0 END)"
+		reviewJoin = "LEFT JOIN reviews rv ON rv.job_id = j.id"
+	}
 	query := fmt.Sprintf(`
-		SELECT r.name, r.root_path, COALESCE(r.identity, ''), COUNT(rj.id) as job_count
+		SELECT r.name, r.root_path, COALESCE(r.identity, ''), COUNT(j.id) as job_count, %s
 		FROM repos r
-		%s JOIN review_jobs rj ON rj.repo_id = r.id
-	`, joinType)
+		%s JOIN review_jobs j ON j.repo_id = r.id
+		%s
+	`, reviewCount, joinType, reviewJoin)
 
 	var args []any
 	var conditions []string
@@ -232,7 +297,7 @@ func (db *DB) ListReposWithReviewCounts(opts ...ListReposOption) ([]RepoWithCoun
 			branchFilter = ""
 		}
 		conditions = append(
-			conditions, "COALESCE(rj.branch, '') = ?",
+			conditions, "COALESCE(j.branch, '') = ?",
 		)
 		args = append(args, branchFilter)
 	}
@@ -259,8 +324,12 @@ func (db *DB) ListReposWithReviewCounts(opts ...ListReposOption) ([]RepoWithCoun
 	totalCount := 0
 	for rows.Next() {
 		var rc RepoWithCount
-		if err := rows.Scan(&rc.Name, &rc.RootPath, &rc.Identity, &rc.Count); err != nil {
+		var reviewCount int
+		if err := rows.Scan(&rc.Name, &rc.RootPath, &rc.Identity, &rc.Count, &reviewCount); err != nil {
 			return nil, 0, err
+		}
+		if o.reviewCounts {
+			rc.ReviewCount = &reviewCount
 		}
 		repos = append(repos, rc)
 		totalCount += rc.Count
@@ -410,15 +479,24 @@ var ErrRepoPathConflict = errors.New("a different repository already has the tar
 //
 // Returns ErrRepoPathConflict if another repo (different ID) already has the
 // target path - users should `repo merge` in that case.
-func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
+func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...string) error {
+	identitySource := ""
+	if len(source) > 0 {
+		identitySource = source[0]
+	}
 	absPath, err := normalizeRepoPath(newPath)
 	if err != nil {
 		return fmt.Errorf("resolve new path: %w", err)
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// Detect conflict: another repo already at this path
 	var existingID int64
-	err = db.QueryRow(`SELECT id FROM repos WHERE root_path = ?`, absPath).Scan(&existingID)
+	err = tx.QueryRow(`SELECT id FROM repos WHERE root_path = ?`, absPath).Scan(&existingID)
 	if err == nil && existingID != repoID {
 		return ErrRepoPathConflict
 	}
@@ -426,15 +504,22 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string) error {
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
+	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
+	if err != nil {
+		return fmt.Errorf("move repo review state: %w", err)
+	}
 	if newIdentity != "" {
-		_, err = db.Exec(`UPDATE repos SET root_path = ?, identity = ? WHERE id = ?`, absPath, newIdentity, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ?, identity_source = CASE WHEN identity = ? AND identity_source = 'explicit' AND ? != 'explicit' THEN identity_source ELSE ? END, identity = ? WHERE id = ?`, absPath, newIdentity, identitySource, identitySource, newIdentity, repoID)
+		if err == nil {
+			err = invalidateJobIdentitySourceBackfill(tx)
+		}
 	} else {
-		_, err = db.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
+		_, err = tx.Exec(`UPDATE repos SET root_path = ? WHERE id = ?`, absPath, repoID)
 	}
 	if err != nil {
 		return fmt.Errorf("update repo path: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListRepos returns all repos in the database
@@ -544,6 +629,7 @@ func (db *DB) FindRepo(identifier string) (*Repo, error) {
 
 // RepoStats contains statistics for a single repo
 type RepoStats struct {
+	ReviewCounts  *bool `json:"review_counts,omitempty"`
 	Repo          *Repo `json:"repo"`
 	TotalJobs     int   `json:"total_jobs"`
 	QueuedJobs    int   `json:"queued_jobs"`
@@ -563,7 +649,7 @@ func (db *DB) GetRepoStats(repoID int64) (*RepoStats, error) {
 		return nil, err
 	}
 
-	stats := &RepoStats{Repo: repo}
+	stats := &RepoStats{Repo: repo, ReviewCounts: new(true)}
 
 	// Get job counts by status
 	rows, err := db.Query(`
@@ -593,13 +679,12 @@ func (db *DB) GetRepoStats(repoID int64) (*RepoStats, error) {
 		}
 	}
 
-	// Get review verdict counts (P/F from output)
-	// Closed/open counts preserve the legacy prompt-job exclusion.
+	// Get review verdict counts (P/F from output).
 	reviewRows, err := db.Query(`
-		SELECT r.output, r.closed, r.verdict_bool, rj.commit_id, rj.git_ref, rj.job_type
-		FROM reviews r
-		JOIN review_jobs rj ON r.job_id = rj.id
-		WHERE rj.repo_id = ?
+		SELECT rv.output, rv.closed, rv.verdict_bool, j.commit_id, j.git_ref, j.job_type
+		FROM reviews rv
+		JOIN review_jobs j ON rv.job_id = j.id
+		WHERE j.repo_id = ? AND `+exportableReviewExpr+`
 	`, repoID)
 	if err != nil {
 		return nil, err
@@ -619,10 +704,6 @@ func (db *DB) GetRepoStats(repoID int64) (*RepoStats, error) {
 
 		job := ReviewJob{GitRef: gitRef}
 		applyReviewJobScan(&job, fields)
-
-		if job.CommitID == nil && job.GitRef == "prompt" {
-			continue
-		}
 
 		applyJobVerdict(&job, verdictBool, output, output != "" || verdictBool.Valid)
 		if job.Verdict != nil {
@@ -860,7 +941,7 @@ func deleteRepoLocalState(ctx context.Context, conn *sql.Conn, repoID int64) err
 	if _, err := conn.ExecContext(ctx, `DELETE FROM agent_hook_snoozes WHERE repo_id = ?`, repoID); err != nil {
 		return err
 	}
-	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?)`,
-		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID))
+	_, err := conn.ExecContext(ctx, `DELETE FROM daemon_state WHERE key IN (?, ?, (SELECT ? || root_path FROM repos WHERE id = ?))`,
+		fmt.Sprintf("analysis_schedule_last_run:%d", repoID), fmt.Sprintf("analysis_schedule_retry:%d", repoID), repoReviewStatePrefix, repoID)
 	return err
 }

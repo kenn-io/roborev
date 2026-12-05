@@ -469,8 +469,9 @@ type ListCommentsOutput struct {
 
 // ListReposInput holds query parameters for listing repos.
 type ListReposInput struct {
-	Branch string `query:"branch" doc:"Filter to repos with jobs on this branch"`
-	Prefix string `query:"prefix" doc:"Filter repos by path prefix"`
+	Branch       string `query:"branch" doc:"Filter to repos with jobs on this branch"`
+	Prefix       string `query:"prefix" doc:"Filter repos by path prefix"`
+	ReviewCounts bool   `query:"review_counts" doc:"Include completed review counts"`
 }
 
 // ListReposOutput is the response for GET /api/repos.

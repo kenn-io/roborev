@@ -1024,6 +1024,7 @@ func TestFindChildGitRepos(t *testing.T) {
 
 func TestFindChildGitReposHintPaths(t *testing.T) {
 	parent := t.TempDir()
+	testutil.NonGitDir(t, parent)
 
 	repoDir := filepath.Join(parent, "my-repo")
 	os.Mkdir(repoDir, 0o755)

@@ -151,7 +151,8 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/api/repos":
-						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root, "count": 3}}, "total_count": 3}))
+						assert.Equal(t, "true", r.URL.Query().Get("review_counts"))
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{{"name": "source", "root_path": root, "count": 3, "review_count": 1}}, "total_count": 3}))
 					case "/api/repos/detail":
 						assert.Equal(t, "false", r.URL.Query().Get("by_path"))
 						identifier := r.URL.Query().Get("identifier")
@@ -161,7 +162,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 						} else {
 							assert.Equal(t, "source", identifier)
 						}
-						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": repo, "total_jobs": 3, "queued_jobs": 1, "completed_jobs": 2}))
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": repo, "review_counts": true, "total_jobs": 3, "queued_jobs": 1, "completed_jobs": 2, "open_reviews": 1, "closed_reviews": 1}))
 					default:
 						var body map[string]any
 						require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -186,21 +187,55 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			cases := map[string]struct {
 				args   []string
 				want   []string
-				output string
+				output []string
 			}{
-				"list":   {[]string{"list"}, []string{"GET /api/repos"}, "Total: 1 repositories, 3 reviews"},
-				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, "Jobs:       3 total"},
-				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, `Renamed repository to "friendly"`},
-				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, `Moved repository "source" to ` + newPath},
-				"delete": {[]string{"delete", "--cascade", "--yes", "source"}, []string{"GET /api/repos/detail", "POST /api/repos/delete"}, `Deleted repository "source" and 3 jobs`},
-				"merge":  {[]string{"merge", "--yes", "source", "target"}, []string{"GET /api/repos/detail", "GET /api/repos/detail", "POST /api/repos/merge"}, `Merged 3 jobs from "source" into "target"`},
+				"list":   {[]string{"list"}, []string{"GET /api/repos"}, []string{"Total: 1 repositories, 1 reviews", root + "  1"}},
+				"show":   {[]string{"show", "source"}, []string{"GET /api/repos/detail"}, []string{"Jobs:       3 total", "Reviews:    2 total"}},
+				"rename": {[]string{"rename", "source", "friendly"}, []string{"POST /api/repos/rename"}, []string{`Renamed repository to "friendly"`}},
+				"move":   {[]string{"move", "source", newPath}, []string{"GET /api/repos/detail", "POST /api/repos/move"}, []string{`Moved repository "source" to ` + newPath}},
+				"delete": {[]string{"delete", "--cascade", "--yes", "source"}, []string{"GET /api/repos/detail", "POST /api/repos/delete"}, []string{`Deleted repository "source" and 3 jobs`}},
+				"merge":  {[]string{"merge", "--yes", "source", "target"}, []string{"GET /api/repos/detail", "GET /api/repos/detail", "POST /api/repos/merge"}, []string{`Merged 3 jobs from "source" into "target"`}},
 			}
 			tc := cases[action]
 			command := repoCmd()
 			command.SetArgs(tc.args)
 			output := captureStdout(t, func() { require.NoError(t, command.Execute()) })
 			assert.Equal(t, tc.want, calls)
-			assert.Contains(t, output, tc.output)
+			for _, want := range tc.output {
+				assert.Contains(t, output, want)
+			}
+		})
+	}
+}
+
+func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		path     string
+		response map[string]any
+	}{
+		{"list", []string{"list"}, "/api/repos", map[string]any{"repos": []map[string]any{{"name": "source", "root_path": "/source", "count": 3}, {"name": "other", "root_path": "/other", "count": 2}}, "total_count": 5}},
+		{"show", []string{"show", "source"}, "/api/repos/detail", map[string]any{"repo": map[string]any{"id": 11, "name": "source", "root_path": "/source", "created_at": "2026-01-01T00:00:00Z"}, "open_reviews": 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			NewMockDaemon(t, MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+					if r.URL.Path != tc.path {
+						return false
+					}
+					w.Header().Set("Content-Type", "application/json")
+					require.NoError(t, json.NewEncoder(w).Encode(tc.response))
+					return true
+				},
+			})
+			cmd := repoCmd()
+			cmd.SetArgs(tc.args)
+			output := captureStdout(t, func() {
+				err := cmd.Execute()
+				require.ErrorContains(t, err, "upgrade the daemon")
+			})
+			assert.Empty(t, output)
 		})
 	}
 }
@@ -297,7 +332,7 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 						assert.Equal(t, map[string]any{"identifier": root, "name": "friendly", "by_path": true}, body)
 					}
 					w.Header().Set("Content-Type", "application/json")
-					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}}))
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}, "review_counts": true}))
 					return true
 				},
 			})

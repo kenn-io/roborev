@@ -5,6 +5,13 @@ description: Release history for roborev
 
 All notable changes to roborev, grouped by minor release.
 
+## Unreleased
+
+**Upgrade notes**
+
+- When using `--server`, `repo show` requires a daemon from this release or
+    later. `repo list` also requires one when repositories are present.
+
 ## 0.77.0
 
 <small>2026-12-01</small>

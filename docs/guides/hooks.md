@@ -44,6 +44,10 @@ Hooks are configured as `[[hooks]]` entries in your global
 `~/.roborev/config.toml` or per-repo `.roborev.toml`. Each hook has an `event`
 to match and either a `command` to run or a built-in `type`.
 
+When the daemon begins stopping hooks, shell hooks have 5 seconds to finish. The
+daemon kills any shell still running and names it in its log. Child processes
+may continue running.
+
 ```toml
 [[hooks]]
 event = "review.failed"

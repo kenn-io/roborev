@@ -20,6 +20,10 @@ roborev repo delete old-project       # Remove from tracking
 roborev repo merge source target      # Merge reviews into another repo
 ```
 
+`repo list` and `repo show` count completed reviews, including one review per
+panel. Queued and failed jobs are excluded. When using `--server`, both commands
+require a daemon from this release or later.
+
 ## Subcommands
 
 | Command | Description |
@@ -97,6 +101,53 @@ When you `repo rename` a repository whose stored root path no longer exists on
 disk, roborev now hints you toward `repo move` so reviews do not silently desync
 from the new directory.
 
+### Changing a Repository's Remote
+
+Switching `origin` between SSH and HTTPS keeps the checkout tracked, and
+[agent reminders](/docs/agent-hook/) continue:
+
+```bash
+git remote set-url origin https://github.com/acme/app.git
+# was git@github.com:acme/app.git; reminders continue
+```
+
+The SSH address can use `ssh://` or SCP syntax, such as
+`git@github.com:acme/app.git` or `github.com:acme/app.git`. An SCP-style path
+must be relative: `git@github.com:/acme/app.git` does not match HTTPS.
+
+On that switch, roborev compares the host and path of the two addresses. It
+ignores host case, a trailing `.git`, a username, and the default port (22 for
+SSH, 443 for HTTPS). An `http://` address doesn't count as HTTPS.
+
+Any other change turns off agent reminders for the checkout, because the path
+may now hold a different repository. That includes a renamed repository, a new
+host, and an edit that keeps the transport, such as dropping `.git` from an SSH
+address. `roborev doctor` reports both addresses:
+
+```text
+registered as github.com/acme/app, but origin is now github.com/acme/new-app
+```
+
+When both addresses share a host and path, doctor shows them in full, without
+credentials. When the identity comes from a `.roborev-id` file or a remote other
+than `origin`, doctor says "its identity" instead of "origin".
+
+If it is the same repository under a new address, run this from the main
+checkout, at the path doctor names:
+
+```bash
+roborev repo move . .
+```
+
+This records the new address, moves the checkout's earlier reviews on this
+machine to it, and turns reminders back on. Don't run it when the checkout now
+holds a different repository.
+
+A valid `.roborev-id` file sets the identity instead of `origin`. Reminders
+continue only while it matches the registered identity exactly. After removing
+it, reminders continue across a supported SSH/HTTPS switch when the former ID
+and remote name the same repository.
+
 ### Consolidate Duplicates
 
 The merge command consolidates duplicate entries (e.g., from symlinks or path
@@ -121,12 +172,22 @@ You can have multiple local clones of the same remote repository (e.g.,
 `~/project-main` and `~/project-feature`). Each clone is tracked separately in
 roborev while sharing the same repository identity for sync purposes.
 
-When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), reviews from
-teammates are intelligently matched:
+When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
+checkout with the same remote, including SSH and HTTPS addresses for the same
+host and path. An exact identity match takes priority. If multiple checkouts
+match equally, sync uses a placeholder repository. Jobs already pulled stay in
+their existing repository, along with their commits and later reviews.
+Equivalent remote matching requires both the job and checkout to have a Git
+remote identity. An SSH URL using `ssh://` can match HTTPS when the host and
+path match. SCP-style absolute paths such as `host:/abs/path` and `.roborev-id`
+identities match only by exact identity. Older jobs can match equivalent remotes
+after their originating machine records their identity source and syncs. A
+checkout whose source cannot be verified matches only by exact identity.
 
-- If you have exactly one local clone with that identity, synced reviews appear
-    there
-- If you have multiple clones, a placeholder repo is created to avoid ambiguity
+SSH and HTTPS matching assumes the same host and path serve the same repository.
+If a host maps an SSH path and the matching HTTPS path to different
+repositories, sync can place jobs under the wrong checkout. To prevent this,
+give each repository a distinct `.roborev-id`, shared by its checkouts.
 
 ## How Repositories Are Tracked
 

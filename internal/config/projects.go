@@ -69,13 +69,9 @@ func projectRemoteIdentity(remote string) string {
 		}
 		host, repo = u.Host, u.Path
 	} else {
-		// SCP-style remotes: [user@]host:owner/repository.git.
-		if _, after, ok := strings.Cut(remote, "@"); ok {
-			remote = after
-		}
 		var ok bool
-		host, repo, ok = strings.Cut(remote, ":")
-		if !ok || strings.ContainsAny(host, `/\`) {
+		host, repo, ok = scpHostPath(remote)
+		if !ok {
 			return ""
 		}
 	}

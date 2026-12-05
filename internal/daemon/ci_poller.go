@@ -23,6 +23,7 @@ import (
 	"uuid"
 
 	googlegithub "github.com/google/go-github/v93/github"
+	gitcmd "go.kenn.io/kit/git/cmd"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -164,6 +165,7 @@ type CIPoller struct {
 	pollStopping       bool
 	eventsStopping     bool
 	prCommentIDs       map[ciPRKey]int64                // guarded by mu
+	refusedPanelPosts  map[int64]bool                   // guarded by mu
 	skipPublished      map[ciSkipKey]string             // guarded by mu
 	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
 	monitoredRepos     []string                         // last successful discovery; guarded by mu
@@ -228,6 +230,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		pollErrors:         make(map[ciPollTarget]ciPollFailure),
 		skipPublished:      make(map[ciSkipKey]string),
 		prCommentIDs:       make(map[ciPRKey]int64),
+		refusedPanelPosts:  make(map[int64]bool),
 		dispatchingRetries: make(map[ciPollTarget]int),
 		codeowners:         make(map[ciCodeownersKey]ciCodeowners),
 		trustedActors:      make(map[string]map[string]struct{}),
@@ -562,6 +565,7 @@ func (p *CIPoller) poll(ctx context.Context) {
 }
 
 func (p *CIPoller) pollRepo(ctx context.Context, ghRepo string, cfg *config.Config) error {
+	ctx = context.WithValue(ctx, ciFetchStalledKey{}, new(error))
 	// Clear the cache so heads not yet reviewed, including those skipped by
 	// the author filter, see current ownership on each poll.
 	p.forgetCodeowners(ghRepo)
@@ -2075,9 +2079,9 @@ func (p *CIPoller) ensureClone(
 	}
 
 	// Resolve identity from the cloned repo's remote.
-	identity := config.ResolveRepoIdentity(clonePath, nil)
+	identity, source := config.ResolveRepoIdentitySource(clonePath, nil)
 
-	repo, err := p.db.GetOrCreateRepo(clonePath, identity)
+	repo, err := p.db.GetOrCreateRepo(clonePath, identity, source)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"register cloned repo %s: %w", ghRepo, err,
@@ -2506,21 +2510,54 @@ func (p *CIPoller) listOpenPRs(ctx context.Context, ghRepo string) ([]ghPR, erro
 	return prs, nil
 }
 
-// gitFetchCtx runs git fetch in the repo with context for cancellation.
-func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	// Name origin: without a remote, fetch follows the checked-out branch's
-	// remote, which in a registered checkout can be a contributor's fork.
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "--prune", "origin")
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, string(out))
+// ciGitFetchTimeout bounds the serial poll pass to one default poll interval per stalled repo.
+var ciGitFetchTimeout = 5 * time.Minute
+
+type ciFetchStalledKey struct{}
+
+func ciFetchStalled(ctx context.Context) error {
+	if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+		return *stalled
 	}
 	return nil
+}
+
+func ciGitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := (gitcmd.Runner{DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
+	cmd.Env = env
+	return cmd
+}
+
+func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Context) error) error {
+	if err := ciFetchStalled(ctx); err != nil {
+		return err
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
+	defer cancel()
+	unlock, err := lockGitMetadataContext(fetchCtx, repoPath)
+	if err == nil {
+		defer unlock()
+		err = fetch(fetchCtx)
+	}
+	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+			*stalled = err
+		}
+	}
+	return err
+}
+
+// gitFetchCtx runs git fetch in the repo with context for cancellation.
+func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		// Name origin: without a remote, fetch follows the checked-out branch's
+		// remote, which in a registered checkout can be a contributor's fork.
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin").CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, string(out))
+		}
+		return nil
+	})
 }
 
 // gitFetchPRHead makes the PR head commit the GitHub API reported available in
@@ -2528,20 +2565,15 @@ func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 // the commit by SHA. It does not use pull/<N>/head: GitHub can leave that ref
 // on an older commit for hours after a fork force-push.
 func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "origin", headSHA)
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
-	}
-	return gitHasCommit(ctx, repoPath, headSHA, env)
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
+			return nil
+		}
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA).CombinedOutput(); err != nil {
+			return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
+		}
+		return gitHasCommit(ctx, repoPath, headSHA, env)
+	})
 }
 
 // gitHasCommit reports, with git's diagnostics, whether sha names a commit
@@ -2666,15 +2698,23 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 // finalizePanelStatus records comment delivery and the final status intent
 // together, so a failed status write never requires another PR comment.
 func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) {
+	p.finalizePanelStatusWithFailure(row, outcome, state, description, nil)
+}
+
+func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome, state, description string, onFailure func()) bool {
 	if err := p.db.MarkPanelPosted(row.ID, outcome, state, description); err != nil {
 		log.Printf("CI poller: error finalizing panel %d: %v", row.ID, err)
+		if onFailure != nil {
+			onFailure()
+		}
 		p.releasePanelClaim(row.ID)
-		return
+		return false
 	}
 	p.deliverPanelFinalStatus(storage.CIPanelFinalStatus{
 		PanelID: row.ID, GithubRepo: row.GithubRepo, HeadSHA: row.HeadSHA,
 		State: state, Description: description,
 	})
+	return true
 }
 
 func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
@@ -2685,6 +2725,13 @@ func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
 	}
 	if !won {
 		return // another path is posting this run
+	}
+	p.mu.Lock()
+	refused := p.refusedPanelPosts[row.ID]
+	p.mu.Unlock()
+	if refused {
+		p.finalizeRefusedPanel(row)
+		return
 	}
 
 	if !p.guardPanelPostTarget(ctx, row) {
@@ -3039,10 +3086,8 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	return panelCommentPublication{body: body, clean: prepared.IsClean(), whenClean: whenClean}, nil
 }
 
-// handlePanelPostError resolves a failed comment post: a permanent GitHub access
-// error abandons the run (error status + terminal attempt + posted_at, never
-// retry); any other (transient) error sets an error status and releases the
-// claim for a later sweep.
+// handlePanelPostError abandons permanent failures and releases the claim for
+// transient failures so a later sweep can retry.
 func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 	log.Printf("CI poller: error posting panel comment for %s#%d: %v",
 		row.GithubRepo, row.PRNumber, postErr)
@@ -3050,11 +3095,31 @@ func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 		p.abandonPanelPost(row, "Review failed to post", "inaccessible GitHub repo/PR")
 		return
 	}
-	if statusErr := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); statusErr != nil {
-		log.Printf("CI poller: failed to set error status for %s@%s: %v",
-			row.GithubRepo, row.HeadSHA, statusErr)
+	if isPermanentCommentRefusal(postErr) {
+		p.mu.Lock()
+		p.refusedPanelPosts[row.ID] = true
+		p.mu.Unlock()
+		p.finalizeRefusedPanel(row)
+		return
 	}
+	p.setPanelPostErrorStatus(row)
 	p.releasePanelClaim(row.ID)
+}
+
+func (p *CIPoller) setPanelPostErrorStatus(row *storage.CIPanel) {
+	if err := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); err != nil {
+		log.Printf("CI poller: failed to set error status for %s@%s: %v", row.GithubRepo, row.HeadSHA, err)
+	}
+}
+
+func (p *CIPoller) finalizeRefusedPanel(row *storage.CIPanel) {
+	if p.finalizePanelStatusWithFailure(row, storage.PanelOutcomeAbandoned, "error", "Review failed to post", func() {
+		p.setPanelPostErrorStatus(row)
+	}) {
+		p.mu.Lock()
+		delete(p.refusedPanelPosts, row.ID)
+		p.mu.Unlock()
+	}
 }
 
 func (p *CIPoller) abandonPanelPost(row *storage.CIPanel, statusDesc, reason string) {
@@ -3772,6 +3837,27 @@ func isPermanentGitHubAccessError(err error) bool {
 	default:
 		return false
 	}
+}
+
+// isPermanentCommentRefusal excludes spam responses, which can succeed on retry.
+func isPermanentCommentRefusal(err error) bool {
+	var githubErr *googlegithub.ErrorResponse
+	if !errors.As(err, &githubErr) || githubErr.Response == nil || githubErr.Response.StatusCode != http.StatusUnprocessableEntity || githubErr.Response.Request == nil || githubErr.Response.Request.Method == http.MethodGet {
+		return false
+	}
+	isSpam := func(message string) bool {
+		message = strings.ToLower(message)
+		return strings.Contains(message, "too quickly") || strings.Contains(message, "spam")
+	}
+	if isSpam(githubErr.Message) {
+		return false
+	}
+	for _, detail := range githubErr.Errors {
+		if isSpam(detail.Message) {
+			return false
+		}
+	}
+	return true
 }
 
 func loadCIRepoConfig(repoPath string) (ciRepoConfigSource, error) {

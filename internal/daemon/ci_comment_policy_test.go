@@ -36,6 +36,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "upsert existing", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
+		{name: "upsert refused", upsert: true, existing: true, patchStatus: 422, outcome: "abandoned", state: "error", patches: 1},
 		{name: "upsert transient", upsert: true, existing: true, patchStatus: 500, state: "error", patches: 1},
 		{name: "verbatim prose", prose: true, outcome: "review_posted", state: "success", posts: 1},
 		{name: "raw fallback", fallback: true, outcome: "review_posted", state: "success", posts: 1},
@@ -67,9 +68,12 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 					assert.Contains(t, body.Body, "No findings at or above high severity.")
 					w.WriteHeader(tc.patchStatus)
-					if tc.patchStatus == 403 {
+					switch tc.patchStatus {
+					case 403:
 						_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
-					} else {
+					case 422:
+						_, _ = fmt.Fprint(w, `{"message":"Validation Failed","errors":[{"resource":"IssueComment","field":"body","code":"custom","message":"body is too long"}]}`)
+					default:
 						_, _ = fmt.Fprint(w, `{"id":42}`)
 					}
 				case http.MethodPost:

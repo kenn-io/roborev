@@ -8,15 +8,69 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	repo.Run("checkout", "-b", "first")
+	first := repo.CommitFile("first.go", "package source\n", "First change")
+	repo.Run("checkout", "main")
+	repo.Run("checkout", "-b", "second")
+	second := repo.CommitFile("second.go", "package source\n", "Second change")
+	repo.Run("checkout", "main")
+	chdir(t, repo.Dir)
+	verdict := "F"
+	firstTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	secondTime := firstTime.Add(time.Minute)
+	jobs := []storage.ReviewJob{
+		{ID: 1, GitRef: first, Branch: "first", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &firstTime},
+		{ID: 2, GitRef: second, Branch: "second", Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: &verdict, FinishedAt: &secondTime},
+	}
+	pending := storage.ReviewJob{ID: 7, GitRef: first, Status: storage.JobStatusRunning, JobType: storage.JobTypeReview}
+	_ = newMockDaemonBuilder(t).
+		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("id") != "" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Query().Get("git_ref") == first {
+				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{pending}})
+				return
+			}
+			writeJSON(w, map[string]any{"jobs": jobs})
+		}).
+		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }).Build()
+	old := daemon.WaitOutageLimit
+	daemon.WaitOutageLimit = time.Nanosecond
+	t.Cleanup(func() { daemon.WaitOutageLimit = old })
+	name := "refine-all-branches-outage-test"
+	agent.Register(&agent.FakeAgent{NameStr: name})
+	t.Cleanup(func() { agent.Unregister(name) })
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var err error
+	output := captureOutput(t, func() error {
+		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, quiet: true, agentName: name, maxIterations: 2, unsafeFlagChanged: true})
+		return nil
+	})
+	var unreachable *daemon.DaemonUnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.EqualValues(t, 7, unreachable.JobID)
+	assert.Contains(t, output, `Refining branch "first"`)
+	assert.NotContains(t, output, `Refining branch "second"`)
+	assert.Equal(t, "main", repo.Run("branch", "--show-current"))
+}
 
 func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 	for _, branchChange := range []bool{false, true} {

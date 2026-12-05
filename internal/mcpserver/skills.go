@@ -21,7 +21,7 @@ func newSkillsCatalog() *mcpskills.Catalog {
 		Entry:    workflow,
 		Markdown: guidanceMarkdown,
 	}}, guides...)
-	catalog, err := mcpskills.New(mcpskills.Config{ToolName: "roborev.skills", Guides: guides})
+	catalog, err := mcpskills.New(mcpskills.Config{ToolName: "roborev_skills", Guides: guides})
 	if err != nil {
 		panic(fmt.Errorf("configure bundled MCP guides: %w", err))
 	}

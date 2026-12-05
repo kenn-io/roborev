@@ -126,6 +126,17 @@ describe("App", () => {
         review_min_severity: "",
         auto_close_passing_reviews: false,
         overrides: [],
+        max_workers: 4,
+        job_timeout_minutes: 30,
+        prompt_retention_days: 0,
+        job_log_retention_days: 14,
+        budget: {
+          enabled: false,
+          daily_limit_cents: 0,
+          reserve_floor_cents: 0,
+          agent_costs: {},
+        },
+        pinned_max_workers: 0,
         agents: [],
       });
     });

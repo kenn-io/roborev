@@ -100,6 +100,25 @@ func TestHandleBatchJobs(t *testing.T) {
 		}
 	})
 
+	t.Run("digest survives batch serialization", func(t *testing.T) {
+		row, err := db.GetReviewByJobID(job1.ID)
+		require.NoError(t, err)
+		want, err := storage.StructuredOutputDigest(row.StructuredOutput)
+		require.NoError(t, err)
+		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {job1.ID}})
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp struct {
+			Results map[int64]storage.JobWithReview `json:"results"`
+		}
+		testutil.DecodeJSON(t, w, &resp)
+		require.NotNil(t, resp.Results[job1.ID].Review)
+		got, err := storage.StructuredOutputDigest(resp.Results[job1.ID].Review.StructuredOutput)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+
 	t.Run("wrong method fails", func(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs/batch", nil)
 		w := httptest.NewRecorder()

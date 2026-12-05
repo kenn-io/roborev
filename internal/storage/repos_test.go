@@ -432,6 +432,37 @@ func TestMoveRepo(t *testing.T) {
 	})
 }
 
+func TestRepoReviewStateLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"move", "merge", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			defer db.Close()
+			ctx := t.Context()
+			source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
+			require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
+			switch operation {
+			case "move":
+				newPath := filepath.Join(t.TempDir(), "moved")
+				require.NoError(t, db.MoveRepo(source.ID, newPath, ""))
+				state, err := db.RepoReviewState(ctx, newPath)
+				require.NoError(t, err)
+				assert.Equal(t, RepoReviewsPaused, state)
+			case "merge":
+				target := createRepo(t, db, filepath.Join(t.TempDir(), "target"))
+				_, err := db.MergeRepos(source.ID, target.ID)
+				require.NoError(t, err)
+			case "delete":
+				require.NoError(t, db.DeleteRepo(source.ID, false))
+			}
+			state, err := db.RepoReviewState(ctx, source.RootPath)
+			require.NoError(t, err)
+			assert.Empty(t, state)
+		})
+	}
+}
+
 func TestListRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -499,7 +530,10 @@ func TestGetRepoByName(t *testing.T) {
 
 func TestFindRepo(t *testing.T) {
 	t.Parallel()
+	// SQLite CURRENT_TIMESTAMP has 1-second UTC resolution.
+	before := time.Now().UTC().Truncate(time.Second)
 	db, repo := setupDBAndRepo(t, "findrepo-test")
+	after := time.Now().UTC()
 	initialPath := repo.RootPath
 
 	t.Run("find by path", func(t *testing.T) {
@@ -521,8 +555,8 @@ func TestFindRepo(t *testing.T) {
 		require.NoError(t, err, "FindRepo failed: %v")
 
 		assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
-		// Should be recent (within the last minute)
-		assert.LessOrEqual(t, time.Since(found.CreatedAt), time.Minute)
+		assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
+		assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
 	})
 
 	t.Run("not found", func(t *testing.T) {
@@ -591,7 +625,7 @@ func TestGetRepoStats(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 0, stats.PassedReviews)
 		assert.Equal(t, 0, stats.FailedReviews)
-		assert.Equal(t, 1, stats.OpenReviews)
+		assert.Equal(t, 0, stats.OpenReviews)
 	})
 
 	t.Run("closed reviews counted", func(t *testing.T) {
@@ -1247,4 +1281,41 @@ func TestRenameRepoByNameReturnsSelectedRepo(t *testing.T) {
 	assert.Equal(t, target.Name, stored.Name)
 	_, err = db.RenameRepoByName("missing", "friendly")
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestRepoReviewCountsMatchExport(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "review-counts")
+	empty, err := db.GetOrCreateRepo("/empty-review-counts")
+	require.NoError(t, err)
+	commit := createCommit(t, db, repo.ID, "failed-review")
+	failed := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+	claimJob(t, db, "worker")
+	_, err = db.FailJob(failed.ID, "worker", "agent error")
+	require.NoError(t, err)
+	commit = createCommit(t, db, repo.ID, "queued-review")
+	enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+	panel := testUUID("review-count-panel")
+	for i, name := range []string{"one", "two", "three"} {
+		seedPanelExportJob(t, db, repo.ID, panel, "member", name, i, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	}
+	seedPanelExportJob(t, db, repo.ID, panel, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:02", "No issues found.")
+
+	repos, _, err := db.ListReposWithReviewCounts(WithRepoReviewCounts())
+	require.NoError(t, err)
+	require.Len(t, repos, 2)
+	counts := make(map[string]int)
+	for _, r := range repos {
+		require.NotNil(t, r.ReviewCount)
+		counts[r.RootPath] = *r.ReviewCount
+	}
+	assert.Equal(t, map[string]int{repo.RootPath: 1, empty.RootPath: 0}, counts)
+	stats, err := db.GetRepoStats(repo.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stats.ReviewCounts)
+	assert.Equal(t, 1, stats.OpenReviews)
+	assert.Equal(t, 0, stats.ClosedReviews)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileMetadata, Repo: repo.Name, Limit: 10})
+	require.NoError(t, err)
+	assert.Len(t, page.Reviews, counts[repo.RootPath])
 }

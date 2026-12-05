@@ -70,13 +70,11 @@ func TestAcquirePostCommitBatchLockTimesOutOnStuckHolder(t *testing.T) {
 	// A stuck or suspended holder must not block later hooks (and with them
 	// the user's commits) indefinitely: the waiter bails, its checkpoint
 	// stays unchanged, and the next hook run retries the same range.
-	start := time.Now()
 	second, err := acquirePostCommitBatchLock(t.Context(), repo.Dir)
 	if second != nil {
 		defer func() { _ = second() }()
 	}
-	require.Error(t, err)
-	assert.Less(t, time.Since(start), 5*time.Second)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestPostCommitBatchStateRoundTrip(t *testing.T) {

@@ -40,6 +40,18 @@ func TestReadFileCancelledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestGetRemoteURLCtx(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.AddRemote("upstream", "https://example.com/team/upstream.git")
+	assert.Equal(t, "https://example.com/team/upstream.git", GetRemoteURLCtx(t.Context(), repo.Dir, ""))
+	repo.AddRemote("origin", "https://example.com/team/origin.git")
+	assert.Equal(t, "https://example.com/team/origin.git", GetRemoteURLCtx(t.Context(), repo.Dir, ""))
+	assert.Equal(t, "https://example.com/team/upstream.git", GetRemoteURLCtx(t.Context(), repo.Dir, "upstream"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Empty(t, GetRemoteURLCtx(ctx, repo.Dir, ""))
+}
+
 func runGitHookPWDHelper() int {
 	cwd, err := os.Getwd()
 	if err != nil {

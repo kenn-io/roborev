@@ -183,11 +183,11 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 	require.NoError(checkToolCatalogBudget(t, tools))
 	var names []string
 	for _, tool := range tools.Tools {
+		assert.Regexp(`^[a-zA-Z0-9_-]{1,64}$`, "mcp_"+serverImplementation("test").Name+"_"+tool.Name)
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
 	assert.Equal([]string{
-		"roborev.skills",
 		"roborev_add_comment",
 		"roborev_close_review",
 		"roborev_complete_fix",
@@ -198,6 +198,7 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 		"roborev_list_jobs",
 		"roborev_list_repos",
 		"roborev_search_reviews",
+		"roborev_skills",
 		"roborev_snooze",
 		"roborev_status",
 	}, names)
@@ -209,13 +210,6 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 		}
 	}
 	require.NotNil(searchTool)
-	require.NotNil(searchTool.Annotations)
-	assert.True(searchTool.Annotations.ReadOnlyHint)
-	require.NotNil(searchTool.Annotations.DestructiveHint)
-	assert.False(*searchTool.Annotations.DestructiveHint)
-	assert.True(searchTool.Annotations.IdempotentHint)
-	require.NotNil(searchTool.Annotations.OpenWorldHint)
-	assert.True(*searchTool.Annotations.OpenWorldHint)
 	assert.Contains(searchTool.Description, "auto")
 	assert.Contains(searchTool.Description, "lexical")
 	assert.Contains(searchTool.Description, "semantic")

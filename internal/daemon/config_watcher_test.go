@@ -220,21 +220,17 @@ job_timeout_minutes = 30
 				}, "LastReloadedAt should be zero initially, got %v", h.Watcher.LastReloadedAt())
 			}
 
+			before := time.Now()
 			h.updateConfigAndWait(t, tt.updateConfig)
+			after := time.Now()
 
 			tt.validate(t, h.Watcher.Config())
 
-			// Verify LastReloadedAt was updated and is recent
-			if h.Watcher.LastReloadedAt().IsZero() {
-				assert.Condition(t, func() bool {
-					return false
-				}, "LastReloadedAt should not be zero after reload")
-			}
-			if time.Since(h.Watcher.LastReloadedAt()) > 5*time.Second {
-				assert.Condition(t, func() bool {
-					return false
-				}, "LastReloadedAt should be recent (within 5s), got %v", h.Watcher.LastReloadedAt())
-			}
+			// Verify LastReloadedAt was recorded during the reload.
+			reloadedAt := h.Watcher.LastReloadedAt()
+			assert.False(t, reloadedAt.IsZero(), "LastReloadedAt should not be zero after reload")
+			assert.False(t, reloadedAt.Before(before), "LastReloadedAt %v should not predate reload start %v", reloadedAt, before)
+			assert.False(t, reloadedAt.After(after), "LastReloadedAt %v should not postdate reload completion %v", reloadedAt, after)
 		})
 	}
 }

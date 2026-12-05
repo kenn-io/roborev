@@ -23,8 +23,8 @@ CLI. See [MCP setup](../integrations/mcp.md) for both transports and combined
 hook installation.
 
 An MCP client can also read these bundled guides without installing skills. Call
-`roborev.skills {}` for the catalog, then
-`roborev.skills {"name":"roborev-fix"}` for a named guide, or select `workflow`
+`roborev_skills {}` for the catalog, then
+`roborev_skills {"name":"roborev-fix"}` for a named guide, or select `workflow`
 for navigation and CLI-to-tool differences. Reading guidance does not invoke a
 skill or authorize its workflow. See
 [MCP guides](../integrations/mcp.md#read-bundled-skills).

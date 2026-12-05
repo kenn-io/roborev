@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -80,6 +81,7 @@ type doctorDaemon interface {
 	FailedJobs(ctx context.Context, since time.Time) ([]generated.ReviewJob, error)
 	Summary(ctx context.Context) (*generated.Summary, error)
 	RepoTracked(ctx context.Context, repo string) (bool, error)
+	RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error)
 }
 
 func doctorCmd() *cobra.Command {
@@ -413,4 +415,18 @@ func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, e
 		return false, daemonRequestError("resolve repository", err)
 	}
 	return resp.Tracked, nil
+}
+
+func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error) {
+	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
+	})
+	if err != nil {
+		var status interface{ StatusCode() int }
+		if errors.As(err, &status) && status.StatusCode() == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, daemonRequestError("get repository", err)
+	}
+	return &resp.Repo, nil
 }

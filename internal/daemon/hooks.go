@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +33,8 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+const hookOutputWaitDelay = time.Second
+
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
 	cfgGetter     ConfigGetter
@@ -40,6 +44,9 @@ type HookRunner struct {
 	stopCh        chan struct{}
 	idleCh        chan chan struct{}
 	wg            sync.WaitGroup
+	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
+	cancelShell   context.CancelFunc
+	shutdownGrace time.Duration
 	newKataClient func(workdir string) kata.Client
 }
 
@@ -49,6 +56,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		logger = log.Default()
 	}
 	subID, queue := broadcaster.SubscribeQueue("")
+	shellCtx, cancelShell := context.WithCancel(context.Background())
 
 	hr := &HookRunner{
 		cfgGetter:     cfgGetter,
@@ -57,6 +65,9 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		subID:         subID,
 		stopCh:        make(chan struct{}),
 		idleCh:        make(chan chan struct{}),
+		shellCtx:      shellCtx,
+		cancelShell:   cancelShell,
+		shutdownGrace: 5 * time.Second,
 		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
 
@@ -123,6 +134,15 @@ func (hr *HookRunner) Stop() {
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
 	hr.wg.Wait()
+	hr.cancelShell()
+}
+
+// Shutdown drains queued hooks, giving shell hooks a grace period to finish.
+func (hr *HookRunner) Shutdown() {
+	timer := time.AfterFunc(hr.shutdownGrace, hr.cancelShell)
+	defer timer.Stop()
+	hr.WaitUntilIdle()
+	hr.Stop()
 }
 
 // handleEvent checks all configured hooks against the event and fires matches.
@@ -352,27 +372,70 @@ func ShellEscape(s string) string {
 }
 
 // runHook executes a shell command in the given working directory.
+// Hooks outlive the event that fired them and are canceled only during shutdown.
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
-	// Hooks run detached from the event that fired them: Stop waits for
-	// running hooks to finish instead of canceling them.
-	ctx := context.Background()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Use PowerShell for reliable path handling and command execution.
 		// -NoProfile avoids loading user profiles that could slow or alter execution.
 		// -Command takes the rest as a PowerShell script string.
-		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", command)
+		cmd = exec.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
 		procutil.HideConsole(cmd)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		cmd = exec.CommandContext(hr.shellCtx, "sh", "-c", command)
 	}
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
+	var killed atomic.Bool
+	cmd.Cancel = func() error {
+		err := cmd.Process.Kill()
+		if err == nil {
+			killed.Store(true)
+		}
+		return err
+	}
 
-	output, err := cmd.CombinedOutput()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		return
+	}
+	defer reader.Close()
+	cmd.Stdout, cmd.Stderr = writer, writer
+	err = cmd.Start()
+	_ = writer.Close()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			hr.logger.Printf("Hook canceled before start at shutdown (cmd=%q dir=%q)", command, workDir)
+		} else {
+			hr.logger.Printf("Hook error (cmd=%q dir=%q): %v", command, workDir, err)
+		}
+		return
+	}
+	outputDone := make(chan []byte, 1)
+	go func() {
+		output, _ := io.ReadAll(reader)
+		outputDone <- output
+	}()
+	err = cmd.Wait()
+	var output []byte
+	select {
+	case output = <-outputDone:
+	case <-hr.shellCtx.Done():
+		select {
+		case output = <-outputDone:
+		case <-time.After(hookOutputWaitDelay):
+			_ = reader.Close()
+			output = <-outputDone
+		}
+	}
+	if killed.Load() || errors.Is(err, context.Canceled) {
+		hr.logger.Printf("Hook stopped at shutdown (cmd=%q dir=%q): shell killed; child processes may continue\n%s", command, workDir, output)
+		return
+	}
 	if err != nil {
 		hr.logger.Printf("Hook error (cmd=%q dir=%q): %v\n%s", command, workDir, err, output)
 		return

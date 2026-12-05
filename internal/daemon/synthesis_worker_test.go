@@ -1662,3 +1662,25 @@ func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {
 	assert.Equal(t, reason, stored.SkipReason)
 	assert.False(t, synthCalled, "no agent should run when every member was skipped")
 }
+
+func TestSynthesisTimeoutFailsOver(t *testing.T) {
+	const backup = "synthesis-timeout-backup"
+	// An unavailable primary resolves to the backup, which then must not run again.
+	for _, tt := range []struct{ primary, wantBackup string }{{"synthesis-timeout", backup}, {"synthesis-timeout-unavailable", ""}} {
+		t.Run(tt.primary, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			calls := 0
+			registerTimeoutAgents(t, &calls, "synthesis-timeout", backup)
+			agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{name: "synthesis-timeout-unavailable", command: "roborev-test-missing-timeout-primary"})
+			runUUID, members, synth := enqueuePanelRun(t, tc, "timeout-panel", []memberSpec{{name: "m0", agent: "test"}, {name: "m1", agent: "test"}})
+			setSynthesisAgent(t, tc, runUUID, tt.primary)
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, synth.ID)
+			require.NoError(t, err)
+			for _, member := range members {
+				completeMember(t, tc, member.ID, "test", "## Review Findings\n\n- Severity: Medium\n- Location: a.go:1\n- Problem: A\n- Fix: Fix A")
+			}
+			assertTimeoutFailsOver(t, tc, releaseAndClaimSynthesis(t, tc, runUUID), tt.wantBackup, &calls)
+		})
+	}
+}
