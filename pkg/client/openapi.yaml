@@ -2604,6 +2604,14 @@ components:
     KataComment:
       additionalProperties: false
       properties:
+        reply:
+          $ref: "#/components/schemas/CommentLink"
+        backlinks:
+          items:
+            $ref: "#/components/schemas/CommentLink"
+          type: array
+        backlinks_truncated:
+          type: boolean
         author:
           type: string
         body:
@@ -2633,11 +2641,34 @@ components:
           type: string
         uid:
           type: string
+        lineage:
+          type: string
+        history:
+          type: string
       required:
         - issue_id
         - uid
         - body
         - author
+      type: object
+    CommentLink:
+      additionalProperties: false
+      properties:
+        author: {type: string}
+        body: {type: string}
+        created_at: {format: date-time, type: string}
+        edited_at: {format: date-time, type: string}
+        handle: {type: string}
+        issue_short_id: {type: string}
+        issue_uid: {type: string}
+        kind: {type: string}
+        project_id: {format: int64, type: integer}
+        project_uid: {type: string}
+        status: {type: string}
+        target_edited: {type: boolean}
+        teammate: {type: string}
+        uid: {type: string}
+      required: [kind]
       type: object
     KataIssue:
       additionalProperties: false
@@ -2773,6 +2804,8 @@ components:
           type: string
         issue_uid:
           type: string
+        issue:
+          $ref: "#/components/schemas/KataIssue"
         message:
           type: string
         policy:
@@ -2789,6 +2822,11 @@ components:
           type: array
         state:
           type: string
+        source_output:
+          type: string
+        source_document:
+          additionalProperties: true
+          type: object
       required:
         - review_uuid
         - document_hash
