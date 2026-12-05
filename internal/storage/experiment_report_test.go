@@ -188,6 +188,10 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 				voterStatus, voterOutput = "failed", ""
 			}
 			reportFinish(t, db, members[0].ID, voterStatus, new(1.0), voterOutput)
+			if voterStatus == "done" {
+				_, err := db.Exec(`UPDATE reviews SET verdict_bool=0 WHERE job_id=?`, members[0].ID)
+				require.NoError(t, err)
+			}
 			if mode != "missing synthesis" {
 				reportFinish(t, db, synth.ID, "done", new(3.0), clean)
 			}
@@ -207,6 +211,8 @@ func TestExperimentReportPanelCompleteness(t *testing.T) {
 				require.NoError(t, err)
 				control, canonical := enqueue("complete-control", "test", true)
 				reportFinish(t, db, control[0].ID, "done", new(1.0), finding)
+				_, err = db.Exec(`UPDATE reviews SET verdict_bool=0 WHERE job_id=?`, control[0].ID)
+				require.NoError(t, err)
 				reportFinish(t, db, control[1].ID, "done", new(2.0), "")
 				reportFinish(t, db, canonical.ID, "done", new(3.0), clean)
 			}
@@ -910,4 +916,44 @@ func TestExperimentReportUnsyncedRemoteUnitPending(t *testing.T) {
 	assert.Equal("not enough data", reportMetric(t, r, "cost_per_review").State)
 	assert.Equal("not enough data", reportMetric(t, r, "job_failure_rate").State)
 	assert.Equal("not enough data", reportMetric(t, r, "duration_p50_seconds").State)
+}
+
+func TestExperimentReportDeleteRepoCascadeRemovesAssignments(t *testing.T) {
+	t.Parallel()
+	db, keepRepo := setupDBAndRepo(t, "keep-repo")
+	dropRepo, err := db.GetOrCreateRepo("/tmp/drop-repo")
+	require.NoError(t, err)
+	for _, arm := range []string{"default", "experiment"} {
+		for i := range 4 {
+			reportJob(t, db, keepRepo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
+		}
+	}
+	reportJob(t, db, dropRepo.ID, "default", "drop-standalone", new(2.0))
+	run := testUUID("drop-panel")
+	plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
+	members, synth, err := db.EnqueuePanelRun(
+		[]EnqueueOpts{{RepoID: dropRepo.ID, GitRef: "drop-panel", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
+		EnqueueOpts{RepoID: dropRepo.ID, GitRef: "drop-panel", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("experiment", "drop-panel", plan)},
+	)
+	require.NoError(t, err)
+	clean := `{"schema_version":2,"summary":"clean","verdict":"pass","findings":[]}`
+	reportFinish(t, db, members[0].ID, "done", new(1.0), clean)
+	reportFinish(t, db, synth.ID, "done", new(1.0), clean)
+
+	require.NoError(t, db.DeleteRepo(dropRepo.ID, true))
+
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert := assert.New(t)
+	assert.True(r.Integrity.Complete)
+	assert.Zero(r.Default.PendingUnits)
+	assert.Zero(r.Experiment.PendingUnits)
+	assert.Equal(4, r.Default.ReviewUnits)
+	assert.Equal(4, r.Experiment.ReviewUnits)
+	for _, name := range []string{"cost_per_review", "duration_p50_seconds", "job_failure_rate", "off_plan_rate"} {
+		m := reportMetric(t, r, name)
+		assert.True(m.Default.Complete, name)
+		assert.True(m.Experiment.Complete, name)
+		assert.NotEqual("not enough data", m.State, name)
+	}
 }

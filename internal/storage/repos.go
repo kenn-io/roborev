@@ -731,6 +731,16 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 		if _, err := conn.ExecContext(ctx, `DELETE FROM review_invocations WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?)`, repoID); err != nil {
 			return err
 		}
+		if _, err := conn.ExecContext(ctx, `
+			DELETE FROM experiment_assignments
+			WHERE (review_unit_kind = ? AND review_unit_uuid IN (
+				SELECT uuid FROM review_jobs WHERE repo_id = ? AND uuid IS NOT NULL
+			)) OR (review_unit_kind = ? AND review_unit_uuid IN (
+				SELECT panel_run_uuid FROM review_jobs WHERE repo_id = ? AND panel_run_uuid IS NOT NULL
+			))
+		`, ReviewUnitJob, repoID, ReviewUnitPanel, repoID); err != nil {
+			return err
+		}
 
 		// 3. Delete jobs for this repo
 		_, err = conn.ExecContext(ctx, `DELETE FROM review_jobs WHERE repo_id = ?`, repoID)
