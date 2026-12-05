@@ -831,3 +831,86 @@ func TestExperimentReportPanelCostEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestExperimentReportNeverStartedUnitDuration(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"canceled queued", "skipped", "canceled panel", "invoked without timestamps"} {
+		t.Run(mode, func(t *testing.T) {
+			db, repo := setupDBAndRepo(t, "duration-eligibility")
+			for _, arm := range []string{"default", "experiment"} {
+				for i := range 4 {
+					reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
+				}
+			}
+			switch mode {
+			case "canceled queued":
+				job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "extra", Agent: "test", Experiment: reportAssignment("default", "extra", `{"Agent":"test"}`)})
+				require.NoError(t, err)
+				require.NoError(t, db.CancelJob(job.ID))
+			case "skipped":
+				job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "extra", Agent: "test", Experiment: reportAssignment("default", "extra", `{"Agent":"test"}`)})
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='skipped', finished_at='2026-01-01T00:00:10Z' WHERE id=?`, job.ID)
+				require.NoError(t, err)
+			case "canceled panel":
+				run := testUUID("canceled-panel")
+				plan := `{"Members":[{"Agent":"test","PanelMemberName":"voter"}],"Synthesis":{"Agent":"test"}}`
+				members, synth, err := db.EnqueuePanelRun(
+					[]EnqueueOpts{{RepoID: repo.ID, GitRef: "extra", Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"}},
+					EnqueueOpts{RepoID: repo.ID, GitRef: "extra", Agent: "test", PanelRunUUID: &run, Experiment: reportAssignment("default", "extra", plan)},
+				)
+				require.NoError(t, err)
+				require.NoError(t, db.CancelJob(members[0].ID))
+				require.NoError(t, db.CancelJob(synth.ID))
+			case "invoked without timestamps":
+				job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "extra", Agent: "test", Experiment: reportAssignment("default", "extra", `{"Agent":"test"}`)})
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='failed', agent_invoked=1 WHERE id=?`, job.ID)
+				require.NoError(t, err)
+			}
+			r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+			require.NoError(t, err)
+			for _, name := range []string{"duration_p50_seconds", "duration_p90_seconds"} {
+				m := reportMetric(t, r, name)
+				if mode == "invoked without timestamps" {
+					assert.False(t, m.Default.Complete, name)
+					assert.Equal(t, "not enough data", m.State, name)
+				} else {
+					assert.True(t, m.Default.Complete, name)
+					assert.Equal(t, 4, m.Default.Units, name)
+					assert.Equal(t, 4, m.Default.ExpectedUnits, name)
+					assert.NotEqual(t, "not enough data", m.State, name)
+				}
+			}
+		})
+	}
+}
+
+func TestExperimentReportUnsyncedRemoteUnitPending(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "unsynced-remote")
+	for _, arm := range []string{"default", "experiment"} {
+		for i := range 4 {
+			reportJob(t, db, repo.ID, arm, fmt.Sprintf("%s-%d", arm, i), new(1.0))
+		}
+	}
+	remote := testUUID("remote-inflight")
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO experiment_assignments(
+			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
+			effective_config_hash, effective_config_json, assigned_at, source_machine_id
+		) VALUES ('job', ?, 'report-v1', 'experiment', 'remote-subject', 'frozen', '{"Agent":"test"}', '2026-01-01T00:00:00Z', 'remote-machine')`,
+		remote.String(),
+	)
+	require.NoError(t, err)
+	r, err := db.GetExperimentReport(t.Context(), "report-v1", ExperimentReportOptions{})
+	require.NoError(t, err)
+	assert := assert.New(t)
+	assert.True(r.Integrity.Complete)
+	assert.Zero(r.Integrity.IncompleteUnits)
+	assert.Equal(1, r.Experiment.PendingUnits)
+	assert.Equal(1, r.Experiment.CanonicalStatuses.Missing)
+	assert.Equal("not enough data", reportMetric(t, r, "cost_per_review").State)
+	assert.Equal("not enough data", reportMetric(t, r, "job_failure_rate").State)
+	assert.Equal("not enough data", reportMetric(t, r, "duration_p50_seconds").State)
+}

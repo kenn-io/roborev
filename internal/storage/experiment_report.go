@@ -420,8 +420,6 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	// Enrollment fixes these denominators even when the canonical job or its
 	// readable output is missing. Coverage remains visible for every metric.
 	u.expected = map[string]bool{
-		"duration_p50_seconds":         true,
-		"duration_p90_seconds":         true,
 		"fail_verdict_rate":            true,
 		"findings_critical_per_review": true,
 		"findings_high_per_review":     true,
@@ -460,6 +458,7 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 	}
 	matched := map[string]bool{}
 	var firstVoting time.Time
+	votingInvoked := false
 	failures := 0
 	invoked, deviations := 0, 0
 	offPlanUnknown := false
@@ -521,21 +520,38 @@ func aggregateExperimentUnit(u *experimentReportUnit) {
 			recorded = true
 			dollars += j.dollars.Float64
 		}
-		if (u.kind == ReviewUnitJob || (j.ref.Role == "member" && !j.nonVoting)) && !j.started.IsZero() && (firstVoting.IsZero() || j.started.Before(firstVoting)) {
+		isVoting := u.kind == ReviewUnitJob || (j.ref.Role == "member" && !j.nonVoting)
+		if isVoting && j.invoked {
+			votingInvoked = true
+		}
+		if isVoting && !j.started.IsZero() && (firstVoting.IsZero() || j.started.Before(firstVoting)) {
 			firstVoting = j.started
 		}
 	}
-	if len(matched) != len(plans) || u.canonical < 0 {
-		u.attributed = false
+	if len(u.jobs) == 0 {
+		// A valid assignment with no local jobs yet can arrive from PostgreSQL
+		// sync while the remote run is still in flight; treat it as pending
+		// rather than malformed attribution.
 		u.terminal = false
-	}
-	// Missing expected roles make work incomplete even when synthesis is finished.
-	for key := range plans {
-		if !matched[key] {
-			u.terminal = false
+	} else {
+		if len(matched) != len(plans) || u.canonical < 0 {
 			u.attributed = false
+			u.terminal = false
+		}
+		// Missing expected roles make work incomplete even when synthesis is finished.
+		for key := range plans {
+			if !matched[key] {
+				u.terminal = false
+				u.attributed = false
+			}
 		}
 	}
+	// Never-started terminal units (e.g. canceled while queued or skipped) have
+	// no review duration to measure; still expect duration when a voting agent
+	// ran or the unit is incomplete.
+	durationExpected := !u.attributed || !u.terminal || !firstVoting.IsZero() || votingInvoked
+	u.expected["duration_p50_seconds"] = durationExpected
+	u.expected["duration_p90_seconds"] = durationExpected
 	u.cost.Complete = u.attributed && u.terminal && !invokedIneligible && u.cost.EligibleComponents == u.cost.PricedComponents
 	if recorded {
 		u.cost.RecordedUSD = new(dollars)

@@ -29,7 +29,20 @@ type experimentInference struct {
 }
 
 func experimentMean(values []float64) float64 {
-	// Dividing first avoids overflowing the sum for finite large observations.
+	if len(values) == 0 {
+		return 0
+	}
+	// Shifting by values[0] avoids cumulative divide-first rounding noise on
+	// constant arms and integers while preventing overflow on large positive
+	// observations. Fall back to divide-first only if the shifted sum overflows.
+	base := values[0]
+	deltaSum := 0.0
+	for _, v := range values[1:] {
+		deltaSum += v - base
+	}
+	if !math.IsInf(deltaSum, 0) && !math.IsNaN(deltaSum) {
+		return base + deltaSum/float64(len(values))
+	}
 	mean := 0.0
 	for _, v := range values {
 		mean += v / float64(len(values))
@@ -50,65 +63,112 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 	slices.Sort(pooled)
 	n := len(defaults)
 	small := min(n, len(experimental))
+	large := len(pooled) - small
 	// Stop counting once exact enumeration exceeds the resampling budget.
-	allocations := 1.0
+	var allocations int64 = 1
 	for i := 1; i <= small; i++ {
-		allocations *= float64(len(pooled)-small+i) / float64(i)
+		allocations = allocations * int64(len(pooled)-small+i) / int64(i)
 		if allocations > experimentResamples {
 			break
 		}
 	}
 	differences := make([]float64, 0, experimentResamples)
-	difference := func(chosen []int) float64 {
-		left, right := make([]float64, 0, small), make([]float64, 0, len(pooled)-small)
+	base := pooled[0]
+	totalDeltaSum := 0.0
+	for _, v := range pooled {
+		totalDeltaSum += v - base
+	}
+	fastPath := !math.IsInf(totalDeltaSum, 0) && !math.IsNaN(totalDeltaSum)
+	var leftBuf, rightBuf []float64
+	slowDifference := func(chosen []int) float64 {
+		leftBuf, rightBuf = leftBuf[:0], rightBuf[:0]
 		j := 0
 		for i, v := range pooled {
-			if ctx.Err() != nil {
-				return 0
-			}
 			if j < len(chosen) && chosen[j] == i {
-				left = append(left, v)
+				leftBuf = append(leftBuf, v)
 				j++
 			} else {
-				right = append(right, v)
+				rightBuf = append(rightBuf, v)
 			}
 		}
-		delta := experimentMean(right) - experimentMean(left)
-		if n != small {
-			delta = -delta
-		}
-		return delta
+		return experimentMean(rightBuf) - experimentMean(leftBuf)
 	}
 	if allocations <= experimentResamples {
-		chosen := make([]int, small)
-		var enumerate func(int, int)
-		enumerate = func(depth, start int) {
-			if ctx.Err() != nil {
-				return
-			}
-			if depth == small {
-				differences = append(differences, math.Abs(difference(chosen)))
-				return
-			}
-			for i := start; i <= len(pooled)-(small-depth); i++ {
-				if ctx.Err() != nil {
+		if fastPath {
+			var enumerate func(depth, start int, leftDeltaSum float64)
+			enumerate = func(depth, start int, leftDeltaSum float64) {
+				if depth == small {
+					if ctx.Err() != nil {
+						return
+					}
+					delta := (totalDeltaSum-leftDeltaSum)/float64(large) - leftDeltaSum/float64(small)
+					differences = append(differences, math.Abs(delta))
 					return
 				}
-				chosen[depth] = i
-				enumerate(depth+1, i+1)
+				for i := start; i <= len(pooled)-(small-depth); i++ {
+					if ctx.Err() != nil {
+						return
+					}
+					enumerate(depth+1, i+1, leftDeltaSum+(pooled[i]-base))
+				}
 			}
+			enumerate(0, 0, 0)
+		} else {
+			leftBuf = make([]float64, 0, small)
+			rightBuf = make([]float64, 0, large)
+			chosen := make([]int, small)
+			var enumerate func(int, int)
+			enumerate = func(depth, start int) {
+				if depth == small {
+					if ctx.Err() != nil {
+						return
+					}
+					differences = append(differences, math.Abs(slowDifference(chosen)))
+					return
+				}
+				for i := start; i <= len(pooled)-(small-depth); i++ {
+					if ctx.Err() != nil {
+						return
+					}
+					chosen[depth] = i
+					enumerate(depth+1, i+1)
+				}
+			}
+			enumerate(0, 0)
 		}
-		enumerate(0, 0)
 	} else {
 		result.Approximate = true
 		rng := rand.New(rand.NewPCG(0x726f626f, 0x726576))
+		perm := make([]int, len(pooled))
+		for i := range perm {
+			perm[i] = i
+		}
+		var chosen []int
+		if !fastPath {
+			leftBuf = make([]float64, 0, small)
+			rightBuf = make([]float64, 0, large)
+			chosen = make([]int, small)
+		}
 		for range experimentResamples {
 			if err := ctx.Err(); err != nil {
 				return experimentInference{}, err
 			}
-			indices := rng.Perm(len(pooled))[:small]
-			slices.Sort(indices)
-			differences = append(differences, math.Abs(difference(indices)))
+			leftDeltaSum := 0.0
+			for i := range small {
+				j := i + rng.IntN(len(pooled)-i)
+				perm[i], perm[j] = perm[j], perm[i]
+				if fastPath {
+					leftDeltaSum += pooled[perm[i]] - base
+				}
+			}
+			if fastPath {
+				delta := (totalDeltaSum-leftDeltaSum)/float64(large) - leftDeltaSum/float64(small)
+				differences = append(differences, math.Abs(delta))
+			} else {
+				copy(chosen, perm[:small])
+				slices.Sort(chosen)
+				differences = append(differences, math.Abs(slowDifference(chosen)))
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -117,8 +177,9 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 	result.Permutations = len(differences)
 	extreme := 0
 	observed := math.Abs(result.Delta)
+	scale := max(math.Abs(pooled[0]), math.Abs(pooled[len(pooled)-1]))
 	for _, d := range differences {
-		if d >= observed || math.Abs(d-observed) <= max(d, observed)*1e-12 {
+		if d >= observed || math.Abs(d-observed) <= max(scale, d, observed)*1e-12 {
 			extreme++
 		}
 	}
@@ -135,22 +196,28 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 	defaultRNG := rand.New(rand.NewPCG(0x626f6f74, 0x7374726170))
 	experimentRNG := rand.New(rand.NewPCG(0x7375626a, 0x65637473))
 	bootstrap := make([]float64, experimentResamples)
-	resampleMean := func(values []float64, rng *rand.Rand) float64 {
-		sample := make([]float64, len(values))
-		for i := range sample {
-			if ctx.Err() != nil {
-				return 0
+	defaultShiftSafe := !math.IsInf((defaults[len(defaults)-1]-defaults[0])*float64(len(defaults)), 0)
+	experimentShiftSafe := !math.IsInf((experimental[len(experimental)-1]-experimental[0])*float64(len(experimental)), 0)
+	resampleMean := func(values []float64, shiftSafe bool, rng *rand.Rand) float64 {
+		if shiftSafe {
+			b := values[0]
+			deltaSum := 0.0
+			for range len(values) {
+				deltaSum += values[rng.IntN(len(values))] - b
 			}
-			sample[i] = values[rng.IntN(len(values))]
+			return b + deltaSum/float64(len(values))
 		}
-		slices.Sort(sample)
-		return experimentMean(sample)
+		mean := 0.0
+		for range len(values) {
+			mean += values[rng.IntN(len(values))] / float64(len(values))
+		}
+		return mean
 	}
 	for i := range bootstrap {
 		if err := ctx.Err(); err != nil {
 			return experimentInference{}, err
 		}
-		bootstrap[i] = resampleMean(experimental, experimentRNG) - resampleMean(defaults, defaultRNG)
+		bootstrap[i] = resampleMean(experimental, experimentShiftSafe, experimentRNG) - resampleMean(defaults, defaultShiftSafe, defaultRNG)
 	}
 	slices.Sort(bootstrap)
 	result.Interval = [2]float64{percentileSorted(bootstrap, .025), percentileSorted(bootstrap, .975)}
@@ -270,13 +337,17 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 			if err != nil {
 				return nil, err
 			}
-			m.Delta = new(result.Delta)
-			m.Interval = &ExperimentInterval{Low: result.Interval[0], High: result.Interval[1]}
-			m.PValue = new(result.PValue)
-			m.RandomizationThreshold = new(result.Threshold)
-			m.Approximate = result.Approximate
-			m.Permutations = result.Permutations
-			m.State, m.Reason = experimentDirection(name, result), "Exploratory, unadjusted comparison."
+			if !experimentFinite(result.Delta, result.Interval[0], result.Interval[1], result.PValue, result.Threshold) {
+				m.State, m.Reason = "not enough data", "Metric observations overflow finite comparison."
+			} else {
+				m.Delta = new(result.Delta)
+				m.Interval = &ExperimentInterval{Low: result.Interval[0], High: result.Interval[1]}
+				m.PValue = new(result.PValue)
+				m.RandomizationThreshold = new(result.Threshold)
+				m.Approximate = result.Approximate
+				m.Permutations = result.Permutations
+				m.State, m.Reason = experimentDirection(name, result), "Exploratory, unadjusted comparison."
+			}
 		}
 		if name == "refuted_per_100" || name == "confirmed_per_review" || name == "cost_per_confirmed" {
 			m.Reason = r.Labels.Reason
@@ -316,6 +387,9 @@ func experimentAllocation(defaults, experimental int, ratio *float64) Experiment
 	result.ExpectedDefault = &expectedDefault
 	result.ExpectedExperimental = &expectedExperimental
 	statistic := math.Pow(float64(defaults)-expectedDefault, 2)/expectedDefault + math.Pow(float64(experimental)-expectedExperimental, 2)/expectedExperimental
+	if !experimentFinite(statistic) {
+		return result
+	}
 	result.ChiSquare = &statistic
 	result.PValue = new(math.Erfc(math.Sqrt(statistic / 2)))
 	result.Approximate = expectedDefault < 5 || expectedExperimental < 5
@@ -325,4 +399,13 @@ func experimentAllocation(defaults, experimental int, ratio *float64) Experiment
 		result.Warning = "Small expected allocation counts make the chi-square diagnostic approximate."
 	}
 	return result
+}
+
+func experimentFinite(values ...float64) bool {
+	for _, v := range values {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
 }

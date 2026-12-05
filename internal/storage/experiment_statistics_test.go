@@ -159,3 +159,37 @@ func TestExperimentComparisonCanceled(t *testing.T) {
 	_, err := compareExperimentSubjects(ctx, []float64{1}, []float64{2})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestExperimentComparisonConstantUnequalArms(t *testing.T) {
+	t.Parallel()
+	got := compareExperimentSubjectsForTest(t, []float64{1, 1, 1, 1}, []float64{1, 1, 1, 1, 1, 1})
+	assert := assert.New(t)
+	assert.Zero(got.Delta)
+	assert.Equal([2]float64{0, 0}, got.Interval)
+	assert.Zero(got.Threshold)
+	assert.InDelta(1.0, got.PValue, 1e-12)
+}
+
+func TestExperimentComparisonZeroDifferenceTies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		d, e []float64
+	}{
+		{"integers", []float64{1, 1, 1, 5, 5, 5}, []float64{2, 2, 2, 4, 4, 4}},
+		{"decimals", []float64{0.1, 0.1, 0.5, 0.5}, []float64{0.2, 0.2, 0.4, 0.4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := compareExperimentSubjectsForTest(t, tc.d, tc.e)
+			assert.InDelta(t, 0.0, got.Delta, 1e-12)
+			assert.InDelta(t, 1.0, got.PValue, 1e-12)
+		})
+	}
+}
+
+func TestExperimentAllocationExtremeRatio(t *testing.T) {
+	t.Parallel()
+	got := experimentAllocation(0, 1, new(1e-310))
+	assert.Nil(t, got.ChiSquare)
+	assert.Nil(t, got.PValue)
+}
