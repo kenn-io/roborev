@@ -28,6 +28,13 @@ const (
 
 type statusInput struct{}
 
+type kataContextInput struct {
+	JobID      int64  `json:"job_id,omitempty"`
+	ReviewUUID string `json:"review_uuid,omitempty"`
+	Issue      string `json:"issue,omitempty"`
+	Project    string `json:"project,omitempty"`
+}
+
 // statusOutput is the subset of the daemon status that is useful to an
 // agent. It avoids types (UUIDs, nested snooze rows) whose generated JSON
 // schema does not match their JSON encoding.
@@ -176,9 +183,8 @@ func readToolAnnotations(openWorld bool) *mcp.ToolAnnotations {
 
 func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
-		Name: "roborev_status",
-		Description: "Report roborev daemon version, queue counts, and worker usage. " +
-			"Call this first to confirm the daemon is reachable.",
+		Name:        "roborev_status",
+		Description: "Report daemon status and queue counts.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.status))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -199,6 +205,12 @@ func (s *Server) registerTools() {
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "roborev_get_kata_context",
+		Description: "",
+		Annotations: readToolAnnotations(true),
+		InputSchema: kataContextInputSchema(), OutputSchema: &jsonschema.Schema{Type: "object"},
+	}, wrapTool(s.getKataContext))
+	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
 		Description: "Return the full review output, verdict, and finding counts for a job id " +
 			"or the latest review of a commit SHA.",
@@ -218,6 +230,12 @@ func (s *Server) registerTools() {
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getJobOutput))
 	s.registerSearchTool()
+}
+
+func kataContextInputSchema() *jsonschema.Schema { return &jsonschema.Schema{Type: "object"} }
+
+func (s *Server) getKataContext(ctx context.Context, in kataContextInput) (map[string]any, error) {
+	return s.backend.GetKataContext(ctx, KataContextQuery{JobID: in.JobID, ReviewUUID: in.ReviewUUID, Issue: in.Issue, Project: in.Project})
 }
 
 func (s *Server) registerSearchTool() {
