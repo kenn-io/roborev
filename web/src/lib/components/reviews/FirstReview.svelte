@@ -105,29 +105,33 @@
 
 <div class="first-review">
   {#if noAgent}
-    <div class="warning">
-      <TriangleAlertIcon size={18} aria-hidden="true" />
-      <div class="warning-copy">
-        <strong>Reviews can't run yet</strong>
-        <p>
-          Roborev asks an AI coding agent to read each change. Install one, then
-          sign in to it once in a terminal.
-        </p>
+    <Notice tone="warning" variant="inline" live={false} class="warning">
+      {#snippet icon()}
+        <TriangleAlertIcon size={18} />
+      {/snippet}
+      <div class="warning-content">
+        <div class="warning-copy">
+          <strong>Reviews can't run yet</strong>
+          <p>
+            Roborev asks an AI coding agent to read each change. Install one,
+            then sign in to it once in a terminal.
+          </p>
+        </div>
+        <div class="links">
+          <a
+            href="https://learn.chatgpt.com/docs/codex/cli"
+            target="_blank"
+            rel="noopener">Install Codex <span aria-hidden="true">↗</span></a
+          >
+          <a
+            href="https://code.claude.com/docs/en/quickstart"
+            target="_blank"
+            rel="noopener"
+            >Install Claude Code <span aria-hidden="true">↗</span></a
+          >
+        </div>
       </div>
-      <div class="links">
-        <a
-          href="https://learn.chatgpt.com/docs/codex/cli"
-          target="_blank"
-          rel="noopener">Install Codex <span aria-hidden="true">↗</span></a
-        >
-        <a
-          href="https://code.claude.com/docs/en/quickstart"
-          target="_blank"
-          rel="noopener"
-          >Install Claude Code <span aria-hidden="true">↗</span></a
-        >
-      </div>
-    </div>
+    </Notice>
     <details>
       <summary>Still not working?</summary>
       <p>
@@ -242,16 +246,18 @@
     font-size: var(--font-size-sm);
     line-height: 1.45;
   }
-  .warning {
-    display: flex;
+  :global(.warning.kit-notice) {
     align-items: center;
     gap: 10px;
     padding: 12px 14px;
     border: 1px solid
       color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
-    border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
-    color: var(--accent-amber);
+  }
+  .warning-content {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
   .warning-copy {
     flex: 1;
@@ -269,6 +275,9 @@
     gap: 12px;
     flex-wrap: wrap;
     font-size: var(--font-size-sm);
+  }
+  :global(.warning .kit-notice__body a) {
+    color: var(--accent-blue);
   }
   a {
     color: var(--accent-blue);
@@ -347,7 +356,7 @@
     font-size: var(--font-size-xs);
   }
   @media (max-width: 640px) {
-    .warning {
+    .warning-content {
       flex-wrap: wrap;
     }
     .links {
