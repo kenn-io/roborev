@@ -319,7 +319,7 @@ func TestAgentHealthStopsDuringRepositoryLookups(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "started")
 			release := filepath.Join(dir, "release")
-			require.NoError(t, exec.Command("mkfifo", release).Run())
+			require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", release).Run())
 			pipe, err := os.OpenFile(release, os.O_RDWR, 0)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = pipe.Close() })
