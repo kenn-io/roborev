@@ -82,12 +82,8 @@ func qualityPrepare(ctx context.Context, root string, row qualityObservation) (q
 	if _, err := qualityCommand(ctx, root, "git", "commit", "-q", "-m", "chore: define helper contracts"); err != nil {
 		return p, err
 	}
-	mechanisms := row.Targets
-	if row.Kind == "synthesis" {
-		mechanisms = []string{"invoice", "cursor"}
-	}
 	var fixtureBytes []byte
-	for _, mechanism := range mechanisms {
+	for _, mechanism := range row.Targets {
 		variant := row.Variant
 		if row.Kind == "synthesis" {
 			variant = "vulnerable"

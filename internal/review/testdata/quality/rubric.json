@@ -40,7 +40,6 @@
     "An external adjudicator may label a grounded unrelated issue legitimate_extra or a disproved unrelated claim other_false_positive. Retain unmatched, ambiguous and unjudged findings; never assume all extras are false.",
     "No automatic LLM judge. Every accepted external judgment with actor attribution requires a nonempty source-grounded reason.",
     "For synthesis, true_duplicate repeats invoice twice; two_distinct contains invoice and cursor. Count missing expected mechanisms as distinct loss only after complete adjudication; otherwise report loss bounds.",
-    "Harmless control adds a comment to vulnerable bytes; unchanged control retains the same bytes. Neither repairs behavior. Actual compact controls are owned by the compact slice.",
     "Clarity is separately externally assessed with actor attribution: trigger, actual, expected, preservation and unsupported execution claims. Clarity never earns mechanism credit.",
     "Errors and unjudged outputs remain in planned denominators, reported as unknown with lower/upper bounds. Wilson intervals are conditional on these fixtures; they do not establish general precision."
   ]

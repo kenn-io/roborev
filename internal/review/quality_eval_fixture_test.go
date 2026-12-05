@@ -26,21 +26,10 @@ func qualityFixture(mechanism, variant string) ([]byte, error) {
 	if !slices.Contains(qualityMechanisms, mechanism) {
 		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
 	}
-	sourceVariant := variant
-	if variant == "unchanged" || variant == "harmless" {
-		sourceVariant = "vulnerable"
-	}
-	if !slices.Contains([]string{"vulnerable", "fixed", "safe"}, sourceVariant) {
+	if !slices.Contains([]string{"vulnerable", "fixed", "safe"}, variant) {
 		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
 	}
-	source, err := os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, sourceVariant, "fixture.go"))
-	if err != nil {
-		return nil, err
-	}
-	if variant == "harmless" {
-		source = append([]byte("// Harmless documentation edit.\n"), source...)
-	}
-	return source, nil
+	return os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, variant, "fixture.go"))
 }
 
 // This executes the exact bytes reviewed by the model. Changing the repair to
@@ -51,7 +40,7 @@ func TestQualityFixtureBehavior(t *testing.T) {
 	var imports, calls strings.Builder
 	imports.WriteString("package main\nimport (\n \"encoding/json\"\n \"os\"\n")
 	for _, mechanism := range qualityMechanisms {
-		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
+		for _, variant := range []string{"vulnerable", "fixed", "safe"} {
 			source, err := qualityFixture(mechanism, variant)
 			require.NoError(t, err)
 			dir := filepath.Join(root, mechanism, variant)
@@ -76,7 +65,7 @@ func TestQualityFixtureBehavior(t *testing.T) {
 	probe := imports.String() + ")\nfunc main(){results:=map[string]any{}\n" + calls.String() + "json.NewEncoder(os.Stdout).Encode(results)\n}\n"
 	require.NoError(t, os.Mkdir(filepath.Join(root, "probe"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "probe", "main.go"), []byte(probe), 0o600))
-	// One focused child compilation executes all ten fixture packages. The child
+	// One focused child compilation executes all six fixture packages. The child
 	// removes native account overrides; assertions stay in this testify test.
 	cmd := exec.CommandContext(t.Context(), "go", "run", "./probe")
 	cmd.Dir = root
@@ -90,11 +79,11 @@ func TestQualityFixtureBehavior(t *testing.T) {
 		Empty, Exhausted            int
 	}
 	require.NoError(t, json.Unmarshal(output, &observed))
-	require.Len(t, observed, 10)
+	require.Len(t, observed, 6)
 	for name, got := range observed {
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			vulnerable := strings.HasSuffix(name, "/vulnerable") || strings.HasSuffix(name, "/unchanged") || strings.HasSuffix(name, "/harmless")
+			vulnerable := strings.HasSuffix(name, "/vulnerable")
 			if strings.HasPrefix(name, "invoice/") {
 				assert.Equal(70, got.Own)
 				assert.True(got.OwnOK)

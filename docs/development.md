@@ -209,9 +209,9 @@ The opt-in Go harness in `internal/review/quality_eval*_test.go` exercises
 `prompt.Builder`, `RunAgentReview`, and `RunSynthesisAgent`. It uses two
 synthetic Go mechanisms: cross-tenant invoice access and an exclusive cursor
 that repeats its boundary record. Each has vulnerable, fixed, and safe
-implementations. Offline behavior checks execute those exact fixture bytes,
-including unchanged and harmless-comment controls. Compact controls are measured
-separately; a missing finding is not proof of a compact disposition.
+implementations. Offline behavior checks execute those exact fixture bytes.
+Compact controls are measured separately; a missing finding is not proof of a
+compact disposition.
 
 Ordinary tests make no model calls. Run the offline fixture, scoring, and
 transport checks with `make test-review-quality-offline`. It runs the tagged
@@ -232,8 +232,9 @@ from a Git export of its recorded product head, with harness files and fixture
 bytes from the frozen harness head. Uncommitted changes are ignored. The export
 uses the product's `go.mod` and `go.sum` and the local module cache; the harness
 does not defend against a modified cache. The manifest records both heads,
-harness, module-file, fixture, rubric and effective prompt hashes, Go build
-settings, model settings, results, timing and available usage. Raw streams,
+harness, module-file, fixture and rubric hashes, Go build settings, model
+settings, and limitations. `run.json` also records each invocation's effective
+prompt and fixture hashes, results, timing and available usage. Raw streams,
 complete prompts and settled documents are saved alongside it.
 
 A live arm runs six reviews and two synthesis controls per repeat. Consolidation
@@ -252,9 +253,10 @@ full commit IDs. Select an absolute, new `ROBOREV_QUALITY_OUT` directory and
 explicit `ROBOREV_QUALITY_PI_AUTH` and `ROBOREV_QUALITY_PI_EXTENSION` paths.
 Then run `make test-review-quality-eval`. For a baseline/candidate comparison,
 repeat with a different product directory and head, keeping the harness head,
-model, reasoning and repeat count fixed. Compare fixture and prompt hashes and
-declare the candidate change. The harness records failures rather than omitting
-them.
+model, reasoning and repeat count fixed. Both product heads must remain
+API-compatible with the selected harness commit's `internal/review` imports.
+Compare fixture and prompt hashes and declare the candidate change. The harness
+records failures rather than omitting them.
 
 Every run requires a new output directory. Interrupted runs retain planned and
 failed rows, cannot resume, and a new run spends its calls again. There are no
