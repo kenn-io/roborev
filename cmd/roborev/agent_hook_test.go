@@ -803,11 +803,9 @@ func TestHookRunnersClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
 			opts.Instruction = tc.value
 			h := newRoborevAgentHookHandler(kitagenthook.AgentClaude, opts, io.Discard)
 			_, err := h.Stop(t.Context(), kitagenthook.StopInput{
-				CommonInput: kitagenthook.CommonInput{
-					SessionID:     "s1",
-					CWD:           "/repo",
-					HookEventName: kitagenthook.EventStop,
-				},
+				SessionID:     "s1",
+				CWD:           "/repo",
+				HookEventName: kitagenthook.EventStop,
 			})
 			require.NoError(t, err)
 			require.NotNil(t, captured)
@@ -818,12 +816,10 @@ func TestHookRunnersClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
 			opts.Instruction = tc.value
 			h := newRoborevAgentHookHandler(kitagenthook.AgentClaude, opts, io.Discard)
 			_, err := h.PostToolUse(t.Context(), kitagenthook.PostToolUseInput{
-				CommonInput: kitagenthook.CommonInput{
-					SessionID:     "s1",
-					CWD:           "/repo",
-					HookEventName: kitagenthook.EventPostToolUse,
-				},
-				ToolName: "Bash",
+				SessionID:     "s1",
+				CWD:           "/repo",
+				HookEventName: kitagenthook.EventPostToolUse,
+				ToolName:      "Bash",
 			})
 			require.NoError(t, err)
 			require.NotNil(t, captured)
