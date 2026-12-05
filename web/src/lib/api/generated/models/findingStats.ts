@@ -3,28 +3,23 @@
  */
 import type { CostAggregate } from "./costAggregate";
 import type { FindingOutcomeCounts } from "./findingOutcomeCounts";
+import type { FindingStatsGroupBy } from "./findingStatsGroupBy";
 import type { FindingStatsRow } from "./findingStatsRow";
-import type { FindingStatsTierCoverage } from "./findingStatsTierCoverage";
 import type { RebuttalCoverage } from "./rebuttalCoverage";
 
 export interface FindingStats {
   as_of: string;
-  branch?: string;
   cost: CostAggregate;
-  group_by: string;
+  eligible_findings: number;
+  group_by: FindingStatsGroupBy;
   invalid_documents: number;
   legacy_documents: number;
   logical_reviews: number;
   min_samples: number;
   missing_documents: number;
   rebuttals: RebuttalCoverage;
-  repo_path?: string;
   rows: FindingStatsRow[];
-  since: string;
   structured_reviews: number;
-  tier_coverage: FindingStatsTierCoverage;
-  time_basis: string;
   total: FindingOutcomeCounts;
   unable_documents: number;
-  unavailable_tiers: string[];
 }

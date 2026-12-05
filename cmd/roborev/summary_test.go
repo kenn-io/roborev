@@ -180,39 +180,49 @@ func TestPrintFindingSummary(t *testing.T) {
 		MinSamples:        5,
 		LogicalReviews:    3,
 		StructuredReviews: 2,
-		Total:             storage.FindingOutcomeCounts{Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
-		TierCoverage:      map[string]storage.FindingOutcomeCounts{"R": {Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1}},
+		MissingDocuments:  1,
+		EligibleFindings:  3,
+		Rebuttals:         storage.RebuttalCoverage{Valid: 2, Invalid: 1},
+		Total:             storage.FindingOutcomeCounts{Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2, FailingReviews: 1, ClosedReviews: 1},
 		Cost:              storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
 		Rows: []storage.FindingStatsRow{{
-			Key: "high", Reviews: 2, StructuredReviews: 2, Findings: 4, Labeled: 2, Positive: 1, Negative: 1, Unlabeled: 2,
+			Key: "high", Reviews: 2, StructuredReviews: 2, Findings: 4, Labeled: 2, Confirmed: 1, Refuted: 1, Unlabeled: 2,
 			RateState: "below_minimum", FailingReviews: 1, ClosedReviews: 1,
-			Cost:            storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
-			CostPerPositive: new(3.0),
+			Cost:             storage.CostAggregate{TotalUSD: 3, JobsTotal: 2, JobsWithCost: 1},
+			CostPerConfirmed: new(3.0),
 		}},
 	}
 	printSummary(cmd, storage.Summary{CI: &storage.CISummary{TotalPanels: 1}, Findings: &f})
 	assert.Contains(t, out.String(), "CI Run Health")
 	assert.NotContains(t, out.String(), "No review data")
-	assert.Contains(t, out.String(), "Labeled findings: 2/4\n")
-	assert.Contains(t, out.String(), "R cohort labeled findings: 2/4")
+	assert.Contains(t, out.String(), "Labeled findings: 2/4 (2/3 rebuttal-eligible)\n")
+	assert.Contains(t, out.String(), "Documents unavailable: 1 missing\n")
+	assert.Contains(t, out.String(), "Rebuttals: 2 valid, 1 invalid\n")
+	assert.NotContains(t, out.String(), "0 unbound")
 	assert.Contains(t, out.String(), "2/3")
+	assert.Contains(t, out.String(), "Confirmed%")
+	assert.Contains(t, out.String(), "Cost/confirmed")
 	assert.Contains(t, out.String(), "n<5")
 	assert.Contains(t, out.String(), "1/1")
 	assert.Contains(t, out.String(), "≥$3.00 (1/2 priced)")
-	assert.Contains(t, out.String(), "invalid (failed, canceled or malformed)")
-	assert.Contains(t, out.String(), "Acted-on is the confirmed share of labeled challenges, not proof of applied fixes.")
 	out.Reset()
 	f.Rows[0].Cost.JobsWithCost = 0
 	f.Cost.JobsWithCost = 0
 	printFindingSummary(cmd, &f)
-	assert.Equal(t, 3, strings.Count(out.String(), "≥$3.00 (0/2 priced)"), "total, cell spend and cost per positive are lower bounds")
+	assert.Equal(t, 3, strings.Count(out.String(), "≥$3.00 (0/2 priced)"), "total, cell spend and cost per confirmed are lower bounds")
 	out.Reset()
 	f.Rows[0].Cost.TotalUSD = 0
 	f.Cost.TotalUSD = 0
-	f.Rows[0].CostPerPositive = nil
+	f.Rows[0].CostPerConfirmed = nil
+	f.MissingDocuments = 0
+	f.Rebuttals = storage.RebuttalCoverage{}
+	f.EligibleFindings = 4
 	printFindingSummary(cmd, &f)
 	assert.NotContains(t, out.String(), "Retained spend")
-	assert.NotContains(t, out.String(), "Cost/positive")
+	assert.NotContains(t, out.String(), "Cost/confirmed")
+	assert.NotContains(t, out.String(), "Documents unavailable:")
+	assert.NotContains(t, out.String(), "Rebuttals:")
+	assert.NotContains(t, out.String(), "rebuttal-eligible")
 }
 
 func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {

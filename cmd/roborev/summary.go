@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -81,9 +82,9 @@ Examples:
 			if findings {
 				params.Findings = new(generated.GetSummaryQueryFindings("true"))
 				if groupBy != "" {
-					params.By = new(groupBy)
+					params.By = new(generated.GetSummaryQueryBy(groupBy))
 				}
-				params.MinSamples = new(fmt.Sprint(minSamples))
+				params.MinSamples = new(int64(minSamples))
 			}
 			if repoPath != "" {
 				params.Repo = new(repoPath)
@@ -429,16 +430,47 @@ func formatSince(since time.Time) string {
 	return fmt.Sprintf("%.0fw", days/7)
 }
 
+type findingCountPart struct {
+	count int
+	label string
+}
+
+func nonZeroFindingCounts(items []findingCountPart) []string {
+	var parts []string
+	for _, item := range items {
+		if item.count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
+		}
+	}
+	return parts
+}
+
 // printFindingSummary keeps unavailable rates separate from raw counts.
 func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
-	cmd.Printf("Finding outcomes by %s (finished_at; as of %s)\n", f.GroupBy, f.AsOf.UTC().Format(time.RFC3339))
-	cohort := f.TierCoverage["R"]
-	cmd.Printf("  Structured reviews: %d/%d | Labeled findings: %d/%d\n", f.StructuredReviews, f.LogicalReviews, f.Total.Labeled, f.Total.Findings)
-	cmd.Printf("  R cohort labeled findings: %d/%d (local standalone reviews)\n", cohort.Labeled, cohort.Findings)
-	cmd.Printf("  Documents unavailable: %d missing, %d invalid, %d legacy, %d unable to review\n", f.MissingDocuments, f.InvalidDocuments, f.LegacyDocuments, f.UnableDocuments)
-	cmd.Printf("  Rebuttals: %d valid, %d unbound, %d stale, %d unmatched/ambiguous, %d invalid (failed, canceled or malformed), %d ineligible\n", f.Rebuttals.Valid, f.Rebuttals.Unbound, f.Rebuttals.Stale, f.Rebuttals.Ambiguous, f.Rebuttals.Invalid, f.Rebuttals.Ineligible)
-	cmd.Println("  R confirms/refutes agent assertions; Acted-on is the confirmed share of labeled challenges, not proof of applied fixes.")
-	cmd.Println("  Closure is resolution only. K, D and panel R labels unavailable.")
+	cmd.Printf("Finding outcomes by %s (as of %s)\n", f.GroupBy, f.AsOf.UTC().Format(time.RFC3339))
+	labeled := fmt.Sprintf("%d/%d", f.Total.Labeled, f.Total.Findings)
+	if f.EligibleFindings != f.Total.Findings {
+		labeled += fmt.Sprintf(" (%d/%d rebuttal-eligible)", f.Total.Labeled, f.EligibleFindings)
+	}
+	cmd.Printf("  Structured reviews: %d/%d | Labeled findings: %s\n", f.StructuredReviews, f.LogicalReviews, labeled)
+	if parts := nonZeroFindingCounts([]findingCountPart{
+		{f.MissingDocuments, "missing"},
+		{f.InvalidDocuments, "invalid"},
+		{f.LegacyDocuments, "legacy"},
+		{f.UnableDocuments, "unable to review"},
+	}); len(parts) > 0 {
+		cmd.Printf("  Documents unavailable: %s\n", strings.Join(parts, ", "))
+	}
+	if parts := nonZeroFindingCounts([]findingCountPart{
+		{f.Rebuttals.Valid, "valid"},
+		{f.Rebuttals.Unbound, "unbound"},
+		{f.Rebuttals.Stale, "stale"},
+		{f.Rebuttals.Ambiguous, "unmatched/ambiguous"},
+		{f.Rebuttals.Invalid, "invalid"},
+		{f.Rebuttals.Ineligible, "ineligible"},
+	}); len(parts) > 0 {
+		cmd.Printf("  Rebuttals: %s\n", strings.Join(parts, ", "))
+	}
 	if f.Cost.JobsTotal > 0 {
 		// The total covers every logical review, including clean ones that
 		// produce no severity row, so it stays visible when the table is empty.
@@ -464,17 +496,17 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		}
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	fmt.Fprint(w, "  Group\tFindings\tLabeled\tPositive\tNegative\tExcluded\tUnlabeled\tActed-on\tResolution")
+	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled\tConfirmed%\tResolution")
 	if showSpend {
-		fmt.Fprint(w, "\tRetained spend\tCost/positive")
+		fmt.Fprint(w, "\tRetained spend\tCost/confirmed")
 	}
 	fmt.Fprintln(w)
 	for _, r := range f.Rows {
 		rate := "-"
 		if r.RateState == "below_minimum" {
 			rate = fmt.Sprintf("n<%d", f.MinSamples)
-		} else if r.ActedOnRate != nil {
-			rate = fmt.Sprintf("%.0f%%", 100**r.ActedOnRate)
+		} else if r.ConfirmedRate != nil {
+			rate = fmt.Sprintf("%.0f%%", 100**r.ConfirmedRate)
 		}
 		resolution := fmt.Sprintf("%d/%d", r.ClosedReviews, r.FailingReviews)
 		if r.ResolutionRate != nil {
@@ -484,13 +516,13 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		if key == "" {
 			key = "(unspecified)"
 		}
-		fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s", key, r.Findings, r.Labeled, r.Positive, r.Negative, r.Excluded, r.Unlabeled, rate, resolution)
+		fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s", key, r.Findings, r.Labeled, r.Confirmed, r.Refuted, r.Superseded, r.Unlabeled, rate, resolution)
 		if showSpend {
 			spend, per := "-", "-"
 			if r.Cost.HasUsableSpend() {
 				spend = formatFindingSpend(r.Cost, r.Cost.TotalUSD)
-				if r.CostPerPositive != nil {
-					per = formatFindingSpend(r.Cost, *r.CostPerPositive)
+				if r.CostPerConfirmed != nil {
+					per = formatFindingSpend(r.Cost, *r.CostPerConfirmed)
 				}
 			}
 			fmt.Fprintf(w, "\t%s\t%s", spend, per)

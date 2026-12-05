@@ -660,8 +660,8 @@ type QueuePauseOutput struct {
 // GetSummaryInput holds query parameters for the summary endpoint.
 type GetSummaryInput struct {
 	Findings   string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
-	By         string `query:"by" doc:"Finding grouping: severity, review-type, agent, model, arm"`
-	MinSamples string `query:"min_samples" doc:"Minimum labeled findings for displaying a rate (default 5)"`
+	By         string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm"`
+	MinSamples int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
 	Since      string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
 	Repo       string `query:"repo" doc:"Filter by repo root path"`
 	Branch     string `query:"branch" doc:"Filter by branch name"`

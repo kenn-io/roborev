@@ -2342,43 +2342,47 @@ type FindingCounts struct {
 }
 
 type FindingOutcomeCounts struct {
-	ActedOnRate    *float64 `json:"acted_on_rate"`
-	ClosedReviews  int64    `json:"closed_reviews"`
-	Excluded       int64    `json:"excluded"`
-	FailingReviews int64    `json:"failing_reviews"`
-	Findings       int64    `json:"findings"`
-	Labeled        int64    `json:"labeled"`
-	Negative       int64    `json:"negative"`
-	Positive       int64    `json:"positive"`
-	RateState      string   `json:"rate_state" validate:"required"`
-	ResolutionRate *float64 `json:"resolution_rate"`
-	Unlabeled      int64    `json:"unlabeled"`
+	ClosedReviews  int64                         `json:"closed_reviews"`
+	Confirmed      int64                         `json:"confirmed"`
+	ConfirmedRate  *float64                      `json:"confirmed_rate"`
+	FailingReviews int64                         `json:"failing_reviews"`
+	Findings       int64                         `json:"findings"`
+	Labeled        int64                         `json:"labeled"`
+	RateState      FindingOutcomeCountsRateState `json:"rate_state" validate:"required"`
+	Refuted        int64                         `json:"refuted"`
+	ResolutionRate *float64                      `json:"resolution_rate"`
+	Superseded     int64                         `json:"superseded"`
+	Unlabeled      int64                         `json:"unlabeled"`
 }
 
 func (f FindingOutcomeCounts) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type FindingStats struct {
-	AsOf              time.Time                       `json:"as_of" validate:"required"`
-	Branch            *string                         `json:"branch,omitempty"`
-	Cost              CostAggregate                   `json:"cost"`
-	GroupBy           string                          `json:"group_by" validate:"required"`
-	InvalidDocuments  int64                           `json:"invalid_documents"`
-	LegacyDocuments   int64                           `json:"legacy_documents"`
-	LogicalReviews    int64                           `json:"logical_reviews"`
-	MinSamples        int64                           `json:"min_samples"`
-	MissingDocuments  int64                           `json:"missing_documents"`
-	Rebuttals         RebuttalCoverage                `json:"rebuttals"`
-	RepoPath          *string                         `json:"repo_path,omitempty"`
-	Rows              []FindingStatsRow               `json:"rows" validate:"required"`
-	Since             time.Time                       `json:"since" validate:"required"`
-	StructuredReviews int64                           `json:"structured_reviews"`
-	TierCoverage      map[string]FindingOutcomeCounts `json:"tier_coverage"`
-	TimeBasis         string                          `json:"time_basis" validate:"required"`
-	Total             FindingOutcomeCounts            `json:"total"`
-	UnableDocuments   int64                           `json:"unable_documents"`
-	UnavailableTiers  []string                        `json:"unavailable_tiers" validate:"required"`
+	AsOf              time.Time            `json:"as_of" validate:"required"`
+	Cost              CostAggregate        `json:"cost"`
+	EligibleFindings  int64                `json:"eligible_findings"`
+	GroupBy           FindingStatsGroupBy  `json:"group_by" validate:"required"`
+	InvalidDocuments  int64                `json:"invalid_documents"`
+	LegacyDocuments   int64                `json:"legacy_documents"`
+	LogicalReviews    int64                `json:"logical_reviews"`
+	MinSamples        int64                `json:"min_samples"`
+	MissingDocuments  int64                `json:"missing_documents"`
+	Rebuttals         RebuttalCoverage     `json:"rebuttals"`
+	Rows              []FindingStatsRow    `json:"rows" validate:"required"`
+	StructuredReviews int64                `json:"structured_reviews"`
+	Total             FindingOutcomeCounts `json:"total"`
+	UnableDocuments   int64                `json:"unable_documents"`
 }
 
 func (f FindingStats) Validate() error {
@@ -2391,8 +2395,10 @@ func (f FindingStats) Validate() error {
 			errors = errors.Append("Cost", err)
 		}
 	}
-	if err := typesValidator.Var(f.GroupBy, "required"); err != nil {
-		errors = errors.Append("GroupBy", err)
+	if v, ok := any(f.GroupBy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("GroupBy", err)
+		}
 	}
 	if v, ok := any(f.Rebuttals).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
@@ -2409,26 +2415,10 @@ func (f FindingStats) Validate() error {
 			}
 		}
 	}
-	if err := typesValidator.Var(f.Since, "required"); err != nil {
-		errors = errors.Append("Since", err)
-	}
-	for k, v := range f.TierCoverage {
-		if validator, ok := any(v).(runtime.Validator); ok {
-			if err := validator.Validate(); err != nil {
-				errors = errors.Append(fmt.Sprintf("TierCoverage[%s]", k), err)
-			}
-		}
-	}
-	if err := typesValidator.Var(f.TimeBasis, "required"); err != nil {
-		errors = errors.Append("TimeBasis", err)
-	}
 	if v, ok := any(f.Total).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Total", err)
 		}
-	}
-	if err := typesValidator.Var(f.UnavailableTiers, "required"); err != nil {
-		errors = errors.Append("UnavailableTiers", err)
 	}
 	if len(errors) == 0 {
 		return nil
@@ -2437,22 +2427,22 @@ func (f FindingStats) Validate() error {
 }
 
 type FindingStatsRow struct {
-	ActedOnRate       *float64      `json:"acted_on_rate"`
-	ClosedReviews     int64         `json:"closed_reviews"`
-	Cost              CostAggregate `json:"cost"`
-	CostPerPositive   *float64      `json:"cost_per_positive"`
-	Excluded          int64         `json:"excluded"`
-	FailingReviews    int64         `json:"failing_reviews"`
-	Findings          int64         `json:"findings"`
-	Key               string        `json:"key" validate:"required"`
-	Labeled           int64         `json:"labeled"`
-	Negative          int64         `json:"negative"`
-	Positive          int64         `json:"positive"`
-	RateState         string        `json:"rate_state" validate:"required"`
-	ResolutionRate    *float64      `json:"resolution_rate"`
-	Reviews           int64         `json:"reviews"`
-	StructuredReviews int64         `json:"structured_reviews"`
-	Unlabeled         int64         `json:"unlabeled"`
+	ClosedReviews     int64                    `json:"closed_reviews"`
+	Confirmed         int64                    `json:"confirmed"`
+	ConfirmedRate     *float64                 `json:"confirmed_rate"`
+	Cost              CostAggregate            `json:"cost"`
+	CostPerConfirmed  *float64                 `json:"cost_per_confirmed"`
+	FailingReviews    int64                    `json:"failing_reviews"`
+	Findings          int64                    `json:"findings"`
+	Key               string                   `json:"key" validate:"required"`
+	Labeled           int64                    `json:"labeled"`
+	RateState         FindingStatsRowRateState `json:"rate_state" validate:"required"`
+	Refuted           int64                    `json:"refuted"`
+	ResolutionRate    *float64                 `json:"resolution_rate"`
+	Reviews           int64                    `json:"reviews"`
+	StructuredReviews int64                    `json:"structured_reviews"`
+	Superseded        int64                    `json:"superseded"`
+	Unlabeled         int64                    `json:"unlabeled"`
 }
 
 func (f FindingStatsRow) Validate() error {
@@ -2465,8 +2455,10 @@ func (f FindingStatsRow) Validate() error {
 	if err := typesValidator.Var(f.Key, "required"); err != nil {
 		errors = errors.Append("Key", err)
 	}
-	if err := typesValidator.Var(f.RateState, "required"); err != nil {
-		errors = errors.Append("RateState", err)
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
 	}
 	if len(errors) == 0 {
 		return nil

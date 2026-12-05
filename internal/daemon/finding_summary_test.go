@@ -19,9 +19,13 @@ func TestHumaFindingSummaryOptions(t *testing.T) {
 	plain := serveHuma(t, srv, http.MethodGet, "/api/summary", nil)
 	require.Equal(t, http.StatusOK, plain.Code)
 	assert.NotContains(t, plain.Body.String(), `"findings"`)
-	for _, query := range []string{"by=agent", "min_samples=5", "findings=true&by=unknown", "findings=true&min_samples=-1", "findings=true&min_samples=0", "findings=true&min_samples=bad"} {
+	for _, query := range []string{"by=agent", "min_samples=5"} {
 		rr := serveHuma(t, srv, http.MethodGet, "/api/summary?"+query, nil)
 		assert.Equal(t, http.StatusBadRequest, rr.Code, query)
+	}
+	for _, query := range []string{"findings=true&by=unknown", "findings=true&min_samples=-1", "findings=true&min_samples=0", "findings=true&min_samples=bad"} {
+		rr := serveHuma(t, srv, http.MethodGet, "/api/summary?"+query, nil)
+		assert.Equal(t, http.StatusUnprocessableEntity, rr.Code, query)
 	}
 	rr := serveHuma(t, srv, http.MethodGet, "/api/summary?findings=true&by=agent&min_samples=1", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())

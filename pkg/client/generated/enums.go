@@ -8,6 +8,62 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
 
+type FindingOutcomeCountsRateState string
+
+const (
+	Available    FindingOutcomeCountsRateState = "available"
+	BelowMinimum FindingOutcomeCountsRateState = "below_minimum"
+	Unavailable  FindingOutcomeCountsRateState = "unavailable"
+)
+
+// Validate checks if the FindingOutcomeCountsRateState value is valid
+func (f FindingOutcomeCountsRateState) Validate() error {
+	switch f {
+	case Available, BelowMinimum, Unavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingOutcomeCountsRateState value, got: %v", f))
+	}
+}
+
+type FindingStatsGroupBy string
+
+const (
+	Agent      FindingStatsGroupBy = "agent"
+	Arm        FindingStatsGroupBy = "arm"
+	Model      FindingStatsGroupBy = "model"
+	ReviewType FindingStatsGroupBy = "review-type"
+	Severity   FindingStatsGroupBy = "severity"
+)
+
+// Validate checks if the FindingStatsGroupBy value is valid
+func (f FindingStatsGroupBy) Validate() error {
+	switch f {
+	case Agent, Arm, Model, ReviewType, Severity:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingStatsGroupBy value, got: %v", f))
+	}
+}
+
+type FindingStatsRowRateState string
+
+const (
+	FindingStatsRowRateStateAvailable    FindingStatsRowRateState = "available"
+	FindingStatsRowRateStateBelowMinimum FindingStatsRowRateState = "below_minimum"
+	FindingStatsRowRateStateUnavailable  FindingStatsRowRateState = "unavailable"
+)
+
+// Validate checks if the FindingStatsRowRateState value is valid
+func (f FindingStatsRowRateState) Validate() error {
+	switch f {
+	case FindingStatsRowRateStateAvailable, FindingStatsRowRateStateBelowMinimum, FindingStatsRowRateStateUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingStatsRowRateState value, got: %v", f))
+	}
+}
+
 // SearchHealthCredential Embedding credential availability; ok means a key resolved, not provider acceptance
 type SearchHealthCredential string
 
@@ -327,6 +383,27 @@ func (g GetSummaryQueryFindings) Validate() error {
 	}
 }
 
+// GetSummaryQueryBy Finding grouping
+type GetSummaryQueryBy string
+
+const (
+	GetSummaryQueryByAgent      GetSummaryQueryBy = "agent"
+	GetSummaryQueryByArm        GetSummaryQueryBy = "arm"
+	GetSummaryQueryByModel      GetSummaryQueryBy = "model"
+	GetSummaryQueryByReviewType GetSummaryQueryBy = "review-type"
+	GetSummaryQueryBySeverity   GetSummaryQueryBy = "severity"
+)
+
+// Validate checks if the GetSummaryQueryBy value is valid
+func (g GetSummaryQueryBy) Validate() error {
+	switch g {
+	case GetSummaryQueryByAgent, GetSummaryQueryByArm, GetSummaryQueryByModel, GetSummaryQueryByReviewType, GetSummaryQueryBySeverity:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetSummaryQueryBy value, got: %v", g))
+	}
+}
+
 // GetSummaryQueryAll Include per-repo breakdown
 type GetSummaryQueryAll string
 
@@ -349,16 +426,16 @@ func (g GetSummaryQueryAll) Validate() error {
 type GetWebAnalyticsQuerySplit string
 
 const (
-	Agent   GetWebAnalyticsQuerySplit = "agent"
-	Model   GetWebAnalyticsQuerySplit = "model"
-	Project GetWebAnalyticsQuerySplit = "project"
-	Source  GetWebAnalyticsQuerySplit = "source"
+	GetWebAnalyticsQuerySplitAgent GetWebAnalyticsQuerySplit = "agent"
+	GetWebAnalyticsQuerySplitModel GetWebAnalyticsQuerySplit = "model"
+	Project                        GetWebAnalyticsQuerySplit = "project"
+	Source                         GetWebAnalyticsQuerySplit = "source"
 )
 
 // Validate checks if the GetWebAnalyticsQuerySplit value is valid
 func (g GetWebAnalyticsQuerySplit) Validate() error {
 	switch g {
-	case Agent, Model, Project, Source:
+	case GetWebAnalyticsQuerySplitAgent, GetWebAnalyticsQuerySplitModel, Project, Source:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetWebAnalyticsQuerySplit value, got: %v", g))

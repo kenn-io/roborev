@@ -24,16 +24,16 @@ import (
 const DefaultFindingMinSamples = 5
 
 // FindingOutcomeCounts keeps raw denominators even when rates are unavailable.
-// Positive means agent-confirmed, not proof that a fix was applied.
+// Confirmed and refuted come from rebuttal reassessments, not applied fixes.
 type FindingOutcomeCounts struct {
 	Findings       int      `json:"findings"`
 	Labeled        int      `json:"labeled"`
-	Positive       int      `json:"positive"`
-	Negative       int      `json:"negative"`
-	Excluded       int      `json:"excluded"`
+	Confirmed      int      `json:"confirmed"`
+	Refuted        int      `json:"refuted"`
+	Superseded     int      `json:"superseded"`
 	Unlabeled      int      `json:"unlabeled"`
-	ActedOnRate    *float64 `json:"acted_on_rate"`
-	RateState      string   `json:"rate_state"`
+	ConfirmedRate  *float64 `json:"confirmed_rate"`
+	RateState      string   `json:"rate_state" enum:"available,below_minimum,unavailable"`
 	FailingReviews int      `json:"failing_reviews"`
 	ClosedReviews  int      `json:"closed_reviews"`
 	ResolutionRate *float64 `json:"resolution_rate"`
@@ -47,7 +47,7 @@ type FindingStatsRow struct {
 	Reviews           int           `json:"reviews"`
 	StructuredReviews int           `json:"structured_reviews"`
 	Cost              CostAggregate `json:"cost"`
-	CostPerPositive   *float64      `json:"cost_per_positive"`
+	CostPerConfirmed  *float64      `json:"cost_per_confirmed"`
 }
 
 // FindingEvidence identifies an assessment within a review version. Index is
@@ -75,28 +75,27 @@ type RebuttalCoverage struct {
 }
 
 // FindingStats is a completion-window snapshot of logical code reviews.
+// Document counts partition LogicalReviews: StructuredReviews +
+// MissingDocuments + InvalidDocuments + LegacyDocuments + UnableDocuments == LogicalReviews.
+// EligibleFindings counts structured findings from local standalone reviews
+// eligible for rebuttal labeling.
 // Evidence is reusable by insights without exporting full review text in summary.
 type FindingStats struct {
-	Since             time.Time                       `json:"since"`
-	AsOf              time.Time                       `json:"as_of"`
-	RepoPath          string                          `json:"repo_path,omitempty"`
-	Branch            string                          `json:"branch,omitempty"`
-	TimeBasis         string                          `json:"time_basis"`
-	GroupBy           string                          `json:"group_by"`
-	MinSamples        int                             `json:"min_samples"`
-	LogicalReviews    int                             `json:"logical_reviews"`
-	StructuredReviews int                             `json:"structured_reviews"`
-	MissingDocuments  int                             `json:"missing_documents"`
-	InvalidDocuments  int                             `json:"invalid_documents"`
-	LegacyDocuments   int                             `json:"legacy_documents"`
-	UnableDocuments   int                             `json:"unable_documents"`
-	Rebuttals         RebuttalCoverage                `json:"rebuttals"`
-	TierCoverage      map[string]FindingOutcomeCounts `json:"tier_coverage"`
-	UnavailableTiers  []string                        `json:"unavailable_tiers"`
-	Total             FindingOutcomeCounts            `json:"total"`
-	Cost              CostAggregate                   `json:"cost"`
-	Rows              []FindingStatsRow               `json:"rows"`
-	Evidence          []FindingEvidence               `json:"-"`
+	AsOf              time.Time            `json:"as_of"`
+	GroupBy           string               `json:"group_by" enum:"severity,review-type,agent,model,arm"`
+	MinSamples        int                  `json:"min_samples"`
+	LogicalReviews    int                  `json:"logical_reviews"`
+	StructuredReviews int                  `json:"structured_reviews"`
+	MissingDocuments  int                  `json:"missing_documents"`
+	InvalidDocuments  int                  `json:"invalid_documents"`
+	LegacyDocuments   int                  `json:"legacy_documents"`
+	UnableDocuments   int                  `json:"unable_documents"`
+	EligibleFindings  int                  `json:"eligible_findings"`
+	Rebuttals         RebuttalCoverage     `json:"rebuttals"`
+	Total             FindingOutcomeCounts `json:"total"`
+	Cost              CostAggregate        `json:"cost"`
+	Rows              []FindingStatsRow    `json:"rows"`
+	Evidence          []FindingEvidence    `json:"-"`
 }
 
 // ValidateFindingOptions is shared by storage and HTTP/CLI boundaries.
@@ -206,11 +205,8 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		minimum = DefaultFindingMinSamples
 	}
 	f := &FindingStats{
-		Since: opts.Since, AsOf: opts.AsOf, RepoPath: opts.RepoPath, Branch: opts.Branch,
-		TimeBasis: "finished_at", GroupBy: groupBy, MinSamples: minimum,
-		Rows:             []FindingStatsRow{},
-		UnavailableTiers: []string{"K", "D", "panel R"},
-		TierCoverage:     map[string]FindingOutcomeCounts{"R": {}},
+		AsOf: opts.AsOf, GroupBy: groupBy, MinSamples: minimum,
+		Rows: []FindingStatsRow{},
 	}
 	query, args := findingReviewsQuery(opts)
 	rows, err := q.Query(query, args...)
@@ -303,15 +299,10 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 			}
 		}
 		addReviewCounts(&f.Total, r)
-		// The R cohort is local standalone findings, not a promise that every
-		// stored session can still be resumed. K/D adapters remain unavailable.
+		// Rebuttal labeling is available for local standalone reviews; this
+		// counts their findings without promising every session is resumable.
 		if r.isTierREligible() {
-			cohort := f.TierCoverage["R"]
-			addReviewCounts(&cohort, r)
-			for _, e := range r.evidence {
-				addFindingOutcome(&cohort, e.Outcome)
-			}
-			f.TierCoverage["R"] = cohort
+			f.EligibleFindings += len(r.evidence)
 		}
 		for _, e := range r.evidence {
 			addFindingOutcome(&f.Total, e.Outcome)
@@ -338,10 +329,6 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		}
 	}
 	finishFindingCounts(&f.Total, minimum)
-	for tier, cohort := range f.TierCoverage {
-		finishFindingCounts(&cohort, minimum)
-		f.TierCoverage[tier] = cohort
-	}
 	finishFindingCost(&f.Cost)
 	keys := make([]string, 0, len(cells))
 	for key := range cells {
@@ -361,9 +348,9 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		c := cells[key]
 		finishFindingCounts(&c.FindingOutcomeCounts, minimum)
 		finishFindingCost(&c.Cost)
-		if c.Positive > 0 && c.Cost.HasUsableSpend() {
-			v := c.Cost.TotalUSD / float64(c.Positive)
-			c.CostPerPositive = &v
+		if c.Confirmed > 0 && c.Cost.HasUsableSpend() {
+			v := c.Cost.TotalUSD / float64(c.Confirmed)
+			c.CostPerConfirmed = &v
 		}
 		f.Rows = append(f.Rows, *c)
 	}
@@ -383,26 +370,26 @@ func addFindingOutcome(c *FindingOutcomeCounts, outcome string) {
 	c.Findings++
 	switch outcome {
 	case "confirmed":
-		c.Positive++
+		c.Confirmed++
 	case "refuted":
-		c.Negative++
+		c.Refuted++
 	case "superseded":
-		c.Excluded++
+		c.Superseded++
 	default:
 		c.Unlabeled++
 	}
 }
 
 func finishFindingCounts(c *FindingOutcomeCounts, minimum int) {
-	c.Labeled = c.Positive + c.Negative
+	c.Labeled = c.Confirmed + c.Refuted
 	c.RateState = "unavailable"
-	c.ActedOnRate = nil
+	c.ConfirmedRate = nil
 	if c.Labeled > 0 {
 		if c.Labeled < minimum {
 			c.RateState = "below_minimum"
 		} else {
-			v := float64(c.Positive) / float64(c.Labeled)
-			c.ActedOnRate = &v
+			v := float64(c.Confirmed) / float64(c.Labeled)
+			c.ConfirmedRate = &v
 			c.RateState = "available"
 		}
 	}

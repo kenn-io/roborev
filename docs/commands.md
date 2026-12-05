@@ -1172,30 +1172,31 @@ JSON exposes this block as `ci`, omitted when no panels match. See
 
 ### Finding outcomes
 
-`roborev report summary --findings` adds a completion-time snapshot of logical
-code reviews: standalone commit, range and dirty reviews, plus panel synthesis
-parents. Panel members, goal reviews, tasks, fixes, insights and compact jobs
-are excluded. Existing summary fields keep their enqueue-time window. The
-additive `findings` JSON block reports the repository, branch, since, as-of and
-`finished_at` time basis, all raw counts, coverage and nullable rates with a
-suppression state. Zero-finding structured reviews count toward document
-coverage. Missing, invalid, legacy and unable-to-review documents remain in the
-logical review denominator. All structured severities count, including findings
-below a passing review's configured threshold.
+`roborev report summary --findings` adds a completion-time (`finished_at`)
+snapshot of logical code reviews: standalone commit, range and dirty reviews,
+plus panel synthesis parents. Panel members, goal reviews, tasks, fixes,
+insights and compact jobs are excluded. Existing summary fields keep their
+enqueue-time window. The additive `findings` JSON block reports the `as_of`
+timestamp, all raw counts, coverage and nullable rates with a suppression state.
+Zero-finding structured reviews count toward document coverage. Missing,
+invalid, legacy and unable-to-review documents remain in the logical review
+denominator. All structured severities count, including findings below a passing
+review's configured threshold.
 
-- **Positive / negative (tier R)**: A completed rebuttal assessment confirms or
-    refutes one uniquely matched finding in the current review version. This is
-    an agent assertion, not proof that someone applied a fix. New rebuttals bind
-    their quoted finding and review UUID in their stored prompt. Old unbound,
-    stale, failed, canceled, malformed and ambiguous assessments do not label
-    findings. The latest valid assessment wins. Comments never create labels.
-- **Excluded**: Superseded findings remain visible but do not enter the labeled
-    denominator. Labeled is positive plus negative; unlabeled is separate.
-- **Acted-on rate**: Positive / labeled, meaning the share of labeled challenges
-    the agent confirmed. A zero denominator is unavailable. `--min-samples`
-    governs only this labeled finding rate. Fewer than `--min-samples` labels
-    shows `n<5` with the default threshold while preserving every underlying
-    count. This display threshold is adapted from
+- **Confirmed / refuted**: A completed rebuttal assessment confirms or refutes
+    one uniquely matched finding in the current review version. This is an agent
+    reassessment, not proof that someone applied a fix. New rebuttals bind their
+    quoted finding and review UUID in their stored prompt. Old unbound, stale,
+    failed, canceled, malformed and ambiguous assessments do not label findings.
+    The latest valid assessment wins. Comments never create labels.
+- **Superseded**: Superseded findings remain visible but do not enter the
+    labeled denominator. Labeled is confirmed plus refuted; unlabeled is
+    separate.
+- **Confirmed rate**: Confirmed / labeled, meaning the share of labeled
+    rebuttals where the agent stood by its finding. A zero denominator is
+    unavailable. `--min-samples` governs only this rate. Fewer than
+    `--min-samples` labels shows `n<5` with the default threshold while
+    preserving every underlying count. This display threshold is adapted from
     [lever's five-example evidence rule](https://github.com/github/lever/blob/f859d0a/automations/precision-review/improver-prompt.md).
     It does not limit reads or agent execution.
 - **Review resolution**: Distinct closed failing reviews / distinct failing
@@ -1203,15 +1204,14 @@ below a passing review's configured threshold.
     cells can overlap: a review with several severities counts in each of its
     cells, so cell counts do not add up to the total. Resolution is not governed
     by `--min-samples`; its percentage is always shown with its closed/failing
-    counts. Closure never turns a finding into a positive or negative label.
-- **Coverage**: Structured / logical reviews and labeled / total findings, with
-    effective tier counts and rejected rebuttal coverage. Invalid rebuttals
-    include failed or canceled assessments and malformed assessment evidence;
-    unmatched or ambiguous rebuttals are counted separately. The R cohort
-    coverage denominator is structured findings from local standalone reviews;
-    it does not promise that every stored session can still be resumed. Tier K
-    (typed replies), tier D (fix dispositions), and panel-parent tier R are
-    unavailable today.
+    counts. Closure never turns a finding into a confirmed or refuted label.
+- **Coverage**: Structured / logical reviews, labeled / total findings,
+    `eligible_findings` (structured findings from local standalone reviews
+    eligible for rebuttal labeling, without promising every stored session can
+    still be resumed), and rejected rebuttal coverage. Invalid rebuttals include
+    failed or canceled assessments, malformed selection headers or assessment
+    evidence, and sibling-repo sync drift; unmatched or ambiguous rebuttals are
+    counted separately.
 
 Agent and model groups describe the logical parent's configuration, including
 panels that passed through one member's output. Arm groups use experiment ID,
@@ -1227,9 +1227,9 @@ execution is charged once per cell; severity cells overlap when a review
 contains several severities, so their spend is not additive. Runs that never
 invoked an agent do not reduce cost coverage. A fully priced zero-dollar
 execution counts as priced. A partly priced execution adds its recorded dollars
-to spend and leaves coverage incomplete. Cost per positive finding is
-unavailable without positive findings. Partial prices show a lower bound such as
-`≥$2.00 (0/1 priced)`. The human output always shows total retained spend for
+to spend and leaves coverage incomplete. Cost per confirmed finding is
+unavailable without confirmed findings. Partial prices show a lower bound such
+as `≥$2.00 (0/1 priced)`. The human output always shows total retained spend for
 completed reviews only, with priced/eligible coverage when any execution is
 eligible, including clean reviews that produce no severity row; it reads
 `unavailable` when nothing was priced and no dollars were recorded. Per-cell

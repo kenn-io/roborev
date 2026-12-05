@@ -2319,17 +2319,17 @@ components:
     FindingOutcomeCounts:
       additionalProperties: false
       properties:
-        acted_on_rate:
+        closed_reviews:
+          format: int64
+          type: integer
+        confirmed:
+          format: int64
+          type: integer
+        confirmed_rate:
           format: double
           type:
             - number
             - "null"
-        closed_reviews:
-          format: int64
-          type: integer
-        excluded:
-          format: int64
-          type: integer
         failing_reviews:
           format: int64
           type: integer
@@ -2339,30 +2339,34 @@ components:
         labeled:
           format: int64
           type: integer
-        negative:
-          format: int64
-          type: integer
-        positive:
-          format: int64
-          type: integer
         rate_state:
+          enum:
+            - available
+            - below_minimum
+            - unavailable
           type: string
+        refuted:
+          format: int64
+          type: integer
         resolution_rate:
           format: double
           type:
             - number
             - "null"
+        superseded:
+          format: int64
+          type: integer
         unlabeled:
           format: int64
           type: integer
       required:
         - findings
         - labeled
-        - positive
-        - negative
-        - excluded
+        - confirmed
+        - refuted
+        - superseded
         - unlabeled
-        - acted_on_rate
+        - confirmed_rate
         - rate_state
         - failing_reviews
         - closed_reviews
@@ -2374,11 +2378,18 @@ components:
         as_of:
           format: date-time
           type: string
-        branch:
-          type: string
         cost:
           $ref: "#/components/schemas/CostAggregate"
+        eligible_findings:
+          format: int64
+          type: integer
         group_by:
+          enum:
+            - severity
+            - review-type
+            - agent
+            - model
+            - arm
           type: string
         invalid_documents:
           format: int64
@@ -2397,37 +2408,20 @@ components:
           type: integer
         rebuttals:
           $ref: "#/components/schemas/RebuttalCoverage"
-        repo_path:
-          type: string
         rows:
           items:
             $ref: "#/components/schemas/FindingStatsRow"
           type: array
-        since:
-          format: date-time
-          type: string
         structured_reviews:
           format: int64
           type: integer
-        tier_coverage:
-          additionalProperties:
-            $ref: "#/components/schemas/FindingOutcomeCounts"
-          type: object
-        time_basis:
-          type: string
         total:
           $ref: "#/components/schemas/FindingOutcomeCounts"
         unable_documents:
           format: int64
           type: integer
-        unavailable_tiers:
-          items:
-            type: string
-          type: array
       required:
-        - since
         - as_of
-        - time_basis
         - group_by
         - min_samples
         - logical_reviews
@@ -2436,9 +2430,8 @@ components:
         - invalid_documents
         - legacy_documents
         - unable_documents
+        - eligible_findings
         - rebuttals
-        - tier_coverage
-        - unavailable_tiers
         - total
         - cost
         - rows
@@ -2446,24 +2439,24 @@ components:
     FindingStatsRow:
       additionalProperties: false
       properties:
-        acted_on_rate:
-          format: double
-          type:
-            - number
-            - "null"
         closed_reviews:
           format: int64
           type: integer
-        cost:
-          $ref: "#/components/schemas/CostAggregate"
-        cost_per_positive:
+        confirmed:
+          format: int64
+          type: integer
+        confirmed_rate:
           format: double
           type:
             - number
             - "null"
-        excluded:
-          format: int64
-          type: integer
+        cost:
+          $ref: "#/components/schemas/CostAggregate"
+        cost_per_confirmed:
+          format: double
+          type:
+            - number
+            - "null"
         failing_reviews:
           format: int64
           type: integer
@@ -2475,14 +2468,15 @@ components:
         labeled:
           format: int64
           type: integer
-        negative:
-          format: int64
-          type: integer
-        positive:
-          format: int64
-          type: integer
         rate_state:
+          enum:
+            - available
+            - below_minimum
+            - unavailable
           type: string
+        refuted:
+          format: int64
+          type: integer
         resolution_rate:
           format: double
           type:
@@ -2494,6 +2488,9 @@ components:
         structured_reviews:
           format: int64
           type: integer
+        superseded:
+          format: int64
+          type: integer
         unlabeled:
           format: int64
           type: integer
@@ -2502,14 +2499,14 @@ components:
         - reviews
         - structured_reviews
         - cost
-        - cost_per_positive
+        - cost_per_confirmed
         - findings
         - labeled
-        - positive
-        - negative
-        - excluded
+        - confirmed
+        - refuted
+        - superseded
         - unlabeled
-        - acted_on_rate
+        - confirmed_rate
         - rate_state
         - failing_reviews
         - closed_reviews
@@ -8192,12 +8189,18 @@ paths:
               - "true"
               - "false"
             type: string
-        - description: "Finding grouping: severity, review-type, agent, model, arm"
+        - description: Finding grouping
           explode: false
           in: query
           name: by
           schema:
-            description: "Finding grouping: severity, review-type, agent, model, arm"
+            description: Finding grouping
+            enum:
+              - severity
+              - review-type
+              - agent
+              - model
+              - arm
             type: string
         - description: Minimum labeled findings for displaying a rate (default 5)
           explode: false
@@ -8205,7 +8208,9 @@ paths:
           name: min_samples
           schema:
             description: Minimum labeled findings for displaying a rate (default 5)
-            type: string
+            format: int64
+            minimum: 1
+            type: integer
         - description: "Time window (e.g. 7d, 24h). Default: 7d"
           explode: false
           in: query

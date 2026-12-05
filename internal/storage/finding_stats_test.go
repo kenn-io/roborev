@@ -63,7 +63,7 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	checks.Equal(assessmentFinished, finished, "sync preserves assessment completion precision")
 	stats, err := target.GetFindingStats(t.Context(), SummaryOptions{RepoPath: peerRepo.RootPath, Branch: "topic"}, "severity")
 	require.NoError(t, err)
-	checks.Equal(1, stats.Total.Positive)
+	checks.Equal(1, stats.Total.Confirmed)
 	checks.Equal(1, stats.Rebuttals.Valid)
 	require.Len(t, stats.Evidence, 1)
 	checks.Equal(findingVersionText(review), stats.Evidence[0].ReviewUUID)
@@ -93,7 +93,7 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 			require.NoError(t, err)
 			stats, err := target.GetFindingStats(t.Context(), SummaryOptions{RepoPath: peerRepo.RootPath, Branch: "topic"}, "severity")
 			require.NoError(t, err)
-			assert.Equal(0, stats.Total.Positive)
+			assert.Equal(0, stats.Total.Confirmed)
 			assert.Equal(1, stats.Total.Unlabeled)
 			assert.Equal(tc.invalid, stats.Rebuttals.Invalid)
 		})
@@ -129,7 +129,7 @@ func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
 	q := &findingAssessmentQueryCounter{querier: tx}
 	stats, err := findingStats(q, SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 	require.NoError(t, err)
-	assert.Equal(t, 3, stats.Total.Positive)
+	assert.Equal(t, 3, stats.Total.Confirmed)
 	assert.Equal(t, 1, q.queries, "selected reviews share one assessment scan")
 }
 
@@ -189,11 +189,11 @@ func TestFindingStatsOutcomes(t *testing.T) {
 	assert.Equal(t, 1, f.LogicalReviews)
 	assert.Equal(t, 1, f.StructuredReviews)
 	assert.Equal(t, 2, f.Total.Findings)
-	assert.Equal(t, 1, f.Total.Positive)
-	assert.Equal(t, 1, f.Total.Excluded)
+	assert.Equal(t, 1, f.Total.Confirmed)
+	assert.Equal(t, 1, f.Total.Superseded)
 	assert.Equal(t, 1, f.Total.Labeled)
 	assert.Equal(t, 0, f.Total.Unlabeled)
-	assert.Nil(t, f.Total.ActedOnRate)
+	assert.Nil(t, f.Total.ConfirmedRate)
 	assert.Equal(t, "below_minimum", f.Total.RateState)
 	assert.Equal(t, 1, f.Total.FailingReviews)
 	assert.Equal(t, 1, f.Total.ClosedReviews)
@@ -267,8 +267,8 @@ func TestFindingStatsReviewTypeAliasesShareCell(t *testing.T) {
 	checks.Equal("default", stats.Rows[0].Key)
 	checks.Equal(4, stats.Rows[0].Labeled)
 	checks.Equal("available", stats.Rows[0].RateState)
-	require.NotNil(t, stats.Rows[0].ActedOnRate)
-	checks.InDelta(1.0, *stats.Rows[0].ActedOnRate, 0.0001)
+	require.NotNil(t, stats.Rows[0].ConfirmedRate)
+	checks.InDelta(1.0, *stats.Rows[0].ConfirmedRate, 0.0001)
 }
 
 func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
@@ -305,25 +305,24 @@ func TestFindingStatsLatestValidAndIneligibleLabels(t *testing.T) {
 	statsLabel(t, db, panel, findingVersionText(panelRV), "unique bug", "confirmed", "2026-10-20 12:00:00")
 	f, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC), MinSamples: 1}, "severity")
 	require.NoError(t, err)
-	assert.Equal(t, 1, f.Total.Negative)
-	assert.Zero(t, f.Total.Positive)
+	assert.Equal(t, 1, f.Total.Refuted)
+	assert.Zero(t, f.Total.Confirmed)
 	assert.Equal(t, 5, f.Total.Unlabeled)
-	require.NotNil(t, f.Total.ActedOnRate)
-	assert.Zero(t, *f.Total.ActedOnRate)
+	require.NotNil(t, f.Total.ConfirmedRate)
+	assert.Zero(t, *f.Total.ConfirmedRate)
 	assert.Equal(t, 2, f.Rebuttals.Valid)
 	assert.Equal(t, 1, f.Rebuttals.Ambiguous)
 	assert.Equal(t, 1, f.Rebuttals.Unbound)
 	assert.Equal(t, 1, f.Rebuttals.Invalid)
 	assert.Equal(t, 2, f.Rebuttals.Ineligible)
 	assert.Equal(t, latest, f.Evidence[0].AssessmentJobID)
-	assert.Equal(t, 2, f.TierCoverage["R"].Findings)
-	assert.Equal(t, 1, f.TierCoverage["R"].Negative)
+	assert.Equal(t, 2, f.EligibleFindings)
 	statsLabel(t, db, id, findingVersionText(rv), "unique bug", "superseded", "2026-10-20 16:00:00")
 	f, err = db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 	require.NoError(t, err)
 	assert.Zero(t, f.Total.Labeled)
-	assert.Zero(t, f.Total.Negative)
-	assert.Equal(t, 1, f.Total.Excluded)
+	assert.Zero(t, f.Total.Refuted)
+	assert.Equal(t, 1, f.Total.Superseded)
 }
 
 func TestFindingStatsDocumentCoverageAndFilters(t *testing.T) {
@@ -348,7 +347,7 @@ func TestFindingStatsDocumentCoverageAndFilters(t *testing.T) {
 	require.Len(t, f.Rows, 1)
 	assert.Equal(t, 5, f.Rows[0].Reviews)
 	assert.Zero(t, f.Total.Findings)
-	assert.Nil(t, f.Total.ActedOnRate)
+	assert.Nil(t, f.Total.ConfirmedRate)
 	f, err = db.GetFindingStats(t.Context(), SummaryOptions{RepoPath: "/tmp/other-repo"}, "agent")
 	require.NoError(t, err)
 	assert.Zero(t, f.LogicalReviews)
@@ -390,7 +389,7 @@ func TestFindingStatsWholePanelRetainedCost(t *testing.T) {
 	assert.Equal(t, 1, f.Rows[0].Cost.JobsWithCost)
 	assert.Zero(t, f.Rows[0].Cost.TotalUSD)
 	assert.False(t, f.Rows[0].Cost.Complete)
-	assert.Nil(t, f.Rows[0].CostPerPositive)
+	assert.Nil(t, f.Rows[0].CostPerConfirmed)
 	f, err = db.GetFindingStats(t.Context(), SummaryOptions{}, "severity")
 	require.NoError(t, err)
 	assert.Empty(t, f.Rows)
@@ -419,9 +418,9 @@ func TestFindingStatsRetainsPartiallyPricedSpend(t *testing.T) {
 	want := CostAggregate{JobsTotal: 1, TotalUSD: 2.5}
 	assert.Equal(t, want, stats.Cost)
 	assert.Equal(t, want, row.Cost)
-	assert.Equal(t, 1, row.Positive)
-	require.NotNil(t, row.CostPerPositive)
-	assert.InDelta(t, 2.5, *row.CostPerPositive, 0.0001)
+	assert.Equal(t, 1, row.Confirmed)
+	require.NotNil(t, row.CostPerConfirmed)
+	assert.InDelta(t, 2.5, *row.CostPerConfirmed, 0.0001)
 }
 
 func TestFindingStatsCompletionOrderKeepsSubsecondPrecision(t *testing.T) {
@@ -468,13 +467,13 @@ func TestFindingStatsCompletionOrderKeepsSubsecondPrecision(t *testing.T) {
 		first, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: completed[0]}, "severity")
 		require.NoError(t, err)
 		require.Len(t, first.Evidence, 1)
-		assert.Equal(1, first.Total.Positive)
+		assert.Equal(1, first.Total.Confirmed)
 		assert.Equal(jobs[0], first.Evidence[0].AssessmentJobID)
 		latest, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: completed[1]}, "severity")
 		require.NoError(t, err)
 		require.Len(t, latest.Evidence, 1)
 		assert.Equal(2, latest.Rebuttals.Valid)
-		assert.Equal(1, latest.Total.Negative)
+		assert.Equal(1, latest.Total.Refuted)
 		assert.Equal(jobs[1], latest.Evidence[0].AssessmentJobID)
 	})
 }
@@ -542,7 +541,7 @@ func TestFindingStatsQualifiedArmGroups(t *testing.T) {
 	assert.Equal(t, 2, f.LogicalReviews)
 	assert.Equal(t, 2, f.Total.Findings)
 	assert.Equal(t, 2, f.Cost.JobsTotal)
-	assert.Zero(t, f.Total.Positive)
+	assert.Zero(t, f.Total.Confirmed)
 	assert.Equal(t, 2, f.Total.Unlabeled)
 	assert.Zero(t, f.Total.FailingReviews)
 	require.Len(t, f.Rows, 2)
@@ -579,11 +578,11 @@ func FuzzFindingCostConservation(f *testing.F) {
 
 func TestFindingRateDenominators(t *testing.T) {
 	t.Parallel()
-	counts := FindingOutcomeCounts{Findings: 10, Positive: 3, Negative: 2, Excluded: 4, Unlabeled: 1, FailingReviews: 3, ClosedReviews: 1}
+	counts := FindingOutcomeCounts{Findings: 10, Confirmed: 3, Refuted: 2, Superseded: 4, Unlabeled: 1, FailingReviews: 3, ClosedReviews: 1}
 	finishFindingCounts(&counts, 5)
 	assert.Equal(t, 5, counts.Labeled)
-	require.NotNil(t, counts.ActedOnRate)
-	assert.InDelta(t, 0.6, *counts.ActedOnRate, 0.0001)
+	require.NotNil(t, counts.ConfirmedRate)
+	assert.InDelta(t, 0.6, *counts.ConfirmedRate, 0.0001)
 	require.NotNil(t, counts.ResolutionRate)
 	assert.InDelta(t, 1.0/3, *counts.ResolutionRate, 0.0001)
 	assert.Equal(t, "available", counts.RateState)
@@ -635,7 +634,7 @@ func TestFindingStatsLargeStoredSelection(t *testing.T) {
 	require.NoError(t, err)
 	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{}, "severity")
 	require.NoError(t, err)
-	assert.Equal(t, 1, stats.Total.Positive)
+	assert.Equal(t, 1, stats.Total.Confirmed)
 	require.Len(t, stats.Evidence, 1)
 	assert.Equal(t, finding, stats.Evidence[0].Finding.Problem)
 	assert.Equal(t, task.ID, stats.Evidence[0].AssessmentJobID)
@@ -684,7 +683,7 @@ func TestFindingStatsChronologyStoredPrecision(t *testing.T) {
 			stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 			require.NoError(t, err)
 			assert.Equal(1, stats.LogicalReviews, "parent remains in the completion-window population")
-			assert.Equal(tc.positive, stats.Total.Positive)
+			assert.Equal(tc.positive, stats.Total.Confirmed)
 			assert.Equal(tc.positive, stats.Rebuttals.Valid)
 			assert.Equal(1-tc.positive, stats.Rebuttals.Invalid)
 		})
@@ -894,7 +893,7 @@ func TestFindingStatsCIBranchIneligible(t *testing.T) {
 	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.Rebuttals.Ineligible)
-	assert.Zero(t, stats.TierCoverage["R"].Findings)
+	assert.Zero(t, stats.EligibleFindings)
 }
 
 func TestFindingReviewsQueryUsesAnalyticsIndex(t *testing.T) {
