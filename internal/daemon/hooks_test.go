@@ -1366,3 +1366,9 @@ func TestHookRunnerSourceFilter(t *testing.T) {
 	hr.WaitUntilIdle()
 	assert.FileExists(t, markerFile)
 }
+
+func TestMatchSourceCIIsExact(t *testing.T) {
+	assert.False(t, matchSource([]string{storage.JobSourceCI}, storage.JobSourceCIBranch))
+	assert.True(t, matchSource([]string{storage.JobSourceCI}, storage.JobSourceCI))
+	assert.True(t, matchSource([]string{storage.JobSourceCIBranch}, storage.JobSourceCIBranch))
+}

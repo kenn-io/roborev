@@ -33,6 +33,7 @@ type Event struct {
 	// reviewer events, so it is their one issue for the panel, while other
 	// hooks and alerts already saw the reviewers' own failures.
 	PanelFailureSummary bool `json:"-"`
+	SuppressKataHooks   bool `json:"-"`
 }
 
 func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Event {
@@ -45,11 +46,13 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	event.Repo = job.RepoPath
 	event.RepoName = job.RepoName
 	event.SHA = job.GitRef
+	event.WorktreePath = job.WorktreePath
 	event.Branch = job.HookBranch()
 	event.Source = job.Source
 	event.PanelRole = job.PanelRole
 	event.Agent = job.Agent
 	event.SuppressHooks = suppressJobHooks(job)
+	event.SuppressKataHooks = suppressKataHooks(job)
 	event.SuppressRepoHooks = hasSuppliedReviewSettings(job)
 	return event
 }
@@ -60,6 +63,11 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 // failed review, so issue-filing hooks must not act on it.
 func suppressJobHooks(job *storage.ReviewJob) bool {
 	return job != nil && job.Source == storage.JobSourceRebuttal
+}
+
+// suppressKataHooks captures job eligibility before an event is queued.
+func suppressKataHooks(job *storage.ReviewJob) bool {
+	return job != nil && (job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal)
 }
 
 // Subscriber represents a client subscribed to events
