@@ -513,8 +513,7 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 		}
 		if probeConfig {
 			// A producer HTTP callback must be able to reload the global config.
-			server.configWatcher.cfgMu.Lock()
-			server.configWatcher.cfgMu.Unlock()
+			server.configWatcher.Config()
 		}
 		raw, readErr := io.ReadAll(r.Body)
 		if readErr != nil {
@@ -812,14 +811,15 @@ func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
 				<-done
 				require.NoError(t, t.Context().Err())
 			}
-			if scenario == "project UID" {
+			switch scenario {
+			case "project UID":
 				fake.Projects[0].UID = "P9999999999999999999999999"
-			} else if scenario == "reload" {
+			case "reload":
 				server.configWatcher.reloadConfig()
 				reloaded := server.configWatcher.kataSnapshot()
 				assert.Equal(t, configBefore, reloaded)
 				assert.Equal(t, workersBefore+1, server.configWatcher.Config().MaxWorkers)
-			} else {
+			default:
 				server.configWatcher.cfgMu.Lock()
 				server.configWatcher.cfg.Integrations.Kata.Teammate = "changed"
 				server.configWatcher.cfgMu.Unlock()

@@ -56,8 +56,10 @@ func (a *kataPreparedAttempt) matches(record *storage.KataPublicationRecord, rev
 		slices.Equal(selection.options.Labels, a.options.Labels) && sameKataPriority(selection.options.Priority, a.options.Priority)
 }
 
-var errKataSelectionChanged = errors.New("kata publication selection changed during write")
-var errKataPinnedProject = errors.New("kata publication project is pinned")
+var (
+	errKataSelectionChanged = errors.New("kata publication selection changed during write")
+	errKataPinnedProject    = errors.New("kata publication project is pinned")
+)
 
 type kataPublicationLock struct {
 	ch    chan struct{}
@@ -122,9 +124,15 @@ func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicat
 
 func (p *kataPublisher) inspectSelected(ctx context.Context, jobID int64, project string, id uuid.UUID) (*KataPublicationStatus, error) {
 	status, err := p.Inspect(ctx, jobID)
-	if err != nil { return status, err }
-	if project != "" && status.Project.Name != "" && status.Project.Name != project { return status, errKataPinnedProject }
-	if id != uuid.Nil() && status.ReviewUUID != id { return status, storage.ErrReviewChanged }
+	if err != nil {
+		return status, err
+	}
+	if project != "" && status.Project.Name != "" && status.Project.Name != project {
+		return status, errKataPinnedProject
+	}
+	if id != uuid.Nil() && status.ReviewUUID != id {
+		return status, storage.ErrReviewChanged
+	}
 	return status, nil
 }
 
