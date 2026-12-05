@@ -124,7 +124,11 @@ func kataCmd() *cobra.Command {
 					fmt.Fprintf(out, " %s", handle)
 				}
 				if root.Comment != nil {
-					fmt.Fprintf(out, " (author: %s; teammate: %s; UID: %s)", sanitizeSearchSingleLine(root.Comment.Author), sanitizeSearchSingleLine(deref(root.Comment.Teammate)), sanitizeSearchSingleLine(root.Comment.UID))
+					fmt.Fprintf(out, " (author: %s", sanitizeSearchSingleLine(root.Comment.Author))
+					if root.Comment.Teammate != nil && *root.Comment.Teammate != "" {
+						fmt.Fprintf(out, "; teammate: %s", sanitizeSearchSingleLine(*root.Comment.Teammate))
+					}
+					fmt.Fprintf(out, "; UID: %s)", sanitizeSearchSingleLine(root.Comment.UID))
 				}
 				fmt.Fprintln(out)
 				if (response.SourceOutput == nil || *response.SourceOutput == "") && root.Comment != nil && (root.Comment.UID == "" || !displayedRoots[root.Comment.UID]) {

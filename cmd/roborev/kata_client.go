@@ -152,9 +152,6 @@ func daemonAnswerStatus(err error) (int, bool) {
 	if apiErr, ok := errors.AsType[*runtime.ClientAPIError](err); ok {
 		return apiErr.StatusCode(), apiErr.StatusCode() != 0
 	}
-	if apiErr, ok := errors.AsType[*runtime.ClientAPIError](err); ok && apiErr.StatusCode() != 0 {
-		return fmt.Errorf("%s: daemon answered Kata status request with HTTP %d", action, apiErr.StatusCode())
-	}
 	return 0, false
 }
 

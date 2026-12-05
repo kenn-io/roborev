@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	gen "go.kenn.io/kata/pkg/client/generated"
@@ -640,7 +639,7 @@ func ValidateReply(kind, body, key string) error {
 		return fmt.Errorf("%w: invalid reply kind", ErrRequestRejected)
 	}
 	normalized := strings.Join(strings.Fields(body), " ")
-	if normalized == "" || ((kind == "confirm" || kind == "refute") && utf8.RuneCountInString(normalized) < 40) {
+	if normalized == "" {
 		return fmt.Errorf("%w: insufficient reply evidence", ErrRequestRejected)
 	}
 	if key == "" || !httpguts.ValidHeaderFieldValue(key) || strings.TrimSpace(key) != key {
