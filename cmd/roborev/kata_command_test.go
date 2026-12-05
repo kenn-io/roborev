@@ -392,12 +392,12 @@ func main() {
 		}
 		// PowerShell 7.3 introduced Standard native argument passing. Skip
 		// older pwsh releases that accept the variable but do not implement it.
-		supported := exec.CommandContext(t.Context(), engine.binary, "-NoProfile", "-NonInteractive", "-Command", "if ($PSNativeCommandArgumentPassing -eq $null) { exit 42 }").Run()
-		if exitErr, ok := supported.(*exec.ExitError); ok && exitErr.ExitCode() == 42 {
-			t.Skip("PowerShell does not support Standard native argument passing")
-		}
-		require.NoError(t, supported, "probe Standard native argument passing")
 		t.Run("modern-without-compatibility-prefix", func(t *testing.T) {
+			supported := exec.CommandContext(t.Context(), engine.binary, "-NoProfile", "-NonInteractive", "-Command", "if ($PSNativeCommandArgumentPassing -eq $null) { exit 42 }").Run()
+			if exitErr, ok := supported.(*exec.ExitError); ok && exitErr.ExitCode() == 42 {
+				t.Skip("PowerShell does not support Standard native argument passing")
+			}
+			require.NoError(t, supported, "probe Standard native argument passing")
 			got := run(t, engine.binary, "$PSNativeCommandArgumentPassing = 'Standard'; "+command)
 			assert.NotEqual(t, values, got, "removing the compatibility prefix must break Win32 escaping in Standard mode")
 		})
