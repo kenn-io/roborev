@@ -264,13 +264,16 @@
     width: 18px;
     height: 18px;
   }
+  /* The explanation asks for one line; when the links no longer fit beside
+     it, they wrap below and grow wide enough to sit in a row. */
   .warning-content {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
   }
   .warning-copy {
-    flex: 1;
+    flex: 1 1 max-content;
     min-width: 0;
     font-size: var(--font-size-sm);
   }
@@ -280,12 +283,13 @@
   .warning-copy p {
     color: var(--text-muted);
   }
-  /* Stack the links so the explanation keeps one line beside them. */
+  /* Beside the explanation, the links take their narrowest width, which
+     stacks them. */
   .links {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
+    flex: 1 1 min-content;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     font-size: var(--font-size-sm);
     white-space: nowrap;
   }
@@ -369,15 +373,6 @@
     font-size: var(--font-size-xs);
   }
   @media (max-width: 640px) {
-    .warning-content {
-      flex-wrap: wrap;
-    }
-    .links {
-      width: 100%;
-      flex-direction: row;
-      flex-wrap: wrap;
-      gap: 12px;
-    }
     .row {
       flex-wrap: wrap;
     }
