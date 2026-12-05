@@ -2343,6 +2343,131 @@ type FindingCounts struct {
 	Medium   int64 `json:"medium"`
 }
 
+type FindingOutcomeCounts struct {
+	ClosedReviews  int64                         `json:"closed_reviews"`
+	Confirmed      int64                         `json:"confirmed"`
+	ConfirmedRate  *float64                      `json:"confirmed_rate"`
+	FailingReviews int64                         `json:"failing_reviews"`
+	Findings       int64                         `json:"findings"`
+	Labeled        int64                         `json:"labeled"`
+	RateState      FindingOutcomeCountsRateState `json:"rate_state" validate:"required"`
+	Refuted        int64                         `json:"refuted"`
+	ResolutionRate *float64                      `json:"resolution_rate"`
+	Superseded     int64                         `json:"superseded"`
+	Unlabeled      int64                         `json:"unlabeled"`
+}
+
+func (f FindingOutcomeCounts) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingStats struct {
+	AsOf              time.Time            `json:"as_of" validate:"required"`
+	Cost              CostAggregate        `json:"cost"`
+	EligibleFindings  int64                `json:"eligible_findings"`
+	GroupBy           FindingStatsGroupBy  `json:"group_by" validate:"required"`
+	InvalidDocuments  int64                `json:"invalid_documents"`
+	LegacyDocuments   int64                `json:"legacy_documents"`
+	LogicalReviews    int64                `json:"logical_reviews"`
+	MinSamples        int64                `json:"min_samples"`
+	MissingDocuments  int64                `json:"missing_documents"`
+	Rebuttals         RebuttalCoverage     `json:"rebuttals"`
+	Rows              []FindingStatsRow    `json:"rows" validate:"required"`
+	StructuredReviews int64                `json:"structured_reviews"`
+	Total             FindingOutcomeCounts `json:"total"`
+	UnableDocuments   int64                `json:"unable_documents"`
+}
+
+func (f FindingStats) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(f.AsOf, "required"); err != nil {
+		errors = errors.Append("AsOf", err)
+	}
+	if v, ok := any(f.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if v, ok := any(f.GroupBy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("GroupBy", err)
+		}
+	}
+	if v, ok := any(f.Rebuttals).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Rebuttals", err)
+		}
+	}
+	if err := typesValidator.Var(f.Rows, "required"); err != nil {
+		errors = errors.Append("Rows", err)
+	}
+	for i, item := range f.Rows {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Rows[%d]", i), err)
+			}
+		}
+	}
+	if v, ok := any(f.Total).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Total", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type FindingStatsRow struct {
+	ClosedReviews     int64                    `json:"closed_reviews"`
+	Confirmed         int64                    `json:"confirmed"`
+	ConfirmedRate     *float64                 `json:"confirmed_rate"`
+	Cost              CostAggregate            `json:"cost"`
+	CostPerConfirmed  *float64                 `json:"cost_per_confirmed"`
+	FailingReviews    int64                    `json:"failing_reviews"`
+	Findings          int64                    `json:"findings"`
+	Key               string                   `json:"key" validate:"required"`
+	Labeled           int64                    `json:"labeled"`
+	RateState         FindingStatsRowRateState `json:"rate_state" validate:"required"`
+	Refuted           int64                    `json:"refuted"`
+	ResolutionRate    *float64                 `json:"resolution_rate"`
+	Reviews           int64                    `json:"reviews"`
+	StructuredReviews int64                    `json:"structured_reviews"`
+	Superseded        int64                    `json:"superseded"`
+	Unlabeled         int64                    `json:"unlabeled"`
+}
+
+func (f FindingStatsRow) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.Cost).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cost", err)
+		}
+	}
+	if err := typesValidator.Var(f.Key, "required"); err != nil {
+		errors = errors.Append("Key", err)
+	}
+	if v, ok := any(f.RateState).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RateState", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type FixJobRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string `json:"$schema,omitempty"`
@@ -3216,6 +3341,15 @@ type QueuePauseOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string `json:"$schema,omitempty"`
 	QueuePaused bool    `json:"queue_paused"`
+}
+
+type RebuttalCoverage struct {
+	Ambiguous  int64 `json:"ambiguous"`
+	Ineligible int64 `json:"ineligible"`
+	Invalid    int64 `json:"invalid"`
+	Stale      int64 `json:"stale"`
+	Unbound    int64 `json:"unbound"`
+	Valid      int64 `json:"valid"`
 }
 
 type RebuttalRequest struct {
@@ -4516,6 +4650,7 @@ type Summary struct {
 	Cost     CostAggregate  `json:"cost"`
 	Duration DurationStats  `json:"duration"`
 	Failures FailureStats   `json:"failures"`
+	Findings *FindingStats  `json:"findings,omitempty"`
 	JobTypes []JobTypeStats `json:"job_types" validate:"required"`
 	Overview OverviewStats  `json:"overview"`
 	RepoPath *string        `json:"repo_path,omitempty"`
@@ -4556,6 +4691,13 @@ func (s Summary) Validate() error {
 	if v, ok := any(s.Failures).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Failures", err)
+		}
+	}
+	if s.Findings != nil {
+		if v, ok := any(s.Findings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Findings", err)
+			}
 		}
 	}
 	if err := typesValidator.Var(s.JobTypes, "required"); err != nil {

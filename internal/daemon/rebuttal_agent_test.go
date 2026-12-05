@@ -1,7 +1,8 @@
-package rebuttal
+package daemon
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ exit 1
 				a = grok
 			}
 			a = a.WithAgentic(true).(agent.SessionAgent).WithSessionID(session)
-			_, err := RunAgentAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
+			_, err := runRebuttalAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
 			require.Error(t, err) // Controlled executable exits after recording actual arguments.
 			data, err := os.ReadFile(argsPath)
 			require.NoError(t, err)
@@ -117,7 +118,7 @@ printf '%s\n' "$@" > "$ASSESSMENT_ARGS"
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"outcome\":\"confirmed\",\"explanation\":\"checked\"}"}]}}'
 `), 0o700))
 	a := proseOnlyAssessmentAgent{agent.NewPiAgent(command).WithAgentic(true).(agent.ReadOnlyReviewAgent)}
-	got, err := RunAgentAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
+	got, err := runRebuttalAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"outcome":"confirmed","explanation":"checked"}`, got)
 	data, err := os.ReadFile(argsPath)
@@ -133,7 +134,7 @@ func TestAssessmentRejectsUnsupportedReadOnlyAgent(t *testing.T) {
 		called = true
 		return "", nil
 	}}
-	_, err := RunAgentAssessment(t.Context(), a, t.TempDir(), "HEAD", "assess", nil)
+	_, err := runRebuttalAssessment(t.Context(), a, t.TempDir(), "HEAD", "assess", nil)
 	require.ErrorContains(t, err, "cannot enforce read-only assessments")
 	assert.False(t, called)
 }
@@ -172,10 +173,32 @@ for arg in "$@"; do
 done`
 			}
 			require.NoError(t, os.WriteFile(command, []byte(script+"\n"), 0o700))
-			got, err := RunAgentAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
+			got, err := runRebuttalAssessment(t.Context(), a, dir, "HEAD", "assess", nil)
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"outcome":"confirmed","explanation":"checked"}`, got)
 			assert.True(t, agent.AllowUnsafeAgents())
 		})
 	}
+}
+
+type disabledStructuredAssessmentAgent struct {
+	*agent.FakeAgent
+	structuredCalled bool
+}
+
+func (*disabledStructuredAssessmentAgent) SupportsReadOnlyReview() bool    { return true }
+func (*disabledStructuredAssessmentAgent) StructuredReviewSupported() bool { return false }
+func (a *disabledStructuredAssessmentAgent) ReviewWithSchema(context.Context, string, string, string, jsontext.Value, io.Writer) (jsontext.Value, error) {
+	a.structuredCalled = true
+	return nil, nil
+}
+
+func TestAssessmentFallsBackWhenStructuredModeDisabled(t *testing.T) {
+	a := &disabledStructuredAssessmentAgent{FakeAgent: &agent.FakeAgent{NameStr: "synthetic", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return "fallback", nil
+	}}}
+	got, err := runRebuttalAssessment(t.Context(), a, t.TempDir(), "HEAD", "assess", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "fallback", got)
+	assert.False(t, a.structuredCalled)
 }
