@@ -11,9 +11,13 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 type KataComment struct {
+	Reply              *gen.CommentLink `json:"reply,omitempty"`
+	Backlinks          []gen.CommentLink `json:"backlinks,omitempty"`
+	BacklinksTruncated *bool             `json:"backlinks_truncated,omitempty"`
 	IssueID     int64      `json:"issue_id"`
 	IssueUID    *string    `json:"issue_uid,omitempty"`
 	ProjectID   *int64     `json:"project_id,omitempty"`
@@ -27,6 +31,8 @@ type KataComment struct {
 	ReplyToUID  *string    `json:"reply_to_uid,omitempty"`
 	ReplyKind   *string    `json:"reply_kind,omitempty"`
 	EditedAt    *time.Time `json:"edited_at,omitempty"`
+	Lineage     *string    `json:"lineage,omitempty"`
+	History     *string    `json:"history,omitempty"`
 }
 type KataRoot struct {
 	Position    int          `json:"position"`
@@ -49,11 +55,14 @@ type KataPublicationBody struct {
 	IssueTeammate *string       `json:"issue_teammate,omitempty"`
 	Roots         []KataRoot    `json:"roots"`
 	Comments      []KataComment `json:"comments"`
+	Issue         *KataIssue    `json:"issue,omitempty"`
+	SourceOutput  string        `json:"source_output,omitempty"`
+	SourceDocument storage.StructuredOutput `json:"source_document,omitempty"`
 	Message       string        `json:"message,omitempty"`
 }
 type KataPublicationInput struct {
 	JobID int64 `query:"job_id" minimum:"1"`
-	ReviewUUID string `query:"review_uuid"`
+	ReviewUUID uuid.UUID `query:"review_uuid"`
 	Issue string `query:"issue"`
 	Project string `query:"project"`
 }
@@ -67,7 +76,7 @@ type (
 )
 
 func kataComment(c gen.CommentOut) KataComment {
-	return KataComment{IssueID: c.IssueID, IssueUID: c.IssueUID, ProjectID: c.ProjectID, ProjectUID: c.ProjectUID, ProjectName: c.ProjectName, UID: c.UID, Handle: c.Handle, Body: c.Body, Author: c.Author, Teammate: c.Teammate, ReplyToUID: c.ReplyToUID, ReplyKind: c.ReplyKind, EditedAt: c.EditedAt}
+	return KataComment{IssueID: c.IssueID, IssueUID: c.IssueUID, ProjectID: c.ProjectID, ProjectUID: c.ProjectUID, ProjectName: c.ProjectName, UID: c.UID, Handle: c.Handle, Body: c.Body, Author: c.Author, Teammate: c.Teammate, ReplyToUID: c.ReplyToUID, ReplyKind: c.ReplyKind, EditedAt: c.EditedAt, Reply: c.Reply, Backlinks: c.Backlinks, BacklinksTruncated: c.BacklinksTruncated}
 }
 
 func kataPublicationBody(status *KataPublicationStatus) KataPublicationBody {
@@ -119,12 +128,10 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 }
 
 func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInput) (*KataPublicationOutput, error) {
-	if in.JobID <= 0 && in.ReviewUUID == "" && in.Issue == "" { return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue") }
+	if in.JobID <= 0 && in.ReviewUUID == uuid.Nil() && in.Issue == "" { return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue") }
 	if in.JobID > 0 && in.Issue != "" { return nil, huma.Error400BadRequest("select one publication target") }
-	if in.JobID == 0 && in.ReviewUUID != "" {
-		id, err := uuid.Parse(in.ReviewUUID)
-		if err != nil || id == uuid.Nil() { return nil, huma.Error400BadRequest("invalid review UUID") }
-		record, err := s.db.GetKataPublicationByUUID(ctx, id)
+	if in.JobID == 0 && in.ReviewUUID != uuid.Nil() {
+		record, err := s.db.GetKataPublicationByUUID(ctx, in.ReviewUUID)
 		if err != nil { return nil, huma.Error404NotFound("review not found") }
 		in.JobID = record.JobID
 	}

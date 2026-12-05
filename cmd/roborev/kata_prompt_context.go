@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"uuid"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
@@ -42,7 +43,7 @@ func newKataPromptCache() *prompt.KataContextCache {
 		if !enabled {
 			return nil, nil
 		}
-		id := review.UUID.String()
+		id := uuid.UUID(*review.UUID)
 		query := &generated.KataPublicationQuery{JobID: &review.JobID, ReviewUUID: &id}
 		result, err := api.KataPublication(ctx, &generated.KataPublicationRequestOptions{Query: query})
 		if err != nil {
