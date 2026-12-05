@@ -42,7 +42,6 @@ type ExperimentReport struct {
 	Experiment     ExperimentArmReport          `json:"experiment"`
 	Integrity      ExperimentIntegrity          `json:"integrity"`
 	Allocation     ExperimentAllocation         `json:"allocation"`
-	Labels         ExperimentLabelCoverage      `json:"labels"`
 	Metrics        []ExperimentMetricComparison `json:"metrics"`
 	Method         ExperimentReportMethod       `json:"method"`
 	definitionJSON string
@@ -133,13 +132,6 @@ type ExperimentAllocation struct {
 	Warning              string   `json:"warning,omitempty"`
 }
 
-type ExperimentLabelCoverage struct {
-	Available      bool                           `json:"available"`
-	Coverage       *float64                       `json:"coverage"`
-	Reason         string                         `json:"reason"`
-	RefutedReviews []ExperimentComponentReference `json:"refuted_reviews"`
-}
-
 // ExperimentMetricValue weights subjects equally after aggregating their units.
 // Duration metrics use each subject's review-duration percentile; other metrics
 // use its mean. Rates are fractions, and costs are USD. Coverage counts only
@@ -173,17 +165,6 @@ type ExperimentMetricComparison struct {
 	Permutations           int                   `json:"permutations"`
 	State                  string                `json:"state"`
 	Reason                 string                `json:"reason,omitempty"`
-}
-
-// findingOutcomes leaves room for a provider with durable finding and review identities.
-// A parent job ID alone cannot deduplicate labels or identify a replaced review.
-type findingOutcomes interface {
-	coverage() ExperimentLabelCoverage
-}
-type rebuttalFindingOutcomes struct{}
-
-func (rebuttalFindingOutcomes) coverage() ExperimentLabelCoverage {
-	return ExperimentLabelCoverage{Reason: "Rebuttals lack stable finding identity. New rebuttals return a review-version token, but finding labels and refuted-review lists remain unavailable."}
 }
 
 type experimentReportUnit struct {
@@ -319,8 +300,6 @@ func (db *DB) GetExperimentReport(ctx context.Context, id string, opts Experimen
 	r.Default = aggregateExperimentArm(units, "default")
 	r.Experiment = aggregateExperimentArm(units, "experiment")
 	r.Allocation = experimentAllocation(r.Default.Subjects, r.Experiment.Subjects, r.Ratio)
-	var labels findingOutcomes = rebuttalFindingOutcomes{}
-	r.Labels = labels.coverage()
 	r.Metrics, err = buildExperimentComparisons(ctx, units, r)
 	if err != nil {
 		return nil, err

@@ -80,7 +80,6 @@ export * from "./experimentCostCoverage";
 export * from "./experimentCostliestUnit";
 export * from "./experimentIntegrity";
 export * from "./experimentInterval";
-export * from "./experimentLabelCoverage";
 export * from "./experimentMetricComparison";
 export * from "./experimentMetricValue";
 export * from "./experimentReport";

@@ -295,9 +295,6 @@ func TestExperimentReportMissingData(t *testing.T) {
 	assert.Equal("not enough data", cost.State)
 	assert.Equal(2, reportMetric(t, r, "findings_high_per_review").Default.Units)
 	assert.Equal(2, reportMetric(t, r, "fail_verdict_rate").Default.Units)
-	assert.Nil(reportMetric(t, r, "refuted_per_100").Default.Value)
-	assert.Contains(r.Labels.Reason, "stable finding identity")
-	assert.Contains(r.Labels.Reason, "review-version token")
 	assert.False(r.Integrity.Complete)
 }
 

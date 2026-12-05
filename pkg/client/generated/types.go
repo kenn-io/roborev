@@ -1652,34 +1652,6 @@ type ExperimentInterval struct {
 	Low  float64 `json:"low"`
 }
 
-type ExperimentLabelCoverage struct {
-	Available      bool                           `json:"available"`
-	Coverage       *float64                       `json:"coverage"`
-	Reason         string                         `json:"reason" validate:"required"`
-	RefutedReviews []ExperimentComponentReference `json:"refuted_reviews" validate:"required"`
-}
-
-func (e ExperimentLabelCoverage) Validate() error {
-	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(e.Reason, "required"); err != nil {
-		errors = errors.Append("Reason", err)
-	}
-	if err := typesValidator.Var(e.RefutedReviews, "required"); err != nil {
-		errors = errors.Append("RefutedReviews", err)
-	}
-	for i, item := range e.RefutedReviews {
-		if v, ok := any(item).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append(fmt.Sprintf("RefutedReviews[%d]", i), err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-	return errors
-}
-
 type ExperimentMetricComparison struct {
 	Approximate            bool                  `json:"approximate"`
 	Default                ExperimentMetricValue `json:"default"`
@@ -1744,7 +1716,6 @@ type ExperimentReport struct {
 	Experiment     ExperimentArmReport          `json:"experiment"`
 	ID             string                       `json:"id" validate:"required"`
 	Integrity      ExperimentIntegrity          `json:"integrity"`
-	Labels         ExperimentLabelCoverage      `json:"labels"`
 	Method         ExperimentReportMethod       `json:"method"`
 	Metrics        []ExperimentMetricComparison `json:"metrics" validate:"required"`
 	MinSubjects    int64                        `json:"min_subjects"`
@@ -1782,11 +1753,6 @@ func (e ExperimentReport) Validate() error {
 	if v, ok := any(e.Integrity).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Integrity", err)
-		}
-	}
-	if v, ok := any(e.Labels).(runtime.Validator); ok {
-		if err := v.Validate(); err != nil {
-			errors = errors.Append("Labels", err)
 		}
 	}
 	if v, ok := any(e.Method).(runtime.Validator); ok {

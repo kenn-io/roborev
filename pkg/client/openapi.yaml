@@ -1973,28 +1973,6 @@ components:
         - low
         - high
       type: object
-    ExperimentLabelCoverage:
-      additionalProperties: false
-      properties:
-        available:
-          type: boolean
-        coverage:
-          format: double
-          type:
-            - number
-            - "null"
-        reason:
-          type: string
-        refuted_reviews:
-          items:
-            $ref: "#/components/schemas/ExperimentComponentReference"
-          type: array
-      required:
-        - available
-        - coverage
-        - reason
-        - refuted_reviews
-      type: object
     ExperimentMetricComparison:
       additionalProperties: false
       properties:
@@ -2104,8 +2082,6 @@ components:
           type: string
         integrity:
           $ref: "#/components/schemas/ExperimentIntegrity"
-        labels:
-          $ref: "#/components/schemas/ExperimentLabelCoverage"
         method:
           $ref: "#/components/schemas/ExperimentReportMethod"
         metrics:
@@ -2142,7 +2118,6 @@ components:
         - experiment
         - integrity
         - allocation
-        - labels
         - metrics
         - method
       type: object

@@ -16,27 +16,17 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-func experimentsCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use: "experiments", Short: "Read enrolled review experiments",
-		Long:    "Compare review outcomes for subjects enrolled in an immutable configuration experiment. Reports use the stored experiment definition and current retained results.",
-		Example: "  roborev experiments report review-session-v1",
-	}
-	cmd.AddCommand(experimentsReportCmd())
-	return cmd
-}
-
-func experimentsReportCmd() *cobra.Command {
+func reportExperimentCmd() *cobra.Command {
 	var since, until string
 	var minSubjects int
 	var jsonOutput bool
 	cmd := &cobra.Command{
-		Use: "report <id>", Short: "Compare an enrolled experiment's arms", Args: cobra.ExactArgs(1),
+		Use: "experiment <id>", Short: "Compare an enrolled experiment's arms", Args: cobra.ExactArgs(1),
 		Long: `Compare branch subjects enrolled in an immutable experiment.
 
 Time bounds select assignment cohorts, not historical snapshots of results.
 Comparisons are exploratory and unadjusted; no overall winner is declared.`,
-		Example: "  roborev experiments report review-session-v1",
+		Example: "  roborev report experiment review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)
@@ -131,10 +121,6 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 	if report.Allocation.Warning != "" {
 		seenReasons[report.Allocation.Warning] = true
 		fmt.Fprintf(&out, "  %s\n", report.Allocation.Warning)
-	}
-	if !report.Labels.Available && report.Labels.Reason != "" {
-		fmt.Fprintf(&out, "Labels: %s\n", report.Labels.Reason)
-		seenReasons[report.Labels.Reason] = true
 	}
 	out.WriteString("\nMetrics (experiment minus default; costs in USD, durations in seconds, rates as fractions):\n")
 	for _, metric := range report.Metrics {

@@ -196,7 +196,7 @@ roborev job cancel 42          # Cancel one queued or running job
 roborev report summary                  # Aggregate review statistics
 roborev report cost                     # Approximate aggregate review cost
 roborev report insights                 # Analyze review patterns
-roborev experiments report <id>  # Compare enrolled experiment arms
+roborev report experiment <id>          # Compare enrolled experiment arms
 roborev tui                      # Interactive terminal UI
                                  # --repo: pre-filter to repo
                                  # --branch: pre-filter to branch
@@ -1182,9 +1182,9 @@ collected.
 ## Experiment Reports
 
 ```bash
-roborev experiments report review-session-resumption-v1
-roborev experiments report review-session-resumption-v1 --since 2026-01-01T00:00:00Z --until 2026-02-01T00:00:00Z
-roborev experiments report review-session-resumption-v1 --min-subjects 2 --json
+roborev report experiment review-session-resumption-v1
+roborev report experiment review-session-resumption-v1 --since 2026-01-01T00:00:00Z --until 2026-02-01T00:00:00Z
+roborev report experiment review-session-resumption-v1 --min-subjects 2 --json
 ```
 
 | Flag | Description |
@@ -1227,7 +1227,6 @@ advisory members keep panel cost incomplete.
 | `off_plan_rate` | Fraction of matched invoked components whose final agent differs from the frozen plan; lower is better |
 | `fail_verdict_rate` | Fraction of readable review outputs with a fail verdict; descriptive higher/lower |
 | `findings_critical_per_review`, `findings_high_per_review`, `findings_medium_per_review`, `findings_low_per_review` | Findings by severity per readable structured review; descriptive higher/lower |
-| `refuted_per_100`, `confirmed_per_review`, `cost_per_confirmed` | Unavailable until durable finding labels can be read |
 
 Missing outputs, invalid verdicts, unknown plans, and unknown dollars stay
 unknown; a missing outcome never counts as a pass or as zero findings. Each
@@ -1244,11 +1243,9 @@ complete units and full priced/eligible component coverage in both arms. Run
 lack prices. Off-plan attribution detects final-agent changes, not changed
 models or earlier retries.
 
-New rebuttals return a review-version token, but finding labels and
-refuted-review lists remain unavailable because rebuttals lack stable finding
-identity. Their coverage and labeled metrics remain `null` in JSON. Closing a
-review does not confirm its findings. More findings or fail verdicts do not
-demonstrate greater correctness.
+Closing a review does not confirm its findings. More findings or fail verdicts
+do not demonstrate greater correctness. Finding-level correctness metrics are
+omitted until durable finding labels exist.
 
 Comparisons report experiment minus default. They use deterministic two-sided
 subject-label permutation tests and within-arm subject bootstrap 95% intervals,

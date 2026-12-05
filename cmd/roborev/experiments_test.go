@@ -35,12 +35,12 @@ func TestExperimentsReportReservedIDs(t *testing.T) {
 				Arm: "default", SubjectHash: id, EffectiveConfigHash: "plan", EffectiveConfigJSON: `{"Agent":"test"}`,
 			}})
 			require.NoError(t, err)
-			cmd := experimentsCmd()
+			cmd := reportExperimentCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
-			cmd.SetArgs([]string{"report", id, "--json"})
+			cmd.SetArgs([]string{id, "--json"})
 			require.NoError(t, cmd.Execute())
 			var report storage.ExperimentReport
 			require.NoError(t, json.Unmarshal(out.Bytes(), &report))
@@ -70,7 +70,6 @@ func experimentReportFixture() storage.ExperimentReport {
 			DefaultSubjects: 4, ExperimentalSubjects: 4, ExpectedDefault: new(4.0), ExpectedExperimental: new(4.0),
 			ChiSquare: new(0.0), PValue: new(1.0), Approximate: true,
 		},
-		Labels: storage.ExperimentLabelCoverage{Reason: "Rebuttals lack stable finding identity. New rebuttals return a review-version token, but finding labels and refuted-review lists remain unavailable."},
 		Method: storage.ExperimentReportMethod{Resamples: 4096, Confidence: .95, Exploratory: true, OutcomeBasis: "latest retained attempts"},
 		Metrics: []storage.ExperimentMetricComparison{
 			{
@@ -84,7 +83,6 @@ func experimentReportFixture() storage.ExperimentReport {
 				Delta:      new(-5.0), Interval: &storage.ExperimentInterval{Low: -6, High: -4}, PValue: new(2.0 / 70), RandomizationThreshold: new(3.0), Permutations: 70, State: "better",
 				Reason: "Exploratory, unadjusted comparison.",
 			},
-			{Metric: "refuted_per_100", State: "not enough data", Reason: "Rebuttals lack stable finding identity. New rebuttals return a review-version token, but finding labels and refuted-review lists remain unavailable."},
 		},
 	}
 }
@@ -146,12 +144,12 @@ func TestExperimentsReport(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			patchServerAddr(t, srv.URL)
-			cmd := experimentsCmd()
+			cmd := reportExperimentCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)
 			cmd.SilenceUsage, cmd.SilenceErrors = true, true
-			cmd.SetArgs(append([]string{"report", "example-v1"}, tc.args...))
+			cmd.SetArgs(append([]string{"example-v1"}, tc.args...))
 			err := cmd.Execute()
 			assert.Equal(t, 1, requests)
 			if tc.wantError != "" {
@@ -181,7 +179,6 @@ func TestFormatExperimentReport(t *testing.T) {
 	assert.Contains(out, "cost unknown")
 	assert.Contains(out, "0/6 components priced")
 	assert.Contains(out, "run backfill-tokens for missing recorded dollars")
-	assert.Contains(out, "Labels: Rebuttals lack stable finding identity.")
 	assert.Contains(out, "cost_per_review")
 	assert.Contains(out, "not enough data")
 	assert.Contains(out, "duration_p50_seconds")
@@ -203,7 +200,6 @@ func TestFormatExperimentReport(t *testing.T) {
 	out = formatExperimentReport(report)
 	for _, reason := range []string{
 		report.Default.Cost.Reason,
-		report.Labels.Reason,
 		"Required metric coverage is incomplete.",
 		"Exploratory, unadjusted comparison.",
 	} {
@@ -213,7 +209,7 @@ func TestFormatExperimentReport(t *testing.T) {
 	assert.Contains(out, "findings_low_per_review: no detectable difference")
 
 	// An incomplete metric still displays coverage, with inference unavailable.
-	report.Metrics = report.Metrics[:3]
+	report.Metrics = report.Metrics[:2]
 	metric := &report.Metrics[1]
 	metric.Default.Units, metric.Default.Coverage, metric.Default.Complete = 4, new(.8), false
 	metric.State, metric.Reason = "not enough data", "Required metric coverage is incomplete."
@@ -224,4 +220,11 @@ func TestFormatExperimentReport(t *testing.T) {
 	assert.Contains(out, "duration_p50_seconds: not enough data")
 	assert.NotContains(out, "95% randomization threshold=")
 	assert.NotContains(out, "bootstrap 95% interval")
+}
+
+func TestReportExperimentGrammarPath(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	root := newRootCmd()
+	cmd := grammarCommand(t, root, "report experiment")
+	assert.False(t, cmd.Hidden)
 }

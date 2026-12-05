@@ -88,11 +88,7 @@ func TestExperimentReportRoute(t *testing.T) {
 			assert.NotContains(rr.Body.String(), "subject_hash")
 			var wire map[string]any
 			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &wire))
-			labels, ok := wire["labels"].(map[string]any)
-			require.True(t, ok)
-			refutedReviews, ok := labels["refuted_reviews"].([]any)
-			require.True(t, ok, "unavailable refuted reviews must serialize as an array")
-			assert.Empty(refutedReviews)
+			assert.NotContains(wire, "labels")
 		})
 	}
 }

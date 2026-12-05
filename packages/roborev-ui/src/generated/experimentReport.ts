@@ -4,7 +4,6 @@
 import type { ExperimentAllocation } from "./experimentAllocation";
 import type { ExperimentArmReport } from "./experimentArmReport";
 import type { ExperimentIntegrity } from "./experimentIntegrity";
-import type { ExperimentLabelCoverage } from "./experimentLabelCoverage";
 import type { ExperimentMetricComparison } from "./experimentMetricComparison";
 import type { ExperimentReportMethod } from "./experimentReportMethod";
 
@@ -18,7 +17,6 @@ export interface ExperimentReport {
   experiment: ExperimentArmReport;
   id: string;
   integrity: ExperimentIntegrity;
-  labels: ExperimentLabelCoverage;
   method: ExperimentReportMethod;
   metrics: ExperimentMetricComparison[];
   min_subjects: number;
