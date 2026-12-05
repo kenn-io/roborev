@@ -450,6 +450,15 @@ type StreamEventsQuery struct {
 }
 
 type GetSummaryQuery struct {
+	// Findings Include finding outcomes
+	Findings *GetSummaryQueryFindings `json:"findings,omitempty"`
+
+	// By Finding grouping
+	By *GetSummaryQueryBy `json:"by,omitempty"`
+
+	// MinSamples Minimum labeled findings for displaying a rate (default 5)
+	MinSamples *int64 `json:"min_samples,omitempty" validate:"omitempty,gte=1"`
+
 	// Since Time window (e.g. 7d, 24h). Default: 7d
 	Since *string `json:"since,omitempty"`
 
@@ -465,6 +474,25 @@ type GetSummaryQuery struct {
 
 func (g GetSummaryQuery) Validate() error {
 	var errors runtime.ValidationErrors
+	if g.Findings != nil {
+		if v, ok := any(g.Findings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Findings", err)
+			}
+		}
+	}
+	if g.By != nil {
+		if v, ok := any(g.By).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("By", err)
+			}
+		}
+	}
+	if g.MinSamples != nil {
+		if err := typesValidator.Var(g.MinSamples, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("MinSamples", err)
+		}
+	}
 	if g.All != nil {
 		if v, ok := any(g.All).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {

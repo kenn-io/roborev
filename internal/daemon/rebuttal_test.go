@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -23,6 +24,7 @@ type structuredRebuttalTestAgent struct {
 	sessionID       string
 	progress        string
 	result          string
+	prompt          string
 	schema          jsontext.Value
 	structuredCalls int
 	proseCalls      int
@@ -60,8 +62,9 @@ func (a *structuredRebuttalTestAgent) Review(_ context.Context, _, _, _ string, 
 	return a.progress + "\n" + a.result, nil
 }
 
-func (a *structuredRebuttalTestAgent) ReviewWithSchema(_ context.Context, _, _, _ string, schema jsontext.Value, out io.Writer) (jsontext.Value, error) {
+func (a *structuredRebuttalTestAgent) ReviewWithSchema(_ context.Context, _, _, prompt string, schema jsontext.Value, out io.Writer) (jsontext.Value, error) {
 	a.structuredCalls++
+	a.prompt = prompt
 	a.schema = append(jsontext.Value(nil), schema...)
 	if err := a.writeProgress(out); err != nil {
 		return nil, err
@@ -91,10 +94,13 @@ func TestRebuttalWorkerUsesAssessmentStructuredOutput(t *testing.T) {
 		result:   result,
 	}
 	agent.Register(a)
+	const focused = "focused request"
+	bound, err := rebuttal.EncodeSelection(rebuttal.Selection{ReviewUUID: "original-version", Finding: "synthetic finding"}, focused)
+	require.NoError(t, err)
 	job, err := env.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: env.Repo.ID, Agent: "test", JobType: storage.JobTypeTask,
 		Source: storage.JobSourceRebuttal, SessionID: "original-session",
-		Prompt: "focused request",
+		Prompt: bound,
 	})
 	require.NoError(t, err)
 	claimed, err := env.DB.ClaimJob("worker")
@@ -106,6 +112,8 @@ func TestRebuttalWorkerUsesAssessmentStructuredOutput(t *testing.T) {
 	got, err := env.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusDone, got.Status)
+	assert.Equal(t, bound, got.Prompt)
+	assert.Equal(t, focused, a.prompt)
 	review, err := env.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.JSONEq(t, result, review.Output)
@@ -159,6 +167,10 @@ func TestRebuttalEnqueuePreservesOriginalSession(t *testing.T) {
 	a.Contains(stored.Prompt, "The caller checks it.")
 	a.Contains(stored.Prompt, `non-empty "explanation"`)
 	a.NotContains(stored.Prompt, "Another finding.")
+	selection, err := rebuttal.DecodeSelection(stored.Prompt)
+	require.NoError(t, err)
+	a.Equal(originalReview.UUID.String(), selection.ReviewUUID) //nolint:forbidigo // Assert the stored prompt text boundary.
+	a.Equal("The guard is missing.", selection.Finding)
 	a.False(stored.Agentic)
 	review, err := db.GetReviewByJobID(parent.ID)
 	require.NoError(t, err)

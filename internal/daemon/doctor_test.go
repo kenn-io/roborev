@@ -275,20 +275,23 @@ non_voting = true
 [review.panels.guard]
 members = %s
 synthesis_agent = "codex"
+synthesis_instructions = %q
 `
 	for _, tt := range []struct {
 		name          string
 		members       string
+		instructions  string
 		synthesisName string
 		available     bool
 	}{
-		{"one voting member passes its result through", `["one"]`, "", false},
-		{"one voting member with an observer", `["one", "watcher"]`, "", false},
-		{"several voting members need synthesis", `["one", "two"]`, "codex", false},
+		{"one voting member passes its result through", `["one"]`, "", "", false},
+		{"one voting member with an observer", `["one", "watcher"]`, "", "", false},
+		{"several voting members need synthesis", `["one", "two"]`, "", "codex", false},
+		{"synthesis instructions require an agent", `["one"]`, "Check the findings", "codex", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(fmt.Sprintf(panel, tt.members)), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(fmt.Sprintf(panel, tt.members, tt.instructions)), 0o600))
 			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 			require.NoError(t, err)
 
@@ -298,6 +301,9 @@ synthesis_agent = "codex"
 			assert.Empty(t, panels[0].Error)
 			assert.Equal(t, tt.synthesisName, panels[0].Synthesis.Name)
 			assert.Equal(t, tt.available, panels[0].Synthesis.Available)
+			if tt.instructions != "" {
+				assert.NotEmpty(t, panels[0].Synthesis.Error)
+			}
 		})
 	}
 }

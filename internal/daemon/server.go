@@ -254,6 +254,7 @@ func newServerWithLogs(
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
 	}
+	s.agentHealth.repos = s.watchedRepos
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
@@ -2655,6 +2656,7 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
+	resp.Body.ReviewAgentsAvailable = s.agentHealth.observeManual(s.configWatcher.Config())
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -2704,6 +2706,9 @@ func (s *Server) humaUnpauseQueue(
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
+	if err := storage.ValidateFindingOptions(input.Findings == "true", input.By, input.MinSamples); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
 		d, err := parseDuration(input.Since)
@@ -2716,10 +2721,13 @@ func (s *Server) humaGetSummary(
 	}
 
 	opts := storage.SummaryOptions{
-		RepoPath: input.Repo,
-		Branch:   input.Branch,
-		Since:    since,
-		AllRepos: input.All == "true",
+		RepoPath:   input.Repo,
+		Branch:     input.Branch,
+		Since:      since,
+		AllRepos:   input.All == "true",
+		Findings:   input.Findings == "true",
+		GroupBy:    input.By,
+		MinSamples: input.MinSamples,
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2811,6 +2819,9 @@ func (s *Server) humaCancelJob(
 			return nil, err
 		}
 	}
+	// Publish cancellation ownership before workers finish a canceled attempt.
+	s.workerPool.attemptTransitionsMu.Lock()
+	defer s.workerPool.attemptTransitionsMu.Unlock()
 	if err := s.db.CancelJob(input.Body.JobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
@@ -2820,6 +2831,11 @@ func (s *Server) humaCancelJob(
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("cancel job: %v", err),
 		)
+	}
+	if current, err := s.db.GetJobMetadataContext(lookupCtx, input.Body.JobID); err != nil {
+		log.Printf("cancel job %d: refresh snapshot failed: %v", input.Body.JobID, err)
+	} else {
+		job = current
 	}
 	s.workerPool.cancelJob(input.Body.JobID, true)
 
@@ -2831,12 +2847,9 @@ func (s *Server) humaCancelJob(
 	// complete the synthesis despite the user's cancel. Canceling the parent
 	// first makes the later MaybeReleasePanelSynthesis a no-op on an
 	// already-terminal row.
-	canceledMembers := s.cascadeCancelPanelMembers(job, true)
+	canceledMembers := s.cascadeCancelPanelMembers(lookupCtx, job, true)
 	s.releaseSynthesisIfCanceledMember(job)
 
-	if job == nil {
-		job, _ = s.db.GetJobByIDContext(lookupCtx, input.Body.JobID)
-	}
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
 		ctx, eventForJob(jobEventType(job, "canceled"), job, input.Body.JobID),
 	))

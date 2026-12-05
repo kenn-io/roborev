@@ -321,6 +321,23 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	assert.Equal(existing[0].ID, claimed.ID, "the upgrade must preserve queued work")
 }
 
+func TestRubricDigestMigration25(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:24]))
+	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.False(t, exists)
+	require.Equal(t, 25, schemaMigrations[24].version)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	exists, err = hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.True(t, exists)
+	assert.Equal(t, 25, appliedVersions(t, db)[24])
+}
+
 func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
