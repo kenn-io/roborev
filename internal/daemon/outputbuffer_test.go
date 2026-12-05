@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"fmt"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -18,23 +17,27 @@ func simpleNormalizer(line string) *OutputLine {
 	return &OutputLine{Text: line, Type: "text"}
 }
 
-func TestOutputWriterLongLineAllocationGrowth(t *testing.T) {
+func BenchmarkOutputWriterLongLine(b *testing.B) {
 	chunk := bytes.Repeat([]byte("x"), 4096)
-	var allocated [2]uint64
-	for i, size := range []int{256 << 10, 1 << 20} {
-		ob := NewOutputBuffer(1024, 4096)
-		w := ob.Writer(1, simpleNormalizer)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		for offset := 0; offset < size; offset += len(chunk) {
-			_, _ = w.Write(chunk)
-		}
-		runtime.ReadMemStats(&after)
-		allocated[i] = after.TotalAlloc - before.TotalAlloc
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "256KiB", size: 256 << 10},
+		{name: "1MiB", size: 1 << 20},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.size))
+			for b.Loop() {
+				ob := NewOutputBuffer(1024, 4096)
+				w := ob.Writer(1, simpleNormalizer)
+				for offset := 0; offset < tc.size; offset += len(chunk) {
+					_, _ = w.Write(chunk)
+				}
+			}
+		})
 	}
-	// Quadrupling the input should grow allocations linearly. Allow twice
-	// that growth for buffer capacity rounding and runtime bookkeeping.
-	assert.Less(t, allocated[1], 8*allocated[0], "allocated bytes for 256KiB and 1MiB: %v", allocated)
 }
 
 func TestOutputWriterChunking(t *testing.T) {

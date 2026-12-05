@@ -30,13 +30,17 @@ import (
 // fakeDoctorDaemon serves canned daemon responses. A nil ping means the
 // daemon is down.
 type fakeDoctorDaemon struct {
-	ping         *daemon.PingInfo
-	agents       *doctorDaemonAgents
-	jobs         []generated.ReviewJob
-	summary      *generated.Summary
-	summaryErr   error
-	summaryCalls *int
-	pingFn       func() (*daemon.PingInfo, error)
+	ping           *daemon.PingInfo
+	agents         *doctorDaemonAgents
+	jobs           []generated.ReviewJob
+	summary        *generated.Summary
+	summaryErr     error
+	summaryCalls   *int
+	pingFn         func() (*daemon.PingInfo, error)
+	untracked      bool
+	registered     *generated.Repo
+	registeredErr  error
+	registeredPath *string
 }
 
 func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
@@ -72,8 +76,88 @@ func (f fakeDoctorDaemon) Summary(context.Context) (*generated.Summary, error) {
 	return f.summary, f.summaryErr
 }
 
+func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*generated.Repo, error) {
+	if f.registeredPath != nil {
+		*f.registeredPath = path
+	}
+	return f.registered, f.registeredErr
+}
+
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
-	return true, nil
+	return !f.untracked, nil
+}
+
+func TestDoctorChangedRepository(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.AddRemote("origin", "https://user:secret@localhost/team/new.git")
+	registered := &generated.Repo{RootPath: repo.Root, Identity: new("git@localhost:team/old.git")}
+	d := fakeDoctorDaemon{untracked: true, registered: registered}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Equal(t, "registered as localhost/team/old, but origin is now localhost/team/new", check.Summary)
+	assert.Contains(t, check.Fix, repo.Path())
+	assert.Contains(t, check.Fix, "run roborev repo move . . from the main checkout")
+	assert.Contains(t, check.Fix, "on this machine")
+	assert.Contains(t, check.Fix, "different repository")
+	assert.NotContains(t, check.Summary, "secret")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev-id"), []byte("new-id"), 0o644))
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Contains(t, check.Summary, "its identity is now new-id")
+	d.registered = nil
+	env.daemon = d
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorInfo, check.Status)
+	d.registeredErr = errors.New("lookup failed")
+	env.daemon = d
+	check = findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Details, "lookup failed")
+
+	for _, tc := range []struct {
+		name, registered, remote string
+		want                     []string
+	}{
+		{"malformed remote", "https://user:secret/part@example.com/team/old.git", "https://user:secret/part@example.com/team/new.git", []string{"an address roborev can't read"}},
+		{"same short name", "http://example.com/team/project.git", "https://example.com/team/project.git", []string{"http://example.com/team/project.git", "https://example.com/team/project.git"}},
+		{"absolute SCP path", "git@example.com:/team/old.git", "https://example.com/team/new.git", []string{"example.com/team/old", "example.com/team/new"}},
+		{"absolute SCP same short name", "git@example.com:/team/project.git", "https://example.com/team/project.git", []string{"git@example.com:/team/project.git", "https://example.com/team/project.git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			repo.AddRemote("origin", tc.remote)
+			d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new(tc.registered)}}
+			env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+			check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+			for _, want := range tc.want {
+				assert.Contains(t, check.Summary, want)
+			}
+			assert.NotContains(t, check.Summary, "secret")
+		})
+	}
+}
+
+func TestDoctorChangedRepositoryWorktree(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	repo.RunGit("worktree", "add", "-b", "other", worktree)
+	var lookupPath string
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("old")}, registeredPath: &lookupPath}
+	env := &doctorEnv{ctx: t.Context(), repoPath: worktree, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, repo.Path(), lookupPath)
+	assert.Contains(t, check.Fix, "run roborev repo move . . from the main checkout at "+repo.Path())
+}
+
+func TestDoctorRemoteQueryCredentials(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.AddRemote("origin", "https://example.com/team/project.git?token=current#current-fragment")
+	d := fakeDoctorDaemon{untracked: true, registered: &generated.Repo{RootPath: repo.Root, Identity: new("https://example.com/team/project.git?token=stored#stored-fragment")}}
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: d}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.registered")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.NotContains(t, check.Summary, "token=")
+	assert.NotContains(t, check.Summary, "fragment")
 }
 
 func findDoctorCheck(t *testing.T, checks []doctorCheck, id string) doctorCheck {
@@ -350,7 +434,7 @@ func TestDoctorFailedJobs(t *testing.T) {
 }
 
 func TestDoctorEnqueueFailures(t *testing.T) {
-	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().Truncate(time.Second)
 	ts := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
 	entry := func(ago time.Duration, repo, outcome, msg string) string {
 		data, err := json.Marshal(postCommitLogEntry{TS: ts(ago), Repo: repo, Outcome: outcome, Message: msg})
@@ -359,15 +443,17 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		log        string
-		wantStatus doctorStatus
-		wantDetail string
+		name            string
+		log             string
+		wantStatus      doctorStatus
+		wantDetail      string
+		wantExtraDetail string
+		wantSummary     string
 	}{
 		{
 			name: "latest commit in this repo was not queued",
 			log: entry(10*24*time.Hour, "/repo", "fail", "old failure") +
-				entry(2*time.Hour, "/repo", "ok", "enqueued job 1") +
+				entry(2*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
 				"not json\n" +
 				entry(time.Hour, "/repo", "fail", "daemon not running"),
 			wantStatus: doctorWarn,
@@ -376,14 +462,67 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 		{
 			name: "one failure elsewhere is informational",
 			log: entry(time.Hour, "/other", "fail", "daemon not running") +
-				entry(time.Minute, "/repo", "ok", "enqueued job 2"),
+				entry(time.Minute, "/repo", "ok", "enqueued ref=abc branch=main"),
 			wantStatus: doctorInfo,
 			wantDetail: "most common (1x): daemon not running",
 		},
 		{
-			name:       "no recent failures",
-			log:        entry(time.Hour, "/repo", "ok", "enqueued job 3"),
-			wantStatus: doctorOK,
+			name: "failure and skip without queued reviews",
+			log: entry(2*time.Hour, "/repo", "fail", "daemon not running") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:      doctorInfo,
+			wantDetail:      "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+			wantExtraDetail: "most common (1x): daemon not running",
+			wantSummary:     "post-commit hook failed to queue 1 review in the last 7 days",
+		},
+		{
+			name: "skips without recent queued reviews",
+			log: entry(10*24*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(time.Hour, "/repo", "skip", "batch pending branch=main commits=3 threshold=5"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: batch pending branch=main commits=3 threshold=5",
+		},
+		{
+			name: "skip timestamps out of order",
+			log: entry(time.Hour, "/repo", "skip", "most recent skip") +
+				entry(2*time.Hour, "/repo", "skip", "older skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: most recent skip",
+		},
+		{
+			name: "skip timestamps tied",
+			log: entry(time.Hour, "/repo", "skip", "first skip") +
+				entry(time.Hour, "/repo", "skip", "last skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: last skip",
+		},
+		{
+			name: "worktree selection is not an enqueue",
+			log: entry(2*time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
+		},
+		{
+			name:        "worktree selection without a skip",
+			log:         entry(time.Hour, "/repo", "ok", "batch flush using pushing worktree for branch=main"),
+			wantStatus:  doctorOK,
+			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
+		},
+		{
+			name: "queued review and skip",
+			log: entry(2*time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(time.Hour, "/repo", "skip", "rebase in progress"),
+			wantStatus:  doctorOK,
+			wantSummary: "post-commit hook log recorded no failed enqueues in the last 7 days",
+		},
+		{
+			name: "future enqueue does not hide a recent skip",
+			log: entry(time.Hour, "/repo", "skip", "rebase in progress") +
+				entry(-time.Hour, "/repo", "ok", "enqueued ref=abc branch=main") +
+				entry(-time.Hour, "/repo", "skip", "future skip"),
+			wantStatus:  doctorInfo,
+			wantSummary: "post-commit hook log recorded no queued reviews in the last 7 days; most recent skip: rebase in progress",
 		},
 	}
 	for _, tt := range tests {
@@ -393,8 +532,14 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 			env := &doctorEnv{now: now, repoPath: "/repo", postCommitLog: path}
 			got := findDoctorCheck(t, checkDoctorEnqueueFailures(env), "jobs.enqueue_failures")
 			assert.Equal(t, tt.wantStatus, got.Status)
+			if tt.wantSummary != "" {
+				assert.Equal(t, tt.wantSummary, got.Summary)
+			}
 			if tt.wantDetail != "" {
 				assert.Contains(t, got.Details, tt.wantDetail)
+			}
+			if tt.wantExtraDetail != "" {
+				assert.Contains(t, got.Details, tt.wantExtraDetail)
 			}
 		})
 	}

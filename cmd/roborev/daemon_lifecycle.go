@@ -48,6 +48,7 @@ var (
 	ensureProbeAttempts   = 3
 	ensureProbeRetryDelay = 1 * time.Second
 	probeDaemonForEnsure  = probeDaemonWithRetry
+	fetchStatusForEnsure  = fetchDaemonStatus
 
 	// daemonStartTimeout bounds how long startDaemon waits for a spawned
 	// daemon to become ready. Database initialization can exceed the former
@@ -299,7 +300,22 @@ func registerRepo(repoPath string) error {
 // If daemon is running but has different version, restart it.
 // Set ROBOREV_SKIP_VERSION_CHECK=1 to accept any daemon version without
 // restarting (useful for development with go run).
-func ensureDaemon() (err error) {
+func ensureDaemon() error { return ensureDaemonWith(false) }
+
+func ensureDaemonForHook() error { return ignoreUpgradeDeferred(ensureDaemonWith(true)) }
+
+// errUpgradeDeferred reports that a hook left an old daemon running because
+// it was busy with reviews. The daemon still serves requests.
+var errUpgradeDeferred = errors.New("daemon upgrade deferred")
+
+func ignoreUpgradeDeferred(err error) error {
+	if errors.Is(err, errUpgradeDeferred) {
+		return nil
+	}
+	return err
+}
+
+func ensureDaemonWith(keepBusy bool) (err error) {
 	defer func() {
 		if err == nil {
 			return
@@ -360,6 +376,19 @@ func ensureDaemon() (err error) {
 				return recoverDaemon(info, nil, outsideService)
 			}
 			if daemonVersion != version.Version {
+				if keepBusy {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					status, statusErr := fetchStatusForEnsure(ctx, info.Endpoint())
+					cancel()
+					if statusErr != nil {
+						return errUpgradeDeferred
+					}
+					if status.RunningJobs > 0 {
+						fmt.Fprintln(lifecycleOut, "Daemon upgrade deferred; reviews are running. Run roborev daemon restart to upgrade now.")
+						return errUpgradeDeferred
+					}
+					// A review can start after this check; graceful shutdown waits for it.
+				}
 				if verbose {
 					fmt.Fprintf(lifecycleOut, "Daemon version mismatch (daemon: %s, cli: %s); checking service ownership...\n", daemonVersion, version.Version)
 				}

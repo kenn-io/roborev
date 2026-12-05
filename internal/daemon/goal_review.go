@@ -32,6 +32,23 @@ func (s *Server) enqueueGoalReview(ctx context.Context, req EnqueueRequest) (*Ra
 	return s.enqueueGoalReviewWithConfig(ctx, req, "", nil)
 }
 
+func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapshot *goalreview.Snapshot) (*RawJSONOutput, error) {
+	mainRoot, err := gitrepo.MainRoot(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	state, err := s.db.RepoReviewState(ctx, mainRoot)
+	if err != nil {
+		return nil, err
+	}
+	if state == storage.RepoReviewsRemoved {
+		return nil, fmt.Errorf("repository was removed")
+	}
+	return s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate"}, root, snapshot)
+}
+
 func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*RawJSONOutput, error) {
 	bad := func(err error) (*RawJSONOutput, error) {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
@@ -76,7 +93,8 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	if err != nil {
 		return bad(err)
 	}
-	repo, err := s.db.GetOrCreateRepo(mainRoot, config.ResolveRepoIdentity(mainRoot, nil))
+	identity, source := config.ResolveRepoIdentitySource(mainRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(mainRoot, identity, source)
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}

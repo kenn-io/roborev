@@ -37,9 +37,11 @@ linters:
         original-url: go.kenn.io/kit/lint/nolintdirective
       kennlint:
         type: module
-        description: Kit reports sub-second named time budgets, deadlines, timers, and testify polling budgets in test files outside a testing/synctest bubble.
+        description: Kit analyzers for test deadlines and benchtest guards in test files.
         original-url: go.kenn.io/kit/lint
         settings:
+          benchtest:
+            enabled: true
           disable: [errtext, nohttpmux, rowserrcheck, sleeptest, sqlcheck, sqlclosecheck, testifyhelper]
     paralleltest:
       # Subtests inside a parallel test share its fixture, so only top-level tests must opt in.

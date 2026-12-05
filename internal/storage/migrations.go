@@ -7,6 +7,9 @@ import (
 	"log"
 	"time"
 	"uuid"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 )
 
 // SQLite schema changes are numbered migrations recorded in
@@ -21,8 +24,7 @@ import (
 //     batches or to run VACUUM, which SQLite does not allow in a transaction.
 //
 // The steps Open runs after the migrations are not numbered:
-// the auto-design dedup index widening, which waits until duplicate rows are
-// gone, and the data steps. Job and repository ID preservation run on every
+// the data steps. Job and repository ID preservation run on every
 // start. Historical review conversion, restoration, and verdict backfill run
 // on each start until they complete once.
 
@@ -56,6 +58,70 @@ var schemaMigrations = []schemaMigration{
 	{19, "CI default-branch commit reviews", migrateCIBranchReviews},
 	{20, "CI checker log label", migrateCheckLogLabel},
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
+	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
+	{23, "repository identity source", migrateRepoIdentitySource},
+}
+
+func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "repos", "identity_source")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE repos ADD COLUMN identity_source TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT root_path, identity FROM repos WHERE identity_source = '' AND identity != ''`)
+	if err != nil {
+		return err
+	}
+	var repos []struct{ path, identity string }
+	for rows.Next() {
+		var repo struct{ path, identity string }
+		if err := rows.Scan(&repo.path, &repo.identity); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		repos = append(repos, repo)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, repo := range repos {
+		identity, source := config.ResolveRepoIdentitySource(repo.path, func(path, name string) string {
+			return git.GetRemoteURLCtx(ctx, path, name)
+		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if source != "" && (identity == repo.identity || (source == "remote" && config.TrackedIdentityMatches(repo.identity, identity))) {
+			if _, err := db.ExecContext(ctx, `UPDATE repos SET identity_source = ? WHERE root_path = ? AND identity = ? AND identity_source = ''`, source, repo.path, repo.identity); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func migrateAutoDesignLookupIndexes(ctx context.Context, db *DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup;
+		DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref;
+		CREATE INDEX idx_review_jobs_auto_design_dedup ON review_jobs(repo_id, commit_id, review_type) WHERE source = 'auto_design';
+		CREATE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id, git_ref, review_type) WHERE source = 'auto_design'`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // preserveUnknownSyncedJobOrigins runs before the frozen baseline, which

@@ -478,6 +478,8 @@ type Config struct {
 
 	// Kata task-context integration for review prompts
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context for review prompts. Repos may only set "off".
+	SessionContext SessionContextConfig `toml:"session_context"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -751,6 +753,9 @@ func (c *Config) Validate() (err error) {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
+	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
@@ -972,6 +977,8 @@ type RepoConfig struct {
 
 	// Kata task-context integration for review prompts (per-repo)
 	KataContext KataContextConfig `toml:"kata_context"`
+	// Agent session context can be disabled per repository.
+	SessionContext SessionContextConfig `toml:"session_context"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -992,6 +999,9 @@ func (c *RepoConfig) Validate() (err error) {
 		err = markConfigValidationError(err)
 	}()
 	if err := c.Schedule.Validate(); err != nil {
+		return err
+	}
+	if err := c.SessionContext.Validate(); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
@@ -1243,6 +1253,7 @@ func applyDaemonSections(c *Config) []error {
 		validate func() error
 	}{
 		{"agentsview", func() error { return c.AgentsView.Validate(c.Cost) }},
+		{"session_context", c.SessionContext.Validate},
 		{"budget", c.Budget.Validate},
 		{"ci", func() error {
 			return errors.Join(
@@ -2906,10 +2917,16 @@ func ReadRoborevID(repoPath string) (string, error) {
 // The getRemoteURL parameter allows injection of git remote lookup for testing.
 // Pass nil to use the default git.GetRemoteURL function.
 func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
+	identity, _ := ResolveRepoIdentitySource(repoPath, getRemoteURL)
+	return identity
+}
+
+// ResolveRepoIdentitySource also reports where the identity came from.
+func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remoteName string) string) (string, string) {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
 	if err == nil && id != "" {
-		return id
+		return id, "explicit"
 	}
 	// If .roborev-id exists but is invalid, fall through (logged at call site if needed)
 
@@ -2920,7 +2937,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	remoteURL := getRemoteURL(repoPath, "")
 	if remoteURL != "" {
 		// Strip credentials from URL to avoid persisting secrets
-		return stripURLCredentials(remoteURL)
+		return stripURLCredentials(remoteURL), "remote"
 	}
 
 	// 4. Fallback to local path
@@ -2928,7 +2945,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath
+	return "local://" + absPath, ""
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.
@@ -2958,5 +2975,16 @@ func stripURLCredentials(rawURL string) string {
 
 	// Clear the userinfo
 	parsed.User = nil
+	return parsed.String()
+}
+
+// RedactRemoteCredentials removes credentials from a remote address.
+func RedactRemoteCredentials(remote string) string {
+	remote = stripURLCredentials(remote)
+	parsed, err := url.Parse(remote)
+	if err != nil || parsed.Scheme == "" {
+		return remote
+	}
+	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
 	return parsed.String()
 }

@@ -255,11 +255,11 @@ func TestWait_Scenarios(t *testing.T) {
 func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
-		JobsErr: http.StatusInternalServerError,
+		JobsErr: http.StatusBadRequest,
 	}))
 
 	_, err := runWait(t, "--job", "42")
-	assertErrorContains(t, err, "500")
+	assertErrorContains(t, err, "400")
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {

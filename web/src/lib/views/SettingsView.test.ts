@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,13 +8,17 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WebSettings } from "../api/generated/models";
+import type { WebRepository, WebSettings } from "../api/generated/models";
 import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
 import SettingsView from "./SettingsView.svelte";
 
 const api = vi.hoisted(() => ({
   getWebSettings: vi.fn(),
   putWebSettings: vi.fn(),
+  getWebRepositories: vi.fn(),
+  addWebRepository: vi.fn(),
+  setWebRepositoryPaused: vi.fn(),
+  removeWebRepository: vi.fn(),
 }));
 const state = vi.hoisted(() => ({
   runtime: null as OwnedAppRuntime | null,
@@ -36,6 +41,17 @@ function makeSettings(): WebSettings {
     review_min_severity: "",
     auto_close_passing_reviews: false,
     overrides: [],
+    max_workers: 4,
+    job_timeout_minutes: 30,
+    prompt_retention_days: 0,
+    job_log_retention_days: 14,
+    budget: {
+      enabled: true,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    },
+    pinned_max_workers: 0,
     agents: [
       { name: "codex", available: true },
       { name: "claude-code", available: true },
@@ -266,6 +282,217 @@ describe("SettingsView", () => {
     expect(save).toBeDisabled();
   });
 
+  it("shows the canonical agent's saved price", async () => {
+    const settings = makeSettings();
+    settings.budget.agent_costs["claude-code"] = 12;
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    expect(screen.getByRole("spinbutton", { name: "claude-code" })).toHaveValue(
+      "0.12",
+    );
+  });
+
+  it("saves limits, budget prices in cents, and retention", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toHaveValue("4");
+    await fireEvent.input(workers, { target: { value: "300" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Daily limit" }),
+      { target: { value: "7.25" } },
+    );
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "codex" }), {
+      target: { value: "" },
+    });
+    const claude = screen.getByRole("spinbutton", { name: "claude-code" });
+    expect(claude).toHaveAttribute("placeholder", "No price");
+    await fireEvent.input(claude, { target: { value: "0.15" } });
+    const prompts = screen.getByRole("spinbutton", { name: "Keep prompts" });
+    expect(prompts).toHaveValue("0");
+    await fireEvent.input(prompts, { target: { value: "90" } });
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "" } },
+    );
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 300,
+      job_timeout_minutes: 30,
+      prompt_retention_days: 90,
+      job_log_retention_days: 0,
+      budget: {
+        enabled: true,
+        daily_limit_cents: 725,
+        reserve_floor_cents: 100,
+      },
+    });
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      "acp.reviewer": 5,
+      "claude-code": 15,
+    });
+  });
+
+  it("saves, discards, and reloads added agent prices", async () => {
+    const save = await renderLoaded();
+    const discard = screen.getByRole("button", { name: "Discard" });
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: " acp.repo-reviewer " } });
+    await fireEvent.submit(name.closest("form") as HTMLFormElement);
+
+    const price = screen.getByRole("spinbutton", { name: "acp.repo-reviewer" });
+    await waitFor(() => expect(price).toHaveFocus());
+    expect(price).toHaveValue("");
+    expect(name).toHaveValue("");
+    expect(save).toBeDisabled();
+    expect(discard).toBeEnabled();
+
+    await fireEvent.input(price, { target: { value: "0.23" } });
+    const saved = makeSettings();
+    saved.revision = "saved-revision";
+    saved.budget.agent_costs["acp.repo-reviewer"] = 23;
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
+      codex: 12,
+      "acp.reviewer": 5,
+      "acp.repo-reviewer": 23,
+    });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(
+      screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
+    ).toHaveValue("0.23");
+    expect(save).toBeDisabled();
+    expect(discard).toBeDisabled();
+    const add = screen.getByRole("button", { name: "Add agent" });
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.click(discard);
+    expect(
+      screen.queryByRole("spinbutton", { name: "acp.new" }),
+    ).not.toBeInTheDocument();
+
+    await fireEvent.input(name, { target: { value: "acp.new" } });
+    await fireEvent.click(add);
+    await fireEvent.input(screen.getByRole("spinbutton", { name: "acp.new" }), {
+      target: { value: "0.23" },
+    });
+    await fireEvent.input(name, { target: { value: "acp.other" } });
+    api.putWebSettings.mockRejectedValue(new Response(null, { status: 409 }));
+    await fireEvent.click(save);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Reload settings" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("spinbutton", { name: "acp.new" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox", { name: "Agent name" })).toHaveValue("");
+  });
+
+  it.each(["codex", " acp.reviewer "])(
+    "refuses to add %s twice",
+    async (value) => {
+      await renderLoaded();
+      await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+      const name = screen.getByRole("textbox", { name: "Agent name" });
+      await fireEvent.input(name, { target: { value } });
+
+      expect(name).toHaveAttribute("aria-invalid", "true");
+      expect(name).toHaveAccessibleDescription("Already listed.");
+      expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+      const price = screen.getByRole("spinbutton", { name: value.trim() });
+      const originalPrice = (price as HTMLInputElement).value;
+      await fireEvent.submit(name.closest("form") as HTMLFormElement);
+      expect(
+        screen.getAllByRole("spinbutton", { name: value.trim() }),
+      ).toHaveLength(1);
+      expect(price).toHaveValue(originalPrice);
+    },
+  );
+
+  it("keeps budget values while routing is off", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+    const name = screen.getByRole("textbox", { name: "Agent name" });
+    await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Route by spend" }),
+    );
+    expect(name).toBeDisabled();
+    expect(name).toHaveValue("acp.repo-reviewer");
+    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+
+    const limit = screen.getByRole("spinbutton", { name: "Daily limit" });
+    expect(limit).toBeDisabled();
+    expect(limit).toHaveValue("5");
+    expect(screen.getByRole("spinbutton", { name: "codex" })).toBeDisabled();
+
+    api.putWebSettings.mockResolvedValue(makeSettings());
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0].budget).toEqual({
+      enabled: false,
+      daily_limit_cents: 500,
+      reserve_floor_cents: 100,
+      agent_costs: { codex: 12, "acp.reviewer": 5 },
+    });
+  });
+
+  it.each([
+    ["Reviews at once", "", "4"],
+    ["Job timeout", "", "30"],
+    ["Job timeout", "153722868", "153722867"],
+  ])("normalizes %s value %s on blur", async (name, input, saved) => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const field = screen.getByRole("spinbutton", { name });
+    await fireEvent.input(field, { target: { value: input } });
+    await fireEvent.blur(field);
+    expect(field).toHaveValue(saved);
+  });
+
+  it("shows a pinned worker count and keeps a legacy timeout", async () => {
+    const initial = makeSettings();
+    initial.pinned_max_workers = 2;
+    initial.job_timeout_minutes = -1;
+    api.getWebSettings.mockResolvedValue(initial);
+    const save = await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
+
+    const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
+    expect(workers).toBeDisabled();
+    expect(workers).toHaveValue("2");
+    expect(workers).toHaveAccessibleDescription(
+      "Fixed by --workers when the daemon started.",
+    );
+    const timeout = screen.getByRole("spinbutton", { name: "Job timeout" });
+    expect(timeout).toHaveValue("");
+    expect(timeout).toHaveAttribute("placeholder", "30");
+
+    await fireEvent.input(
+      screen.getByRole("spinbutton", { name: "Keep job logs" }),
+      { target: { value: "7" } },
+    );
+    api.putWebSettings.mockResolvedValue(initial);
+    await fireEvent.click(save);
+    expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
+      max_workers: 4,
+      job_timeout_minutes: -1,
+      job_log_retention_days: 7,
+    });
+  });
+
   it("offers a retry when settings fail to load", async () => {
     api.getWebSettings.mockRejectedValueOnce(
       new Response(null, { status: 500 }),
@@ -275,5 +502,237 @@ describe("SettingsView", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
 
     expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  });
+});
+
+describe("SettingsView repositories", () => {
+  const app: WebRepository = {
+    name: "app",
+    root_path: "/work/app",
+    paused: false,
+  };
+  const lib: WebRepository = {
+    name: "lib",
+    root_path: "/work/lib",
+    paused: false,
+  };
+
+  beforeEach(() => {
+    state.runtime = makeAppRuntime();
+    api.getWebSettings.mockResolvedValue(makeSettings());
+    api.getWebRepositories.mockResolvedValue({ repositories: [app] });
+    api.addWebRepository.mockReset();
+    api.setWebRepositoryPaused.mockReset();
+    api.removeWebRepository.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function openRepositories(editable = true) {
+    await renderLoaded(editable);
+    await fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
+    await screen.findByText("/work/app");
+  }
+
+  it("lists repositories without the save footer", async () => {
+    await openRepositories();
+    expect(screen.getByText("app")).toBeInTheDocument();
+    expect(screen.getByText("Pause reviews")).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toHaveAccessibleDescription(
+      /Pausing skips automatic reviews of new commits.*Commits waiting in a batch when you resume are reviewed with that batch.*Scheduled analysis, goal reviews, and manual reviews continue/,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Save" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps an added repository when the initial load finishes later", async () => {
+    let finishLoad!: (value: { repositories: WebRepository[] }) => void;
+    api.getWebRepositories.mockImplementationOnce(
+      () => new Promise((resolve) => (finishLoad = resolve)),
+    );
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
+    api.addWebRepository.mockResolvedValue({ repositories: [app, lib] });
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Checkout path" }),
+      {
+        target: { value: "/work/lib" },
+      },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("/work/lib");
+    await act(async () => finishLoad({ repositories: [app] }));
+    expect(screen.getByText("/work/lib")).toBeInTheDocument();
+  });
+
+  it("adds the trimmed path and clears the input", async () => {
+    await openRepositories();
+    api.addWebRepository.mockResolvedValue({ repositories: [app, lib] });
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "  /work/lib  " } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(api.addWebRepository.mock.calls[0]?.[0]).toEqual({
+      path: "/work/lib",
+    });
+    expect(await screen.findByText("/work/lib")).toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveValue(""));
+  });
+
+  it("shows the server's reason when adding fails", async () => {
+    await openRepositories();
+    api.addWebRepository.mockRejectedValue(
+      new Response(
+        JSON.stringify({
+          detail: "This checkout uses a custom Git hooks folder.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "/work/shared" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(
+      await screen.findByText("This checkout uses a custom Git hooks folder."),
+    ).toBeInTheDocument();
+    expect(input).toHaveValue("/work/shared");
+  });
+
+  it("pauses a repository", async () => {
+    await openRepositories();
+    api.setWebRepositoryPaused.mockResolvedValue({
+      repositories: [{ ...app, paused: true }],
+    });
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    expect(api.setWebRepositoryPaused.mock.calls[0]?.[0]).toEqual({
+      root_path: "/work/app",
+      paused: true,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in app" }),
+      ).toBeChecked(),
+    );
+  });
+
+  it("keeps both changes when pause responses arrive out of order", async () => {
+    api.getWebRepositories.mockResolvedValue({ repositories: [app, lib] });
+    await openRepositories();
+    let finishApp!: (value: { repositories: WebRepository[] }) => void;
+    let finishLib!: (value: { repositories: WebRepository[] }) => void;
+    api.setWebRepositoryPaused
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishApp = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishLib = resolve)),
+      );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in lib" }),
+    );
+    finishLib({
+      repositories: [
+        { ...app, paused: true },
+        { ...lib, paused: true },
+      ],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in lib" }),
+      ).toBeChecked(),
+    );
+    finishApp({ repositories: [{ ...app, paused: true }, lib] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Pause reviews in app" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in lib" }),
+    ).toBeChecked();
+  });
+
+  it("prevents adding while a row change is pending and vice versa", async () => {
+    await openRepositories();
+    const input = screen.getByRole("textbox", { name: "Checkout path" });
+    await fireEvent.input(input, { target: { value: "/work/lib" } });
+    let finishPause!: (value: { repositories: WebRepository[] }) => void;
+    api.setWebRepositoryPaused.mockImplementationOnce(
+      () => new Promise((resolve) => (finishPause = resolve)),
+    );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Add repository" }),
+    ).toBeDisabled();
+    finishPause({ repositories: [{ ...app, paused: true }] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Add repository" }),
+      ).toBeEnabled(),
+    );
+    let finishAdd!: (value: { repositories: WebRepository[] }) => void;
+    api.addWebRepository.mockImplementationOnce(
+      () => new Promise((resolve) => (finishAdd = resolve)),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove app" })).toBeDisabled();
+    finishAdd({ repositories: [{ ...app, paused: true }, lib] });
+    await screen.findByText("/work/lib");
+  });
+
+  it("confirms removal and keeps existing reviews", async () => {
+    await openRepositories();
+    await fireEvent.click(screen.getByRole("button", { name: "Remove app" }));
+    expect(
+      await screen.findByText(/Past reviews stay in Reviews/),
+    ).toBeInTheDocument();
+    api.removeWebRepository.mockResolvedValue({ repositories: [] });
+    await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(api.removeWebRepository.mock.calls[0]?.[0]).toEqual({
+      root_path: "/work/app",
+    });
+    expect(await screen.findByText("No repositories yet.")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/without catching up later/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the list read-only for a remote session", async () => {
+    await openRepositories(false);
+    expect(
+      screen.getByRole("textbox", { name: "Checkout path" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove app" })).toBeDisabled();
   });
 });

@@ -266,7 +266,7 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			pool := openTestPgPool(t)
 			ctx := t.Context()
 			path, db := openLegacyContentDB(t)
-			repo := createRepo(t, db, t.TempDir())
+			repo := createLegacyRepo(t, db, t.TempDir())
 			machineID, jobUUID, reviewUUID := uuid.New(), uuid.New(), uuid.New()
 			finished := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 			const completePrompt = "complete prompt of the successful rerun"

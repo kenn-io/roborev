@@ -2,10 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,13 +31,35 @@ func waitForStreamClose(t *testing.T, r io.Reader) {
 func TestRunStreamingCLIPreservesOutputWhenParentExitsFirst(t *testing.T) {
 	skipIfWindows(t)
 
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "descendant.pid")
+	finishedFile := filepath.Join(dir, "descendant.done")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		}
+	})
+
+	cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
-(sleep 3 2>/dev/null) &
+(
+	sleep 30 &
+	child=$!
+	printf '%%s\n' "$child" > %q
+	if wait "$child"; then
+		: > %q
+	fi
+) &
+while [ ! -s %q ]; do sleep 0.01; done
 printf 'complete\n'
 exit 0
-`)
-	startedAt := time.Now()
+`, pidFile, finishedFile, pidFile))
 	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
 		Name:    "test",
 		Command: cmdPath,
@@ -48,7 +74,7 @@ exit 0
 	require.NoError(t, result.WaitErr)
 	require.NoError(t, result.ParseErr)
 	assert.Equal(t, "complete\n", result.Result)
-	assert.Less(t, time.Since(startedAt), 1500*time.Millisecond,
+	assert.NoFileExists(t, finishedFile,
 		"runner waited for a descendant-held stdout pipe")
 }
 

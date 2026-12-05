@@ -132,10 +132,18 @@ type searchRuntime interface {
 // Service ranks reviews from the disposable sidecar and loads the canonical
 // review data for the page it returns from reviews.db.
 type Service struct {
-	store    canonicalSearchStore
-	index    *Index
-	embedder Embedder
-	runtime  searchRuntime
+	store             canonicalSearchStore
+	index             *Index
+	embedder          Embedder
+	runtime           searchRuntime
+	semanticDeepLimit int // defaults to semanticDeepLimit when <= 0
+}
+
+func (service *Service) deepLimit() int {
+	if service.semanticDeepLimit > 0 {
+		return service.semanticDeepLimit
+	}
+	return semanticDeepLimit
 }
 
 // NewService constructs a transport-neutral review search service.
@@ -399,11 +407,12 @@ func (service *Service) searchSemantic(
 func (service *Service) searchSemanticDeep(
 	ctx context.Context, query semanticQuery, filters SearchFilters,
 ) ([]legGroup, bool, error) {
-	probeScore, hasProbe, err := service.index.SemanticProbe(ctx, query.key, query.vector, semanticDeepLimit)
+	deepLimit := service.deepLimit()
+	probeScore, hasProbe, err := service.index.SemanticProbe(ctx, query.key, query.vector, deepLimit)
 	if err != nil {
 		return nil, false, service.unavailableError(err)
 	}
-	groups, err := service.index.SearchSemantic(ctx, query.key, query.vector, semanticDeepLimit, filters)
+	groups, err := service.index.SearchSemantic(ctx, query.key, query.vector, deepLimit, filters)
 	if err != nil {
 		return nil, false, service.unavailableError(err)
 	}
@@ -444,11 +453,12 @@ func (service *Service) searchHybrid(
 func (service *Service) fuseDeep(
 	ctx context.Context, text string, query semanticQuery, filters SearchFilters, target int,
 ) ([]pageGroup, bool, error) {
-	probeScore, hasProbe, err := service.index.SemanticProbe(ctx, query.key, query.vector, semanticDeepLimit)
+	deepLimit := service.deepLimit()
+	probeScore, hasProbe, err := service.index.SemanticProbe(ctx, query.key, query.vector, deepLimit)
 	if err != nil {
 		return nil, false, service.unavailableError(err)
 	}
-	groups, _, err := service.fuse(ctx, text, query, filters, target, semanticDeepLimit)
+	groups, _, err := service.fuse(ctx, text, query, filters, target, deepLimit)
 	return groups, semanticCeilingReached(probeScore, hasProbe), err
 }
 

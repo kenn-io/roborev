@@ -6,6 +6,10 @@ import type {
   GetReviewProjectionParams,
   GetWebAnalyticsParams,
   ReviewProjection,
+  WebRepositories,
+  WebRepositoryAddInputBody,
+  WebRepositoryPausedInputBody,
+  WebRepositoryRemoveInputBody,
   WebSettings,
   WebSettingsUpdate,
 } from "../models";
@@ -75,6 +79,151 @@ export const getWebAnalytics = async (
   return roborevFetch<AnalyticsSnapshot>(getGetWebAnalyticsUrl(params), {
     ...options,
     method: "GET",
+  });
+};
+
+export const getGetWebRepositoriesUrl = () => {
+  return `/api/ui/repositories`;
+};
+
+/**
+ * @summary List repositories and whether their automatic reviews are paused
+ */
+export const getWebRepositories = async (
+  options?: RequestInit,
+): Promise<WebRepositories> => {
+  return roborevFetch<WebRepositories>(getGetWebRepositoriesUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getAddWebRepositoryUrl = () => {
+  return `/api/ui/repositories`;
+};
+
+/**
+ * @summary Install hooks in a checkout and add it for automatic reviews
+ */
+export const addWebRepository = async (
+  webRepositoryAddInputBody: NonReadonly<WebRepositoryAddInputBody>,
+  options?: RequestInit,
+): Promise<WebRepositories> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<
+      string | readonly string[] | undefined
+    >(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return roborevFetch<WebRepositories>(getAddWebRepositoryUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
+    },
+    body: JSON.stringify(webRepositoryAddInputBody),
+  });
+};
+
+export const getSetWebRepositoryPausedUrl = () => {
+  return `/api/ui/repositories/paused`;
+};
+
+/**
+ * @summary Pause or resume automatic reviews for a repository
+ */
+export const setWebRepositoryPaused = async (
+  webRepositoryPausedInputBody: NonReadonly<WebRepositoryPausedInputBody>,
+  options?: RequestInit,
+): Promise<WebRepositories> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<
+      string | readonly string[] | undefined
+    >(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return roborevFetch<WebRepositories>(getSetWebRepositoryPausedUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
+    },
+    body: JSON.stringify(webRepositoryPausedInputBody),
+  });
+};
+
+export const getRemoveWebRepositoryUrl = () => {
+  return `/api/ui/repositories/remove`;
+};
+
+/**
+ * @summary Stop automatic reviews for a repository and hide it, keeping its reviews
+ */
+export const removeWebRepository = async (
+  webRepositoryRemoveInputBody: NonReadonly<WebRepositoryRemoveInputBody>,
+  options?: RequestInit,
+): Promise<WebRepositories> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<
+      string | readonly string[] | undefined
+    >(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return roborevFetch<WebRepositories>(getRemoveWebRepositoryUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
+    },
+    body: JSON.stringify(webRepositoryRemoveInputBody),
   });
 };
 

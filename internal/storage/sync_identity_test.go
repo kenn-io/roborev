@@ -18,7 +18,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 		localIdentity := "local:my-local-project"
 
 		// Create repo by identity
-		repoID, err := db.GetOrCreateRepoByIdentity(localIdentity)
+		repoID, err := db.GetOrCreateRepoByIdentity(localIdentity, "")
 		require.NoError(t, err, "GetOrCreateRepoByIdentity failed: %v")
 
 		assert.NotEqual(t, 0, repoID)
@@ -37,20 +37,20 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 	t.Run("returns same ID on subsequent calls", func(t *testing.T) {
 		localIdentity := "local:another-project"
 
-		id1, err := db.GetOrCreateRepoByIdentity(localIdentity)
+		id1, err := db.GetOrCreateRepoByIdentity(localIdentity, "")
 		require.NoError(t, err, "First GetOrCreateRepoByIdentity failed: %v")
 
-		id2, err := db.GetOrCreateRepoByIdentity(localIdentity)
+		id2, err := db.GetOrCreateRepoByIdentity(localIdentity, "")
 		require.NoError(t, err, "Second GetOrCreateRepoByIdentity failed: %v")
 
 		assert.Equal(t, id1, id2)
 	})
 
 	t.Run("creates different repos for different identities", func(t *testing.T) {
-		id1, err := db.GetOrCreateRepoByIdentity("local:project-a")
+		id1, err := db.GetOrCreateRepoByIdentity("local:project-a", "")
 		require.NoError(t, err, "First GetOrCreateRepoByIdentity failed: %v")
 
-		id2, err := db.GetOrCreateRepoByIdentity("local:project-b")
+		id2, err := db.GetOrCreateRepoByIdentity("local:project-b", "")
 		require.NoError(t, err, "Second GetOrCreateRepoByIdentity failed: %v")
 
 		assert.NotEqual(t, id1, id2)
@@ -59,7 +59,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 	t.Run("works with git URL identities too", func(t *testing.T) {
 		gitIdentity := "https://github.com/user/repo.git"
 
-		repoID, err := db.GetOrCreateRepoByIdentity(gitIdentity)
+		repoID, err := db.GetOrCreateRepoByIdentity(gitIdentity, "")
 		require.NoError(t, err, "GetOrCreateRepoByIdentity failed: %v")
 
 		// Verify identity is set correctly and name is extracted
@@ -83,7 +83,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 		localRepoID, _ := result.LastInsertId()
 
 		// GetOrCreateRepoByIdentity should return the existing local repo, not create a placeholder
-		gotID, err := db.GetOrCreateRepoByIdentity(singleIdentity)
+		gotID, err := db.GetOrCreateRepoByIdentity(singleIdentity, "")
 		require.NoError(t, err, "GetOrCreateRepoByIdentity failed: %v")
 
 		assert.Equal(t, gotID, localRepoID)
@@ -110,7 +110,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 		require.NoError(t, err, "Insert clone-2 failed: %v")
 
 		// GetOrCreateRepoByIdentity should create a placeholder
-		placeholderID, err := db.GetOrCreateRepoByIdentity(sharedIdentity)
+		placeholderID, err := db.GetOrCreateRepoByIdentity(sharedIdentity, "")
 		require.NoError(t, err, "GetOrCreateRepoByIdentity should succeed with duplicates, got: %v")
 
 		// Verify it created a placeholder (root_path == identity)
@@ -122,7 +122,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 		assert.Equal(t, "shared-repo", name)
 
 		// Subsequent calls should return the same placeholder
-		placeholderID2, err := db.GetOrCreateRepoByIdentity(sharedIdentity)
+		placeholderID2, err := db.GetOrCreateRepoByIdentity(sharedIdentity, "")
 		require.NoError(t, err, "Second GetOrCreateRepoByIdentity failed: %v")
 
 		assert.Equal(t, placeholderID, placeholderID2)
@@ -147,7 +147,7 @@ func TestGetOrCreateRepoByIdentity(t *testing.T) {
 		localRepoID, _ := result.LastInsertId()
 
 		// GetOrCreateRepoByIdentity should return the local repo, not the placeholder
-		gotID, err := db.GetOrCreateRepoByIdentity(placeholderIdentity)
+		gotID, err := db.GetOrCreateRepoByIdentity(placeholderIdentity, "")
 		require.NoError(t, err, "GetOrCreateRepoByIdentity failed: %v")
 
 		assert.Equal(t, gotID, localRepoID)
@@ -384,4 +384,49 @@ func TestUniqueIndexMigration(t *testing.T) {
 	}
 
 	db.Close()
+}
+
+func TestSyncRemoteIdentityMatching(t *testing.T) {
+	t.Parallel()
+	const incoming = "https://example.com/team/project.git"
+	for _, tc := range []struct {
+		name, checkoutSource, incomingSource string
+		identities                           []string
+		placeholderBefore, placeholder       bool
+		wantIndex                            int
+	}{
+		{"ssh checkout", "remote", "remote", []string{"git@example.com:team/project.git"}, false, false, 0},
+		{"exact wins", "remote", "remote", []string{"git@example.com:team/project.git", incoming}, false, false, 1},
+		{"ambiguous", "remote", "remote", []string{"https://EXAMPLE.com/team/project", "git@example.com:team/project.git"}, false, true, 0},
+		{"existing placeholder", "remote", "remote", []string{"git@example.com:team/project.git"}, true, false, 0},
+		{"explicit checkout", "explicit", "remote", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"unknown checkout", "", "remote", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"explicit job", "remote", "explicit", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"unknown job", "remote", "", []string{"git@example.com:team/project.git"}, false, true, 0},
+		{"exact unknown", "explicit", "", []string{incoming}, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestDB(t)
+			defer db.Close()
+			if tc.placeholderBefore {
+				_, err := db.GetOrCreateRepoByIdentity(incoming, tc.incomingSource)
+				require.NoError(t, err)
+			}
+			var ids []int64
+			for _, identity := range tc.identities {
+				repo, err := db.GetOrCreateRepo(t.TempDir(), identity, tc.checkoutSource)
+				require.NoError(t, err)
+				ids = append(ids, repo.ID)
+			}
+			id, err := db.GetOrCreateRepoByIdentity(incoming, tc.incomingSource)
+			require.NoError(t, err)
+			if tc.placeholder {
+				var root string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT root_path FROM repos WHERE id = ?`, id).Scan(&root))
+				assert.Equal(t, incoming, root)
+			} else {
+				assert.Equal(t, ids[tc.wantIndex], id)
+			}
+		})
+	}
 }

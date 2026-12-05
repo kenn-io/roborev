@@ -370,8 +370,16 @@ func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 	older := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-28 23:59:59", false)
 	includedA := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:00", false)
 	includedB := seedCompletedExportReview(t, db, repo.ID, "3333333333333333333333333333333333333333", "2026-06-29T00:00:00Z", true)
+	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "dirty", DiffContent: "diff", Agent: "codex"})
+	require.NoError(t, err)
+	claimJob(t, db, "w-dirty")
+	require.NoError(t, completeReviewFixture(db, dirty.ID, "codex", "prompt", "No issues found."))
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET created_at = '2026-06-29 00:00:00' WHERE job_id = ?`, dirty.ID)
+	require.NoError(t, err)
+	dirtyReview, err := db.GetReviewByJobID(dirty.ID)
+	require.NoError(t, err)
 	unfinished := enqueueJob(t, db, repo.ID, createCommit(t, db, repo.ID, "4444444444444444444444444444444444444444").ID, "4444444444444444444444444444444444444444")
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', job_type = 'task' WHERE id = ?`, older.ID)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', job_type = 'task' WHERE id = ?`, older.ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'queued' WHERE id = ?`, unfinished.ID)
 	require.NoError(t, err)
@@ -395,10 +403,10 @@ func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 		Limit:   10,
 	})
 	require.NoError(t, err)
-	require.Len(t, page.Reviews, 2)
-	wantIDs := []uuid.UUID{*includedA.UUID, *includedB.UUID}
+	require.Len(t, page.Reviews, 3)
+	wantIDs := []uuid.UUID{*includedA.UUID, *includedB.UUID, *dirtyReview.UUID}
 	slices.SortFunc(wantIDs, uuid.UUID.Compare)
-	assert.Equal(wantIDs, []uuid.UUID{page.Reviews[0].ReviewID, page.Reviews[1].ReviewID})
+	assert.Equal(wantIDs, []uuid.UUID{page.Reviews[0].ReviewID, page.Reviews[1].ReviewID, page.Reviews[2].ReviewID})
 
 	closedOnly, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, ClosedOnly: true, Limit: 10})
 	require.NoError(t, err)

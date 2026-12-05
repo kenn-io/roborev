@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/version"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
@@ -89,12 +90,19 @@ func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *test
 
 func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		probeErr     error
-		accessDenied bool
-		managed      bool
+		name          string
+		probeErr      error
+		accessDenied  bool
+		managed       bool
+		hook          bool
+		statusTimeout bool
+		running       int64
+		wantStarts    int
 	}{
-		{name: "live version mismatch"},
+		{name: "ordinary command", running: 1, wantStarts: 1},
+		{name: "busy hook", hook: true, running: 1},
+		{name: "idle hook", hook: true, wantStarts: 1},
+		{name: "hook, status unreadable", hook: true, statusTimeout: true},
 		{name: "probe access denied", probeErr: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EPERM}, accessDenied: true},
 		{name: "live unresponsive managed daemon", probeErr: errors.New("probe timed out"), managed: true},
 	} {
@@ -106,8 +114,12 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				stubServiceRecovery(t)
 				service = ownedDaemonService(t)
 			}
-			oldDiscovery := getAnyRunningDaemonForStart
-			t.Cleanup(func() { getAnyRunningDaemonForStart = oldDiscovery })
+			oldDiscovery, oldStatus, oldOut := getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut
+			t.Cleanup(func() {
+				getAnyRunningDaemonForStart, fetchStatusForEnsure, lifecycleOut = oldDiscovery, oldStatus, oldOut
+			})
+			var out bytes.Buffer
+			lifecycleOut = &out
 			current := &daemon.RuntimeInfo{PID: os.Getpid(), Version: version.Version, Network: "tcp", Address: "127.0.0.1:1"}
 			getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return current, nil }
 			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return current, nil }
@@ -123,7 +135,27 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				return service, nil
 			}
 			startDaemonForEnsure = func() error { starts++; return nil }
-			err := ensureDaemon()
+			reads := 0
+			fetchStatusForEnsure = func(ctx context.Context, _ daemon.DaemonEndpoint) (*generated.DaemonStatus, error) {
+				reads++
+				if tc.statusTimeout {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return &generated.DaemonStatus{RunningJobs: tc.running}, nil
+			}
+			var err error
+			if tc.statusTimeout {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					err = ensureDaemonForHook()
+					assert.Equal(t, 2*time.Second, time.Since(start))
+				})
+			} else if tc.hook {
+				err = ensureDaemonForHook()
+			} else {
+				err = ensureDaemon()
+			}
 			if tc.managed {
 				var managed *managedRecoveryError
 				require.ErrorAs(t, err, &managed)
@@ -138,7 +170,17 @@ func TestEnsureDaemonHandlesVersionProbe(t *testing.T) {
 				assert.Zero(t, starts)
 			} else {
 				require.NoError(t, err)
-				assert.Equal(t, 1, starts)
+				assert.Equal(t, tc.wantStarts, starts)
+				if tc.hook {
+					assert.Equal(t, 1, reads)
+				} else {
+					assert.Zero(t, reads)
+				}
+				if tc.hook && tc.running > 0 {
+					assert.Equal(t, "Daemon upgrade deferred; reviews are running. Run roborev daemon restart to upgrade now.\n", out.String())
+				} else {
+					assert.NotContains(t, out.String(), "Daemon upgrade deferred")
+				}
 			}
 		})
 	}

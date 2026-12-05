@@ -24,6 +24,10 @@ var ErrInvalidReviewDocument = errors.New("invalid review document")
 func (db *DB) restoreLegacyReviews() error {
 	restored, unstructured := 0, 0
 	var after int64
+	machineID, err := db.GetMachineID()
+	if err != nil {
+		return err
+	}
 	for {
 		records, err := db.unresolvedLegacyReviews(after, legacyReviewBatchSize, true)
 		if err != nil {
@@ -32,57 +36,70 @@ func (db *DB) restoreLegacyReviews() error {
 		if len(records) == 0 {
 			break
 		}
-		for _, record := range records {
-			after = record.ID
-			if record.JobType == "" {
-				continue
-			}
-			var active bool
-			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviews WHERE job_id = ? OR uuid = ?)`, record.JobID, record.uuid).Scan(&active); err != nil {
-				return err
-			}
-			if active {
-				continue
-			}
-			raw, refusal := convertLegacyRecord(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
-			if refusal == nil {
-				if err := db.ResolveLegacyReview(record.ID, raw); err != nil {
-					return err
-				}
-			} else {
-				markdown := record.Output
-				if markdown == "" {
-					markdown = record.StructuredOutput
-				}
-				raw, err = json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.LegacySchemaVersion, Legacy: &structuredreview.LegacyDocument{Markdown: markdown, RecordedVerdict: record.storedVerdict}})
-				if err != nil {
-					return err
-				}
-				machineID, err := db.GetMachineID()
-				if err != nil {
-					return err
-				}
-				// Review IDs may have been reused after archival. Keep them when
-				// available; the archived numeric job ID stays unchanged.
-				_, err = db.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
- reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at)
- SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END,
- job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
- verdict_bool, ?, uuid, ?, datetime('now') FROM legacy_reviews l WHERE archive_id = ?
- AND NOT EXISTS(SELECT 1 FROM reviews WHERE job_id = l.job_id OR uuid = l.uuid)`, string(raw), machineID, record.ID)
-				if err != nil {
-					return err
-				}
-				unstructured++
-			}
-			restored++
+		tx, err := db.Begin()
+		if err != nil {
+			return err
 		}
+		n, u, err := restoreLegacyPage(tx, records, machineID)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		restored += n
+		unstructured += u
+		after = records[len(records)-1].ID
 		log.Printf("Legacy review restoration: processed %d reviews (through archive %d)", restored, after)
 	}
 	if restored > 0 {
 		log.Printf("Restored %d historical reviews (%d unstructured). Use legacy-reviews export/import for optional agent-driven conversion.", restored, unstructured)
 	}
 	return nil
+}
+
+func restoreLegacyPage(tx *sql.Tx, records []LegacyReview, machineID uuid.UUID) (restored, unstructured int, err error) {
+	for _, record := range records {
+		if record.JobType == "" {
+			continue
+		}
+		var active bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviews WHERE job_id = ? OR uuid = ?)`, record.JobID, record.uuid).Scan(&active); err != nil {
+			return restored, unstructured, err
+		}
+		if active {
+			continue
+		}
+		raw, refusal := convertLegacyRecord(legacyMarkdown{Markdown: record.Output, JobType: record.JobType, MinSeverity: record.minSeverity, StoredVerdict: record.storedVerdict, SourceLabels: legacySourceLabels(record.Sources)}, record.StructuredOutput)
+		if refusal == nil {
+			if err := resolveLegacyReview(tx, record.ID, raw, machineID); err != nil {
+				return restored, unstructured, err
+			}
+		} else {
+			markdown := record.Output
+			if markdown == "" {
+				markdown = record.StructuredOutput
+			}
+			raw, err = json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.LegacySchemaVersion, Legacy: &structuredreview.LegacyDocument{Markdown: markdown, RecordedVerdict: record.storedVerdict}})
+			if err != nil {
+				return restored, unstructured, err
+			}
+			// Review IDs may have been reused after archival. Keep them when
+			// available; the archived numeric job ID stays unchanged.
+			_, err = tx.Exec(`INSERT INTO reviews (id, job_id, agent, output, created_at, closed,
+ reviewed_file_count, excluded_file_count, verdict_bool, structured_output, uuid, updated_by_machine_id, updated_at)
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM reviews WHERE id = l.id) THEN NULL ELSE l.id END,
+ job_id, agent, '', created_at, closed, reviewed_file_count, excluded_file_count,
+ verdict_bool, ?, uuid, ?, datetime('now') FROM legacy_reviews l WHERE archive_id = ?`, string(raw), machineID, record.ID)
+			if err != nil {
+				return restored, unstructured, err
+			}
+			unstructured++
+		}
+		restored++
+	}
+	return restored, unstructured, nil
 }
 
 // MigrateReview accepts agent-provided findings only for an existing legacy review.

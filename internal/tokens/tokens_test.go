@@ -1039,15 +1039,15 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 		sessionIDs   []string
 		timeout      time.Duration
 		wantFallback bool
-		maxDuration  time.Duration
+		wantCalls    int
 		wantError    string
 	}{
 		{
-			name:        "timeout",
-			script:      "while :; do :; done",
-			sessionIDs:  []string{"slow", "healthy-1", "healthy-2", "healthy-3"},
-			timeout:     time.Second,
-			maxDuration: 3 * time.Second,
+			name:       "timeout",
+			script:     `printf '%s\n' "$*" >> "$BATCH_CALLS"; while :; do :; done`,
+			sessionIDs: []string{"slow", "healthy-1", "healthy-2", "healthy-3"},
+			timeout:    time.Second,
+			wantCalls:  1,
 		},
 		{
 			name:         "unknown command",
@@ -1071,6 +1071,8 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("BATCH_CALLS", calls)
 			installFakeAgentsview(t, "#!/bin/sh\n"+tc.script+"\n")
 			sessionIDs := tc.sessionIDs
 			if sessionIDs == nil {
@@ -1080,10 +1082,12 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 			if timeout == 0 {
 				timeout = time.Second
 			}
-			start := time.Now()
 			results, err := FetchForSessionsWithConfig(t.Context(), sessionIDs, FetchConfig{Timeout: timeout})
-			if tc.maxDuration > 0 {
-				assert.Less(t, time.Since(start), tc.maxDuration)
+			if tc.wantCalls > 0 {
+				data, readErr := os.ReadFile(calls)
+				require.NoError(t, readErr)
+				lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+				assert.Len(t, lines, tc.wantCalls)
 			}
 			if tc.wantFallback {
 				require.ErrorIs(t, err, ErrBatchUnsupported)

@@ -41,8 +41,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
 
 	for {
-		job, err := api.getJob(ctx, jobID)
+		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
+			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
+				return err
+			}
 			return fmt.Errorf("failed to check job status: %w", err)
 		}
 
@@ -76,7 +79,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		case storage.JobStatusQueued, storage.JobStatusRunning:
 			// Still in progress, continue polling
 			unknownStatusCount = 0 // Reset counter on known status
-			time.Sleep(pollInterval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
 			if pollInterval < maxInterval {
 				pollInterval = min(
 					// 1.5x backoff
@@ -93,7 +100,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 			if !quiet {
 				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
 			}
-			time.Sleep(pollInterval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
 			if pollInterval < maxInterval {
 				pollInterval = min(pollInterval*3/2, maxInterval)
 			}
@@ -112,12 +123,12 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		ctx = context.Background()
 	}
 	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
-	review, err := api.getReview(ctx, jobID, "review")
+	review, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.Review, error) { return api.getReview(ctx, jobID, "review") })
 	if errors.Is(err, errReviewNotFound) {
 		return fmt.Errorf("no review found for job %d", jobID)
 	}
 	if err != nil {
-		return err
+		return daemon.ReviewFetchError(err)
 	}
 
 	if !quiet {

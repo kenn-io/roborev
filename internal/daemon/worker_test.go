@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1410,16 +1411,30 @@ func TestCaptureTokenUsageForSessionDoesNotRetryUnavailableProvider(t *testing.T
 	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "codex", "prompt", "No issues found."))
 
-	tc.Pool.tokenUsageIndexRetryWindow = 400 * time.Millisecond
-	tc.Pool.tokenUsageIndexRetryInterval = 200 * time.Millisecond
+	tc.Pool.tokenUsageIndexRetryWindow = time.Minute
+	tc.Pool.tokenUsageIndexRetryInterval = time.Second
 	t.Setenv("PATH", t.TempDir())
 
-	started := time.Now()
+	fetchCfg, err := tokens.FetchConfigFromConfig(tc.Pool.cfgGetter.Config())
+	require.NoError(t, err)
+	var attempts atomic.Int32
+	var lastErr error
+	tc.Pool.tokenUsageFetcher = func(ctx context.Context, sessionID string) (*tokens.Usage, error) {
+		attempts.Add(1)
+		usage, fetchErr := tokens.LookupSessionUsage(ctx, sessionID, fetchCfg)
+		lastErr = fetchErr
+		return usage, fetchErr
+	}
+
 	tc.Pool.captureTokenUsageForSession(
 		t.Context(), testWorkerID, job, "fresh-session-789",
 	)
 
-	assert.Less(t, time.Since(started), 100*time.Millisecond)
+	assert.Equal(t, int32(1), attempts.Load())
+	require.ErrorIs(t, lastErr, tokens.ErrUsageProviderUnavailable)
+	updated, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Empty(t, updated.TokenUsage)
 }
 
 func TestFetchFreshSessionUsageStopsRetryingAtDeadline(t *testing.T) {
@@ -2338,14 +2353,21 @@ func TestProcessJob_LargeDiffUsesExternalSnapshotWhenGitDirReadOnly(t *testing.T
 		NameStr: "codex",
 		ReviewFn: func(ctx context.Context, repoPath, commitSHA, p string, output io.Writer) (string, error) {
 			agentCalled = true
+			files, globErr := filepath.Glob(filepath.Join(repoPath, ".roborev", "*", "prompt.md"))
+			require.NoError(t, globErr)
+			require.Len(t, files, 1)
 			return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 		},
 	})
 	t.Cleanup(func() { agent.Register(originalCodex) })
 
 	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.DefaultMaxPromptSize = 10000
+	tc.reconfigurePool(cfg)
+
 	var content strings.Builder
-	for range 20000 {
+	for range 300 {
 		content.WriteString("line ")
 		content.WriteString(strings.Repeat("x", 20))
 		content.WriteString(" ")
@@ -2533,15 +2555,38 @@ func TestProcessJob_NonzeroAgentExitFailsPromptly(t *testing.T) {
 	}
 	assert := assert.New(t)
 
-	commandPath := filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(commandPath, []byte(`#!/bin/sh
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "descendant.pid")
+	finishedFile := filepath.Join(dir, "descendant.done")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		}
+	})
+
+	commandPath := filepath.Join(dir, "codex")
+	require.NoError(t, os.WriteFile(commandPath, fmt.Appendf(nil, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
 case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
-(sleep 30 2>/dev/null) &
+(
+	sleep 30 &
+	child=$!
+	printf '%%s\n' "$child" > %q
+	if wait "$child"; then
+		: > %q
+	fi
+) &
+while [ ! -s %q ]; do sleep 0.01; done
 echo '{"type":"thread.started","thread_id":"synthetic"}'
 echo 'synthetic agent failure' >&2
 exit 17
-`), 0o755))
+`, pidFile, finishedFile, pidFile), 0o755))
 
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
@@ -2552,14 +2597,10 @@ exit 17
 	job = tc.exhaustRetries(t, job, testWorkerID, "codex")
 	_, eventCh := tc.Broadcaster.Subscribe("")
 
-	startedAt := time.Now()
 	tc.Pool.processJob(testWorkerID, job)
-	elapsed := time.Since(startedAt)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	// Allow coverage-instrumented CI overhead while staying well below the
-	// descendant's 30-second pipe lifetime.
-	assert.Less(elapsed, 10*time.Second,
+	assert.NoFileExists(finishedFile,
 		"job waited for a descendant-held stdout pipe after the agent exited")
 	assert.Contains(updated.Error, "exit status 17")
 	assert.NotContains(updated.Error, agentTimeoutErrorPrefix)
@@ -4675,4 +4716,56 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 
 	retried := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 	assert.Equal(t, 1, retried.RetryCount)
+}
+
+func TestReviewTimeoutFailsOverOnce(t *testing.T) {
+	for _, backup := range []string{"timeout-backup", ""} {
+		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			calls := 0
+			registerTimeoutAgents(t, &calls, "timeout-primary", "timeout-backup")
+			job := tc.createJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), "timeout-primary")
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, job.ID)
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			assertTimeoutFailsOver(t, tc, claimed, backup, &calls)
+		})
+	}
+}
+
+// registerTimeoutAgents registers agents that block until the job deadline
+// and then exit as a killed CLI does, counting their calls.
+func registerTimeoutAgents(t *testing.T, calls *int, names ...string) {
+	for _, name := range names {
+		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(ctx context.Context, _, _, _ string, _ io.Writer) (string, error) {
+			*calls++
+			<-ctx.Done()
+			return "", errors.New("signal: killed")
+		}})
+	}
+}
+
+// assertTimeoutFailsOver runs a claimed job whose agents all block until a
+// two-minute job timeout, and checks each agent runs once before it fails.
+func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.ReviewJob, backup string, calls *int) {
+	t.Helper()
+	require.NotNil(t, job)
+	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, job) })
+	assert.Equal(1, *calls)
+	if backup != "" {
+		queued := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(backup, queued.Agent)
+		assert.Zero(queued.RetryCount)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		synctest.Test(t, func(t *testing.T) { tc.Pool.processJob(testWorkerID, claimed) })
+		assert.Equal(2, *calls)
+	}
+	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Equal("agent timeout after 2m0s", failed.Error)
+	assert.Zero(failed.RetryCount)
 }

@@ -2300,7 +2300,7 @@ func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 		SkipReason: "trivial",
 	}))
 
-	// Second insert is a no-op due to dedup index.
+	// Second insert is a no-op because the slot is occupied.
 	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
@@ -2334,11 +2334,11 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, id1)
 
-	// Second enqueue is a no-op (returns 0).
+	// The same commit with a different ref is a no-op (returns 0).
 	id2, err := db.EnqueueAutoDesignJob(EnqueueOpts{
 		RepoID:     repo.ID,
 		CommitID:   commit.ID,
-		GitRef:     "abc",
+		GitRef:     "other",
 		JobType:    JobTypeReview,
 		ReviewType: "design",
 	})

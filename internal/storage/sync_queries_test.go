@@ -943,3 +943,27 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 		assert.Equal(jobs[5].ID, cur.reviewJob, "short pages must skip trailing reviewless jobs")
 	})
 }
+
+func TestPulledAutoDesignDuplicate(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+	repo := createRepo(t, db, "/synthetic/repo")
+	commit := createCommit(t, db, repo.ID, "deadbeef")
+	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, ReviewType: "design"})
+	require.NoError(t, err)
+	remote := PulledJob{UUID: uuid.New(), RepoIdentity: "local://synthetic", GitRef: commit.SHA, Agent: "test", JobType: "review", ReviewType: "design", Source: JobSourceAutoDesign, Status: "done", EnqueuedAt: time.Now(), UpdatedAt: time.Now(), SourceMachineID: uuid.New()}
+	require.NoError(t, db.UpsertPulledJob(remote, repo.ID, &commit.ID))
+	remote.Agent = "updated"
+	remote.UpdatedAt = remote.UpdatedAt.Add(time.Minute)
+	require.NoError(t, db.UpsertPulledJob(remote, repo.ID, &commit.ID))
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE source = 'auto_design'`).Scan(&count))
+	assert.Equal(t, 2, count)
+	var agent string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT agent FROM review_jobs WHERE uuid = ?`, remote.UUID.String()).Scan(&agent))
+	assert.Equal(t, "updated", agent)
+	local, err := db.GetJobByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, AutoDesignAgentSentinel, local.Agent)
+}

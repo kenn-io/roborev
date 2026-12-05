@@ -201,6 +201,18 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 	if err != nil {
 		return err
 	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := resolveLegacyReview(tx, id, raw, machineID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func resolveLegacyReview(tx *sql.Tx, id int64, raw jsontext.Value, machineID uuid.UUID) error {
 	doc, err := structuredreview.Decode(raw)
 	if err != nil {
 		return err
@@ -208,11 +220,6 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 	if doc.Legacy != nil {
 		return fmt.Errorf("import requires a structured review document")
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	var threshold, jobType string
 	var jobID int64
 	if err := tx.QueryRow(`SELECT l.job_id, COALESCE(j.min_severity, ''), j.job_type
@@ -230,7 +237,7 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 		if err := migrateReview(tx, activeID, raw, machineID); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -268,7 +275,7 @@ func (db *DB) ResolveLegacyReview(id int64, raw jsontext.Value) error {
 	if _, err := tx.Exec(`UPDATE legacy_reviews SET resolved_at = datetime('now') WHERE archive_id = ?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // LegacyReview is an unresolved conversion input, available only through the
