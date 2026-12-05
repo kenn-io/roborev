@@ -505,12 +505,15 @@ func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	started, canceled := make(chan struct{}), make(chan struct{})
+	requestErr := make(chan error, 1)
 	previous := http.DefaultTransport
 	http.DefaultTransport = kataCancellationTransport(func(r *http.Request) (*http.Response, error) {
 		close(started)
 		<-r.Context().Done()
+		err := r.Context().Err()
+		requestErr <- err
 		close(canceled)
-		return nil, r.Context().Err()
+		return nil, err
 	})
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
@@ -523,6 +526,7 @@ func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
 	go func() { stop(); close(done) }()
 	<-canceled
 	<-done
+	require.ErrorIs(t, <-requestErr, context.Canceled)
 }
 
 func TestKataCheckoutHonorsCancellation(t *testing.T) {
