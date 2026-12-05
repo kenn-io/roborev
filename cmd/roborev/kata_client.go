@@ -160,6 +160,11 @@ func (c *lazyKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata.I
 }
 
 func (c *lazyKataClient) ListProject(ctx context.Context, project string, opts kata.ListOpts) ([]kata.Issue, error) {
+	if selected, ok := c.resolve(ctx).(interface {
+		ListProject(context.Context, string, kata.ListOpts) ([]kata.Issue, error)
+	}); ok {
+		return selected.ListProject(ctx, project, opts)
+	}
 	return c.resolve(ctx).List(ctx, opts)
 }
 
