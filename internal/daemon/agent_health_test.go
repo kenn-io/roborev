@@ -282,6 +282,10 @@ synthesis_instructions = %q
 			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test", ""),
 		},
 		{
+			name:   "one-voter panel with synthesis instructions and a missing synthesis agent",
+			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"solo\"\n" + panel("test", "codex", "check the tests"),
+		},
+		{
 			name:      "one-voter panel without synthesis instructions passes through",
 			config:    "default_agent = \"test\"\n[review]\ndefault_panel = \"solo\"\n" + panel("test", "codex", ""),
 			available: true,
