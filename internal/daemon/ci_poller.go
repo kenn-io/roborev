@@ -3966,13 +3966,6 @@ func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gi
 	)
 }
 
-// callBuildReviewPrompt preserves the prompt-only test and helper API while
-// the CI path also retains the rendered rubric digest.
-func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
-	result, err := p.callBuildReviewPromptResult(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
-	return result.Prompt, err
-}
-
 func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
 	if p.postPRCommentFn != nil {
 		return p.postPRCommentFn(ghRepo, prNumber, body)
