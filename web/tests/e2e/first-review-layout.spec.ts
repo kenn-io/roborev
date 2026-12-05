@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { authenticateIfNeeded } from "./support";
 
 // Show the first-run view with no review agent: no jobs, and a daemon that
 // reports no usable agent.
@@ -22,16 +23,7 @@ async function openNoAgentReviews(page: Page): Promise<void> {
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
-  const warning = page.getByText("Reviews can't run yet");
-  const login = page.getByLabel("Daemon token");
-  await expect(warning.or(login)).toBeVisible();
-  if (await login.isVisible()) {
-    const token = process.env.ROBOREV_E2E_TOKEN;
-    if (!token) throw new Error("browser test token is not configured");
-    await login.fill(token);
-    await page.getByRole("button", { name: "Connect" }).click();
-  }
-  await expect(warning).toBeVisible();
+  await authenticateIfNeeded(page, page.getByText("Reviews can't run yet"));
   await page.evaluate(() => document.fonts.ready);
 }
 
