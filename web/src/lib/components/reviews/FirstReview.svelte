@@ -6,7 +6,10 @@
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
-  import { getWebRepositories, reviewWebRepository } from "../../api/generated/web-ui/web-ui";
+  import {
+    getWebRepositories,
+    reviewWebRepository,
+  } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
@@ -16,7 +19,9 @@
   let loadError = $state(false);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   const local = $derived(stores.getCapabilities().rerunJob);
-  const noAgent = $derived(stores.roborevDaemon?.getReviewAgentsAvailable() === false);
+  const noAgent = $derived(
+    stores.roborevDaemon?.getReviewAgentsAvailable() === false,
+  );
   const pending = new SvelteSet<string>();
   // Each repository's own refusal, so retrying one leaves another's visible.
   const reviewErrors = new SvelteMap<string, string>();
@@ -37,13 +42,17 @@
       executeRoborevRequest("review latest commit", () =>
         reviewWebRepository({ root_path: rootPath }),
       ).pipe(
-        Effect.tap((result) => Effect.sync(() => {
-          if (result.queued) stores.roborevJobs?.loadJobs();
-          else refuse(rootPath, result.reason);
-        })),
-        Effect.ensuring(Effect.sync(() => {
-          pending.delete(rootPath);
-        })),
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            if (result.queued) stores.roborevJobs?.loadJobs();
+            else refuse(rootPath, result.reason);
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            pending.delete(rootPath);
+          }),
+        ),
       ),
       {
         operation: "review latest commit",

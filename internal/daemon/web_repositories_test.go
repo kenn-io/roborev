@@ -519,7 +519,6 @@ func TestWebRepositoryReviewLatest(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, sha, jobs[0].GitRef)
-
 }
 
 func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
