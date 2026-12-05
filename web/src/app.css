@@ -24,7 +24,8 @@
   color-scheme: dark;
 }
 
-:root.dark[data-kit-theme="quiet"] .kit-icon-button {
+:root.dark[data-kit-theme="quiet"] .kit-icon-button,
+:root.dark[data-kit-theme="quiet"] .kit-copy-btn {
   --shadow-raised: none;
 }
 

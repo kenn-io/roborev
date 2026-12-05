@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { openAnalytics, openReviews } from "./support";
+import { openAnalytics, openReview, openReviews } from "./support";
 
 for (const hosted of [false, true]) {
   test(`uses shared dark surfaces ${hosted ? "with Quiet" : "standalone"}`, async ({
@@ -37,6 +37,11 @@ for (const hosted of [false, true]) {
       await expect(
         page.getByRole("button", { name: "Release notes" }),
       ).toHaveCSS("box-shadow", "none");
+      await openReview(page, 52);
+      await expect(page.locator(".kit-copy-btn").first()).toHaveCSS(
+        "box-shadow",
+        "none",
+      );
       await openAnalytics(page);
       await expect(page.locator(".chart-grid .kit-card").first()).toHaveCSS(
         "background-color",
