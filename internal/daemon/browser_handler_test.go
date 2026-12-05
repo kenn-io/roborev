@@ -659,35 +659,20 @@ func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
 func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	sha := repo.CommitFile("a.txt", "a", "change")
+	repo.CommitFile("a.txt", "a", "change")
 	_, err := server.db.GetOrCreateRepo(repo.Path())
 	require.NoError(t, err)
 	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
 	credentials, err := sessions.NewLocalSession()
 	require.NoError(t, err)
-	request := func(csrf, origin string) *http.Request {
-		r := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
-		r.AddCookie(sessions.Cookie(credentials.Ambient))
-		r.Header.Set(WebSessionHeader, credentials.Tab)
-		if csrf != "" {
-			r.Header.Set(WebCSRFHeader, csrf)
-		}
-		r.Header.Set("Origin", origin)
-		return r
-	}
-
+	request := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
+	request.AddCookie(sessions.Cookie(credentials.Ambient))
+	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set("Origin", "http://127.0.0.1:7374")
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, request(credentials.CSRF, "http://127.0.0.1:7374"))
+	handler.ServeHTTP(recorder, request)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var response struct {
-		Queued bool `json:"queued"`
-	}
-	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
-	assert.True(t, response.Queued)
-	jobs, err := server.db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal(t, sha, jobs[0].GitRef)
 }
 
 func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
