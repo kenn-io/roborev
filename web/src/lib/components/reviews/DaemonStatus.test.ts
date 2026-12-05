@@ -78,7 +78,7 @@ describe("DaemonStatus", () => {
       getReviewAgentsAvailable: () => false,
     };
     render(DaemonStatus);
-    expect(screen.getByTitle("Review setup needs attention")).toHaveClass(
+    expect(screen.getByTitle("No review agent available")).toHaveClass(
       "no-agent",
     );
   });

@@ -213,6 +213,8 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	return s.webRepositories(ctx)
 }
 
+type webReviewRepoKey struct{}
+
 // humaReviewWebRepository queues a foreground review for a watched checkout.
 func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryReviewInput) (*WebReviewOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
@@ -242,6 +244,7 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if err != nil {
 		return nil, err
 	}
+	ctx = context.WithValue(ctx, webReviewRepoKey{}, repo)
 	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
 	if err != nil {
 		return nil, err

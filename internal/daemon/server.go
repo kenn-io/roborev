@@ -2631,11 +2631,11 @@ func (s *Server) humaGetStatus(
 	ep := s.endpoint
 	s.endpointMu.Unlock()
 
-	agentHealth, agentsChecked := s.agentHealth.observeStatus(s.configWatcher.Config())
+	agentsAvailable, agentsChecked := s.agentHealth.observeDefaultStatus(s.configWatcher.Config())
 	resp := &GetStatusOutput{}
 	resp.Body = storage.DaemonStatus{
 		ReviewAgentsChecked:   agentsChecked,
-		ReviewAgentsAvailable: agentHealth.Healthy,
+		ReviewAgentsAvailable: agentsAvailable,
 		ActiveSnoozes:         activeSnoozes,
 		Version:               version.Version,
 		QueuedJobs:            queued,
@@ -3303,8 +3303,19 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
-	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
-	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
+	var repo *storage.Repo
+	if selected, ok := ctx.Value(webReviewRepoKey{}).(*storage.Repo); ok {
+		if filepath.Clean(checkoutRoot) != filepath.Clean(selected.RootPath) || filepath.Clean(repoRoot) != filepath.Clean(selected.RootPath) {
+			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "repository checkout is no longer available"})
+		}
+		repo, err = s.db.GetRepoByID(selected.ID)
+		if err == nil && filepath.Clean(repo.RootPath) != filepath.Clean(selected.RootPath) {
+			err = sql.ErrNoRows
+		}
+	} else {
+		repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+		repo, err = s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
+	}
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError(

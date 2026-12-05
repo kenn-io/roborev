@@ -222,7 +222,7 @@ describe("JobTable infinite scroll", () => {
     expect(pageRequests(api)[0]?.cursor).toBe("1");
   });
 
-  it("keeps repository review actions after a job appears", async () => {
+  it("removes first review actions after a job appears", async () => {
     context.repositories = [
       { name: "project", root_path: "/project", paused: false },
       { name: "other", root_path: "/other", paused: false },
@@ -250,17 +250,10 @@ describe("JobTable infinite scroll", () => {
     expect(screen.queryByText("No reviews yet")).toBeNull();
     reload.resolve();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
-    const buttons = await screen.findAllByRole("button", {
-      name: "Review latest commit",
-    });
-    expect(buttons).toHaveLength(2);
-    await fireEvent.click(buttons[1]);
-    await vi.waitFor(() =>
-      expect(context.review).toHaveBeenCalledWith(
-        { root_path: "/other" },
-        expect.anything(),
-      ),
-    );
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Add a repository" })).toBeNull();
     context.repositories = [];
   });
 

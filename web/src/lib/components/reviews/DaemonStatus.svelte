@@ -23,7 +23,7 @@
         ? "Checking review setup"
         : daemon.getReviewAgentsAvailable()
           ? "Connected"
-          : "Review setup needs attention",
+          : "No review agent available",
   );
 
   function formatVersion(version: string): string {
@@ -37,7 +37,7 @@
     <span
       class="conn-indicator"
       class:connected={connection === "Connected"}
-      class:no-agent={connection === "Review setup needs attention" ||
+      class:no-agent={connection === "No review agent available" ||
         connection === "Checking review setup"}
       title={connection}
     >

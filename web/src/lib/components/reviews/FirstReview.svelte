@@ -13,8 +13,6 @@
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
-  let { empty = true }: { empty?: boolean } = $props();
-
   const stores = getReviewStores();
   const runtime = getAppRuntime();
   const requests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
@@ -22,6 +20,7 @@
   let loadError = $state(false);
   let pending = $state<Record<string, boolean>>({});
   let errors = $state<Record<string, string>>({});
+  let reviewQueued = false;
   const local = $derived(stores.getCapabilities().rerunJob);
   const agentReady = $derived(
     !stores.roborevDaemon?.getReviewAgentsChecked() ||
@@ -67,7 +66,7 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            if (result.queued) stores.roborevJobs?.loadJobs();
+            if (result.queued) reviewQueued = true;
             else errors[path] = result.reason;
           }),
         ),
@@ -75,6 +74,10 @@
           Effect.sync(() => {
             delete pending[path];
             requests.delete(request);
+            if (reviewQueued && Object.keys(pending).length === 0) {
+              reviewQueued = false;
+              stores.roborevJobs?.loadJobs();
+            }
           }),
         ),
       ),
@@ -98,127 +101,107 @@
   });
 </script>
 
-{#snippet reviewContent()}
-  <div class="content">
-    {#if empty && !agentReady}
-      <Notice tone="warning" variant="inline" live={false}>
-        <p>
-          Some configured reviews cannot run. A repository may use a different
-          agent. Check your configured review agents and sign in to the ones you
-          use. To select Claude Code for reviews, run <code
-            >roborev config set review_agent claude-code --global</code
-          >.
-        </p>
-        <p class="links">
-          <a
-            href="https://learn.chatgpt.com/docs/codex/cli"
-            target="_blank"
-            rel="noopener">Install Codex</a
-          >
-          <a
-            href="https://code.claude.com/docs/en/quickstart"
-            target="_blank"
-            rel="noopener">Install Claude Code</a
-          >
-        </p>
-      </Notice>
-    {/if}
-    {#if loadError}
-      <Notice
-        tone="error"
-        variant="inline"
-        message="Could not load repositories."
-        actionLabel="Retry"
-        onaction={load}
-      />
-    {:else if repositories !== null}
-      {@const rows = repositories}
-      {@const canAdd = local && empty}
-      {#if agentReady && repositories.length === 0 && local}
-        <p class="description">
-          Add a repository and Roborev reviews each commit you make there.
-        </p>
+<div class="first-review">
+  <EmptyState title={agentReady ? "No reviews yet" : "Reviews can't run yet"}>
+    <div class="content">
+      {#if !agentReady}
+        <Notice tone="warning" variant="inline" live={false}>
+          <p>
+            The default review agent is unavailable on the computer hosting this
+            page. A repository may use a different agent. Install an agent and
+            sign in. To select Claude Code for reviews, run <code
+              >roborev config set review_agent claude-code --global</code
+            >.
+          </p>
+          <p class="links">
+            <a
+              href="https://learn.chatgpt.com/docs/codex/cli"
+              target="_blank"
+              rel="noopener">Install Codex</a
+            >
+            <a
+              href="https://code.claude.com/docs/en/quickstart"
+              target="_blank"
+              rel="noopener">Install Claude Code</a
+            >
+          </p>
+        </Notice>
       {/if}
-      {#if rows.length > 0 || canAdd}
-        <ul class="repositories">
-          {#each rows as repo (repo.root_path)}
-            <li>
-              <div class="row">
-                <div class="details">
-                  <span class="name">{repo.name}</span>
-                  <span class="path">{repo.root_path}</span>
-                  {#if repo.paused}<span class="path"
-                      >Automatic reviews paused</span
-                    >{/if}
+      {#if loadError}
+        <Notice
+          tone="error"
+          variant="inline"
+          message="Could not load repositories."
+          actionLabel="Retry"
+          onaction={load}
+        />
+      {:else if repositories !== null}
+        {@const rows = repositories}
+        {@const canAdd = local}
+        {#if agentReady && repositories.length === 0 && local}
+          <p class="description">
+            Add a repository and Roborev reviews each commit you make there.
+          </p>
+        {/if}
+        {#if rows.length > 0 || canAdd}
+          <ul class="repositories">
+            {#each rows as repo (repo.root_path)}
+              <li>
+                <div class="row">
+                  <div class="details">
+                    <span class="name">{repo.name}</span>
+                    <span class="path">{repo.root_path}</span>
+                    {#if repo.paused}<span class="path"
+                        >Automatic reviews paused</span
+                      >{/if}
+                  </div>
+                  {#if local}
+                    <Button
+                      label={pending[repo.root_path]
+                        ? "Starting..."
+                        : "Review latest commit"}
+                      disabled={pending[repo.root_path]}
+                      onclick={() => review(repo)}
+                    />
+                  {/if}
                 </div>
-                {#if local}
-                  <Button
-                    label={pending[repo.root_path]
-                      ? "Starting..."
-                      : "Review latest commit"}
-                    disabled={pending[repo.root_path]}
-                    onclick={() => review(repo)}
+                {#if errors[repo.root_path]}
+                  <Notice
+                    tone="error"
+                    variant="inline"
+                    message={errors[repo.root_path]}
                   />
                 {/if}
-              </div>
-              {#if errors[repo.root_path]}
-                <Notice
-                  tone="error"
-                  variant="inline"
-                  message={errors[repo.root_path]}
-                />
-              {/if}
-            </li>
-          {/each}
-          {#if canAdd}
-            <li>
-              <a href={appPath("/settings") + "?section=repositories"}
-                >Add a repository</a
-              >
-            </li>
-          {/if}
-        </ul>
+              </li>
+            {/each}
+            {#if canAdd}
+              <li>
+                <a href={appPath("/settings") + "?section=repositories"}
+                  >Add a repository</a
+                >
+              </li>
+            {/if}
+          </ul>
+        {/if}
       {/if}
-    {/if}
-    {#if !local && empty}
-      <p class="description">
-        To review the latest commit, run this in the repository:
-      </p>
-      <span class="command"
-        ><code>roborev review</code><CopyButton
-          text="roborev review"
-          ariaLabel="Copy command"
-          title="Copy command"
-        /></span
-      >
-    {/if}
-  </div>
-{/snippet}
-
-{#if empty}
-  <div class="first-review">
-    <EmptyState
-      title={agentReady ? "No reviews yet" : "Review setup needs attention"}
-    >
-      {@render reviewContent()}
-    </EmptyState>
-  </div>
-{:else if local && (repositories === null || repositories.length > 0 || loadError)}
-  <div class="review-menu">
-    {@render reviewContent()}
-  </div>
-{/if}
+      {#if !local}
+        <p class="description">
+          To review the latest commit, run this in the repository on the
+          computer hosting this page:
+        </p>
+        <span class="command"
+          ><code>roborev review</code><CopyButton
+            text="roborev review"
+            ariaLabel="Copy command"
+            title="Copy command"
+          /></span
+        >
+      {/if}
+    </div>
+  </EmptyState>
+</div>
 
 <style>
-  .review-menu {
-    padding: var(--space-3) var(--space-4);
-    border-bottom: 1px solid var(--border-muted);
-  }
-  .review-menu .content {
-    align-items: stretch;
-    padding-top: var(--space-4);
-  }
-
   /* Contributes no box, so EmptyState still centers in the table host. */
   .first-review {
     display: contents;
@@ -261,6 +244,8 @@
     padding: 0;
     list-style: none;
     text-align: left;
+    max-height: 40vh;
+    overflow-y: auto;
   }
   .repositories li {
     display: flex;
