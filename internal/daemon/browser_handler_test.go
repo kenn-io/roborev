@@ -656,6 +656,51 @@ func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
 	assert.Equal(t, "shell", recorder.Body.String())
 }
 
+func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := func(csrf, origin string) *http.Request {
+		r := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
+		r.AddCookie(sessions.Cookie(credentials.Ambient))
+		r.Header.Set(WebSessionHeader, credentials.Tab)
+		if csrf != "" {
+			r.Header.Set(WebCSRFHeader, csrf)
+		}
+		r.Header.Set("Origin", origin)
+		return r
+	}
+	for _, req := range []*http.Request{
+		request("", "http://127.0.0.1:7374"),
+		request(credentials.CSRF, "https://attacker.example"),
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	}
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request(credentials.CSRF, "http://127.0.0.1:7374"))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var response struct {
+		Queued bool `json:"queued"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.True(t, response.Queued)
+	jobs, err = server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+}
+
 func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	server, db, tempDir := newTestServer(t)
 	markerFile := filepath.Join(tempDir, "remote-comment-hook")
