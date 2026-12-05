@@ -14,7 +14,8 @@ All notable changes to roborev, grouped by minor release.
 
 **New features**
 
-- Set up an optional Kata swarm to confirm or refute review findings with
+- Set up an optional Kata swarm with `/roborev-kata-swarm`
+    (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
     independent evidence. See
     [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
 
