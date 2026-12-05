@@ -27,6 +27,11 @@ test("uses shared dark surfaces standalone", async ({ page }) => {
     "background-color",
     "rgb(20, 21, 26)",
   );
+});
+
+test("uses the standalone dark sidebar color in Settings", async ({ page }) => {
+  await useDarkTheme(page, false);
+  await openReviews(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.locator(".kit-settings__sidebar")).toHaveCSS(
     "background-color",
