@@ -19,6 +19,14 @@
   const noAgent = $derived(stores.roborevDaemon?.getReviewAgentsAvailable() === false);
   const pending = new SvelteSet<string>();
   let reviewError = $state("");
+  let destroyed = false;
+
+  // This view unmounts once a queued review fills the list, so a refusal that
+  // arrives after that goes to the list's error notice.
+  function refuse(message: string): void {
+    if (destroyed) stores.roborevJobs?.reportError(message);
+    else reviewError = message;
+  }
 
   function review(rootPath: string): void {
     if (pending.has(rootPath)) return;
@@ -29,7 +37,8 @@
         reviewWebRepository({ root_path: rootPath }),
       ).pipe(
         Effect.tap((result) => Effect.sync(() => {
-          if (!result.queued) reviewError = result.reason;
+          if (result.queued) stores.roborevJobs?.loadJobs();
+          else refuse(result.reason);
         })),
         Effect.ensuring(Effect.sync(() => {
           pending.delete(rootPath);
@@ -39,8 +48,11 @@
         operation: "review latest commit",
         safeContext: {},
         onFailure: (failure) => {
-          reviewError = failure instanceof RoborevHTTPError && failure.detail
-            ? failure.detail : "Could not start the review.";
+          refuse(
+            failure instanceof RoborevHTTPError && failure.detail
+              ? failure.detail
+              : "Could not start the review.",
+          );
         },
       },
     );
@@ -70,7 +82,10 @@
   }
 
   load();
-  onDestroy(() => request?.interrupt());
+  onDestroy(() => {
+    destroyed = true;
+    request?.interrupt();
+  });
 </script>
 
 <div class="first-review">

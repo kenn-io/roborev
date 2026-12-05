@@ -145,8 +145,15 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 			voting++
 		}
 	}
+	// A lone voter passes through unless synthesis instructions ask for a
+	// synthesis agent's pass over it.
 	if voting <= 1 {
-		return p
+		instructions, err := synthesisInstructions(&storage.ReviewJob{
+			JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: plan.synthOpts.PanelMemberConfigJSON,
+		})
+		if err == nil && instructions == "" {
+			return p
+		}
 	}
 	job := &storage.ReviewJob{RepoPath: repo, Agent: plan.synthOpts.Agent, BackupAgent: plan.synthOpts.BackupAgent}
 	p.Synthesis = agent.Diagnosis{Name: plan.synthOpts.Agent}
