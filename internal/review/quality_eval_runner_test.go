@@ -172,6 +172,14 @@ func TestQualityModelBoundaryDoesNotExposeConditionLabels(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, prepared[row.Case].RepoPath, a.CWD)
 		assert.NotEmpty(t, a.Prompt)
+		if row.Case == "synthesis/true_duplicate" {
+			assert.FileExists(t, filepath.Join(a.CWD, "invoice.go"))
+			assert.NoFileExists(t, filepath.Join(a.CWD, "cursor.go"))
+		}
+		if row.Case == "synthesis/two_distinct" {
+			assert.FileExists(t, filepath.Join(a.CWD, "invoice.go"))
+			assert.FileExists(t, filepath.Join(a.CWD, "cursor.go"))
+		}
 		if row.Kind != "synthesis" {
 			assert.Equal(t, prepared[row.Case].Prompt, a.Prompt)
 		}

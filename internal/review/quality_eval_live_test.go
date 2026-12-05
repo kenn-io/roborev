@@ -53,16 +53,18 @@ func TestReviewQualityEvaluation(t *testing.T) {
 			require.NoError(t, err)
 			env = append(env, key+"="+value)
 		}
-		root, err := qualityCommand(t.Context(), ".", "git", "rev-parse", "--show-toplevel")
-		require.NoError(t, err)
-		if selected := os.Getenv("ROBOREV_QUALITY_PRODUCT_DIR"); selected != "" {
-			root = selected
-		}
+		productDir := os.Getenv("ROBOREV_QUALITY_PRODUCT_DIR")
+		harnessDir := os.Getenv("ROBOREV_QUALITY_HARNESS_DIR")
+		require.True(t, filepath.IsAbs(productDir), "explicit absolute product checkout directory required")
+		require.True(t, filepath.IsAbs(harnessDir), "explicit absolute harness checkout directory required")
 		productHead := os.Getenv("ROBOREV_QUALITY_PRODUCT_HEAD")
 		harnessHead := os.Getenv("ROBOREV_QUALITY_HARNESS_HEAD")
-		export := filepath.Join(home, "src")
-		require.NoError(t, qualityExportCommitted(t.Context(), root, productHead, os.Getenv("ROBOREV_QUALITY_HARNESS_DIR"), harnessHead, export))
-		binary := filepath.Join(home, "quality-evaluation.test")
+		// Keep the exported source tree and test binary outside the child's HOME
+		// so rubric.json and labelled fixture directories do not sit in ~/src.
+		buildDir := t.TempDir()
+		export := filepath.Join(buildDir, "src")
+		require.NoError(t, qualityExportCommitted(t.Context(), productDir, productHead, harnessDir, harnessHead, export))
+		binary := filepath.Join(buildDir, "quality-evaluation.test")
 		require.NoError(t, qualityBuildEvaluationBinary(t.Context(), export, productHead, harnessHead, binary))
 		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestReviewQualityEvaluation$", "-test.v", "-test.timeout=0")
 		cmd.Dir = filepath.Join(export, "internal", "review")
@@ -148,7 +150,7 @@ func qualityRunLive(t *testing.T) {
 	manifest.RubricHash = qualityHash(rubric)
 	manifest.FixtureHashes = map[string]string{}
 	for _, mechanism := range qualityMechanisms {
-		for _, variant := range []string{"vulnerable", "fixed", "safe", "unchanged", "harmless"} {
+		for _, variant := range []string{"vulnerable", "fixed", "safe"} {
 			data, err := qualityFixture(mechanism, variant)
 			require.NoError(t, err)
 			manifest.FixtureHashes[mechanism+"/"+variant] = qualityHash(data)
