@@ -390,6 +390,9 @@ func kataSelectionFields(binding kata.Binding) (project, aliasIdentity, aliasKin
 func kataDaemonError(action string, err error) error {
 	wrapped := daemonRequestError(action, err)
 	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Status != nil && *problem.Status == 404 {
+		if problem.Detail != nil && strings.Contains(*problem.Detail, "no Kata project is selected") {
+			return fmt.Errorf("%w: %w", kata.ErrNoBinding, wrapped)
+		}
 		return fmt.Errorf("%w: %w", kata.ErrNotFound, wrapped)
 	}
 	return wrapped
