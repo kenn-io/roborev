@@ -1569,7 +1569,7 @@ func formatTimestampIDCursor(cursorTime time.Time, cursorID int64) string {
 
 // pullJob inserts a pulled job into SQLite, creating repo/commit as needed
 func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) error {
-	if err := s.begin(ctx, true); err != nil {
+	if err := s.begin(ctx, pullLockJob); err != nil {
 		return err
 	}
 	// Existing jobs keep their repository when checkout matches change.
@@ -1600,7 +1600,7 @@ func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) e
 }
 
 func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review PulledReview) error {
-	if err := s.begin(ctx, false); err != nil {
+	if err := s.begin(ctx, pullLockReview); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledReview(ctx, review)
@@ -1608,7 +1608,7 @@ func (w *SyncWorker) pullReview(ctx context.Context, s *pullSession, review Pull
 }
 
 func (w *SyncWorker) pullResponse(ctx context.Context, s *pullSession, response PulledResponse) error {
-	if err := s.begin(ctx, false); err != nil {
+	if err := s.begin(ctx, pullLockNone); err != nil {
 		return err
 	}
 	changed, err := s.upsertPulledResponse(ctx, response)

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/kata"
 )
 
 // doctorRecentWindow is how far back the failure and CI burst checks look.
@@ -43,7 +44,16 @@ type doctorEnv struct {
 	daemonAgents    *doctorDaemonAgents
 	daemonAgentsErr error
 
-	agentReach    []doctorCheck
+	agentReach []doctorCheck
+	// kata is the daemon's Kata connection evaluated for kataBinding. Committed
+	// bindings retain their workspace alias so the daemon resolves renamed
+	// projects; nil when the daemon could not say, with kataErr. kataBindingErr
+	// is set when the binding file cannot be read.
+	kata           *daemon.KataStatusBody
+	kataErr        error
+	kataBinding    kata.Binding
+	kataBindingErr error
+
 	postCommitLog string
 }
 
@@ -76,6 +86,10 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 	env.ping, env.pingErr = d.Ping()
 	if env.pingErr == nil {
 		env.daemonAgents, env.daemonAgentsErr = d.Agents(ctx, repoPath, doctorAgentNames(env))
+		if repoPath != "" {
+			env.kataBinding, env.kataBindingErr = selectionBinding(ctx, repoPath)
+		}
+		env.kata, env.kataErr = d.KataStatus(ctx, env.kataBinding)
 	}
 	return env
 }

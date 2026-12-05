@@ -239,6 +239,9 @@ type DB struct {
 	*sql.DB
 	analytics statementCache
 	attempts  jobAttempts
+	// Source invalidation takes this before attempts and SQLite. Publication
+	// callbacks must not acquire this gate or the attempt lock recursively.
+	sourceGate attemptLock
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
