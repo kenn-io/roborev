@@ -202,6 +202,8 @@ describe("JobTable infinite scroll", () => {
     cleanup();
     context.jobs?.dispose();
     context.jobs = undefined;
+    context.repositories = [];
+    context.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
     observers.clear();
     vi.unstubAllGlobals();
     await Effect.runPromise(runtime.disposeEffect);
@@ -257,6 +259,57 @@ describe("JobTable infinite scroll", () => {
     ).toBeNull();
     expect(screen.queryByRole("link", { name: "Add a repository" })).toBeNull();
     context.repositories = [];
+  });
+
+  it("refreshes the jobs list when a review queues without a stream event", async () => {
+    context.repositories = [{ name: "project", root_path: "/project", paused: false }];
+    let jobs: ReviewJob[] = [];
+    context.review.mockImplementationOnce(async () => {
+      jobs = [makeJob(1)];
+      return { queued: true, reason: "" };
+    });
+    mountTable(async () => ({
+      jobs,
+      has_more: false,
+      next_cursor: null,
+      stats: { done: 0, closed: 0, open: 0 },
+    }));
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
+    await vi.waitFor(() => expect(renderedRows()).toBe(1));
+  });
+
+  it("shows a pending review's refusal after the empty state unmounts", async () => {
+    context.repositories = [
+      { name: "project", root_path: "/project", paused: false },
+      { name: "other", root_path: "/other", paused: false },
+    ];
+    const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    context.review.mockReturnValueOnce(pending.promise);
+    let jobs: ReviewJob[] = [];
+    const alert = document.createElement("div");
+    alert.setAttribute("role", "alert");
+    document.body.append(alert);
+    try {
+      mountTable(async () => ({
+        jobs,
+        has_more: false,
+        next_cursor: null,
+        stats: { done: 0, closed: 0, open: 0 },
+      }), (message) => { alert.textContent = message; });
+      const buttons = await screen.findAllByRole("button", { name: "Review latest commit" });
+      await fireEvent.click(buttons[0]);
+      expect(context.review).toHaveBeenCalledWith({ root_path: "/project" });
+
+      jobs = [makeJob(1)];
+      context.jobs?.loadJobs();
+      await vi.waitFor(() => expect(renderedRows()).toBe(1));
+      expect(screen.queryByText("No reviews yet")).toBeNull();
+      pending.resolve({ queued: false, reason: "Review unavailable" });
+      expect(await screen.findByText("Review unavailable")).toBeVisible();
+    } finally {
+      alert.remove();
+    }
   });
 
   it("hides first-review guidance before the first load", () => {
