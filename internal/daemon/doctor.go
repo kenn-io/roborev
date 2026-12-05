@@ -109,7 +109,7 @@ func ResolveDoctorPanels(
 			if name == "" {
 				continue
 			}
-			p := planDoctorPanel(repo, name, arm.RepoConfig, cfg)
+			p := planDoctorPanel(context.Background(), repo, name, arm.RepoConfig, cfg)
 			if arm.Arm == config.ExperimentArmExperimental {
 				p.Experiment = arm.ExperimentID
 			}
@@ -121,7 +121,7 @@ func ResolveDoctorPanels(
 
 // planDoctorPanel plans one panel with planPanelRun and resolves its
 // synthesis agent with the worker's resolution.
-func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
+func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
 	p := DoctorPanel{Name: name}
 	plan, err := planPanelRun(targetDescriptor{}, name, uuid.UUID{}, repoCfg, cfg)
 	if err != nil {
@@ -149,7 +149,11 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 	}
 	job := &storage.ReviewJob{RepoPath: repo, Agent: plan.synthOpts.Agent, BackupAgent: plan.synthOpts.BackupAgent}
 	p.Synthesis = agent.Diagnosis{Name: plan.synthOpts.Agent}
-	if a, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent); err != nil {
+	var synthRepoCfg *config.RepoConfig
+	if strings.TrimSpace(repo) != "" {
+		synthRepoCfg, _, _ = config.LoadRepoConfigWithRawCtx(ctx, repo)
+	}
+	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, job.Agent, cfg, job.BackupAgent); err != nil {
 		p.Synthesis.Error = err.Error()
 	} else {
 		p.Synthesis.Available = true

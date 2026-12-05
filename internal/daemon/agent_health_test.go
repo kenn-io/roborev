@@ -305,24 +305,29 @@ func TestAgentHealthStopsDuringDetachedHeadLookup(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, command, identity string
-		projects                bool
+		projects, synthesis     bool
 	}{
-		{"branch", "symbolic-ref HEAD", "test", false},
-		{"detached HEAD", "rev-parse HEAD", "test", false},
-		{"identity", "remote get-url origin", "", false},
-		{"project settings", "remote get-url origin", "test", true},
-		{"worktree settings", "rev-parse --git-dir", "test", false},
+		{"branch", "symbolic-ref HEAD", "test", false, false},
+		{"detached HEAD", "rev-parse HEAD", "test", false, false},
+		{"identity", "remote get-url origin", "", false, false},
+		{"project settings", "remote get-url origin", "test", true, false},
+		{"worktree settings", "rev-parse --git-dir", "test", false, false},
+		{"synthesis settings", "rev-parse --git-dir", "test", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "started")
+			block := fmt.Sprintf(": > %q; exec /bin/sleep 3", marker)
+			if tc.synthesis {
+				block = fmt.Sprintf("if [ -f %q ]; then %s; else : > %q; fi", filepath.Join(dir, "loaded"), block, filepath.Join(dir, "loaded"))
+			}
 			script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
   "rev-parse --show-toplevel") printf '%%s\n' %q ;;
-  %q) : > %q; exec /bin/sleep 3 ;;
+  %q) %s ;;
   "symbolic-ref HEAD") exit 1 ;;
 esac
-`, dir, tc.command, marker)
+`, dir, tc.command, block)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
 			t.Setenv("PATH", dir)
 			c := newAgentHealthCache()
@@ -334,6 +339,23 @@ esac
 			cfg := config.DefaultConfig()
 			if tc.projects {
 				cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {}}
+			}
+			if tc.synthesis {
+				path := filepath.Join(dir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(`
+[review]
+default_panel = "guard"
+[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.guard]
+members = ["one", "two"]
+synthesis_agent = "test"
+`), 0o600))
+				var err error
+				cfg, err = config.LoadGlobalFrom(path)
+				require.NoError(t, err)
 			}
 			c.start(cfg)
 			// The marker comes from the external git process.

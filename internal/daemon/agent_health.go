@@ -243,7 +243,7 @@ func reviewArmsProblems(
 				if err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
 					problem = firstLine(err.Error())
 				}
-			} else if p := planDoctorPanel(repo, name, arm.RepoConfig, cfg); p.Error != "" {
+			} else if p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg); p.Error != "" {
 				problem = fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
 			} else if p.Synthesis.Error != "" {
 				problem = fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
