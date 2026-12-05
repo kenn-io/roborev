@@ -37,6 +37,12 @@ type kataLatencyTransport struct {
 	started chan struct{}
 }
 
+type kataCancellationTransport func(*http.Request) (*http.Response, error)
+
+func (f kataCancellationTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -484,37 +490,39 @@ func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {
 }
 
 func TestKataRecoveryStopsInFlightAttempt(t *testing.T) {
-	fake := katafake.New(t)
+	const endpoint = "http://127.0.0.1:12345"
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "shutdown-review", "worker")
-	cfg := kataConnectionConfig(fake)
+	cfg := config.DefaultConfig()
+	cfg.Integrations.Kata = config.KataIntegrationConfig{
+		Enabled: true, Endpoint: endpoint, APIKey: "synthetic-kata-credential",
+		DefaultProject: "reviews", Teammate: "roborev",
+	}
 	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
-	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+	seed := storage.KataPublicationSeed{Endpoint: endpoint, Project: "reviews", Policy: "comments"}
 	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	started, canceled := make(chan struct{}), make(chan struct{})
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v1/health" {
-			return false
-		}
+	previous := http.DefaultTransport
+	http.DefaultTransport = kataCancellationTransport(func(r *http.Request) (*http.Response, error) {
 		close(started)
 		<-r.Context().Done()
 		close(canceled)
-		return true
-	}
+		return nil, r.Context().Err()
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
 	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
 	var stopOnce sync.Once
 	stop := func() { stopOnce.Do(runner.Stop) }
 	t.Cleanup(stop)
 	runner.startKataRecovery()
-	// The fake server uses an external socket, so the test waits on its barriers.
-	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
+	<-started
 	done := make(chan struct{})
 	go func() { stop(); close(done) }()
-	testutil.ReceiveWithTimeout(t, done, 10*time.Second)
-	testutil.ReceiveWithTimeout(t, canceled, 10*time.Second)
+	<-canceled
+	<-done
 }
 
 func TestKataCheckoutHonorsCancellation(t *testing.T) {
