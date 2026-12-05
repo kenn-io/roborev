@@ -229,6 +229,48 @@ synthesis_agent = "test"
 		"queueing selects every member's agent, so allow_failure does not help")
 }
 
+func TestResolveDoctorPanelsSingleVoterSynthesis(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct {
+		name         string
+		instructions string
+		wantsError   bool
+	}{
+		{name: "pass through without instructions"},
+		{name: "synthesis instructions require an agent", instructions: "Check the findings", wantsError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			contents := fmt.Sprintf(`
+[review]
+default_panel = "solo"
+
+[review.subagents.one]
+agent = "test"
+
+[review.panels.solo]
+members = ["one"]
+synthesis_agent = "codex"
+synthesis_instructions = %q
+`, tc.instructions)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
+			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
+			require.NoError(t, err)
+			panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
+			require.NoError(t, err)
+			require.Len(t, panels, 1)
+			assert.Empty(t, panels[0].Error)
+			if tc.wantsError {
+				assert.Equal(t, "codex", panels[0].Synthesis.Name)
+				assert.NotEmpty(t, panels[0].Synthesis.Error)
+			} else {
+				assert.Empty(t, panels[0].Synthesis.Name)
+				assert.Empty(t, panels[0].Synthesis.Error)
+			}
+		})
+	}
+}
+
 func TestDoctorAgentsUsageProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
