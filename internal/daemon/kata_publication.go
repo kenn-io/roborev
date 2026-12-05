@@ -555,7 +555,13 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		envelope, err := kata.ReadPublicationEnvelope(metadata)
 		return err == nil && envelope.ReviewUUID == record.ReviewUUID && envelope.DocumentHash == record.DocumentHash && envelope.CompletedAt.Equal(review.CreatedAt) && envelope.FindingCount == len(doc.Findings) && (record.Marker == nil || envelope.Policy == record.Marker.Policy)
 	}
-	if !matches(candidates[0].Metadata) {
+	if envelope, envelopeErr := kata.ReadPublicationEnvelope(candidates[0].Metadata); envelopeErr != nil {
+		status.State = "ambiguous"
+		return status, envelopeErr
+	} else if !matches(candidates[0].Metadata) {
+		status.State = "ambiguous"
+		return status, errors.New("kata issue metadata differs")
+	} else if envelope.ReviewUUID != record.ReviewUUID {
 		status.State = "ambiguous"
 		return status, errors.New("kata issue metadata differs")
 	}
@@ -563,7 +569,10 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if err != nil {
 		return status, err
 	}
-	if !matches(issue.Issue.Metadata) {
+	if _, envelopeErr := kata.ReadPublicationEnvelope(issue.Issue.Metadata); envelopeErr != nil {
+		status.State = "ambiguous"
+		return status, envelopeErr
+	} else if !matches(issue.Issue.Metadata) {
 		status.State = "ambiguous"
 		return status, errors.New("kata issue metadata changed")
 	}

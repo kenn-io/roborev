@@ -286,7 +286,7 @@ func (c *APIClient) selectProjectObject(ctx context.Context, project string) (ge
 		default:
 			selected, err := discoverWorkspace(c.workdir)
 			if err != nil && !errors.Is(err, ErrNoBinding) {
-				return gen.ProjectOut{}, ServerInfo{}, fmt.Errorf("%w: %w", ErrIncompatible, err)
+				return gen.ProjectOut{}, ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 			}
 			if errors.Is(err, ErrNoBinding) {
 				project = c.defaultProject
