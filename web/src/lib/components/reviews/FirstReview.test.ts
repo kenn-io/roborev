@@ -57,6 +57,12 @@ describe("first review", () => {
     state.repos = [];
     render(FirstReview);
     expect(screen.getByText("Review setup needs attention")).toBeTruthy();
+    expect(
+      screen.getByText(/Check your configured review agents/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("roborev config set review_agent claude-code --global"),
+    ).toBeTruthy();
     expect(screen.getByRole("link", { name: "Install Codex" })).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "Install Claude Code" }),
