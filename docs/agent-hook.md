@@ -93,9 +93,27 @@ Every reminder opens with a fixed preamble. It says the reminder is background
 maintenance, that the user's latest instruction comes first, and that findings
 are a reviewer's suggestions to triage, not requirements.
 
+### Triage diagram
+
 The default instruction names the exact review job IDs and asks the agent to
-triage them with the `roborev-fix` skill. It never runs `roborev fix --open` or
-discovers additional reviews. The skill gives each finding one disposition:
+triage them with the `roborev-fix` skill. Unless a custom instruction replaces
+it, new Stop, commit, failed-review, deferred, and injected reminders include a
+DOT triage flow, a Graphviz-style diagram the agent reads. The exact diagram the
+hook emits is `DefaultInstruction` in
+[`internal/agenthook/triage.go`](https://github.com/kenn-io/roborev/blob/main/internal/agenthook/triage.go).
+
+The flow has two endings, and both run the completion command when the reminder
+gives one. If the user asked to see findings first, asked to pause, or is
+waiting on an answer, the agent triages without editing, reports each
+disposition under any pending question, and waits for the user's decision.
+Otherwise it records each finding and returns to the interrupted work.
+
+Stop, commit, failed-review, and deferred reminders put their trigger counts and
+review job IDs after the flow. UserPromptSubmit and SessionStart injections put
+the failed-review facts before the preamble and flow. An active fix-session
+continuation repeats its saved review job IDs and completion command without
+repeating the flow. The built-in flow never runs `roborev fix --open` or
+discovers additional reviews. It gives each finding one disposition:
 
 - **Fix:** a reachable defect with real harm, removable by a small change inside
     the current task.
@@ -116,10 +134,14 @@ scoped to the repository lineage. They do not trigger another reminder in that
 session, while newly created review IDs still do. Deferred reminders acknowledge
 their IDs only when delivered.
 
-`instruction` replaces the default instruction but not the preamble. Custom
-instructions are emitted without the built-in scope or continuation guidance.
-When a reminder starts a fix session, roborev adds the required completion
-command after the custom instruction.
+An empty `instruction` uses the built-in workflow. So does a saved copy of any
+earlier built-in instruction: older versions wrote the default into
+`config.toml`. Custom text still replaces the workflow.
+
+`instruction` replaces the default instruction, diagram included, but not the
+preamble. A reminder separates the preamble, instruction, and trigger facts with
+blank lines. When it starts a fix session, roborev adds the completion command
+after those facts.
 
 ### Coordinating hook-triggered fixes
 
@@ -146,8 +168,10 @@ discovery.
 
 The bundled `roborev-fix` skill runs that command after its final review audit,
 including when no code changed or an Ask finding remains open. The command
-releases ownership immediately. Repeating it for the same current fix session is
-safe, while an old ID cannot release a newer owner.
+releases ownership immediately. Completion stops the hook from blocking later
+Stops. It does not close reviews or mean the findings are fixed. Repeating it
+for the same current fix session is safe, while an old ID cannot release a newer
+owner.
 
 If the owner reaches a normal `Stop` event before completion, Agent Hook blocks
 with a reminder naming the original review job IDs and the same completion
@@ -436,7 +460,7 @@ instruction = "Resolve open roborev findings now."
 | Stop hooks | `5` | `turn_threshold` | `--turn-threshold` | `ROBOREV_AGENT_HOOK_TURN_THRESHOLD` |
 | Commits | `0` | `commit_threshold` | `--commit-threshold` | `ROBOREV_AGENT_HOOK_COMMIT_THRESHOLD` |
 | Open failed reviews | `4` | `failed_review_threshold` | `--failed-review-threshold` | `ROBOREV_AGENT_HOOK_FAILED_REVIEW_THRESHOLD` |
-| Instruction | self-contained fix workflow | `instruction` | `--instruction` | `ROBOREV_AGENT_HOOK_INSTRUCTION` |
+| Instruction | built-in triage flow (empty) | `instruction` | `--instruction` | `ROBOREV_AGENT_HOOK_INSTRUCTION` |
 | Main daemon address | runtime discovery | | `--roborev-server` | `ROBOREV_AGENT_HOOK_ROBOREV_ADDR` |
 
 Factory Droid keeps `[droid_hook]` and the existing `ROBOREV_DROID_HOOK_*`

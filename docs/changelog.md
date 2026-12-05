@@ -72,6 +72,11 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 
 **Improvements**
 
+- Agent Hook reminders use the same triage diagram for Stop, commit,
+    failed-review, and injected reminders. Custom instructions still replace the
+    built-in flow, and saved copies of shipped defaults follow its current
+    version. When the user paused or asked to see findings first, the flow ends
+    waiting for their decision instead of returning to other work.
 - First sync to PostgreSQL batches repository and commit lookups. Pushing
     100,000 reviews with distinct commits across 2 repos took 205 s instead of
     507 s through a proxy adding 1 ms one-way delay. See
