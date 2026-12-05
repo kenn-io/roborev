@@ -21,8 +21,8 @@
   let reviewError = $state("");
   let destroyed = false;
 
-  // This view unmounts once a queued review fills the list, so a refusal that
-  // arrives after that goes to the list's error notice.
+  // This view unmounts once a queued review fills the list, so a refusal shown
+  // here, or one that arrives after, goes to the list's error notice.
   function refuse(message: string): void {
     if (destroyed) stores.roborevJobs?.reportError(message);
     else reviewError = message;
@@ -84,6 +84,7 @@
   load();
   onDestroy(() => {
     destroyed = true;
+    if (reviewError) stores.roborevJobs?.reportError(reviewError);
     request?.interrupt();
   });
 </script>
