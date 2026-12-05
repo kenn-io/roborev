@@ -32,12 +32,13 @@ func TestCIReviewSynthesisOverrides(t *testing.T) {
 		t.Skip("synthetic synthesis agent uses a POSIX shell script")
 	}
 	for _, tt := range []struct {
-		name, host, globalModel, projectModel, want, reasoning, wantReasoning string
+		name, host, globalModel, projectModel, flagModel, want, reasoning, wantReasoning string
 	}{
-		{"agent default", "github.com", "", "", "", "", ""},
-		{"global CI model", "github.com", "ci-synthesis", "", "ci-synthesis", "", ""},
-		{"GitHub project overrides", "github.com", "ci-synthesis", "project-synthesis", "project-synthesis", "high", "high"},
-		{"GitLab project overrides", "gitlab.example.com", "ci-synthesis", "project-synthesis", "project-synthesis", "low", "low"},
+		{"agent default", "github.com", "", "", "", "", "", ""},
+		{"global CI model", "github.com", "ci-synthesis", "", "", "ci-synthesis", "", ""},
+		{"GitHub project overrides", "github.com", "ci-synthesis", "project-synthesis", "", "project-synthesis", "high", "high"},
+		{"GitLab project overrides", "gitlab.example.com", "ci-synthesis", "project-synthesis", "", "project-synthesis", "low", "low"},
+		{"flag overrides project", "github.com", "ci-synthesis", "project-synthesis", "flag-synthesis", "flag-synthesis", "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			clearForgeCIEnv(t)
@@ -91,6 +92,9 @@ synthesis_reasoning = %q
 `, scriptPath, tt.globalModel, tt.host+"/example/project-a", tt.projectModel, tt.reasoning)
 			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(cfg), 0o600))
 			args := []string{"review", "--ref", "HEAD", "--agent", "test", "--review-types", "default,security", "--synthesis-agent", "codex", "--min-severity", "high"}
+			if tt.flagModel != "" {
+				args = append(args, "--synthesis-model", tt.flagModel)
+			}
 			if tt.host == "gitlab.example.com" {
 				args = append(args, "--gl-repo", "example/project-a")
 			} else {
