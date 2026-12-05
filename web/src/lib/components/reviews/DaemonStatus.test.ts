@@ -5,6 +5,7 @@ import DaemonStatus from "./DaemonStatus.svelte";
 
 type DaemonStoreStub = {
   isAvailable: () => boolean;
+  getReviewAgentsAvailable: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -36,6 +37,7 @@ vi.mock("../../stores/context", () => ({
 function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
+    getReviewAgentsAvailable: () => true,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -57,6 +59,15 @@ describe("DaemonStatus", () => {
     state.daemon = null;
     state.filteredCounts = undefined;
     state.filteredScope = false;
+  });
+
+  it("shows when no review agent is available", () => {
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsAvailable: () => false,
+    };
+    render(DaemonStatus);
+    expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

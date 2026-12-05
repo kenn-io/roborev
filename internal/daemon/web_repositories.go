@@ -206,3 +206,49 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	}
 	return s.webRepositories(ctx)
 }
+
+// humaReviewWebRepository queues a foreground review for a watched checkout.
+func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryRemoveInput) (*WebReviewOutput, error) {
+	if err := requireLocalPrincipal(ctx); err != nil {
+		return nil, err
+	}
+	s.scheduledRepoMu.Lock()
+	defer s.scheduledRepoMu.Unlock()
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	repo, err := s.db.GetRepoByPath(input.Body.RootPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
+	}
+	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if state == storage.RepoReviewsRemoved {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
+	if err != nil {
+		return nil, err
+	}
+	out := &WebReviewOutput{}
+	switch body := result.Body.(type) {
+	case EnqueueSkippedResponse:
+		out.Body.Reason = body.Reason
+	case ErrorResponse:
+		out.Body.Reason = body.Error
+	default:
+		out.Body.Queued = true
+	}
+	return out, nil
+}
+
+type WebReviewOutput struct {
+	Body struct {
+		Queued bool   `json:"queued"`
+		Reason string `json:"reason"`
+	}
+}

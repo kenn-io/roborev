@@ -642,6 +642,20 @@ func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
 	handler.ServeHTTP(recorder, mutation)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 
+	for _, mutationPath := range []string{"/api/ui/repositories/review"} {
+		request := browserRequest(t.Context(), http.MethodPost, mutationPath, map[string]string{"root_path": "/project"})
+		request.AddCookie(sessions.Cookie(credentials.Ambient))
+		request.Header.Set(WebSessionHeader, credentials.Tab)
+		recorder = httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		assert.Equal(t, http.StatusForbidden, recorder.Code)
+		request.Header.Set(WebCSRFHeader, credentials.CSRF)
+		request.Header.Set("Origin", "https://attacker.example")
+		recorder = httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		assert.Equal(t, http.StatusForbidden, recorder.Code)
+	}
+
 	for _, path := range []string{"/api/shutdown", "/api/unknown", "/debug/pprof/", "/openapi.json"} {
 		request := browserRequest(t.Context(), http.MethodGet, path, nil)
 		recorder = httptest.NewRecorder()

@@ -90,7 +90,12 @@
     { value: "critical", label: "Critical" },
   ];
 
-  let active = $state("agents");
+  let active = $state(
+    new URLSearchParams(globalThis.location.search).get("section") ===
+      "repositories"
+      ? "repositories"
+      : "agents",
+  );
   let newAgent = $state("");
   let settings = $state<WebSettings | null>(null);
   let draft = $state<Draft | null>(null);

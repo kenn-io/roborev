@@ -194,6 +194,13 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Tags = []string{"web-ui"}
 		})
 
+	huma.Post(api, "/api/ui/repositories/review", s.humaReviewWebRepository,
+		func(o *huma.Operation) {
+			o.OperationID = "review-web-repository"
+			o.Summary = "Review the latest commit in a watched repository"
+			o.Tags = []string{"web-ui"}
+		})
+
 	huma.Get(api, "/api/ui/settings", s.humaGetWebSettings, func(o *huma.Operation) {
 		o.OperationID = "get-web-settings"
 		o.Summary = "Get global review settings"
