@@ -708,3 +708,44 @@ members = ["one"]
 		})
 	}
 }
+
+func TestWebRepositoryReviewRejectsMissingNestedGitDirectory(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	parent := testutil.NewGitRepo(t)
+	parent.CommitFile("parent.txt", "parent", "parent")
+	child := testutil.NewGitRepo(t)
+	child.CommitFile("child.txt", "child", "child")
+	nested := filepath.Join(parent.Path(), "nested")
+	require.NoError(t, os.Rename(child.Path(), nested))
+	_, err := server.db.GetOrCreateRepo(parent.Path())
+	require.NoError(t, err)
+	_, err = server.db.GetOrCreateRepo(nested)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(nested, ".git"), filepath.Join(t.TempDir(), "child-git")))
+
+	review, err := reviewWebRepository(ctx, server, nested)
+	if err == nil {
+		assert.False(t, review.Body.Queued, "a missing nested checkout must not review its parent")
+	}
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs, "neither the parent nor the missing checkout should be queued")
+}
+
+func TestWebRepositoryReviewRejectsRemovedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
+	require.NoError(t, err)
+
+	_, err = reviewWebRepository(ctx, server, repo.Path())
+	assert.Equal(t, http.StatusNotFound, errorStatus(err))
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
