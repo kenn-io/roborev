@@ -85,6 +85,11 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
     width, removing the blank right-edge gutter while keeping wheel, trackpad,
     touch, and keyboard scrolling. See [Browser UI](/docs/web-ui/).
 
+**New features**
+
+- Set up an optional Kata swarm to confirm or refute review findings with
+    independent evidence.
+
 **Bug fixes**
 
 - On a new machine, first sync keeps running after a pass hits its five-minute

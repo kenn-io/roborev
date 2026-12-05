@@ -100,6 +100,25 @@ Rerunning any other review panel starts new jobs and can open another issue.
 See [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration)
 in the review hooks guide for hook fields and event patterns.
 
+## Confirm or refute findings with a swarm
+
+`/roborev-setup-review` can set up an optional swarm: teammates the user starts
+in separate sessions confirm or refute each finding in a review's Kata issue
+with a typed reply, so the issue shows who answered and why. A lead records one
+outcome per finding: `confirmed`, `refuted`, `contested` or `unchecked`. It
+needs a Kata binding, a `kata` whose help lists the brief's options, and a hook
+that [files the review's issue](#filing-findings-as-kata-issues). The skill
+proposes a committed brief, such as `review-rubrics/swarm.md`, that holds every
+command.
+
+Limits:
+
+- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes,
+    and a reply never closes the Kata issue or the review.
+- Teammate names are self-declared attribution, not verified identity.
+- Findings and replies go to each teammate's provider, the Kata server and any
+    hub it federates to.
+
 ## Closing the Loop
 
 Together, the two directions form a workflow: a commit references a Kata issue,
