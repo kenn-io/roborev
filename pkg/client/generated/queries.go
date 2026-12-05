@@ -378,7 +378,10 @@ type KataListIssuesQuery struct {
 }
 
 type KataPublicationQuery struct {
-	JobID int64 `json:"job_id" validate:"gte=1"`
+	JobID *int64 `json:"job_id,omitempty"`
+	ReviewUUID *string `json:"review_uuid,omitempty"`
+	Issue *string `json:"issue,omitempty"`
+	Project *string `json:"project,omitempty"`
 }
 
 func (k KataPublicationQuery) Validate() error {
@@ -386,6 +389,9 @@ func (k KataPublicationQuery) Validate() error {
 }
 
 type KataStatusQuery struct {
+	// ConnectionOnly Return connection configuration without contacting Kata
+	ConnectionOnly *bool `json:"connection_only,omitempty"`
+
 	// Project Project to check instead of the default project
 	Project *string `json:"project,omitempty"`
 

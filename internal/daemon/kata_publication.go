@@ -57,6 +57,7 @@ func (a *kataPreparedAttempt) matches(record *storage.KataPublicationRecord, rev
 }
 
 var errKataSelectionChanged = errors.New("kata publication selection changed during write")
+var errKataPinnedProject = errors.New("kata publication project is pinned")
 
 type kataPublicationLock struct {
 	ch    chan struct{}
@@ -108,7 +109,7 @@ func (p *kataPublisher) Publish(ctx context.Context, jobID int64) (*KataPublicat
 	if record.Marker == nil {
 		return nil, errors.New("review has no local publication authorization")
 	}
-	return p.run(ctx, jobID)
+	return p.run(ctx, jobID, record.ReviewUUID)
 }
 
 func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
@@ -116,12 +117,15 @@ func (p *kataPublisher) Inspect(ctx context.Context, jobID int64) (*KataPublicat
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := p.lock(ctx, record.ReviewUUID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	return p.inspectPublication(ctx, record)
+}
+
+func (p *kataPublisher) inspectSelected(ctx context.Context, jobID int64, project string, id uuid.UUID) (*KataPublicationStatus, error) {
+	status, err := p.Inspect(ctx, jobID)
+	if err != nil { return status, err }
+	if project != "" && status.Project.Name != "" && status.Project.Name != project { return status, errKataPinnedProject }
+	if id != uuid.Nil() && status.ReviewUUID != id { return status, storage.ErrReviewChanged }
+	return status, nil
 }
 
 func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataPreparedAttempt) (*storage.KataPublicationRecord, *storage.Review, *kataSelection, *kata.APIClient, kata.PublicationProject, *kata.Publication, error) {
@@ -129,6 +133,12 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	record, err := p.db.GetKataPublication(ctx, jobID)
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
+	}
+	if record.Marker != nil && record.Marker.Version != 1 {
+		return nil, nil, nil, nil, zero, nil, fmt.Errorf("unsupported kata publication marker version %d", record.Marker.Version)
+	}
+	if attempt.reviewID != uuid.Nil() && record.ReviewUUID != attempt.reviewID {
+		return nil, nil, nil, nil, zero, nil, storage.ErrReviewChanged
 	}
 	review, err := p.db.GetReviewByJobIDContext(ctx, jobID)
 	if err != nil {
@@ -149,7 +159,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if selection == nil {
 		return nil, nil, nil, nil, zero, nil, errors.New("kata publication hook is no longer authorized")
 	}
-	if record.Marker != nil && (record.Marker.Version != 1 || (record.Marker.State != "pending" && record.Marker.State != "complete") || (record.Marker.ProjectUID == "") != (record.Marker.RequestFingerprint == "") || !sameKataAuthorization(record.Marker.KataPublicationSeed, selection.seed) || record.Marker.DocumentHash != record.DocumentHash) {
+	if record.Marker != nil && ((record.Marker.State != "pending" && record.Marker.State != "complete") || (record.Marker.ProjectUID == "") != (record.Marker.RequestFingerprint == "") || !sameKataAuthorization(record.Marker.KataPublicationSeed, selection.seed) || record.Marker.DocumentHash != record.DocumentHash) {
 		return nil, nil, nil, nil, zero, nil, errors.New("kata publication authorization changed")
 	}
 	selection.inputs.credential, err = selection.inputs.connection.ResolveAPIKey()
@@ -181,18 +191,13 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 			return nil, nil, nil, nil, zero, nil, err
 		}
 		teammate := cfg.Integrations.Kata.ResolvedTeammate()
-		options := selection.options
-		options.Repository = review.Job.RepoName
-		options.Revision = review.Job.GitRef
-		options.Inspection = fmt.Sprintf("roborev show --job %d", review.Job.ID)
-		publication, err := kata.PreparePublicationWithOptions(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, selection.seed.Policy, teammate, options)
+		publication, err := kata.PreparePublicationWithOptions(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, selection.seed.Policy, teammate, selection.options)
 		if err != nil {
 			return nil, nil, nil, nil, zero, nil, err
 		}
 		attempt.publication, attempt.reviewID, attempt.hash, attempt.completed = publication, record.ReviewUUID, record.DocumentHash, review.CreatedAt
 		attempt.policy, attempt.teammate = selection.seed.Policy, teammate
-		attempt.options = options
-		attempt.options.Labels = slices.Clone(options.Labels)
+		attempt.options.Labels = slices.Clone(selection.options.Labels)
 		if selection.options.Priority != nil {
 			attempt.options.Priority = new(*selection.options.Priority)
 		}
@@ -206,21 +211,17 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	return record, review, selection, client, project, publication, nil
 }
 
-func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationStatus, error) {
-	attempt := &kataPreparedAttempt{}
+func (p *kataPublisher) run(ctx context.Context, jobID int64, id uuid.UUID) (*KataPublicationStatus, error) {
+	attempt := &kataPreparedAttempt{reviewID: id}
 	record, review, _, client, project, publication, err := p.current(ctx, jobID, attempt)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if client != nil {
-			client.CloseIdleConnections()
-		}
-	}()
 	status := &KataPublicationStatus{ReviewUUID: record.ReviewUUID, DocumentHash: record.DocumentHash, DestinationID: kataDestinationID(client.PublicationEndpoint(), project.UID), Project: project, State: "missing"}
 	if record.Marker == nil {
 		return status, errors.New("review has no local publication authorization")
 	}
+	issueAcknowledged, issueObserved, rootAcknowledged := false, false, -1
 	for {
 		candidates, err := client.SearchPublicationIssues(ctx, project, record.ReviewUUID)
 		if err != nil {
@@ -231,6 +232,10 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			return status, errors.New("multiple Kata publication issues")
 		}
 		if len(candidates) == 0 {
+			if issueAcknowledged || issueObserved {
+				status.State, status.Issue, status.Roots = "missing", nil, nil
+				return status, errors.New("acknowledged or observed Kata issue is not visible")
+			}
 			err = p.post(ctx, jobID, record, review, project, publication, attempt, func(ctx context.Context, c *kata.APIClient, dest kata.PublicationProject, pub *kata.Publication) error {
 				_, err := c.CreatePublicationIssue(ctx, dest, pub)
 				return err
@@ -238,7 +243,7 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			if err != nil && !errors.Is(err, errKataSelectionChanged) {
 				return status, err
 			}
-			client.CloseIdleConnections()
+			issueAcknowledged = err == nil
 			record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 			if err != nil {
 				return status, err
@@ -264,9 +269,14 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 			status.State = "truncated"
 			return status, errors.New("kata comments are truncated")
 		}
+		issueObserved = true
 		status.State = "complete"
 		missing := -1
 		for _, root := range status.Roots {
+			if root.Position == rootAcknowledged && root.State == "missing" {
+				status.State = "partial"
+				return status, fmt.Errorf("acknowledged Kata finding %d is not visible", root.Position+1)
+			}
 			if root.State != "complete" {
 				status.State = "partial"
 				if root.State == "missing" && missing < 0 {
@@ -299,7 +309,10 @@ func (p *kataPublisher) run(ctx context.Context, jobID int64) (*KataPublicationS
 		if err != nil && !errors.Is(err, errKataSelectionChanged) {
 			return status, err
 		}
-		client.CloseIdleConnections()
+		rootAcknowledged = -1
+		if err == nil {
+			rootAcknowledged = missing
+		}
 		record, review, _, client, project, publication, err = p.current(ctx, jobID, attempt)
 		if err != nil {
 			return status, err
@@ -316,7 +329,6 @@ func (p *kataPublisher) post(ctx context.Context, jobID int64, record *storage.K
 	if err != nil {
 		return err
 	}
-	defer client.CloseIdleConnections()
 	if current.ReviewUUID != record.ReviewUUID || current.DocumentHash != record.DocumentHash || current.Marker == nil || dest.UID != project.UID || prepared.Fingerprint != publication.Fingerprint {
 		return storage.ErrReviewChanged
 	}
@@ -338,12 +350,12 @@ func (p *kataPublisher) post(ctx context.Context, jobID int64, record *storage.K
 	postCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	return p.db.RunKataPublication(postCtx, record.ReviewUUID, record.DocumentHash, func(ctx context.Context) error {
-		if !p.now().Add(kata.DefaultRequestTimeout).Before(deadline) {
-			return errors.New("kata publication window expired")
-		}
-		locked, err := p.db.GetKataPublicationByUUID(ctx, record.ReviewUUID)
+		locked, err := p.db.GetKataPublication(ctx, jobID)
 		if err != nil {
 			return err
+		}
+		if !p.now().Add(kata.DefaultRequestTimeout).Before(deadline) {
+			return errors.New("kata publication window expired")
 		}
 		if locked.Marker == nil || locked.Marker.Version != 1 || (locked.Marker.State != "pending" && locked.Marker.State != "complete") || locked.Marker.DocumentHash != locked.DocumentHash || locked.Marker.KataPublicationSeed != current.Marker.KataPublicationSeed || locked.Marker.ProjectUID != dest.UID || locked.Marker.RequestFingerprint != prepared.Fingerprint {
 			return storage.ErrReviewChanged
@@ -437,6 +449,9 @@ func (p *kataPublisher) Authorize(ctx context.Context, jobID int64, policy strin
 // inspectPublication reads only the selected destination. It does not require
 // the authorization or request fingerprint that govern subsequent writes.
 func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.KataPublicationRecord) (*KataPublicationStatus, error) {
+	if record.Marker != nil && record.Marker.Version != 1 {
+		return nil, fmt.Errorf("unsupported kata publication marker version %d", record.Marker.Version)
+	}
 	review, err := p.db.GetReviewByJobIDContext(ctx, record.JobID)
 	if err != nil {
 		return nil, err
@@ -455,7 +470,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	var seed *storage.KataPublicationSeed
 	missingCheckout := false
 	if record.Marker != nil {
-		if record.Marker.Version != 1 || record.Marker.DocumentHash != record.DocumentHash {
+		if record.Marker.DocumentHash != record.DocumentHash {
 			return nil, storage.ErrReviewChanged
 		}
 		endpoint, err := kata.NormalizePublicationEndpoint(cfg.Integrations.Kata.Endpoint)
@@ -495,7 +510,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	var client *kata.APIClient
 	var name string
 	if seed == nil && missingCheckout {
-		client, err = kata.NewAPIClient("", cfg.Integrations.Kata, kata.WithoutWorkspace())
+		client, err = kata.NewAPIClient("", cfg.Integrations.Kata, kata.WithProxyWorkspace(nil))
 	} else if seed == nil {
 		client, err = kata.NewAPIClient(checkout, cfg.Integrations.Kata)
 	} else {
@@ -504,7 +519,6 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if err != nil {
 		return nil, err
 	}
-	defer client.CloseIdleConnections()
 	project, err := client.ResolvePublicationProject(ctx, name)
 	if err != nil {
 		return nil, err

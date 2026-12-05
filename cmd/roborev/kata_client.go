@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -46,15 +47,11 @@ type lazyKataClient struct {
 	// daemon.
 	statusProbe func(context.Context) (*generated.KataStatusResponse, error)
 
-	once   sync.Once
+	mu     sync.Mutex
 	chosen kata.Client
 }
 
-// The daemon status route makes two serial Kata requests: server info and a
-// project lookup. Each uses Kata v0.19.0's five-second non-streaming budget
-// (cmd/kata/client.go defaultHTTPTimeout, from internal/client/client.go
-// DefaultHTTPTimeout). Bound the one-time probe to both requests, while
-// leaving later API calls under their caller's contexts.
+// Bound the daemon probe; older daemons may still contact Kata for status.
 const kataStatusProbeTimeout = 2 * kata.DefaultRequestTimeout
 
 var _ kata.Client = (*lazyKataClient)(nil)
@@ -64,7 +61,12 @@ var _ kata.Client = (*lazyKataClient)(nil)
 // connection or --server explicitly selects a daemon. An explicit server
 // also falls back when it reports disabled or does not support the route.
 func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
-	c.once.Do(func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.chosen != nil {
+		return c.chosen
+	}
+	func() {
 		localEnabled := c.cfg != nil && c.cfg.Integrations.Kata.Enabled
 		var (
 			api       *roborevclient.Client
@@ -80,7 +82,7 @@ func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
 			if c.statusProbe != nil {
 				status, reachErr = c.statusProbe(probeCtx)
 			} else {
-				status, reachErr = api.KataStatus(probeCtx, &generated.KataStatusRequestOptions{})
+				status, reachErr = api.KataStatus(probeCtx, &generated.KataStatusRequestOptions{Query: &generated.KataStatusQuery{ConnectionOnly: new(true)}})
 			}
 			probeTimedOut := errors.Is(probeCtx.Err(), context.DeadlineExceeded)
 			cancel()
@@ -98,7 +100,7 @@ func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
 		}
 		switch {
 		case reachErr == nil && !daemonOff:
-			c.chosen = &daemonKataClient{api: api, workdir: c.workdir, defaultProject: deref(status.DefaultProject)}
+			c.chosen = &daemonKataClient{api: api, workdir: c.workdir}
 		case !localEnabled && (!c.explicitServer || daemonOff || isKataStatusNotFound(reachErr)):
 			c.chosen = kata.NewCLIClient(c.workdir)
 		case reachErr != nil:
@@ -106,8 +108,12 @@ func (c *lazyKataClient) resolve(ctx context.Context) kata.Client {
 		default:
 			c.chosen = failedKataClient{err: errors.New("[integrations.kata] is enabled in this config but disabled on the daemon; enable it there")}
 		}
-	})
-	return c.chosen
+	}()
+	chosen := c.chosen
+	if ctx.Err() != nil {
+		c.chosen = nil
+	}
+	return chosen
 }
 
 func isKataStatusNotFound(err error) bool {
@@ -153,47 +159,42 @@ func (c *lazyKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata.I
 	return c.resolve(ctx).List(ctx, opts)
 }
 
+func (c *lazyKataClient) ListProject(ctx context.Context, project string, opts kata.ListOpts) ([]kata.Issue, error) {
+	return c.resolve(ctx).List(ctx, opts)
+}
+
 func (c *lazyKataClient) Show(ctx context.Context, ref string) (kata.Issue, error) {
 	return c.resolve(ctx).Show(ctx, ref)
+}
+
+func (c *lazyKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
+	client := c.resolve(ctx)
+	return client.Show(ctx, ref)
 }
 
 func (c *lazyKataClient) Create(ctx context.Context, req kata.CreateReq) (kata.CreateResult, error) {
 	return c.resolve(ctx).Create(ctx, req)
 }
 
-// failedKataClient reports one error from every call.
-type failedKataClient struct{ err error }
-
-func (c failedKataClient) Binding(context.Context) (kata.Binding, error) {
-	return kata.Binding{}, c.err
-}
-
-func (c failedKataClient) List(context.Context, kata.ListOpts) ([]kata.Issue, error) {
-	return nil, c.err
-}
-
-func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) {
-	return kata.Issue{}, c.err
-}
-
-func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) {
-	return kata.CreateResult{}, c.err
-}
-
 // daemonKataClient implements kata.Client through the daemon's Kata endpoints.
 // The workspace binding is read here, because the daemon may be on another
 // host; the daemon applies its default project when there is none.
 type daemonKataClient struct {
-	api            *roborevclient.Client
-	workdir        string
-	defaultProject string
+	api     *roborevclient.Client
+	workdir string
 }
+
+type failedKataClient struct{ err error }
+func (c failedKataClient) Binding(context.Context) (kata.Binding, error) { return kata.Binding{}, c.err }
+func (c failedKataClient) List(context.Context, kata.ListOpts) ([]kata.Issue, error) { return nil, c.err }
+func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) { return kata.Issue{}, c.err }
+func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) { return kata.CreateResult{}, c.err }
 
 var _ kata.Client = (*daemonKataClient)(nil)
 
 func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
-	b, err := c.selectionBinding(ctx)
-	if err != nil || b.Alias == nil {
+	b, err := selectionBinding(ctx, c.workdir)
+	if err != nil {
 		return b, err
 	}
 	_, aliasIdentity, aliasKind := kataSelectionFields(b)
@@ -204,6 +205,9 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 		return kata.Binding{}, kataDaemonError("resolve the Kata workspace binding through the daemon", err)
 	}
 	if status.State == string(kata.StateProjectNotFound) {
+		if b.Alias == nil && strings.TrimSpace(deref(status.DefaultProject)) == "" {
+			return kata.Binding{}, kata.ErrNoBinding
+		}
 		return kata.Binding{}, fmt.Errorf("%w: %s", kata.ErrProjectNotFound, status.Message)
 	}
 	if status.State != string(kata.StateReady) {
@@ -219,23 +223,34 @@ func (c *daemonKataClient) Binding(ctx context.Context) (kata.Binding, error) {
 // selectionBinding reads the caller's selection without contacting the daemon.
 // List, Show, and Create send its alias to their endpoint; only Binding needs a
 // canonical project name for parsing commit-message references.
-func (c *daemonKataClient) selectionBinding(ctx context.Context) (kata.Binding, error) {
-	b, err := localKataBinding(ctx, c.workdir)
+func selectionBinding(ctx context.Context, workdir string) (kata.Binding, error) {
+	b, err := kata.WorkspaceBinding(ctx, workdir)
 	if err == nil {
 		return b, nil
 	}
-	if errors.Is(err, kata.ErrNoBinding) && c.defaultProject != "" {
-		return kata.Binding{Project: c.defaultProject}, nil
+	if errors.Is(err, kata.ErrNoBinding) {
+		return kata.Binding{}, nil
 	}
 	return kata.Binding{}, err
 }
 
 func (c *daemonKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata.Issue, error) {
-	b, err := c.selectionBinding(ctx)
+	b, err := selectionBinding(ctx, c.workdir)
 	if err != nil {
 		return nil, err
 	}
 	project, aliasIdentity, aliasKind := kataSelectionFields(b)
+	return c.list(ctx, project, aliasIdentity, aliasKind, opts)
+}
+
+func (c *daemonKataClient) ListProject(ctx context.Context, project string, opts kata.ListOpts) ([]kata.Issue, error) {
+	if project == "" {
+		return c.List(ctx, opts)
+	}
+	return c.list(ctx, &project, nil, nil, opts)
+}
+
+func (c *daemonKataClient) list(ctx context.Context, project, aliasIdentity, aliasKind *string, opts kata.ListOpts) ([]kata.Issue, error) {
 	query := &generated.KataListIssuesQuery{
 		Project: project, WorkspaceAliasIdentity: aliasIdentity, WorkspaceAliasKind: aliasKind,
 	}
@@ -257,13 +272,9 @@ func (c *daemonKataClient) List(ctx context.Context, opts kata.ListOpts) ([]kata
 }
 
 func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, error) {
-	query := &generated.KataShowIssueQuery{Ref: ref}
-	if !strings.Contains(ref, "#") {
-		b, err := c.selectionBinding(ctx)
-		if err != nil {
-			return kata.Issue{}, err
-		}
-		query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(b)
+	query, err := kataShowQuery(ctx, c.workdir, "", ref)
+	if err != nil {
+		return kata.Issue{}, err
 	}
 	resp, err := c.api.KataShowIssue(ctx, &generated.KataShowIssueRequestOptions{Query: query})
 	if err != nil {
@@ -272,12 +283,35 @@ func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, er
 	return kataIssueFromDaemon(*resp), nil
 }
 
+func kataShowQuery(ctx context.Context, workdir, project, ref string) (*generated.KataShowIssueQuery, error) {
+	query := &generated.KataShowIssueQuery{Ref: ref}
+	if project != "" {
+		query.Project = &project
+	} else if !strings.Contains(ref, "#") {
+		if workdir == "" {
+			var err error
+			workdir, err = os.Getwd()
+			if err != nil {
+				return nil, err
+			}
+		}
+		binding, err := selectionBinding(ctx, workdir)
+		if err != nil {
+			return nil, err
+		}
+		query.Project, query.WorkspaceAliasIdentity, query.WorkspaceAliasKind = kataSelectionFields(binding)
+	}
+	return query, nil
+}
+
+func (c *daemonKataClient) ShowInProject(ctx context.Context, project, ref string) (kata.Issue, error) {
+	return c.Show(ctx, project+"#"+ref)
+}
+
 func (c *daemonKataClient) Create(_ context.Context, _ kata.CreateReq) (kata.CreateResult, error) {
 	return kata.CreateResult{}, errors.New("creating Kata issues through the daemon is not supported")
 }
 
-// localKataBinding resolves the repository's local selection and captures the
-// registered alias for committed bindings. It does not contact Kata.
 func localKataBinding(ctx context.Context, workdir string) (kata.Binding, error) {
 	return kata.WorkspaceBinding(ctx, workdir)
 }
@@ -300,13 +334,12 @@ func kataDaemonError(action string, err error) error {
 }
 
 func kataIssueFromDaemon(issue generated.KataIssue) kata.Issue {
-	out := kata.Issue{
+	return kata.Issue{
 		ShortID: issue.ShortID, QualifiedID: issue.QualifiedID, Title: issue.Title, Body: issue.Body,
 		Status: issue.Status, Labels: issue.Labels, Parent: kataPeerFromDaemon(issue.Parent),
 		Blocks: kataPeersFromDaemon(issue.Blocks), BlockedBy: kataPeersFromDaemon(issue.BlockedBy),
 		Related: kataPeersFromDaemon(issue.Related),
 	}
-	return out
 }
 
 func kataPeerFromDaemon(peer *generated.KataLinkPeer) *kata.LinkPeer {

@@ -78,6 +78,16 @@ func WithWorkspaceAlias(alias ProjectAlias) APIOption {
 	}
 }
 
+// WithProxyWorkspace selects an explicitly registered workspace alias, while
+// keeping the daemon proxy independent of its own checkout when no alias is
+// supplied.
+func WithProxyWorkspace(alias *ProjectAlias) APIOption {
+	if alias == nil {
+		return WithoutWorkspace()
+	}
+	return WithWorkspaceAlias(*alias)
+}
+
 // APIClient implements Client over Kata's HTTP API, using the configured
 // connection. Only the daemon builds one: it holds the credential. It resolves
 // a committed workspace alias without registering it; an unbound workspace
