@@ -2092,11 +2092,13 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if wp.archiveClient != nil {
 			client = wp.archiveClient(archivePath)
 		}
-		wp.wg.Go(func() {
+		// Archive after completion without holding up worker-pool shutdown. The
+		// pool lifetime context still cancels the external archive work on stop.
+		go func() {
 			archiveRubric(wp.stopCtx, client, archiveJob, archivePath, rubricBytes, *rubricDigest, func(err error) {
 				log.Printf("rubric archive for job %d failed; check Kata binding and Docbank setup: %v", archiveJob.ID, err)
 			})
-		})
+		}()
 	}
 	if completed && wp.captureSetupFinished != nil {
 		wp.captureSetupFinished()

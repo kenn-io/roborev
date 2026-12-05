@@ -188,13 +188,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 			return fake
 		}
 		tc.Pool.Start()
-		released := false
-		defer func() {
-			if !released {
-				close(fake.release)
-			}
-			tc.Pool.Stop()
-		}()
+		defer tc.Pool.Stop()
 		// Archive startup runs external Git subprocesses and reads SQLite.
 		<-fake.started
 		tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
@@ -231,9 +225,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 			stoppedEarly = true
 		default:
 		}
-		assert.False(t, stoppedEarly, "pool stopped while archive was blocked")
-		close(fake.release)
-		released = true
+		assert.True(t, stoppedEarly, "pool shutdown should not wait for archive completion")
 		<-fake.finished
 		<-stopped
 		tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
