@@ -321,13 +321,33 @@ func TestKataRetryEscapePowerShellNativeArgumentRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("exercises Windows PowerShell native argument passing")
 	}
-	powershell, err := exec.LookPath("powershell")
-	if err != nil {
-		powershell, err = exec.LookPath("pwsh")
+	engines := []struct {
+		name   string
+		binary string
+		modern bool
+	}{}
+	for _, engine := range []struct {
+		name   string
+		binary string
+		modern bool
+	}{
+		{name: "Windows PowerShell", binary: "powershell"},
+		{name: "PowerShell", binary: "pwsh", modern: true},
+	} {
+		binary, err := exec.LookPath(engine.binary)
+		if err != nil {
+			continue
+		}
+		engines = append(engines, struct {
+			name   string
+			binary string
+			modern bool
+		}{name: engine.name, binary: binary, modern: engine.modern})
 	}
-	if err != nil {
+	if len(engines) == 0 {
 		t.Skip("PowerShell is not installed")
 	}
+
 	values := []string{`ordinary "quoted" text`, `path C:\quoted\value`, `backslash before quote \"`}
 	var escaped []string
 	var assignments []string
@@ -351,16 +371,35 @@ func main() {
 	buildOutput, err := build.CombinedOutput()
 	require.NoError(t, err, "build native argument receiver: %s", buildOutput)
 	receiver = kataRetryShellEscape(receiver, true)
-	for _, mode := range []string{"Legacy", "Standard"} {
-		t.Run(mode, func(t *testing.T) {
-			command := "& " + receiver + " " + strings.Join(escaped, " ")
-			script := "$PSNativeCommandArgumentPassing = '" + mode + "'; " + kataRetryPowerShellModePrefix(command, true)
-			cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script)
-			got, err := cmd.CombinedOutput()
-			require.NoError(t, err, "PowerShell output: %s", got)
-			var args []string
-			require.NoError(t, json.Unmarshal(got, &args))
-			assert.Equal(t, values, args)
+	command := "& " + receiver + " " + strings.Join(escaped, " ")
+	run := func(t *testing.T, powershell, script string) []string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script)
+		got, err := cmd.CombinedOutput()
+		require.NoError(t, err, "PowerShell output: %s", got)
+		var args []string
+		require.NoError(t, json.Unmarshal(got, &args))
+		return args
+	}
+	for _, engine := range engines {
+		engine := engine
+		t.Run(engine.name+"/compatibility-prefix", func(t *testing.T) {
+			got := run(t, engine.binary, kataRetryPowerShellModePrefix(command, true))
+			assert.Equal(t, values, got)
+		})
+		if !engine.modern {
+			continue
+		}
+		// PowerShell 7.3 introduced Standard native argument passing. Skip
+		// older pwsh releases that accept the variable but do not implement it.
+		supported := exec.CommandContext(t.Context(), engine.binary, "-NoProfile", "-NonInteractive", "-Command", "if ($PSNativeCommandArgumentPassing -eq $null) { exit 42 }").Run()
+		if exitErr, ok := supported.(*exec.ExitError); ok && exitErr.ExitCode() == 42 {
+			t.Skip("PowerShell does not support Standard native argument passing")
+		}
+		require.NoError(t, supported, "probe Standard native argument passing")
+		t.Run("modern-without-compatibility-prefix", func(t *testing.T) {
+			got := run(t, engine.binary, "$PSNativeCommandArgumentPassing = 'Standard'; "+command)
+			assert.NotEqual(t, values, got, "removing the compatibility prefix must break Win32 escaping in Standard mode")
 		})
 	}
 }
