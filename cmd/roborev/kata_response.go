@@ -81,9 +81,28 @@ func kataResponseCmd() *cobra.Command {
 		for _, comment := range issue.Comments {
 			uids = append(uids, comment.UID)
 		}
+		seenUIDs := map[string]bool{}
+		for _, uid := range uids {
+			if uid == "" {
+				return errors.New("missing UID in issue comments")
+			}
+			if seenUIDs[strings.ToLower(uid)] {
+				return errors.New("duplicate comment UID")
+			}
+			seenUIDs[strings.ToLower(uid)] = true
+		}
 		selected, err := kata.SelectPublicationTarget(uids, target)
 		if err != nil {
-			return err
+			switch {
+			case errors.Is(err, kata.ErrConflict):
+				return errors.New("ambiguous reply target")
+			case errors.Is(err, kata.ErrInvalidResponse):
+				return errors.New("missing UID in issue comments")
+			case errors.Is(err, kata.ErrNotFound):
+				return errors.New("reply target not found")
+			default:
+				return err
+			}
 		}
 		var assignments []string
 		escape := func(value string) string {
