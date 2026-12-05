@@ -20,7 +20,12 @@ import (
 func kataResponseCmd() *cobra.Command {
 	var project, destination, key, body, teammate string
 	kinds := map[string]*string{}
-	cmd := &cobra.Command{Use: "comment ISSUE", Short: "Reply to a published Kata finding", Args: cobra.ExactArgs(1)}
+	cmd := &cobra.Command{
+		Use: "comment ISSUE", Short: "Reply to a published Kata finding",
+		Long:    "Reply to a published Kata finding after inspecting its complete discussion.",
+		Example: "  roborev kata comment ISSUE --reply c:abc123 -m 'Additional evidence'",
+		Args:    cobra.ExactArgs(1),
+	}
 	for _, kind := range []string{"reply", "confirm", "refute", "supersede"} {
 		value := new(string)
 		kinds[kind] = value
