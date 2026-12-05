@@ -1002,12 +1002,13 @@ dialog img {
     width: min(100% - 1.5rem, 76rem);
   }
 
+  /* Wrapping is a fallback for enlarged text; at default sizes it fits. */
   .site-header {
+    flex-wrap: wrap;
     gap: 0.75rem;
   }
 
   .site-header nav {
-    flex-wrap: nowrap;
     gap: 0.75rem;
   }
 
@@ -1052,8 +1053,9 @@ dialog img {
 }
 
 /* The wordmark plus Guide, Docs, Discord and the GitHub icon need about
-   320px; below a 360px viewport they no longer fit beside the margins. */
-@media (max-width: 359.98px) {
+   20rem; below 22.5em (360px at the default font size) they no longer fit
+   beside the margins. Em units move the breakpoint with enlarged text. */
+@media (max-width: 22.49em) {
   .site-header nav:has(.nav-menu) > a:not(.repo) {
     display: none;
   }
