@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -295,4 +297,38 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	cancel()
 	problems, _ = reviewAgentProblems(ctx, cfg)
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
+}
+
+func TestAgentHealthStopsDuringDetachedHeadLookup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a shell script as git")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "rev-parse --show-toplevel") printf '%%s\n' %q ;;
+  "symbolic-ref HEAD") exit 1 ;;
+  "rev-parse HEAD") : > %q; exec /bin/sleep 3 ;;
+esac
+`, dir, marker)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
+	t.Setenv("PATH", dir)
+	c := newAgentHealthCache()
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, bool) {
+		return storage.ComponentHealth{}, true
+	}
+	c.repos = func() []storage.Repo { return []storage.Repo{{RootPath: dir, Identity: "test"}} }
+	t.Cleanup(c.stop)
+	c.start(config.DefaultConfig())
+	// The marker comes from the external git process.
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 10*time.Millisecond)
+	done := make(chan struct{})
+	go func() { c.stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		assert.Fail(t, "stopping the health check waited for git")
+		<-done
+	}
 }

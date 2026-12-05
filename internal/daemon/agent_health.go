@@ -150,7 +150,7 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, repos []
 			continue
 		}
 		scoped := cfg.ForRepo(repo.RootPath)
-		arm, err := selectedReviewArm(scoped, repo)
+		arm, err := selectedReviewArm(ctx, scoped, repo)
 		if err != nil {
 			continue
 		}
@@ -165,7 +165,7 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, repos []
 // branch runs with, the way enqueue selects it: under the identity stored for
 // the repository, or the one it resolves when none is stored yet. cfg is
 // already scoped to the checkout's project.
-func selectedReviewArm(cfg *config.Config, repo storage.Repo) (config.ExperimentArmConfig, error) {
+func selectedReviewArm(ctx context.Context, cfg *config.Config, repo storage.Repo) (config.ExperimentArmConfig, error) {
 	repoCfg, raw, err := config.LoadRepoConfigWithRaw(repo.RootPath)
 	if err != nil {
 		return config.ExperimentArmConfig{}, err
@@ -178,7 +178,7 @@ func selectedReviewArm(cfg *config.Config, repo storage.Repo) (config.Experiment
 		Workflow: config.ExperimentWorkflowReview,
 		Subject: config.ExperimentSubject{
 			Repository: identity,
-			Branch:     reviewBranch(repo.RootPath),
+			Branch:     reviewBranch(ctx, repo.RootPath),
 		},
 		Global: cfg, Repo: repoCfg, RawRepo: raw,
 	})
@@ -191,15 +191,15 @@ func selectedReviewArm(cfg *config.Config, repo storage.Repo) (config.Experiment
 // reviewBranch returns the branch a review of HEAD is attributed to: the
 // checked-out branch, or for a detached HEAD the one enqueue infers from the
 // commit.
-func reviewBranch(path string) string {
+func reviewBranch(ctx context.Context, path string) string {
 	if branch := git.GetCurrentBranch(path); branch != "" {
 		return branch
 	}
-	sha, err := git.ResolveSHA(path, "HEAD")
+	sha, err := git.ResolveSHACtx(ctx, path, "HEAD")
 	if err != nil {
 		return ""
 	}
-	return git.InferBranchForCommit(context.Background(), path, sha)
+	return git.InferBranchForCommit(ctx, path, sha)
 }
 
 // reviewAgentProblems checks every kind of review the global config can start:
