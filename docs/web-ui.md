@@ -47,6 +47,7 @@ and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
 
 The theme button in the application header switches between light, dark, and the
 operating system's setting. The browser remembers the choice.
+Dark mode uses shared colors, and an embedding host can supply its own theme.
 
 Use the book icon in the application header to read recent Roborev release
 notes. Select a version from the list to view its rendered Markdown without

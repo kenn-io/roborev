@@ -1,8 +1,7 @@
 /*
  * Roborev retunes kit-ui's tokens for a quiet, data-dense review workspace:
- * platform system fonts, neutral surfaces, and one blue accent. kit-ui
- * components read only these tokens, so declaring them after
- * kit-ui/theme.css restyles every component consistently.
+ * platform system fonts, light surfaces, and one blue accent. Dark surfaces
+ * come from kit-ui. Components read these tokens throughout the app.
  *
  * The --series-* slots are the categorical chart palette. Their order is the
  * colorblind-safety mechanism (adjacent slots stay distinguishable), so
@@ -57,13 +56,6 @@
 }
 
 :root.dark {
-  --bg-primary: #151618;
-  --bg-surface: #1c1d20;
-  --bg-surface-hover: #26282b;
-  --bg-inset: #222427;
-  --border-default: #34373c;
-  --border-muted: #2a2c30;
-
   --text-primary: #ececee;
   --text-secondary: #b8bcc3;
   --text-muted: #8f949c;
