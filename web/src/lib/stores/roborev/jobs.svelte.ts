@@ -1266,6 +1266,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     getPanelMembers,
     getPanelMemberError,
     isLoadingMembers,
+    reportError: (message: string) => opts.onError?.(message),
     loadJobs,
     loadJobsEffect,
     loadMore,
