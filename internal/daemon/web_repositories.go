@@ -239,8 +239,12 @@ func (s *Server) lockWebReviewRepo(ctx context.Context) (func(), *RawJSONOutput)
 	s.scheduledRepoMu.Lock()
 	if err := s.checkWebReviewRepo(ctx, target); err != nil {
 		s.scheduledRepoMu.Unlock()
-		gone, _ := webReviewRepoGone()
-		return nil, gone
+		if errors.Is(err, sql.ErrNoRows) {
+			gone, _ := webReviewRepoGone()
+			return nil, gone
+		}
+		failure, _ := rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return nil, failure
 	}
 	return s.scheduledRepoMu.Unlock, nil
 }
