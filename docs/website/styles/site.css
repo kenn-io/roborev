@@ -153,6 +153,46 @@ a:hover {
   color: var(--text);
 }
 
+.nav-menu {
+  display: none;
+  position: relative;
+}
+
+.nav-menu summary {
+  display: flex;
+  padding: 0.2rem;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.nav-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.nav-menu summary:hover,
+.nav-menu[open] summary {
+  color: var(--text);
+}
+
+.nav-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.6rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 9rem;
+  padding: 0.4rem 0;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+.site-header .nav-menu-panel a {
+  padding: 0.55rem 1rem;
+}
+
 .sr-only {
   position: absolute;
   overflow: hidden;
@@ -963,15 +1003,12 @@ dialog img {
   }
 
   .site-header {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.7rem;
-    padding: 1rem 0;
+    gap: 0.75rem;
   }
 
   .site-header nav {
-    width: 100%;
-    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 0.75rem;
   }
 
   .repo-meta {
@@ -1011,6 +1048,18 @@ dialog img {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+/* The wordmark plus Guide, Docs, Discord and the GitHub icon need about
+   320px; below a 360px viewport they no longer fit beside the margins. */
+@media (max-width: 359.98px) {
+  .site-header nav:has(.nav-menu) > a:not(.repo) {
+    display: none;
+  }
+
+  .nav-menu {
+    display: block;
   }
 }
 
