@@ -235,7 +235,7 @@ func (s *Server) registerTools() {
 func kataContextInputSchema() *jsonschema.Schema { return &jsonschema.Schema{Type: "object"} }
 
 func (s *Server) getKataContext(ctx context.Context, in kataContextInput) (map[string]any, error) {
-	return s.backend.GetKataContext(ctx, KataContextQuery{JobID: in.JobID, ReviewUUID: in.ReviewUUID, Issue: in.Issue, Project: in.Project})
+	return s.backend.GetKataContext(ctx, KataContextQuery(in))
 }
 
 func (s *Server) registerSearchTool() {
