@@ -93,6 +93,20 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	return out, nil
 }
 
+// watchedRepoPaths lists the checkouts the web UI shows, in the order the
+// repositories list returns them.
+func (s *Server) watchedRepoPaths() []string {
+	out, err := s.webRepositories(context.Background())
+	if err != nil {
+		return nil
+	}
+	paths := make([]string, 0, len(out.Body.Repositories))
+	for _, repo := range out.Body.Repositories {
+		paths = append(paths, repo.RootPath)
+	}
+	return paths
+}
+
 // humaAddWebRepository installs hooks in a checkout and registers it.
 func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryAddInput) (*WebRepositoriesOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {

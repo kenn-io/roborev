@@ -116,7 +116,7 @@
                         >Automatic reviews paused</span
                       >{/if}
                   </div>
-                  {#if local}
+                  {#if local && !noAgent}
                     <Button
                       label={busy ? "Starting..." : "Review latest commit"}
                       disabled={busy}
