@@ -60,6 +60,12 @@ var schemaMigrations = []schemaMigration{
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
 	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
 	{23, "repository identity source", migrateRepoIdentitySource},
+	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
+}
+
+func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
+	_, err := db.ExecContext(ctx, `UPDATE token_cost_lookups SET next_check_at = ?`, formatSQLiteTimestamp(time.Now()))
+	return err
 }
 
 func migrateRepoIdentitySource(ctx context.Context, db *DB) error {

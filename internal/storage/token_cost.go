@@ -65,14 +65,10 @@ const uniqueStartedSessionPredicate = `NOT EXISTS (
 // due, with the lookup state recorded for its current attempt.
 type DueTokenCostCandidate struct {
 	TokenCostCandidate
-	FinishedAt time.Time
+	StartedAt time.Time
 	// LookupMisses counts earlier periodic lookups of this attempt that did
 	// not price it.
 	LookupMisses int
-	// LastNoUsageSessionID names the provider session that the previous
-	// lookup found with no token or cost data. It is empty when the previous
-	// lookup ended any other way.
-	LastNoUsageSessionID string
 }
 
 // TokenCostLookup is the periodic reconciler's state for one job attempt.
@@ -82,11 +78,7 @@ type TokenCostLookup struct {
 	StartedAt string
 	SessionID string
 	Misses    int
-	// NoUsageSessionID names the provider session this lookup found with no
-	// token or cost data, or is empty when the lookup ended any other way.
-	NoUsageSessionID string
-	// NextCheckAt is when the next lookup is due. Zero stops periodic
-	// lookups for this attempt.
+	// NextCheckAt is when the next lookup is due.
 	NextCheckAt time.Time
 }
 
@@ -182,8 +174,7 @@ func (db *DB) ListTokenCostCandidates(
 
 func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, now time.Time, machineID uuid.UUID) (string, []any) {
 	return listTokenCandidatesQuery(
-		tokenCostCandidateColumns+`, j.finished_at,
-		COALESCE(l.misses, 0), COALESCE(l.no_usage_session_id, '')`,
+		tokenCostCandidateColumns+`, COALESCE(l.misses, 0)`,
 		tokenCostLookupJoin,
 		tokenCostCandidatePredicate+` AND `+uniqueStartedSessionPredicate+`
 		  AND (l.job_id IS NULL OR l.next_check_at <= ?)`,
@@ -193,8 +184,7 @@ func listDueTokenCostCandidatesQuery(afterJobID int64, limit int, startedAfter, 
 }
 
 // ListDueTokenCostCandidates is ListTokenCostCandidates for the daemon's
-// periodic reconciler. It leaves out attempts whose next lookup comes after
-// now, and attempts whose lookups have stopped.
+// periodic reconciler. It leaves out attempts whose next lookup comes after now.
 func (db *DB) ListDueTokenCostCandidates(
 	ctx context.Context, afterJobID int64, limit int, startedAfter, now time.Time,
 ) ([]DueTokenCostCandidate, error) {
@@ -215,20 +205,17 @@ func (db *DB) ListDueTokenCostCandidates(
 	var candidates []DueTokenCostCandidate
 	for rows.Next() {
 		var candidate DueTokenCostCandidate
-		var finishedAt string
 		if err := rows.Scan(
 			&candidate.JobID,
 			&candidate.SessionID,
 			&candidate.Agent,
 			&candidate.TokenUsage,
 			&candidate.StartedAtRaw,
-			&finishedAt,
 			&candidate.LookupMisses,
-			&candidate.LastNoUsageSessionID,
 		); err != nil {
 			return nil, fmt.Errorf("scan due token cost candidate: %w", err)
 		}
-		candidate.FinishedAt = parseSQLiteTime(finishedAt)
+		candidate.StartedAt = parseSQLiteTime(candidate.StartedAtRaw)
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -247,7 +234,7 @@ func (db *DB) SaveTokenCostLookup(ctx context.Context, lookup TokenCostLookup) e
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO token_cost_lookups
 		  (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, '', ?)
 		ON CONFLICT(job_id) DO UPDATE SET
 		  started_at = excluded.started_at,
 		  session_id = excluded.session_id,
@@ -255,7 +242,7 @@ func (db *DB) SaveTokenCostLookup(ctx context.Context, lookup TokenCostLookup) e
 		  no_usage_session_id = excluded.no_usage_session_id,
 		  next_check_at = excluded.next_check_at`,
 		lookup.JobID, lookup.StartedAt, lookup.SessionID,
-		lookup.Misses, lookup.NoUsageSessionID, nextCheckAt,
+		lookup.Misses, nextCheckAt,
 	)
 	if err != nil {
 		return fmt.Errorf("save token cost lookup: %w", err)

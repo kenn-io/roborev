@@ -25,6 +25,9 @@ import (
 // the optional provider as a user-visible failure.
 var ErrUsageProviderUnavailable = errors.New("usage provider unavailable")
 
+// ErrUsageProviderOutage marks a provider-wide HTTP failure.
+var ErrUsageProviderOutage = errors.New("usage provider outage")
+
 // ErrBatchUnsupported asks callers to use their ordered single-session path.
 var ErrBatchUnsupported = errors.New("batch usage unsupported")
 
@@ -516,7 +519,7 @@ func fetchForSessionHTTP(
 
 	resp, err := cfg.request(reqCtx, endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("usage endpoint request: %w", err)
+		return nil, fmt.Errorf("usage endpoint request: %w", providerRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -526,6 +529,9 @@ func fetchForSessionHTTP(
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		detail := strings.TrimSpace(string(body))
+		if providerOutageStatus(resp.StatusCode) {
+			return nil, fmt.Errorf("%w: usage endpoint HTTP %s: %s", ErrUsageProviderOutage, resp.Status, detail)
+		}
 		if detail == "" {
 			return nil, fmt.Errorf("usage endpoint HTTP %s", resp.Status)
 		}
