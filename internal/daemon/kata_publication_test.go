@@ -276,14 +276,18 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	cfg.Integrations.Kata.APIKey = "rotated-token"
 	_, err = publisher.Publish(t.Context(), job.ID)
 	require.Error(t, err)
-	// A fresh runner's startup pass recovers the accepted root whose response
-	// was lost. The fake uses a socket, so wait for its request barrier.
-	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
-	t.Cleanup(runner.Stop)
+	// A fresh daemon startup recovers the accepted root whose response was lost.
 	watchStartup.Store(true)
-	runner.startKataRecovery()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.Web.Enabled = false
+	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
+	errCh, _ := startServerAndWaitForRuntime(t, server)
+	// Server.Start requests recovery only after publishing readiness. Wait for
+	// that request before joining the daemon and inspecting its persisted result.
 	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-	runner.WaitUntilIdle()
+	server.hookRunner.WaitUntilIdle()
+	require.NoError(t, server.Stop())
+	require.NoError(t, <-errCh)
 	recovered, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "complete", recovered.Marker.State)
@@ -452,15 +456,17 @@ func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {
 	}()
 	for attempt := range 2 {
 		watchStartup.Store(true)
-		runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
-		var stopOnce sync.Once
-		stop := func() { stopOnce.Do(runner.Stop) }
-		t.Cleanup(stop)
-		runner.startKataRecovery()
-		// The fake server uses a socket, so wait for its startup request.
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.Web.Enabled = false
+		server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
+		errCh, _ := startServerAndWaitForRuntime(t, server)
+		// Server.Start requests recovery only after it publishes readiness. The
+		// fake server uses a socket, so wait for that startup request before
+		// joining the daemon and inspecting its persisted result.
 		testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-		runner.WaitUntilIdle()
-		stop()
+		server.hookRunner.WaitUntilIdle()
+		require.NoError(t, server.Stop())
+		require.NoError(t, <-errCh)
 		record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 		require.NoError(t, err)
 		if attempt == 0 {
