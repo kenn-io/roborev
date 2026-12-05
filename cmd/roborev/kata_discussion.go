@@ -8,6 +8,13 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
+func nonEmptyString(value *string) *string {
+	if value == nil || *value == "" {
+		return nil
+	}
+	return value
+}
+
 // showKataDiscussion prints stored replies and the backlinks of every
 // comment, including finding roots that have no reply header of their own.
 func showKataDiscussion(out io.Writer, comments []generated.KataComment, displayedRoots map[string]bool) {
@@ -23,7 +30,11 @@ func showKataDiscussion(out io.Writer, comments []generated.KataComment, display
 		if comment.ReplyToUID != nil {
 			showKataReply(out, comment)
 		} else if comment.Lineage != nil && *comment.Lineage != "complete" {
-			fmt.Fprintf(out, "Comment %s (%s) by %s; lineage: %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.Lineage))
+			fmt.Fprintf(out, "Comment %s (%s) by %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), sanitizeSearchSingleLine(comment.Author))
+			if comment.Teammate != nil && *comment.Teammate != "" {
+				fmt.Fprintf(out, "; teammate: %s", sanitizeSearchSingleLine(*comment.Teammate))
+			}
+			fmt.Fprintf(out, "; lineage: %s", sanitizeSearchSingleLine(*comment.Lineage))
 			if displayedRoots[comment.UID] {
 				fmt.Fprintln(out)
 			} else {
@@ -75,7 +86,7 @@ func showKataLink(out io.Writer, label, enclosingUID string, link generated.Comm
 		name  string
 		value *string
 	}{
-		{"author", link.Author}, {"teammate", link.Teammate}, {"issue", link.IssueShortID}, {"issue UID", link.IssueUID}, {"project UID", link.ProjectUID}, {"status", link.Status},
+		{"author", link.Author}, {"teammate", nonEmptyString(link.Teammate)}, {"issue", link.IssueShortID}, {"issue UID", link.IssueUID}, {"project UID", link.ProjectUID}, {"status", link.Status},
 	} {
 		if field.value != nil {
 			fmt.Fprintf(out, "; %s: %s", field.name, sanitizeSearchSingleLine(*field.value))
