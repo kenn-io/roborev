@@ -864,11 +864,11 @@ func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
 	for i, job := range jobs {
 		require.NoError(t, db.SaveTokenCostLookup(t.Context(), TokenCostLookup{
 			JobID: job.ID, StartedAt: startedAt, SessionID: fmt.Sprintf("session-%d", i),
-			Misses: 4, NoUsageSessionID: fmt.Sprintf("session-%d", i),
+			Misses: 4, NextCheckAt: now.Add(time.Hour),
 		}))
 	}
 
-	// A stopped lookup keeps its attempt out of the due scan.
+	// A lookup scheduled for later keeps its attempt out of the due scan.
 	due, err := db.ListDueTokenCostCandidates(t.Context(), 0, 10, now.Add(-24*time.Hour), now)
 	require.NoError(t, err)
 	assert.Empty(t, due)

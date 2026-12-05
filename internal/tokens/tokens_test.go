@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -911,6 +912,58 @@ func TestFetchForSessionReturnsUsageWhenHelperKeepsPipesOpen(t *testing.T) {
 	require.NotNil(t, result.usage)
 	assert.Equal(t, int64(42), result.usage.OutputTokens)
 	assert.InDelta(t, 0.07, result.usage.CostUSD, 1e-9)
+}
+
+func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
+	for _, agentsview := range []bool{false, true} {
+		for _, tc := range []struct {
+			name      string
+			status    int
+			transport error
+			outage    [2]bool // endpoint, AgentsView
+		}{
+			{name: "unauthorized", status: http.StatusUnauthorized, outage: [2]bool{true, true}},
+			{name: "forbidden", status: http.StatusForbidden, outage: [2]bool{false, true}},
+			{name: "rate limited", status: http.StatusTooManyRequests, outage: [2]bool{true, true}},
+			{name: "bad gateway", status: http.StatusBadGateway, outage: [2]bool{true, true}},
+			{name: "service unavailable", status: http.StatusServiceUnavailable, outage: [2]bool{true, true}},
+			{name: "server error", status: http.StatusInternalServerError},
+			{name: "gateway timeout", status: http.StatusGatewayTimeout},
+			{name: "connection failure", transport: fmt.Errorf("connection refused"), outage: [2]bool{true, true}},
+			{name: "dial timeout", transport: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, outage: [2]bool{true, true}},
+			{name: "not found", status: http.StatusNotFound},
+			{name: "ambiguous", status: http.StatusConflict},
+			{name: "canceled", transport: context.Canceled},
+			{name: "deadline", transport: context.DeadlineExceeded},
+		} {
+			t.Run(fmt.Sprintf("agentsview-%t/%s", agentsview, tc.name), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+				}))
+				t.Cleanup(server.Close)
+				cfg := FetchConfig{Endpoint: server.URL + "/{session_id}", Timeout: time.Second}
+				if agentsview {
+					cfg.Endpoint = ""
+					cfg.AgentsViewURL = server.URL
+				}
+				if tc.transport != nil {
+					cfg.Client = &http.Client{Transport: agentsViewRoundTripper(func(*http.Request) (*http.Response, error) {
+						return nil, tc.transport
+					})}
+				}
+				_, err := LookupSessionUsage(t.Context(), "session", cfg)
+				mode := 0
+				if agentsview {
+					mode = 1
+				}
+				if tc.outage[mode] {
+					require.ErrorIs(t, err, ErrUsageProviderOutage)
+				} else {
+					require.NotErrorIs(t, err, ErrUsageProviderOutage)
+				}
+			})
+		}
+	}
 }
 
 func TestLookupSessionUsageHTTPSeparatesUnindexedFromUnusedSessions(t *testing.T) {

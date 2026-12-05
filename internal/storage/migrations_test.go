@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -410,4 +411,30 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 	}
 	require.NoError(t, migrateRepoIdentitySource(t.Context(), db))
 	require.NoError(t, db.Close())
+}
+
+func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:23]))
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 2)
+	now := time.Now().UTC()
+	for i, job := range jobs {
+		var next any
+		if i > 0 {
+			next = formatSQLiteTimestamp(now.Add(time.Duration(i) * 24 * time.Hour))
+		}
+		_, err := db.ExecContext(t.Context(), `INSERT INTO token_cost_lookups (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at) VALUES (?, ?, ?, ?, ?, ?)`, job.ID, "start", "session", i+7, "session", next)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for i, job := range jobs {
+		var misses int
+		var next string
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT misses, next_check_at FROM token_cost_lookups WHERE job_id = ?`, job.ID).Scan(&misses, &next))
+		assert.Equal(t, i+7, misses)
+		assert.False(t, parseSQLiteTime(next).Before(now.Truncate(time.Second)))
+		assert.False(t, parseSQLiteTime(next).After(time.Now()))
+	}
 }

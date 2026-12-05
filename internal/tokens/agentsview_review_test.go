@@ -12,8 +12,8 @@ import (
 )
 
 func TestAgentsViewRequiresRawSuffixAcknowledgement(t *testing.T) {
-	for _, ack := range []string{"", `,"raw_suffix":false`} {
-		t.Run(ack, func(t *testing.T) {
+	for _, body := range []string{`{"ids":[]}`, `{"ids":["codex:unrelated"]}`, `{"ids":["codex:unrelated"],"raw_suffix":false}`} {
+		t.Run(body, func(t *testing.T) {
 			calls := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -21,7 +21,7 @@ func TestAgentsViewRequiresRawSuffixAcknowledgement(t *testing.T) {
 				case 1:
 					w.WriteHeader(404)
 				case 2:
-					fmt.Fprintf(w, `{"ids":["codex:unrelated"]%s}`, ack)
+					fmt.Fprint(w, body)
 				default:
 					fmt.Fprint(w, `{"has_token_data":false,"has_cost":true,"cost_usd":99}`)
 				}
@@ -29,6 +29,7 @@ func TestAgentsViewRequiresRawSuffixAcknowledgement(t *testing.T) {
 			defer srv.Close()
 			usage, err := FetchForSessionWithConfig(t.Context(), "raw-id", FetchConfig{AgentsViewURL: srv.URL})
 			require.ErrorContains(t, err, "does not acknowledge raw session ID lookup")
+			require.NotErrorIs(t, err, ErrUsageProviderOutage)
 			assert.Nil(t, usage)
 			assert.Equal(t, 2, calls)
 		})
