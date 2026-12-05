@@ -575,7 +575,7 @@ argument, or use `--since <commit>`. For a panel, the job printed at enqueue is 
 review. Read a member's own review with:
 
 ```bash
-roborev job show --from-skill --job <member-job-id>
+roborev job show --from-skill --job <member-job-id> --all
 ```
 
 Show the user the verdict and findings, then tune together:
@@ -697,8 +697,9 @@ If neither is established, reply with what you checked and what was missing.
 ## Steps and commands
 
 1. After the user agrees, identify the standalone or synthesis job and reviewed
-   commit with `roborev job list` and `roborev job show --job <id>`; an enqueue
-   ID is a shortcut. Stop for a dirty ref or unmatched committed snapshot: the
+   commit with `roborev job list` and `roborev job show --job <id> --all`;
+   `--all` is required for complete finding text. An enqueue ID is a shortcut.
+   Stop for a dirty ref or unmatched committed snapshot: the
    user must commit and request a fresh review. Read the full job result.
 2. Native roots require a covering legacy Kata hook and either an explicitly
    disabled connection or the documented unsupported status route (HTTP 404)
@@ -726,7 +727,7 @@ If neither is established, reply with what you checked and what was missing.
 4. Native path only: find the hook issue by job ID and match it to the full
    result, job and commit; it needs no publication output or endpoint comparison.
 5. For synthesis, match each Markdown `Reported by` agent and review type to
-   panel member metadata and member job results from `roborev job show` when
+   panel member metadata and member job results from `roborev job show --all` when
    needed. Assign every identified source reviewer; if mapping is ambiguous,
    for example identical agent and type with different member instructions,
    do not assign that finding and report it unchecked. Post a charter with
@@ -791,7 +792,7 @@ Finish with a short summary:
     branch.
 - How reviews run: when they start, which reviewers, and which agents.
 - How to run one on request, and how to read results: `roborev tui`,
-    `roborev job list`, or `roborev job show --job <id>`.
+    `roborev job list`, or `roborev job show --job <id> --all`.
 - How to tune: edit a rubric, commit, and review again.
 - How to start a swarm run, if configured; the user starts the teammates.
     Main fix, refine and later review prompts do not consume typed swarm
