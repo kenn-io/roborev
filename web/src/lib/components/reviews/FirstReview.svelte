@@ -2,7 +2,7 @@
   import { Button, CopyButton, EmptyState, Notice } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
@@ -18,27 +18,28 @@
   const local = $derived(stores.getCapabilities().rerunJob);
   const noAgent = $derived(stores.roborevDaemon?.getReviewAgentsAvailable() === false);
   const pending = new SvelteSet<string>();
-  let reviewError = $state("");
+  // Each repository's own refusal, so retrying one leaves another's visible.
+  const reviewErrors = new SvelteMap<string, string>();
   let destroyed = false;
 
   // This view unmounts once a queued review fills the list, so a refusal shown
   // here, or one that arrives after, goes to the list's error notice.
-  function refuse(message: string): void {
+  function refuse(rootPath: string, message: string): void {
     if (destroyed) stores.roborevJobs?.reportError(message);
-    else reviewError = message;
+    else reviewErrors.set(rootPath, message);
   }
 
   function review(rootPath: string): void {
     if (pending.has(rootPath)) return;
     pending.add(rootPath);
-    reviewError = "";
+    reviewErrors.delete(rootPath);
     runtime.runCommand(
       executeRoborevRequest("review latest commit", () =>
         reviewWebRepository({ root_path: rootPath }),
       ).pipe(
         Effect.tap((result) => Effect.sync(() => {
           if (result.queued) stores.roborevJobs?.loadJobs();
-          else refuse(result.reason);
+          else refuse(rootPath, result.reason);
         })),
         Effect.ensuring(Effect.sync(() => {
           pending.delete(rootPath);
@@ -49,6 +50,7 @@
         safeContext: {},
         onFailure: (failure) => {
           refuse(
+            rootPath,
             failure instanceof RoborevHTTPError && failure.detail
               ? failure.detail
               : "Could not start the review.",
@@ -84,7 +86,9 @@
   load();
   onDestroy(() => {
     destroyed = true;
-    if (reviewError) stores.roborevJobs?.reportError(reviewError);
+    if (reviewErrors.size > 0) {
+      stores.roborevJobs?.reportError([...reviewErrors.values()].join(" "));
+    }
     request?.interrupt();
   });
 </script>
@@ -121,9 +125,9 @@
           </p>
         </Notice>
       {/if}
-      {#if reviewError}
-        <Notice tone="error" variant="inline" message={reviewError} />
-      {/if}
+      {#each [...reviewErrors] as [rootPath, message] (rootPath)}
+        <Notice tone="error" variant="inline" {message} />
+      {/each}
       {#if loadError}
         <Notice
           tone="error"
