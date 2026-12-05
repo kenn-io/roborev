@@ -280,11 +280,14 @@
   .warning-copy p {
     color: var(--text-muted);
   }
+  /* Stack the links so the explanation keeps one line beside them. */
   .links {
     display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
     font-size: var(--font-size-sm);
+    white-space: nowrap;
   }
   .first-review :global(.warning .kit-notice__body a) {
     color: var(--accent-blue);
@@ -371,6 +374,9 @@
     }
     .links {
       width: 100%;
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 12px;
     }
     .row {
       flex-wrap: wrap;
