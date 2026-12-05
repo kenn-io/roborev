@@ -312,7 +312,7 @@ describe("JobTable infinite scroll", () => {
     }
   });
 
-  it("keeps an earlier refusal visible after another review queues", async () => {
+  it.each([true, false])("keeps an earlier refusal visible after another review queues (overlap: %s)", async (overlap) => {
     context.repositories = [
       { name: "project", root_path: "/project", paused: false },
       { name: "other", root_path: "/other", paused: false },
@@ -348,9 +348,10 @@ describe("JobTable infinite scroll", () => {
         name: "Review latest commit",
       });
       await fireEvent.click(buttons[0]);
-      await fireEvent.click(buttons[1]);
+      if (overlap) await fireEvent.click(buttons[1]);
       refused.resolve({ queued: false, reason: "Review unavailable" });
       expect(await screen.findByText("Review unavailable")).toBeVisible();
+      if (!overlap) await fireEvent.click(buttons[1]);
       jobs = [makeJob(1)];
       accepted.resolve({ queued: true, reason: "" });
       await vi.waitFor(() => expect(renderedRows()).toBe(1));
