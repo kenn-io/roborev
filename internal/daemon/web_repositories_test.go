@@ -541,6 +541,25 @@ func TestWebRepositoryReviewQueuesPausedRepository(t *testing.T) {
 	assert.True(t, out.Body.Queued, out.Body.Reason)
 }
 
+func TestWebRepositoryReviewSymlinkCheckout(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "hello\n", "first")
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(repo.Path(), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, err := server.db.GetOrCreateRepo(link)
+	require.NoError(t, err)
+	out, err := reviewWebRepository(ctx, server, link)
+	require.NoError(t, err)
+	require.True(t, out.Body.Queued, out.Body.Reason)
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+}
+
 func TestWebReviewAgentStatus(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	server.agentHealth.stop()
