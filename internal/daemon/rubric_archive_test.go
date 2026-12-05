@@ -134,6 +134,8 @@ type blockedArchiveClient struct {
 	*katatest.FakeClient
 	started  chan struct{}
 	release  chan struct{}
+	canceled chan struct{}
+	cleanup  chan struct{}
 	finished chan struct{}
 	data     []byte
 }
@@ -146,6 +148,8 @@ func (f *blockedArchiveClient) ArchiveRubric(ctx context.Context, _, _, _ string
 	case <-f.release:
 		return errors.New("synthetic archive failure")
 	case <-ctx.Done():
+		close(f.canceled)
+		<-f.cleanup
 		return ctx.Err()
 	}
 }
@@ -175,7 +179,14 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 	defer tc.Broadcaster.Unsubscribe(id)
 
 	synctest.Test(t, func(t *testing.T) {
-		fake := &blockedArchiveClient{FakeClient: &katatest.FakeClient{}, started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
+		fake := &blockedArchiveClient{
+			FakeClient: &katatest.FakeClient{},
+			started:    make(chan struct{}),
+			release:    make(chan struct{}),
+			canceled:   make(chan struct{}),
+			cleanup:    make(chan struct{}),
+			finished:   make(chan struct{}),
+		}
 		var archivePath string
 		tc.Pool.archiveClient = func(path string) kata.Client {
 			archivePath = path
@@ -218,6 +229,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 
 		stopped := make(chan struct{})
 		go func() { tc.Pool.Stop(); close(stopped) }()
+		<-fake.canceled
 		synctest.Wait()
 		var stoppedEarly bool
 		select {
@@ -226,6 +238,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 		default:
 		}
 		assert.True(t, stoppedEarly, "pool shutdown should not wait for archive completion")
+		close(fake.cleanup)
 		<-fake.finished
 		<-stopped
 		tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
@@ -310,7 +323,14 @@ func TestArchiveRubricReportsBindingAndAttachmentFailures(t *testing.T) {
 
 func TestArchiveRubricCancellationStopsPass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fake := &blockedArchiveClient{FakeClient: &katatest.FakeClient{}, started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
+		fake := &blockedArchiveClient{
+			FakeClient: &katatest.FakeClient{},
+			started:    make(chan struct{}),
+			release:    make(chan struct{}),
+			canceled:   make(chan struct{}),
+			cleanup:    make(chan struct{}),
+			finished:   make(chan struct{}),
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var failures []error
@@ -321,6 +341,8 @@ func TestArchiveRubricCancellationStopsPass(t *testing.T) {
 		}()
 		<-fake.started
 		cancel()
+		<-fake.canceled
+		close(fake.cleanup)
 		<-done
 		require.Len(t, failures, 1)
 		assert.ErrorIs(t, failures[0], context.Canceled)
