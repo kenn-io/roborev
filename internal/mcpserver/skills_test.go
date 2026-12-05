@@ -31,7 +31,7 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	}
 	assert.Equal([]string{
 		"workflow", "roborev-design-review", "roborev-design-review-branch",
-		"roborev-fix", "roborev-lookahead-review", "roborev-lookahead-review-branch",
+		"roborev-fix", "roborev-kata-swarm", "roborev-lookahead-review", "roborev-lookahead-review-branch",
 		"roborev-refine", "roborev-respond", "roborev-review", "roborev-review-branch",
 		"roborev-setup-review", "roborev-snooze", "roborev-superpowers",
 	}, names)

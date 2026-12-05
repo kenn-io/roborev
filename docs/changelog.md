@@ -12,6 +12,13 @@ All notable changes to roborev, grouped by minor release.
 - When using `--server`, `repo show` requires a daemon from this release or
     later. `repo list` also requires one when repositories are present.
 
+**New features**
+
+- Set up an optional Kata swarm with `/roborev-kata-swarm`
+    (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
+    independent evidence. See
+    [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+
 ## 0.77.0
 
 <small>2026-12-01</small>

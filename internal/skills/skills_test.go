@@ -74,6 +74,7 @@ func TestCodexSkillsEmbedInvocationPolicies(t *testing.T) {
 		"roborev-design-review",
 		"roborev-design-review-branch",
 		"roborev-fix",
+		"roborev-kata-swarm",
 		"roborev-lookahead-review",
 		"roborev-lookahead-review-branch",
 		"roborev-refine",

@@ -54,8 +54,9 @@ git config --show-origin --get core.hooksPath
 Doctor reports which agents are installed, which agent runs reviews here, and
 whether the Git hooks are installed. `core.hooksPath` shows whether the
 repository's hooks come from somewhere else. Also read `.roborev.toml`,
-`REVIEW.md`, existing rubric files, `.kata.toml`, and agent instruction files
-such as AGENTS.md. A `.kata.toml` means the repository tracks its work in Kata.
+`REVIEW.md`, existing rubric files, `.kata.toml` or `.kata.local.toml`, and
+agent instruction files such as AGENTS.md. A non-empty `[project]` `name` in
+`.kata.local.toml` or `.kata.toml` means the repository is bound to Kata.
 List the layout, file types, headings, and recent commit subjects. Reading the
 material itself, or comparing drafts against sources, is recon that the user
 approves first.
@@ -171,6 +172,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"` |
+| Several agents check each finding in Kata before anyone acts | A `type = "kata"` hook, then run `/roborev-kata-swarm` |
 | Reviewers that read changed PDFs, scans, or images | `[review] binary_evidence = true` for built-in reviews or `binary_evidence = true` on a custom type; see <https://roborev.io/docs/advanced/custom-review-types/#binary-evidence> |
 | A reviewer that looks things up through an outside service | A strict `tools` policy on the type that grants exact MCP tools; see <https://roborev.io/docs/advanced/custom-review-types/#granting-mcp-tools> |
 | Files reviewers should skip | `exclude_patterns` |
