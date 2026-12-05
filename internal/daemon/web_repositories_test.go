@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -490,4 +491,260 @@ func TestWebRepositoriesRequireLocalBrowser(t *testing.T) {
 	handler.ServeHTTP(recorder, req)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Contains(t, filepath.ToSlash(recorder.Body.String()), filepath.ToSlash(repo.Path()))
+}
+
+func reviewWebRepository(ctx context.Context, server *Server, path string) (*WebReviewOutput, error) {
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath = path
+	return server.humaReviewWebRepository(ctx, input)
+}
+
+func TestWebRepositoryReviewLatest(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "hello\n", "first")
+	_, err := reviewWebRepository(ctx, server, repo.Path())
+	require.Equal(t, http.StatusNotFound, errorStatus(err))
+	_, err = server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	_, err = reviewWebRepository(t.Context(), server, repo.Path())
+	require.Equal(t, http.StatusForbidden, errorStatus(err))
+	out, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.True(t, out.Body.Queued, out.Body.Reason)
+	reply, err := json.Marshal(out.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"queued":true,"reason":""}`, string(reply), "the reply carries no job fields")
+	jobs, err := server.db.ListJobs("", filepath.ToSlash(repo.Path()), 0, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, sha, jobs[0].GitRef)
+}
+
+func TestWebRepositoryReviewReportsSkippedAndUnavailable(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
+	repo.CommitFile("a.txt", "a", "skipme: change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	out, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.False(t, out.Body.Queued)
+	assert.Contains(t, out.Body.Reason, "excluded pattern")
+
+	server.agentHealth.wait()
+	server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+	repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+	repo.CommitFile("a.txt", "b", "change")
+	out, err = reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.False(t, out.Body.Queued)
+	assert.Contains(t, out.Body.Reason, "no review agent available")
+}
+
+func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
+	cases := []struct {
+		name      string
+		available bool
+		setup     func(*testing.T, *Server) string
+		branch    string
+	}{
+		{"UsesRepositoryAgent", true, func(t *testing.T, server *Server) string {
+			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
+			repo.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			return repo.Path()
+		}, ""},
+		{"RejectsStaleNestedCheckout", false, func(t *testing.T, server *Server) string {
+			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
+			repo := testutil.NewGitRepo(t)
+			repo.CommitFile("a.txt", "a", "change")
+			stale := filepath.Join(repo.Path(), "removed-checkout")
+			require.NoError(t, os.Mkdir(stale, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(stale, ".roborev.toml"), []byte("review_agent = \"test\"\n"), 0o600))
+			_, err := server.db.GetOrCreateRepo(stale)
+			require.NoError(t, err)
+
+			return ""
+		}, ""},
+		{"UsesRepositoryACPPanel", true, func(t *testing.T, server *Server) string {
+			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
+			repo := testutil.NewGitRepo(t)
+			command, err := exec.LookPath("git")
+			require.NoError(t, err)
+			repo.WriteFile(".roborev.toml", fmt.Sprintf(`
+[acp.local]
+command = %q
+[review]
+default_panel = "local"
+[review.subagents.one]
+agent = "acp.local"
+[review.panels.local]
+members = ["one"]
+`, command))
+			repo.CommitFile("a.txt", "a", "change")
+			_, err = server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			return ""
+		}, ""},
+		{"UsesProjectReasoning", true, func(t *testing.T, server *Server) string {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "test"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+			cfg.ReviewReasoning = "thorough"
+			cfg.ReviewAgentThorough = "codex"
+			cfg.ReviewAgentFast = "test"
+			cfg.Projects = map[string]config.ProjectConfig{
+				"example.com/team/project-a": {ReviewReasoning: "fast"},
+			}
+			repo := testutil.NewGitRepo(t)
+			repo.AddRemote("origin", "https://example.com/team/project-a.git")
+			repo.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			return ""
+		}, ""},
+		{"UsesStoredRepositoryIdentity", true, func(t *testing.T, server *Server) string {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "unavailable-agent"
+			enabled, ratio := true, 0.5
+			cfg.Experiments = map[string]config.ExperimentDefinition{
+				"review-test": {
+					Enabled: &enabled, Ratio: &ratio,
+					Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+					Config:    map[string]any{"review_agent": "test"},
+				},
+			}
+			const savedRemote = "https://example.com/team/project-a.git"
+			const currentRemote = "https://example.com/team/project-b.git"
+			repo := testutil.NewGitRepo(t)
+			repo.Run("checkout", "-b", "feature")
+			repo.AddRemote("origin", savedRemote)
+			repo.CommitFile("a.txt", "a", "change")
+			stored, err := server.db.GetOrCreateRepo(repo.Path(), savedRemote, "remote")
+			require.NoError(t, err)
+			assert.Equal(t, savedRemote, stored.Identity)
+			repo.Run("remote", "set-url", "origin", currentRemote)
+			for _, pair := range []struct {
+				identity string
+				arm      config.ExperimentArm
+			}{{savedRemote, config.ExperimentArmExperimental}, {currentRemote, config.ExperimentArmDefault}} {
+				selection, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+					Workflow: config.ExperimentWorkflowReview,
+					Subject:  config.ExperimentSubject{Repository: pair.identity, Branch: "feature"},
+					Global:   cfg,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, selection.Assignment)
+				assert.Equal(t, pair.arm, selection.Assignment.Arm)
+			}
+
+			return ""
+		}, ""},
+		{"RejectsUnavailableRepositoryOverride", false, func(t *testing.T, server *Server) string {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "test"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+			repo.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			return ""
+		}, ""},
+		{"UsesDetachedHeadExperiment", true, func(t *testing.T, server *Server) string {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "unavailable-agent"
+			enabled, ratio := true, 1.0
+			cfg.Experiments = map[string]config.ExperimentDefinition{
+				"review-test": {
+					Enabled: &enabled, Ratio: &ratio,
+					Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+					Config:    map[string]any{"review_agent": "test"},
+				},
+			}
+			repo := testutil.NewGitRepo(t)
+			repo.Run("checkout", "-b", "feature")
+			repo.CommitFile("a.txt", "a", "change")
+			repo.Run("checkout", "--detach")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			return repo.Path()
+		}, "feature"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, ctx := repositoriesTestServer(t)
+			server.agentHealth.wait()
+			repoPath := tc.setup(t, server)
+			_, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			require.NoError(t, err)
+			server.agentHealth.wait()
+			status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.available, status.Body.ReviewAgentsAvailable)
+			if repoPath != "" {
+				review, err := reviewWebRepository(ctx, server, repoPath)
+				require.NoError(t, err)
+				assert.True(t, review.Body.Queued, review.Body.Reason)
+				if tc.branch != "" {
+					jobs, err := server.db.ListJobs("", filepath.ToSlash(repoPath), 0, 0)
+					require.NoError(t, err)
+					require.Len(t, jobs, 1)
+					assert.Equal(t, tc.branch, jobs[0].Branch)
+					require.Len(t, jobs[0].Experiments, 1)
+					assert.Equal(t, "experiment", jobs[0].Experiments[0].Arm)
+				}
+			}
+		})
+	}
+}
+
+func TestWebRepositoryReviewRejectsMissingNestedGitDirectory(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	parent := testutil.NewGitRepo(t)
+	parent.CommitFile("parent.txt", "parent", "parent")
+	child := testutil.NewGitRepo(t)
+	child.CommitFile("child.txt", "child", "child")
+	nested := filepath.Join(parent.Path(), "nested")
+	require.NoError(t, os.Rename(child.Path(), nested))
+	_, err := server.db.GetOrCreateRepo(parent.Path())
+	require.NoError(t, err)
+	_, err = server.db.GetOrCreateRepo(nested)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(nested, ".git"), filepath.Join(t.TempDir(), "child-git")))
+
+	review, err := reviewWebRepository(ctx, server, nested)
+	if err == nil {
+		assert.False(t, review.Body.Queued, "a missing nested checkout must not review its parent")
+	}
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs, "neither the parent nor the missing checkout should be queued")
+}
+
+func TestWebRepositoryReviewRejectsRemovedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	remove := &WebRepositoryRemoveInput{}
+	remove.Body.RootPath = repo.Path()
+	_, err = server.humaRemoveWebRepository(ctx, remove)
+	require.NoError(t, err)
+
+	_, err = reviewWebRepository(ctx, server, repo.Path())
+	assert.Equal(t, http.StatusNotFound, errorStatus(err))
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
 }

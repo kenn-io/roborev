@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -130,6 +131,13 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 	}
 	for _, o := range plan.memberOpts {
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
+		job := &storage.ReviewJob{RepoPath: repo, Agent: o.Agent, BackupAgent: o.BackupAgent}
+		if _, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent); err != nil && p.Error == "" {
+			p.Error = fmt.Sprintf("member %s: %v", o.PanelMemberName, err)
+		}
+	}
+	if p.Error != "" {
+		return p
 	}
 	voting := 0
 	for _, o := range plan.memberOpts {
@@ -137,10 +145,15 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 			voting++
 		}
 	}
+	// A lone voter passes through unless synthesis instructions ask for a
+	// synthesis agent's pass over it.
 	if voting <= 1 {
-		// The worker passes a lone voting member's result through, so this
-		// panel never runs a synthesis agent. An empty name says so.
-		return p
+		instructions, err := synthesisInstructions(&storage.ReviewJob{
+			JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: plan.synthOpts.PanelMemberConfigJSON,
+		})
+		if err == nil && instructions == "" {
+			return p
+		}
 	}
 	job := &storage.ReviewJob{RepoPath: repo, Agent: plan.synthOpts.Agent, BackupAgent: plan.synthOpts.BackupAgent}
 	p.Synthesis = agent.Diagnosis{Name: plan.synthOpts.Agent}

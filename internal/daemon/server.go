@@ -254,6 +254,7 @@ func newServerWithLogs(
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
 	}
+	s.agentHealth.repos = s.watchedRepos
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
@@ -2655,6 +2656,7 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
+	resp.Body.ReviewAgentsAvailable = s.agentHealth.observeManual(s.configWatcher.Config())
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy

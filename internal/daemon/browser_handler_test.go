@@ -656,6 +656,25 @@ func TestBrowserHandlerCSRFAllowlistAndPublicShell(t *testing.T) {
 	assert.Equal(t, "shell", recorder.Body.String())
 }
 
+func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	handler, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := browserRequest(t.Context(), http.MethodPost, "/api/ui/repositories/review", map[string]string{"root_path": repo.Path()})
+	request.AddCookie(sessions.Cookie(credentials.Ambient))
+	request.Header.Set(WebSessionHeader, credentials.Tab)
+	request.Header.Set(WebCSRFHeader, credentials.CSRF)
+	request.Header.Set("Origin", "http://127.0.0.1:7374")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+}
+
 func TestBrowserHandlerMarksRemoteCommentsUntrustedForPrompts(t *testing.T) {
 	server, db, tempDir := newTestServer(t)
 	markerFile := filepath.Join(tempDir, "remote-comment-hook")

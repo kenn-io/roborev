@@ -165,7 +165,7 @@ synthesis_agent = "codex"
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 
-			problems := reviewAgentProblems(t.Context(), cfg)
+			problems, _ := reviewAgentProblems(t.Context(), cfg)
 			if tt.problem == "" {
 				assert.Empty(t, problems)
 				return
@@ -179,7 +179,7 @@ synthesis_agent = "codex"
 func TestAgentHealthCache(t *testing.T) {
 	cfg := config.DefaultConfig()
 	unhealthy := storage.ComponentHealth{Name: "agents", Message: "no agent"}
-	newCache := func(t *testing.T, run func(context.Context, *config.Config) storage.ComponentHealth) *agentHealthCache {
+	newCache := func(t *testing.T, run func(context.Context, *config.Config) (storage.ComponentHealth, bool)) *agentHealthCache {
 		c := newAgentHealthCache()
 		c.run = run
 		t.Cleanup(c.stop)
@@ -190,11 +190,11 @@ func TestAgentHealthCache(t *testing.T) {
 		started := make(chan struct{}, 10)
 		release := make(chan struct{})
 		var runs atomic.Int32
-		c := newCache(t, func(context.Context, *config.Config) storage.ComponentHealth {
+		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, bool) {
 			runs.Add(1)
 			started <- struct{}{}
 			<-release
-			return unhealthy
+			return unhealthy, false
 		})
 		var firsts []storage.ComponentHealth
 		c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
@@ -203,6 +203,7 @@ func TestAgentHealthCache(t *testing.T) {
 			pending := c.observe(cfg)
 			assert.True(t, pending.Healthy)
 			assert.Contains(t, pending.Message, "still running")
+			assert.True(t, c.observeManual(cfg), "manual reviews read as available until the first check ends")
 		}
 		<-started
 		assert.EqualValues(t, 1, runs.Load(), "concurrent requests start one check")
@@ -210,6 +211,7 @@ func TestAgentHealthCache(t *testing.T) {
 		close(release)
 		c.wait()
 		assert.Equal(t, unhealthy, c.observe(cfg))
+		assert.False(t, c.observeManual(cfg))
 		c.wait()
 		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
 	})
@@ -217,11 +219,11 @@ func TestAgentHealthCache(t *testing.T) {
 	t.Run("stop cancels a running check, waits for it, and starts no more", func(t *testing.T) {
 		started := make(chan struct{}, 10)
 		var runs atomic.Int32
-		c := newCache(t, func(ctx context.Context, _ *config.Config) storage.ComponentHealth {
+		c := newCache(t, func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, bool) {
 			runs.Add(1)
 			started <- struct{}{}
 			<-ctx.Done()
-			return unhealthy
+			return unhealthy, false
 		})
 
 		c.observe(cfg)
@@ -239,9 +241,56 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	require.NotEmpty(t, reviewAgentProblems(t.Context(), cfg), "codex is unavailable")
+	problems, _ := reviewAgentProblems(t.Context(), cfg)
+	require.NotEmpty(t, problems, "codex is unavailable")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.Empty(t, reviewAgentProblems(ctx, cfg), "a cancelled check does not run its probes")
+	problems, _ = reviewAgentProblems(ctx, cfg)
+	assert.Empty(t, problems, "a cancelled check does not run its probes")
+}
+
+func TestManualReviewAgentProblems(t *testing.T) {
+	// Only the built-in test agent runs; codex is unavailable.
+	t.Setenv("PATH", t.TempDir())
+	panel := func(member, synthesis string) string {
+		return fmt.Sprintf(`
+[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = %q
+[review.panels.guard]
+members = ["one", "two"]
+synthesis_agent = %q
+`, member, synthesis)
+	}
+	tests := []struct {
+		name, config string
+		available    bool
+	}{
+		{
+			name:      "working manual panel with a missing single agent",
+			config:    "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test", "test"),
+			available: true,
+		},
+		{
+			name:   "manual panel with an uninstalled member and a working single agent",
+			config: "default_agent = \"test\"\n[review]\ndefault_panel = \"guard\"\n" + panel("codex", "test"),
+		},
+		{
+			name:      "broken post-commit panel alone",
+			config:    "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex", "test"),
+			available: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.config), 0o600))
+			cfg, err := config.LoadGlobalFrom(path)
+			require.NoError(t, err)
+			health, available := reviewAgentHealth(t.Context(), cfg)
+			assert.Equal(t, tt.available, available, health.Message)
+		})
+	}
 }

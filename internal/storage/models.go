@@ -504,6 +504,9 @@ type DaemonStatus struct {
 	ConfigReloadedAt     string            `json:"config_reloaded_at,omitempty"`    // Last config reload timestamp (RFC3339Nano)
 	ConfigReloadCounter  uint64            `json:"config_reload_counter,omitempty"` // Monotonic reload counter (for sub-second detection)
 	WebCapabilities      []string          `json:"web_capabilities"`
+	// ReviewAgentsAvailable reports whether a manual review can run with the
+	// global config.
+	ReviewAgentsAvailable bool `json:"review_agents_available"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }
