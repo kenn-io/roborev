@@ -389,14 +389,30 @@ type KataListIssuesQuery struct {
 }
 
 type KataPublicationQuery struct {
-	JobID *int64 `json:"job_id,omitempty"`
-	ReviewUUID *string `json:"review_uuid,omitempty"`
-	Issue *string `json:"issue,omitempty"`
-	Project *string `json:"project,omitempty"`
+	JobID      *int64     `json:"job_id,omitempty" validate:"omitempty,gte=1"`
+	ReviewUUID *uuid.UUID `json:"review_uuid,omitempty"`
+	Issue      *string    `json:"issue,omitempty"`
+	Project    *string    `json:"project,omitempty"`
 }
 
 func (k KataPublicationQuery) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+	var errors runtime.ValidationErrors
+	if k.JobID != nil {
+		if err := typesValidator.Var(k.JobID, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("JobID", err)
+		}
+	}
+	if k.ReviewUUID != nil {
+		if v, ok := any(k.ReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type KataStatusQuery struct {

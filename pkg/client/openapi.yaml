@@ -989,6 +989,43 @@ components:
         - job_id
         - closed
       type: object
+    CommentLink:
+      additionalProperties: false
+      properties:
+        author:
+          type: string
+        body:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        edited_at:
+          format: date-time
+          type: string
+        handle:
+          type: string
+        issue_short_id:
+          type: string
+        issue_uid:
+          type: string
+        kind:
+          type: string
+        project_id:
+          format: int64
+          type: integer
+        project_uid:
+          type: string
+        status:
+          type: string
+        target_edited:
+          type: boolean
+        teammate:
+          type: string
+        uid:
+          type: string
+      required:
+        - kind
+      type: object
     ComponentHealth:
       additionalProperties: false
       properties:
@@ -3258,16 +3295,14 @@ components:
     KataComment:
       additionalProperties: false
       properties:
-        reply:
-          $ref: "#/components/schemas/CommentLink"
+        author:
+          type: string
         backlinks:
           items:
             $ref: "#/components/schemas/CommentLink"
           type: array
         backlinks_truncated:
           type: boolean
-        author:
-          type: string
         body:
           type: string
         edited_at:
@@ -3275,10 +3310,14 @@ components:
           type: string
         handle:
           type: string
+        history:
+          type: string
         issue_id:
           format: int64
           type: integer
         issue_uid:
+          type: string
+        lineage:
           type: string
         project_id:
           format: int64
@@ -3287,6 +3326,8 @@ components:
           type: string
         project_uid:
           type: string
+        reply:
+          $ref: "#/components/schemas/CommentLink"
         reply_kind:
           type: string
         reply_to_uid:
@@ -3295,34 +3336,11 @@ components:
           type: string
         uid:
           type: string
-        lineage:
-          type: string
-        history:
-          type: string
       required:
         - issue_id
         - uid
         - body
         - author
-      type: object
-    CommentLink:
-      additionalProperties: false
-      properties:
-        author: {type: string}
-        body: {type: string}
-        created_at: {format: date-time, type: string}
-        edited_at: {format: date-time, type: string}
-        handle: {type: string}
-        issue_short_id: {type: string}
-        issue_uid: {type: string}
-        kind: {type: string}
-        project_id: {format: int64, type: integer}
-        project_uid: {type: string}
-        status: {type: string}
-        target_edited: {type: boolean}
-        teammate: {type: string}
-        uid: {type: string}
-      required: [kind]
       type: object
     KataIssue:
       additionalProperties: false
@@ -3450,6 +3468,8 @@ components:
           type: string
         expired:
           type: boolean
+        issue:
+          $ref: "#/components/schemas/KataIssue"
         issue_author:
           type: string
         issue_short_id:
@@ -3458,8 +3478,6 @@ components:
           type: string
         issue_uid:
           type: string
-        issue:
-          $ref: "#/components/schemas/KataIssue"
         message:
           type: string
         policy:
@@ -3474,13 +3492,13 @@ components:
           items:
             $ref: "#/components/schemas/KataRoot"
           type: array
-        state:
-          type: string
-        source_output:
-          type: string
         source_document:
           additionalProperties: true
           type: object
+        source_output:
+          type: string
+        state:
+          type: string
       required:
         - review_uuid
         - document_hash
@@ -3625,9 +3643,16 @@ components:
         state:
           description: "Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"
           type: string
+        supports_replies:
+          description: Whether the server stores typed comment replies
+          type: boolean
+        teammate:
+          description: Teammate name for roborev's own Kata writes
+          type: string
       required:
         - enabled
         - state
+        - supports_replies
         - message
       type: object
     LegacyConversionReport:
