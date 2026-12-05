@@ -2,7 +2,7 @@
   import { Button, CopyButton, EmptyState, Notice } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import { SvelteMap } from "svelte/reactivity";
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
@@ -22,7 +22,6 @@
   const noAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
-  const pending = new SvelteSet<string>();
   // Each repository's own refusal, so retrying one leaves another's visible.
   const reviewErrors = new SvelteMap<string, string>();
   let destroyed = false;
@@ -35,8 +34,7 @@
   }
 
   function review(rootPath: string): void {
-    if (pending.has(rootPath)) return;
-    pending.add(rootPath);
+    if (!stores.roborevJobs.beginRepositoryReview(rootPath)) return;
     reviewErrors.delete(rootPath);
     runtime.runCommand(
       executeRoborevRequest("review latest commit", () =>
@@ -50,7 +48,7 @@
         ),
         Effect.ensuring(
           Effect.sync(() => {
-            pending.delete(rootPath);
+            stores.roborevJobs.endRepositoryReview(rootPath);
           }),
         ),
       ),
@@ -156,7 +154,9 @@
         {:else}
           <ul class="repositories">
             {#each repositories as repo (repo.root_path)}
-              {@const busy = pending.has(repo.root_path)}
+              {@const busy = stores.roborevJobs.isRepositoryReviewPending(
+                repo.root_path,
+              )}
               <li>
                 <div class="row">
                   <div class="details">
