@@ -23,12 +23,12 @@ async function openNoAgentReviews(page: Page): Promise<void> {
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
-  await authenticateIfNeeded(page, page.getByText("Reviews can't run yet"));
+  await authenticateIfNeeded(page, page.getByText("None detected"));
   await page.evaluate(() => document.fonts.ready);
 }
 
 function explanationLines(page: Page): Promise<number> {
-  return page.locator(".warning-copy p").evaluate((node) => {
+  return page.locator('[aria-label="Review agent"] .hint').evaluate((node) => {
     const lineHeight = Number.parseFloat(getComputedStyle(node).lineHeight);
     return Math.round(node.getBoundingClientRect().height / lineHeight);
   });

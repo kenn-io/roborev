@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { Button, CopyButton, Notice } from "@kenn-io/kit-ui";
+  import { Button, CopyButton, Notice, TextInput } from "@kenn-io/kit-ui";
+  import CheckIcon from "@lucide/svelte/icons/check";
   import FolderIcon from "@lucide/svelte/icons/folder";
-  import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
@@ -10,21 +10,49 @@
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
   import {
+    addWebRepository,
     getWebRepositories,
     reviewWebRepository,
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
+  const initCommand = "cd /path/to/repo && roborev init";
+  const setupPrompt =
+    "Read https://roborev.io/docs/agent-setup.md and follow it to set up roborev in this repository.";
+  const docs = [
+    { label: "Quick start", href: "https://roborev.io/docs/quickstart/" },
+    {
+      label: "Post-commit reviews",
+      href: "https://roborev.io/docs/automation/post-commit-reviews/",
+    },
+    { label: "Supported agents", href: "https://roborev.io/docs/agents/" },
+    { label: "Configuration", href: "https://roborev.io/docs/configuration/" },
+    {
+      label: "Agent skills",
+      href: "https://roborev.io/docs/guides/agent-skills/",
+    },
+  ];
+
   const stores = getReviewStores();
   const runtime = getAppRuntime();
   let repositories = $state<WebRepository[] | null>(null);
   let loadError = $state(false);
+  let path = $state("");
+  let adding = $state(false);
+  let addError = $state<string | null>(null);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
+  let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
   const local = $derived(stores.getCapabilities().rerunJob);
   const noAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
+  const reviewing = $derived(
+    repositories?.filter((repo) => !repo.paused).length ?? 0,
+  );
+  // A commit starts a review only when an agent can run and some repository
+  // has automatic reviews on; until then the page walks through setup.
+  const ready = $derived(!noAgent && reviewing > 0);
   // Each repository's own refusal, so retrying one leaves another's visible.
   const reviewErrors = new SvelteMap<string, string>();
   let destroyed = false;
@@ -93,6 +121,40 @@
     );
   }
 
+  function add(): void {
+    const value = path.trim();
+    if (adding || value === "") return;
+    adding = true;
+    addError = null;
+    addRequest = runtime.runCommand(
+      executeRoborevRequest("add repository", (signal) =>
+        addWebRepository({ path: value }, { signal }),
+      ).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            repositories = result.repositories;
+            path = "";
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            adding = false;
+          }),
+        ),
+      ),
+      {
+        operation: "add repository",
+        safeContext: {},
+        onFailure: (failure) => {
+          addError =
+            failure instanceof RoborevHTTPError && failure.detail
+              ? failure.detail
+              : "Could not add the repository.";
+        },
+      },
+    );
+  }
+
   load();
   onDestroy(() => {
     destroyed = true;
@@ -100,59 +162,11 @@
       stores.roborevJobs?.reportError([...reviewErrors.values()].join(" "));
     }
     request?.interrupt();
+    addRequest?.interrupt();
   });
 </script>
 
 <div class="first-review">
-  {#if noAgent}
-    <Notice tone="warning" variant="inline" live={false} class="warning">
-      {#snippet icon()}
-        <TriangleAlertIcon size={18} />
-      {/snippet}
-      <div class="warning-content">
-        <div class="warning-copy">
-          <strong>Reviews can't run yet</strong>
-          <p>
-            Roborev asks an AI coding agent to read each change. Install one,
-            then sign in to it once in a terminal.
-          </p>
-        </div>
-        <div class="links">
-          <a
-            href="https://learn.chatgpt.com/docs/codex/cli"
-            target="_blank"
-            rel="noopener">Install Codex <span aria-hidden="true">↗</span></a
-          >
-          <a
-            href="https://code.claude.com/docs/en/quickstart"
-            target="_blank"
-            rel="noopener"
-            >Install Claude Code <span aria-hidden="true">↗</span></a
-          >
-        </div>
-      </div>
-    </Notice>
-    <details>
-      <summary>Still not working?</summary>
-      <p>
-        If Roborev was already running when you installed the agent, run <code
-          >roborev daemon restart</code
-        >. To make Claude Code the global default, run
-        <code>roborev config set review_agent claude-code --global</code>. For
-        other agent settings, run <code>roborev doctor</code> on the computer hosting
-        this page.
-      </p>
-    </details>
-  {:else}
-    <h2>No reviews yet</h2>
-    <p class="description">
-      New commits in these repositories are reviewed as you make them. Start
-      with the latest one.
-    </p>
-  {/if}
-  {#each [...reviewErrors] as [rootPath, message] (rootPath)}
-    <Notice tone="error" variant="inline" {message} />
-  {/each}
   {#if loadError}
     <Notice
       tone="error"
@@ -162,14 +176,15 @@
       onaction={load}
     />
   {:else if repositories !== null}
-    {#if repositories.length === 0 && local}
+    {#if ready}
+      <h2>No reviews yet</h2>
       <p class="description">
-        Add a repository and Roborev reviews each commit you make there. Open <a
-          href={appPath("/settings")}>Settings</a
-        > and choose Repositories.
+        New commits in these repositories are reviewed as you make them. Start
+        with the latest one.
       </p>
-    {/if}
-    {#if repositories.length > 0 || local}
+      {#each [...reviewErrors] as [rootPath, message] (rootPath)}
+        <Notice tone="error" variant="inline" {message} />
+      {/each}
       <ul class="repositories">
         {#each repositories as repo, index (repo.root_path)}
           {@const busy = stores.roborevJobs.isRepositoryReviewPending(
@@ -180,23 +195,23 @@
             <div class="details">
               <span class="name">{repo.name}</span>
               <span class="path"
-                >{#if !noAgent && repo.head_sha}{repo.head_sha.slice(0, 7)}
+                >{#if repo.head_sha}{repo.head_sha.slice(0, 7)}
                   {repo.head_subject}{:else}{repo.root_path}{/if}</span
               >
             </div>
             {#if local}
               <Button
                 size="sm"
-                tone={index === 0 && !noAgent ? "info" : "neutral"}
-                surface={index === 0 && !noAgent ? "solid" : "outline"}
+                tone={index === 0 ? "info" : "neutral"}
+                surface={index === 0 ? "solid" : "outline"}
                 label={busy ? "Starting..." : "Review latest commit"}
-                disabled={busy || noAgent}
+                disabled={busy}
                 onclick={() => review(repo.root_path)}
               />
             {/if}
           </li>
         {/each}
-        {#if local && !noAgent}
+        {#if local}
           <li class="row add-row">
             <PlusIcon size={18} aria-hidden="true" />
             <a href={appPath("/settings")}>Add a repository</a>
@@ -204,20 +219,161 @@
           </li>
         {/if}
       </ul>
+      {#if !local}
+        <p class="description">
+          To review the latest commit, run this in the repository on the
+          computer hosting this page:
+        </p>
+        <span class="command"
+          ><code>roborev review</code><CopyButton
+            text="roborev review"
+            ariaLabel="Copy command"
+            title="Copy command"
+          /></span
+        >
+      {/if}
+    {:else}
+      <h2>Set up automatic reviews</h2>
+      <p class="description">
+        Roborev has an AI coding agent review each commit in the background.
+      </p>
+      <ol class="steps">
+        <li class="step" aria-label="Review agent">
+          <span class="marker" class:done={!noAgent}
+            >{#if noAgent}1{:else}<CheckIcon
+                size={14}
+                aria-hidden="true"
+              />{/if}</span
+          >
+          <div class="step-body">
+            <div class="step-head">
+              <span class="step-title">Review agent</span>
+              <span class="state" class:warning={noAgent}
+                >{noAgent ? "None detected" : "Ready"}</span
+              >
+            </div>
+            {#if noAgent}
+              <p class="hint">
+                Install one, then sign in to it once in a terminal.
+              </p>
+              <div class="links">
+                <a
+                  href="https://learn.chatgpt.com/docs/codex/cli"
+                  target="_blank"
+                  rel="noopener"
+                  >Install Codex <span aria-hidden="true">↗</span></a
+                >
+                <a
+                  href="https://code.claude.com/docs/en/quickstart"
+                  target="_blank"
+                  rel="noopener"
+                  >Install Claude Code <span aria-hidden="true">↗</span></a
+                >
+                <a href={appPath("/settings")}>Agent settings</a>
+              </div>
+              <details>
+                <summary>Still not working?</summary>
+                <p>
+                  If Roborev was already running when you installed the agent,
+                  run <code>roborev daemon restart</code>. To make Claude Code
+                  the global default, run
+                  <code
+                    >roborev config set review_agent claude-code --global</code
+                  >. For other agent settings, run <code>roborev doctor</code> on
+                  the computer hosting this page.
+                </p>
+              </details>
+            {/if}
+          </div>
+        </li>
+        <li class="step" aria-label="Repository">
+          <span class="marker" class:done={reviewing > 0}
+            >{#if reviewing > 0}<CheckIcon
+                size={14}
+                aria-hidden="true"
+              />{:else}2{/if}</span
+          >
+          <div class="step-body">
+            <div class="step-head">
+              <span class="step-title">Repository</span>
+              <span class="state" class:warning={reviewing === 0}
+                >{#if reviewing > 0}{reviewing} added{:else if repositories.length > 0}Paused{:else}None
+                  added{/if}</span
+              >
+            </div>
+            {#if repositories.length === 0}
+              {#if local}
+                <form
+                  class="add"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    add();
+                  }}
+                >
+                  <TextInput
+                    ariaLabel="Repository path"
+                    placeholder="/path/to/repo"
+                    value={path}
+                    disabled={adding}
+                    block
+                    oninput={(value) => (path = value)}
+                  />
+                  <Button
+                    label="Add repository"
+                    surface="solid"
+                    tone="info"
+                    type="submit"
+                    busy={adding}
+                    disabled={adding || path.trim() === ""}
+                  />
+                </form>
+                {#if addError}
+                  <Notice tone="error" variant="inline" message={addError} />
+                {/if}
+              {/if}
+              <p class="hint">
+                {local
+                  ? "Or run:"
+                  : "Run this on the computer hosting this page:"}
+              </p>
+              <span class="command"
+                ><code>{initCommand}</code><CopyButton
+                  text={initCommand}
+                  ariaLabel="Copy command"
+                  title="Copy command"
+                /></span
+              >
+            {:else if reviewing === 0}
+              <p class="hint">
+                Reviews are paused in every repository. Resume one in <a
+                  href={appPath("/settings")}>Settings</a
+                >, under Repositories.
+              </p>
+            {/if}
+          </div>
+        </li>
+      </ol>
     {/if}
-  {/if}
-  {#if !local}
-    <p class="description">
-      To review the latest commit, run this in the repository on the computer
-      hosting this page:
-    </p>
-    <span class="command"
-      ><code>roborev review</code><CopyButton
-        text="roborev review"
-        ariaLabel="Copy command"
-        title="Copy command"
-      /></span
-    >
+    <section class="prompt" aria-labelledby="first-review-prompt">
+      <div class="prompt-head">
+        <h3 id="first-review-prompt">
+          Ask your coding agent to set up Roborev
+        </h3>
+        <CopyButton
+          text={setupPrompt}
+          ariaLabel="Copy prompt"
+          title="Copy prompt"
+        />
+      </div>
+      <p class="prompt-text">{setupPrompt}</p>
+    </section>
+    <nav class="docs" aria-label="Documentation">
+      {#each docs as doc (doc.href)}
+        <a href={doc.href} target="_blank" rel="noopener"
+          >{doc.label} <span aria-hidden="true">↗</span></a
+        >
+      {/each}
+    </nav>
   {/if}
 </div>
 
@@ -230,6 +386,7 @@
     gap: 14px;
   }
   h2,
+  h3,
   p {
     margin: 0;
   }
@@ -241,60 +398,11 @@
     margin-top: -10px;
   }
   .description,
+  .hint,
   details {
     color: var(--text-muted);
     font-size: var(--font-size-sm);
     line-height: 1.45;
-  }
-  /* Match the repository rows' padding and icon column so the warning's icon
-     and text share their left edges. */
-  .first-review :global(.warning.kit-notice) {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 14px;
-    padding: 12px 14px;
-    border: var(--border-width) solid
-      color-mix(in srgb, var(--accent-amber) 32%, var(--border-default));
-    background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
-  }
-  .first-review :global(.warning[data-variant="inline"] .kit-notice__icon) {
-    margin-top: 0;
-  }
-  .first-review :global(.warning[data-variant="inline"] .kit-notice__icon svg) {
-    width: 18px;
-    height: 18px;
-  }
-  /* The explanation asks for one line; when the links no longer fit beside
-     it, they wrap below and grow wide enough to sit in a row. */
-  .warning-content {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .warning-copy {
-    flex: 1 1 max-content;
-    min-width: 0;
-    font-size: var(--font-size-sm);
-  }
-  .warning-copy strong {
-    color: var(--text-primary);
-  }
-  .warning-copy p {
-    color: var(--text-muted);
-  }
-  /* Beside the explanation, the links take their narrowest width, which
-     stacks them. */
-  .links {
-    display: flex;
-    flex: 1 1 min-content;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    font-size: var(--font-size-sm);
-    white-space: nowrap;
-  }
-  .first-review :global(.warning .kit-notice__body a) {
-    color: var(--accent-blue);
   }
   a {
     color: var(--accent-blue);
@@ -313,7 +421,8 @@
   .path {
     font-family: var(--font-mono);
   }
-  .repositories {
+  .repositories,
+  .steps {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -321,14 +430,18 @@
     border-radius: var(--radius-md);
     overflow: hidden;
   }
-  .row {
+  .row,
+  .step {
     display: flex;
-    align-items: center;
     gap: 14px;
     padding: 12px 14px;
     color: var(--text-muted);
   }
-  .row + .row {
+  .row {
+    align-items: center;
+  }
+  .row + .row,
+  .step + .step {
     border-top: 1px solid var(--border-muted);
   }
   .details {
@@ -338,7 +451,8 @@
     min-width: 0;
     gap: 2px;
   }
-  .name {
+  .name,
+  .step-title {
     color: var(--text-primary);
     font-size: var(--font-size-sm);
     font-weight: 600;
@@ -360,10 +474,73 @@
     color: var(--text-primary);
     font-size: var(--font-size-sm);
   }
+  .marker {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--border-default);
+    border-radius: 50%;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+  }
+  .marker.done {
+    border-color: color-mix(in srgb, var(--accent-green) 45%, transparent);
+    background: color-mix(in srgb, var(--accent-green) 14%, transparent);
+    color: var(--accent-green);
+  }
+  .step-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    gap: 8px;
+  }
+  .step-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 22px;
+  }
+  .state {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .state.warning {
+    color: var(--accent-amber);
+  }
+  .links,
+  .docs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: var(--font-size-sm);
+  }
+  .links a,
+  .docs a {
+    white-space: nowrap;
+  }
+  /* The app's global form rule adds a top margin meant for page forms. */
+  .add {
+    display: flex;
+    gap: var(--space-3);
+    margin: 0;
+  }
+  .add :global(.kit-text-input) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
   .command {
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
+    max-width: 100%;
     gap: var(--space-2);
     padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
     border: 1px solid var(--border-muted);
@@ -372,12 +549,48 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
+  .command code {
+    overflow-wrap: anywhere;
+  }
+  .prompt {
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .prompt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 6px 6px 14px;
+    border-bottom: 1px solid var(--border-muted);
+  }
+  .prompt-head h3 {
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+  }
+  .prompt-text {
+    padding: 10px 14px;
+    background: var(--bg-inset);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 640px) {
     .row {
       flex-wrap: wrap;
     }
     .details {
       flex-basis: calc(100% - 40px);
+    }
+    .add {
+      flex-direction: column;
+    }
+    .add :global(.kit-text-input) {
+      flex: none;
     }
   }
 </style>

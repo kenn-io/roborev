@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/svelte";
 import {
   afterEach,
@@ -31,6 +32,7 @@ const state = vi.hoisted(() => ({
   }[],
   load: vi.fn(),
   review: vi.fn(),
+  add: vi.fn(),
 }));
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
@@ -45,6 +47,7 @@ vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebRepositories: state.load,
   reviewWebRepository: state.review,
+  addWebRepository: state.add,
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
@@ -83,7 +86,12 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async () => ({ repositories: state.repos }));
   state.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
+  state.add.mockReset();
 });
+
+function step(name: string) {
+  return within(screen.getByRole("listitem", { name }));
+}
 afterEach(async () => {
   cleanup();
   jobs.dispose();
@@ -91,14 +99,92 @@ afterEach(async () => {
 });
 
 describe("first review", () => {
-  it("says reviews can't run and keeps repository rows", async () => {
+  it("asks for an agent when none can run, even with a repository", async () => {
     state.available = false;
     render(FirstReview);
-    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
-    expect(await screen.findByText("project")).toBeTruthy();
+    await screen.findByText("Set up automatic reviews");
+    expect(step("Review agent").getByText("None detected")).toBeTruthy();
+    expect(step("Repository").getByText("1 added")).toBeTruthy();
+    expect(screen.queryByText("No reviews yet")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+  });
+  it("asks for an agent and a repository on a fresh install", async () => {
+    state.available = false;
+    state.repos = [];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(step("Review agent").getByText("None detected")).toBeTruthy();
+    expect(step("Repository").getByText("None added")).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd /path/to/repo && roborev init"),
+    ).toBeTruthy();
+  });
+  it("asks for a repository when only the agent is ready", async () => {
+    state.repos = [];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(step("Review agent").getByText("Ready")).toBeTruthy();
+    expect(step("Repository").getByText("None added")).toBeTruthy();
+    expect(screen.queryByText("No reviews yet")).toBeNull();
+  });
+  it("treats repositories with paused reviews as not set up", async () => {
+    state.repos = [{ ...defaultRepos()[0], paused: true }];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(step("Repository").getByText("Paused")).toBeTruthy();
+    expect(
+      step("Repository").getByRole("link", { name: "Settings" }),
+    ).toBeTruthy();
+  });
+  it("adds a repository and offers its first review", async () => {
+    state.repos = [];
+    state.add.mockResolvedValue({ repositories: defaultRepos() });
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    await fireEvent.input(input, { target: { value: " /project " } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(state.add.mock.calls[0]?.[0]).toEqual({ path: "/project" });
+    expect(await screen.findByText("No reviews yet")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Review latest commit" }),
-    ).toBeDisabled();
+    ).toBeEnabled();
+  });
+  it("shows the server's reason when adding fails", async () => {
+    state.repos = [];
+    state.add.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "/tmp is not a Git checkout." }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    await fireEvent.input(input, { target: { value: "/tmp" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(await screen.findByText("/tmp is not a Git checkout.")).toBeTruthy();
+    expect(step("Repository").getByText("None added")).toBeTruthy();
+  });
+  it("gives remote sessions only the init command", async () => {
+    state.local = false;
+    state.repos = [];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(
+      screen.queryByRole("textbox", { name: "Repository path" }),
+    ).toBeNull();
+    expect(
+      step("Repository").getByText("cd /path/to/repo && roborev init"),
+    ).toBeTruthy();
   });
   it("starts a review of the latest commit", async () => {
     render(FirstReview);
@@ -181,16 +267,6 @@ describe("first review", () => {
       expect(onError).toHaveBeenCalledWith("Review unavailable");
     },
   );
-  it("points to Settings when nothing is watched", async () => {
-    state.repos = [];
-    render(FirstReview);
-    expect(
-      await screen.findByText(
-        /Add a repository and Roborev reviews each commit/,
-      ),
-    ).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
-  });
   it("interrupts the repository request on unmount", async () => {
     const pending = Promise.withResolvers<never>();
     state.load.mockReset().mockReturnValue(pending.promise);
