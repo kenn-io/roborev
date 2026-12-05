@@ -2093,9 +2093,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			client = wp.archiveClient(archivePath)
 		}
 		wp.wg.Go(func() {
-			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), rubricArchiveTimeout)
-			defer archiveCancel()
-			archiveRubric(archiveCtx, client, archiveJob, archivePath, rubricBytes, *rubricDigest, func(err error) {
+			archiveRubric(wp.stopCtx, client, archiveJob, archivePath, rubricBytes, *rubricDigest, func(err error) {
 				log.Printf("rubric archive for job %d failed; check Kata binding and Docbank setup: %v", archiveJob.ID, err)
 			})
 		})
