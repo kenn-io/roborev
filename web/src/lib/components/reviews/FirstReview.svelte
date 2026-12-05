@@ -99,23 +99,25 @@
   <EmptyState title={agentReady ? "No reviews yet" : "Reviews can't run yet"}>
     <div class="content">
       {#if !agentReady}
-        <Notice
-          tone="warning"
-          variant="inline"
-          message="Install an AI coding agent and sign in. Then run roborev daemon restart and reload this page."
-        />
-        <p class="links">
-          <a
-            href="https://learn.chatgpt.com/docs/codex/cli"
-            target="_blank"
-            rel="noopener">Install Codex</a
-          >
-          <a
-            href="https://code.claude.com/docs/en/quickstart"
-            target="_blank"
-            rel="noopener">Install Claude Code</a
-          >
-        </p>
+        <Notice tone="warning" variant="inline" live={false}>
+          <p>
+            Install an AI coding agent and sign in to it. Then run <code
+              >roborev daemon restart</code
+            > and reload this page.
+          </p>
+          <p class="links">
+            <a
+              href="https://learn.chatgpt.com/docs/codex/cli"
+              target="_blank"
+              rel="noopener">Install Codex</a
+            >
+            <a
+              href="https://code.claude.com/docs/en/quickstart"
+              target="_blank"
+              rel="noopener">Install Claude Code</a
+            >
+          </p>
+        </Notice>
       {/if}
       {#if loadError}
         <Notice
@@ -126,41 +128,55 @@
           onaction={load}
         />
       {:else if repositories !== null}
-        {#if agentReady && repositories.length > 0}
-          <p>Start with the latest commit.</p>
+        {@const rows = agentReady ? repositories : []}
+        {@const canAdd = local && (agentReady || repositories.length === 0)}
+        {#if agentReady && repositories.length === 0 && local}
+          <p class="description">
+            Add a repository and Roborev reviews each commit you make there.
+          </p>
+        {/if}
+        {#if rows.length > 0 || canAdd}
           <ul class="repositories">
-            {#each repositories as repo (repo.root_path)}
+            {#each rows as repo (repo.root_path)}
               <li>
                 <div class="row">
                   <div class="details">
-                    <strong>{repo.name}</strong><span>{repo.root_path}</span>
+                    <span class="name">{repo.name}</span>
+                    <span class="path">{repo.root_path}</span>
                   </div>
-                  {#if local}<Button
+                  {#if local}
+                    <Button
                       label={pending[repo.root_path]
                         ? "Starting..."
                         : "Review latest commit"}
                       disabled={pending[repo.root_path]}
                       onclick={() => review(repo)}
-                    />{/if}
+                    />
+                  {/if}
                 </div>
-                {#if errors[repo.root_path]}<Notice
+                {#if errors[repo.root_path]}
+                  <Notice
                     tone="error"
                     variant="inline"
                     message={errors[repo.root_path]}
-                  />{/if}
+                  />
+                {/if}
               </li>
             {/each}
+            {#if canAdd}
+              <li>
+                <a href={appPath("/settings") + "?section=repositories"}
+                  >Add a repository</a
+                >
+              </li>
+            {/if}
           </ul>
-        {:else if agentReady && repositories.length === 0 && local}
-          <p>
-            Add a repository and Roborev reviews each commit you make there.
-          </p>
         {/if}
-        {#if local}<a href={appPath("/settings") + "?section=repositories"}
-            >Add a repository</a
-          >{/if}
       {/if}
       {#if !local && agentReady}
+        <p class="description">
+          To review the latest commit, run this in the repository:
+        </p>
         <span class="command"
           ><code>roborev review</code><CopyButton
             text="roborev review"
@@ -174,6 +190,7 @@
 </div>
 
 <style>
+  /* Contributes no box, so EmptyState still centers in the table host. */
   .first-review {
     display: contents;
   }
@@ -182,41 +199,69 @@
     flex-direction: column;
     align-items: center;
     width: min(100%, 36rem);
-    gap: var(--space-3);
+    gap: var(--space-4);
   }
   .content p {
     margin: 0;
   }
+  .content :global(.kit-notice) {
+    align-self: stretch;
+    text-align: left;
+  }
+  .content code {
+    font-family: var(--font-mono);
+  }
+  .description {
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  .content .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    margin-top: var(--space-2);
+  }
   .repositories {
-    list-style: none;
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    gap: var(--space-4);
+    margin: 0;
     padding: 0;
-    width: min(100%, 36rem);
+    list-style: none;
     text-align: left;
   }
   .repositories li {
-    padding: var(--space-4);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border-muted);
   }
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-4);
+    gap: var(--space-6);
   }
   .details {
     display: flex;
     flex-direction: column;
+    gap: var(--space-1);
     min-width: 0;
   }
-  .details span {
-    color: var(--text-secondary);
-    overflow-wrap: anywhere;
+  .name {
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
   }
-  .links {
-    display: flex;
-    gap: var(--space-4);
-    flex-wrap: wrap;
+  .path {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .command {
     display: inline-flex;
@@ -229,13 +274,11 @@
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
   }
-  .command code {
-    font-family: var(--font-mono);
-  }
-  @media (max-width: 600px) {
+  @media (max-width: 640px) {
     .row {
-      align-items: flex-start;
       flex-direction: column;
+      align-items: stretch;
+      gap: var(--space-3);
     }
   }
 </style>
