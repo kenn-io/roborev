@@ -312,3 +312,10 @@ func logConfigChanges(old, new *config.Config) {
 		log.Printf("Config change: ci.github_api_url %q -> %q (requires daemon restart to take effect)", old.CI.GitHubAPIURL, new.CI.GitHubAPIURL)
 	}
 }
+
+// kataSnapshot returns an immutable connection configuration.
+func (cw *ConfigWatcher) kataSnapshot() config.KataIntegrationConfig {
+	cw.cfgMu.RLock()
+	defer cw.cfgMu.RUnlock()
+	return cw.cfg.Integrations.Kata
+}

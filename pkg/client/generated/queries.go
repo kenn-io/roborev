@@ -342,6 +342,82 @@ func (l ListJobsQuery) Validate() error {
 	return errors
 }
 
+type KataShowIssueQuery struct {
+	// Ref Issue short ID, UID, or project#short ID
+	Ref string `json:"ref" validate:"required"`
+
+	// Project Project for a bare ref; empty selects the default project
+	Project *string `json:"project,omitempty"`
+
+	// WorkspaceAliasIdentity Registered workspace alias identity; use with workspace_alias_kind instead of project
+	WorkspaceAliasIdentity *string `json:"workspace_alias_identity,omitempty"`
+
+	// WorkspaceAliasKind Registered workspace alias kind: git or local
+	WorkspaceAliasKind *string `json:"workspace_alias_kind,omitempty"`
+}
+
+func (k KataShowIssueQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataListIssuesQuery struct {
+	// Project Project to read; empty selects the default project
+	Project *string `json:"project,omitempty"`
+
+	// WorkspaceAliasIdentity Registered workspace alias identity; use with workspace_alias_kind instead of project
+	WorkspaceAliasIdentity *string `json:"workspace_alias_identity,omitempty"`
+
+	// WorkspaceAliasKind Registered workspace alias kind: git or local
+	WorkspaceAliasKind *string `json:"workspace_alias_kind,omitempty"`
+
+	// Status Issue status filter: open (default), closed, or all
+	Status *string `json:"status,omitempty"`
+
+	// Unlimited Read the complete set instead of the first 200 issues
+	Unlimited *bool `json:"unlimited,omitempty"`
+}
+
+type KataPublicationQuery struct {
+	JobID      *int64     `json:"job_id,omitempty" validate:"omitempty,gte=1"`
+	ReviewUUID *uuid.UUID `json:"review_uuid,omitempty"`
+	Issue      *string    `json:"issue,omitempty"`
+	Project    *string    `json:"project,omitempty"`
+}
+
+func (k KataPublicationQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if k.JobID != nil {
+		if err := typesValidator.Var(k.JobID, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("JobID", err)
+		}
+	}
+	if k.ReviewUUID != nil {
+		if v, ok := any(k.ReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type KataStatusQuery struct {
+	// ConnectionOnly Return connection configuration without contacting Kata
+	ConnectionOnly *bool `json:"connection_only,omitempty"`
+
+	// Project Project to check instead of the default project
+	Project *string `json:"project,omitempty"`
+
+	// WorkspaceAliasIdentity Registered workspace alias identity; use with workspace_alias_kind instead of project
+	WorkspaceAliasIdentity *string `json:"workspace_alias_identity,omitempty"`
+
+	// WorkspaceAliasKind Registered workspace alias kind: git or local
+	WorkspaceAliasKind *string `json:"workspace_alias_kind,omitempty"`
+}
+
 type ListReposQuery struct {
 	// Branch Filter to repos with jobs on this branch
 	Branch *string `json:"branch,omitempty"`
