@@ -29,6 +29,11 @@ vi.mock("../../stores/context", () => ({
 }));
 
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
+const loadRepositories = vi.hoisted(() => vi.fn());
+vi.mock("../../api/generated/web-ui/web-ui", () => ({
+  getWebRepositories: loadRepositories,
+  reviewWebRepository: vi.fn(),
+}));
 // jsdom has no layout, so this observer models the table's scroll area: the
 // end sentinel is in view while fewer rows than `rowsThatFit` are rendered, or
 // when the user has scrolled to the end and no rows have been added since.
@@ -216,6 +221,17 @@ describe("JobTable infinite scroll", () => {
   it("removes first review actions after a job appears", async () => {
     let pending = Promise.resolve();
     let jobs: ReviewJob[] = [];
+    loadRepositories.mockResolvedValue({
+      repositories: [
+        {
+          name: "project",
+          root_path: "/project",
+          paused: false,
+          head_sha: "abc123456789",
+          head_subject: "latest change",
+        },
+      ],
+    });
     mountTable(async () => {
       await pending;
       return {
@@ -225,7 +241,7 @@ describe("JobTable infinite scroll", () => {
         stats: { done: 0, closed: 0, open: 0 },
       };
     });
-    await screen.findByText("No reviews yet");
+    await screen.findByRole("button", { name: "Review latest commit" });
     jobs = [makeJob(1)];
     const reload = Promise.withResolvers<void>();
     pending = reload.promise;
