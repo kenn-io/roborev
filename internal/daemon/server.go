@@ -5080,8 +5080,12 @@ func writeHumaNDJSON(writer io.Writer, v any) bool {
 }
 
 func syncCompletePayload(stats *storage.SyncStats, includeType bool) map[string]any {
+	message := "Sync completed"
+	if stats.UploadsRemaining {
+		message = "Sync incomplete: more work is waiting. Run `roborev sync now` again or wait for the next background sync"
+	}
 	payload := map[string]any{
-		"message": "Sync completed",
+		"message": message,
 		"pushed": map[string]int{
 			"jobs":      stats.PushedJobs,
 			"reviews":   stats.PushedReviews,

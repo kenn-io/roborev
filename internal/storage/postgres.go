@@ -855,9 +855,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	for i, c := range commits {
 		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
 		if err != nil {
-			if firstErr == nil || !syncDataError(err) {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		ids[i], success[i] = id, true
@@ -1788,44 +1786,33 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
 
-	br := p.pool.SendBatch(ctx, batch)
-
 	success := make([]bool, len(responses))
-	var firstErr error
-	for i := range responses {
-		_, err := br.Exec()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+	err := p.pool.SendBatch(ctx, batch).Close()
+	if err == nil {
+		for i := range success {
+			success[i] = true
 		}
-		success[i] = true
+		return success, nil
 	}
-	if err := br.Close(); err != nil && firstErr == nil {
-		firstErr = err
+	if len(responses) == 1 {
+		return success, err
 	}
-	if firstErr != nil {
-		return p.insertResponsesIndividually(ctx, responses)
-	}
+	return p.insertResponsesIndividually(ctx, responses)
+}
 
-	return success, firstErr
+func preferredSyncError(first, next error) error {
+	if first == nil || (syncDataError(first) && !syncDataError(next)) {
+		return next
+	}
+	return first
 }
 
 func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
 	success := make([]bool, len(responses))
 	var firstErr error
-	for i, r := range responses {
-		_, err := p.pool.Exec(ctx, `
-			INSERT INTO responses (
-				uuid, job_uuid, responder, response, source, source_machine_id, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (uuid) DO NOTHING
-		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+	for i, response := range responses {
+		if err := p.InsertResponse(ctx, response); err != nil {
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		success[i] = true
@@ -1890,24 +1877,18 @@ func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs
 	for i, jw := range jobs {
 		batch := &pgx.Batch{}
 		if err := queueJobUpsert(batch, jw); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		br := p.pool.SendBatch(ctx, batch)
 		_, execErr := br.Exec()
 		closeErr := br.Close()
 		if execErr != nil {
-			if firstErr == nil {
-				firstErr = execErr
-			}
+			firstErr = preferredSyncError(firstErr, execErr)
 			continue
 		}
 		if closeErr != nil {
-			if firstErr == nil {
-				firstErr = closeErr
-			}
+			firstErr = preferredSyncError(firstErr, closeErr)
 			continue
 		}
 		success[i] = true

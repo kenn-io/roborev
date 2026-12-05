@@ -127,6 +127,21 @@ func TestInitialSyncProgressAndStalledPasses(t *testing.T) {
 				cur.reviewJob++
 			}
 		}},
+		{"comment progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.comment++
+			}
+		}},
+		{"refused comment progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.refusedComments = map[int64]struct{}{1: {}}
+			}
+		}},
+		{"acknowledged progress resets stalled count", 0, func(cur *pushCursor, attempt int) {
+			if attempt == 3 {
+				cur.acknowledged++
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -725,4 +740,10 @@ func TestSyncFailureReason(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, syncFailureReason(fmt.Errorf("sync: %w", tc.err)))
 	}
+}
+
+func TestUploadFailureMessage(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "PostgreSQL refused the upload; see daemon log", uploadFailureMessage(&pgconn.PgError{Code: "42703"}))
 }

@@ -68,8 +68,14 @@ roborev sync now       # Trigger immediate sync
 ```
 
 If the daemon is pushing a backlog, `roborev sync now` takes over after the
-current batch, pushes up to 500 items and pulls, then background sync pushes the
-rest.
+current batch, pushes up to 500 items of each kind, and pulls. If more work
+waits, it prints "Sync incomplete" above the totals and exits successfully. Run
+`roborev sync now` again or wait for background sync.
+
+If PostgreSQL refuses a job or comment for a reason other than its own data,
+`sync now` still pulls teammates' work, then fails with the reason. Items
+refused for their own data remain in the pending-push counts in `sync status`
+and retry on the next sync.
 
 If the daemon's stream ends before it reports completion, `sync now` returns an
 error. Retry `roborev sync now`, or run `roborev sync status` to check the
