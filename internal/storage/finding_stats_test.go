@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/json/v2"
 	"strings"
 	"testing"
@@ -815,4 +816,127 @@ func TestFindingStatsCleanReviewRetainsPartialSpend(t *testing.T) {
 	assert.Equal(t, 1, stats.Cost.JobsTotal)
 	assert.Zero(t, stats.Cost.JobsWithCost)
 	assert.False(t, stats.Cost.Complete)
+}
+
+func TestFindingStatsSeverityOrder(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{
+		{Severity: "low", Problem: "low bug", Fix: "repair"},
+		{Severity: "critical", Problem: "critical bug", Fix: "repair"},
+		{Severity: "medium", Problem: "medium bug", Fix: "repair"},
+		{Severity: "high", Problem: "high bug", Fix: "repair"},
+	})
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	keys := make([]string, len(stats.Rows))
+	for i, row := range stats.Rows {
+		keys[i] = row.Key
+	}
+	assert.Equal(t, []string{"critical", "high", "medium", "low"}, keys)
+}
+
+func TestFindingStatsMalformedSelectionHeader(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{
+		{Severity: "high", Problem: "unique bug", Fix: "repair"},
+	})
+	review, err := db.GetReviewByJobID(parent)
+	require.NoError(t, err)
+
+	badParented := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20 12:00:00")
+	require.NoError(t, db.SaveJobPrompt(badParented, "roborev-rebuttal-selection-v1:!\nbody"))
+
+	unknownMemberPayload := `{"review_uuid":"` + findingVersionText(review) + `","finding":"unique bug","extra":1}`
+	badSyncedPrompt := "roborev-rebuttal-selection-v1:" + base64.RawStdEncoding.EncodeToString([]byte(unknownMemberPayload)) + "\nbody"
+	badSynced := statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20 12:01:00")
+	_, err = db.Exec("UPDATE review_jobs SET parent_job_id=NULL WHERE id=?", badSynced)
+	require.NoError(t, err)
+	require.NoError(t, db.SaveJobPrompt(badSynced, badSyncedPrompt))
+
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	assert.Equal(1, stats.Rebuttals.Invalid, "malformed prefixed header on parented rebuttal counts as invalid")
+	assert.Zero(stats.Rebuttals.Unbound, "malformed header must not count as unbound")
+	assert.Zero(stats.Rebuttals.Valid)
+	assert.Equal(1, stats.Total.Unlabeled)
+}
+
+func TestFindingStatsRejectsNegativeMinSamples(t *testing.T) {
+	t.Parallel()
+	require.Error(t, ValidateFindingOptions(true, "severity", -1))
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	_, err := db.GetFindingStats(t.Context(), SummaryOptions{MinSamples: -1}, "severity")
+	require.Error(t, err)
+}
+
+func TestFindingStatsCIBranchIneligible(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	parent := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{
+		{Severity: "high", Problem: "unique bug", Fix: "repair"},
+	})
+	_, err := db.Exec("UPDATE review_jobs SET source=? WHERE id=?", JobSourceCIBranch, parent)
+	require.NoError(t, err)
+	review, err := db.GetReviewByJobID(parent)
+	require.NoError(t, err)
+	statsLabel(t, db, parent, findingVersionText(review), "unique bug", "confirmed", "2026-10-20 12:00:00")
+
+	stats, err := db.GetFindingStats(t.Context(), SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Rebuttals.Ineligible)
+	assert.Zero(t, stats.TierCoverage["R"].Findings)
+}
+
+func TestFindingReviewsQueryUsesAnalyticsIndex(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	for _, tc := range []struct {
+		name string
+		opts SummaryOptions
+	}{
+		{
+			name: "unscoped",
+			opts: SummaryOptions{
+				Since: time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC),
+				AsOf:  time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name: "repo and branch",
+			opts: SummaryOptions{
+				RepoPath: "/tmp/outcome-repo",
+				Branch:   "topic",
+				Since:    time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC),
+				AsOf:     time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, args := findingReviewsQuery(tc.opts)
+			rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+			require.NoError(t, err)
+			defer rows.Close()
+			var details []string
+			for rows.Next() {
+				var id, parent, notused int
+				var detail string
+				require.NoError(t, rows.Scan(&id, &parent, &notused, &detail))
+				details = append(details, detail)
+			}
+			require.NoError(t, rows.Err())
+			plan := strings.Join(details, "\n")
+			assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_analytics")
+		})
+	}
 }

@@ -229,6 +229,7 @@ func TestPrintFindingSummaryCleanReviewSpend(t *testing.T) {
 	}
 	printFindingSummary(cmd, &f)
 	assert.Contains(out.String(), "Total retained spend: ≥$2.00 (0/1 priced) (completed reviews only)")
+	assert.NotContains(out.String(), "Group")
 	out.Reset()
 	f.Cost = storage.CostAggregate{TotalUSD: 2, JobsTotal: 1, JobsWithCost: 1, Complete: true}
 	printFindingSummary(cmd, &f)
@@ -279,4 +280,13 @@ func TestSummaryFindingRequest(t *testing.T) {
 	assert.Contains(t, query, "by=agent")
 	assert.Contains(t, query, "min_samples=2")
 	assert.Contains(t, out.String(), "Finding outcomes by agent")
+
+	cmd = summaryCmd()
+	out.Reset()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--all", "--findings"})
+	require.NoError(t, cmd.Execute())
+	query = <-queries
+	assert.Contains(t, query, "findings=true")
+	assert.NotContains(t, query, "by=")
 }

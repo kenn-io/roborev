@@ -3,12 +3,16 @@ package rebuttal
 import (
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
+
+// ErrUnbound reports a rebuttal prompt that has no version-bound selection header.
+var ErrUnbound = errors.New("unbound rebuttal selection")
 
 // Selection binds one quoted excerpt to the immutable version of its review.
 // It is stored in the existing task prompt, not in comments or a new table.
@@ -43,8 +47,11 @@ func AssessmentPrompt(stored string) string {
 // create a version binding for an old prompt.
 func DecodeSelection(prompt string) (Selection, error) {
 	line, _, ok := strings.Cut(prompt, "\n")
-	if !ok || !strings.HasPrefix(line, selectionPrefix) {
-		return Selection{}, fmt.Errorf("unbound rebuttal selection")
+	if !strings.HasPrefix(line, selectionPrefix) {
+		return Selection{}, ErrUnbound
+	}
+	if !ok {
+		return Selection{}, fmt.Errorf("invalid selection: missing prompt body")
 	}
 	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(line, selectionPrefix))
 	if err != nil {
@@ -52,7 +59,7 @@ func DecodeSelection(prompt string) (Selection, error) {
 	}
 	var s Selection
 	if err = json.Unmarshal(raw, &s, json.RejectUnknownMembers(true)); err != nil {
-		return s, err
+		return Selection{}, err
 	}
 	if strings.TrimSpace(s.ReviewUUID) == "" || strings.TrimSpace(s.Finding) == "" {
 		return Selection{}, fmt.Errorf("invalid selection")

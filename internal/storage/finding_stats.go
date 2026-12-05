@@ -1,13 +1,15 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +104,9 @@ func ValidateFindingOptions(enabled bool, group string, minimum int) error {
 	if !enabled && (group != "" || minimum != 0) {
 		return fmt.Errorf("grouping and minimum samples require findings")
 	}
+	if minimum < 0 {
+		return fmt.Errorf("min_samples must be a positive integer")
+	}
 	switch group {
 	case "", "severity", "review-type", "agent", "model", "arm":
 		return nil
@@ -154,6 +159,41 @@ type findingExecutionCost struct {
 	cost CostAggregate
 }
 
+func (r *findingReview) isTierREligible() bool {
+	if r.kind == JobTypeSynthesis {
+		return false
+	}
+	return !(ReviewJob{Source: r.source, CIBaseBranch: r.ciBase}).IsCIReview()
+}
+
+func findingReviewsQuery(opts SummaryOptions) (string, []any) {
+	since := opts.Since.UTC().Format(time.RFC3339Nano)
+	asOf := opts.AsOf.UTC().Format(time.RFC3339Nano)
+	// Seek the finished window through idx_review_jobs_analytics with whole-second
+	// datetime bounds (a superset of the exact subsecond bounds checked in Go).
+	conditions := `j.status='done' AND j.finished_at IS NOT NULL AND COALESCE(j.panel_role,'')!='member'
+ AND (j.job_type IN ('review','range','dirty','synthesis') OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
+ OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))
+ AND datetime(j.finished_at)>=datetime(?) AND datetime(j.finished_at)<=datetime(?)
+ AND julianday(j.finished_at)>=julianday(?) AND julianday(j.finished_at)<=julianday(?)`
+	args := []any{since, asOf, since, asOf}
+	if opts.RepoPath != "" {
+		conditions += " AND r.root_path=?"
+		args = append(args, opts.RepoPath)
+	}
+	if opts.Branch != "" {
+		conditions += " AND j.branch=?"
+		args = append(args, opts.Branch)
+	}
+	query := `SELECT j.id, j.repo_id, COALESCE(j.uuid,''), COALESCE(j.panel_run_uuid,''),
+ COALESCE(rv.uuid,''), j.job_type, j.agent, COALESCE(j.model,''),
+ COALESCE(j.review_type,''), COALESCE(j.source,''), COALESCE(j.ci_base_branch,''),
+ j.finished_at, j.enqueued_at, COALESCE(rv.closed,0),
+ COALESCE(rv.verdict_bool=0,0), rv.structured_output
+ FROM review_jobs j INDEXED BY idx_review_jobs_analytics JOIN repos r ON r.id=j.repo_id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE ` + conditions + ` ORDER BY j.id`
+	return query, args
+}
+
 func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats, error) {
 	if err := ValidateFindingOptions(true, groupBy, opts.MinSamples); err != nil {
 		return nil, err
@@ -172,25 +212,8 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		UnavailableTiers: []string{"K", "D", "panel R"},
 		TierCoverage:     map[string]FindingOutcomeCounts{"R": {}},
 	}
-	conditions := `j.status='done' AND j.finished_at IS NOT NULL AND COALESCE(j.panel_role,'')!='member'
- AND (j.job_type IN ('review','range','dirty','synthesis') OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
- OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))
- AND julianday(j.finished_at)>=julianday(?) AND julianday(j.finished_at)<=julianday(?)`
-	args := []any{opts.Since.UTC().Format(time.RFC3339Nano), opts.AsOf.UTC().Format(time.RFC3339Nano)}
-	if opts.RepoPath != "" {
-		conditions += " AND r.root_path=?"
-		args = append(args, opts.RepoPath)
-	}
-	if opts.Branch != "" {
-		conditions += " AND j.branch=?"
-		args = append(args, opts.Branch)
-	}
-	rows, err := q.Query(`SELECT j.id, j.repo_id, COALESCE(j.uuid,''), COALESCE(j.panel_run_uuid,''),
- COALESCE(rv.uuid,''), j.job_type, j.agent, COALESCE(j.model,''),
- COALESCE(j.review_type,''), COALESCE(j.source,''), COALESCE(j.ci_base_branch,''),
- j.finished_at, j.enqueued_at, COALESCE(rv.closed,0),
- COALESCE(rv.verdict_bool=0,0), rv.structured_output
- FROM review_jobs j JOIN repos r ON r.id=j.repo_id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE `+conditions+` ORDER BY j.id`, args...)
+	query, args := findingReviewsQuery(opts)
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +305,7 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 		addReviewCounts(&f.Total, r)
 		// The R cohort is local standalone findings, not a promise that every
 		// stored session can still be resumed. K/D adapters remain unavailable.
-		if r.kind != JobTypeSynthesis && r.source != JobSourceCI && r.ciBase == "" {
+		if r.isTierREligible() {
 			cohort := f.TierCoverage["R"]
 			addReviewCounts(&cohort, r)
 			for _, e := range r.evidence {
@@ -324,7 +347,16 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 	for key := range cells {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	if groupBy == "severity" {
+		slices.SortFunc(keys, func(a, b string) int {
+			if c := cmp.Compare(config.SeverityRank(b), config.SeverityRank(a)); c != 0 {
+				return c
+			}
+			return cmp.Compare(a, b)
+		})
+	} else {
+		slices.Sort(keys)
+	}
 	for _, key := range keys {
 		c := cells[key]
 		finishFindingCounts(&c.FindingOutcomeCounts, minimum)
@@ -527,13 +559,13 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, bra
 		promptText, _ := text.(string)
 		selection, selectionErr := rebuttal.DecodeSelection(promptText)
 		r := byParent[parent.Int64]
-		if !parent.Valid {
+		if !parent.Valid && selectionErr == nil {
 			r = byVersion[selection.ReviewUUID]
 		}
 		if r == nil {
 			continue
 		}
-		if r.kind == JobTypeSynthesis || r.source == JobSourceCI || r.ciBase != "" {
+		if !r.isTierREligible() {
 			coverage.Ineligible++
 			continue
 		}
@@ -553,7 +585,11 @@ func applyFindingLabels(q querier, reviews []*findingReview, asOf time.Time, bra
 			continue
 		}
 		if selectionErr != nil {
-			coverage.Unbound++
+			if errors.Is(selectionErr, rebuttal.ErrUnbound) {
+				coverage.Unbound++
+			} else {
+				coverage.Invalid++
+			}
 			continue
 		}
 		assessment, e := rebuttal.Parse(output)

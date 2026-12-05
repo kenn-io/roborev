@@ -80,7 +80,9 @@ Examples:
 			params := generated.GetSummaryQuery{}
 			if findings {
 				params.Findings = new(generated.GetSummaryQueryFindings("true"))
-				params.By = new(groupBy)
+				if groupBy != "" {
+					params.By = new(groupBy)
+				}
 				params.MinSamples = new(fmt.Sprint(minSamples))
 			}
 			if repoPath != "" {
@@ -450,6 +452,10 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		}
 		cmd.Printf("  Total retained spend: %s (completed reviews only)\n", spend)
 	}
+	if len(f.Rows) == 0 {
+		cmd.Println()
+		return
+	}
 	showSpend := false
 	for _, r := range f.Rows {
 		if r.Cost.HasUsableSpend() {
@@ -492,7 +498,7 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		fmt.Fprintln(w)
 	}
 	_ = w.Flush()
-	if f.GroupBy == "severity" && len(f.Rows) > 0 {
+	if f.GroupBy == "severity" {
 		counted := "resolution counts"
 		if showSpend {
 			counted = "resolution and spend count"

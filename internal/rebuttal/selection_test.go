@@ -1,6 +1,8 @@
 package rebuttal
 
 import (
+	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
@@ -72,9 +74,27 @@ func FuzzMatchFinding(f *testing.F) {
 }
 
 func TestSelectionRejectsMalformedBindings(t *testing.T) {
-	for _, prompt := range []string{"old unbound prompt", "roborev-rebuttal-selection-v1:!\nbody", "roborev-rebuttal-selection-v1:e30\nbody", "roborev-rebuttal-selection-v1:eyJvdGhlciI6MX0\nbody"} {
-		_, err := DecodeSelection(prompt)
-		require.Error(t, err)
+	unknownMember := selectionPrefix + base64.RawStdEncoding.EncodeToString([]byte(`{"review_uuid":"v1","finding":"bug","extra":1}`)) + "\nbody"
+	truncated := selectionPrefix + base64.RawStdEncoding.EncodeToString([]byte(`{"review_uuid":"v1","finding":"bug"`)) + "\nbody"
+	for _, tc := range []struct {
+		name    string
+		prompt  string
+		unbound bool
+	}{
+		{name: "old unbound", prompt: "old unbound prompt", unbound: true},
+		{name: "missing newline", prompt: selectionPrefix + "e30", unbound: false},
+		{name: "bad base64", prompt: selectionPrefix + "!\nbody", unbound: false},
+		{name: "empty object", prompt: selectionPrefix + "e30\nbody", unbound: false},
+		{name: "unknown key only", prompt: selectionPrefix + "eyJvdGhlciI6MX0\nbody", unbound: false},
+		{name: "unknown member after review_uuid", prompt: unknownMember, unbound: false},
+		{name: "truncated json after fields", prompt: truncated, unbound: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := DecodeSelection(tc.prompt)
+			require.Error(t, err)
+			assert.Zero(t, got, "error must not leak partially decoded selection")
+			assert.Equal(t, tc.unbound, errors.Is(err, ErrUnbound))
+		})
 	}
 	_, err := EncodeSelection(Selection{ReviewUUID: "version", Finding: " \n"}, "body")
 	require.Error(t, err)

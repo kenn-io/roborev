@@ -1093,7 +1093,7 @@ roborev report summary --findings --by agent --min-samples 5
 | `--all` | Show summary across all repos (mutually exclusive with `--repo`) |
 | `--findings` | Include structured finding outcomes |
 | `--by <group>` | With `--findings`: `severity` (default), `review-type`, `agent`, `model`, or `arm` |
-| `--min-samples <n>` | With `--findings`: positive labeled sample threshold for displaying rates (default: `5`) |
+| `--min-samples <n>` | With `--findings`: minimum labeled findings (confirmed + refuted) for displaying rates (default: `5`) |
 | `--json` | Structured output for scripting |
 
 The summary includes:
