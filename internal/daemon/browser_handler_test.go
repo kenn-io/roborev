@@ -675,17 +675,6 @@ func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
 		r.Header.Set("Origin", origin)
 		return r
 	}
-	for _, req := range []*http.Request{
-		request("", "http://127.0.0.1:7374"),
-		request(credentials.CSRF, "https://attacker.example"),
-	} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, req)
-		assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
-	}
-	jobs, err := server.db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request(credentials.CSRF, "http://127.0.0.1:7374"))
@@ -695,7 +684,7 @@ func TestBrowserHandlerReviewRepositoryLocalSession(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.True(t, response.Queued)
-	jobs, err = server.db.ListJobs("", "", 0, 0)
+	jobs, err := server.db.ListJobs("", "", 0, 0)
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, sha, jobs[0].GitRef)

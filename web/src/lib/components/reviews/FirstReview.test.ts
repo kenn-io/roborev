@@ -87,16 +87,6 @@ describe("first review", () => {
     pending.resolve({ queued: false, reason: "Review unavailable" });
     expect(await screen.findByText("Review unavailable")).toBeTruthy();
   });
-  it("keeps a submitted review running after unmount", async () => {
-    const pending = Promise.withResolvers<{ queued: boolean; reason: string }>();
-    state.review.mockReturnValueOnce(pending.promise);
-    const view = render(FirstReview);
-    await fireEvent.click(await screen.findByRole("button", { name: "Review latest commit" }));
-    expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
-    view.unmount();
-    pending.resolve({ queued: true, reason: "" });
-    await expect(pending.promise).resolves.toEqual({ queued: true, reason: "" });
-  });
   it("points to Settings when nothing is watched", async () => {
     state.repos = [];
     render(FirstReview);

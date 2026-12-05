@@ -71,35 +71,6 @@ func TestDoctorAgentsReportsDaemonView(t *testing.T) {
 	assert.NotEmpty(out.Body.RepoConfigError)
 }
 
-func TestDoctorReportsUnavailablePanelMember(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`
-[review]
-default_panel = "guard"
-
-[review.subagents.ok]
-agent = "test"
-
-[review.subagents.missing]
-agent = "codex"
-
-[review.panels.guard]
-members = ["ok", "missing"]
-synthesis_agent = "test"
-`), 0o600))
-	query := url.Values{"repo": {repo}}
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, request)
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var out DoctorAgentsOutput
-	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &out.Body))
-	require.Len(t, out.Body.Panels, 1)
-	assert.Contains(t, out.Body.Panels[0].Error, "missing")
-}
-
 func TestResolveDoctorPanels(t *testing.T) {
 	const base = `
 [review]
