@@ -46,8 +46,9 @@ type agentHealthCache struct {
 	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, bool)
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
-	// repoPaths, when set, lists the watched checkouts whose own config may
-	// select an agent that works when the global one does not.
+	// repoPaths, when set, lists the watched checkouts. A manual review can
+	// only target one of them, so its availability follows the config each
+	// one selects, whatever the global agent can run.
 	repoPaths func() []string
 
 	mu              sync.Mutex
@@ -72,8 +73,10 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.refreshing = true
 	c.wg.Go(func() {
 		health, manualAvailable := c.run(c.ctx, cfg)
-		if !manualAvailable && c.repoPaths != nil {
-			manualAvailable = repoManualReviewAvailable(c.ctx, cfg, c.repoPaths())
+		if c.repoPaths != nil {
+			if paths := c.repoPaths(); len(paths) > 0 {
+				manualAvailable = repoManualReviewAvailable(c.ctx, cfg, paths)
+			}
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -133,17 +136,19 @@ func (c *agentHealthCache) stop() {
 
 // repoManualReviewAvailable reports whether a manual review can run in any of
 // the checkouts, using the config enqueue selects for each one's current
-// branch, its experiment assignment included.
+// branch (inferred from HEAD when detached), its experiment assignment
+// included.
 func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, paths []string) bool {
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			return false
 		}
-		arm, err := selectedReviewArm(cfg, path)
+		scoped := cfg.ForRepo(path)
+		arm, err := selectedReviewArm(scoped, path)
 		if err != nil {
 			continue
 		}
-		if _, manual := reviewArmsProblems(ctx, cfg, []config.ExperimentArmConfig{arm}); len(manual) == 0 {
+		if _, manual := reviewArmsProblems(ctx, scoped, []config.ExperimentArmConfig{arm}); len(manual) == 0 {
 			return true
 		}
 	}
@@ -151,7 +156,8 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, paths []
 }
 
 // selectedReviewArm returns the config a review of the checkout's current
-// branch runs with, the way enqueue selects it.
+// branch runs with, the way enqueue selects it. cfg is already scoped to the
+// checkout's project.
 func selectedReviewArm(cfg *config.Config, path string) (config.ExperimentArmConfig, error) {
 	repoCfg, raw, err := config.LoadRepoConfigWithRaw(path)
 	if err != nil {
@@ -161,7 +167,7 @@ func selectedReviewArm(cfg *config.Config, path string) (config.ExperimentArmCon
 		Workflow: config.ExperimentWorkflowReview,
 		Subject: config.ExperimentSubject{
 			Repository: config.ResolveRepoIdentity(path, nil),
-			Branch:     git.GetCurrentBranch(path),
+			Branch:     reviewBranch(path),
 		},
 		Global: cfg, Repo: repoCfg, RawRepo: raw,
 	})
@@ -169,6 +175,20 @@ func selectedReviewArm(cfg *config.Config, path string) (config.ExperimentArmCon
 		RepoConfig: sel.RepoConfig, Assignable: true,
 		Review: config.MergeReviewConfigFromConfig(sel.RepoConfig, cfg),
 	}, err
+}
+
+// reviewBranch returns the branch a review of HEAD is attributed to: the
+// checked-out branch, or for a detached HEAD the one enqueue infers from the
+// commit.
+func reviewBranch(path string) string {
+	if branch := git.GetCurrentBranch(path); branch != "" {
+		return branch
+	}
+	sha, err := git.ResolveSHA(path, "HEAD")
+	if err != nil {
+		return ""
+	}
+	return git.InferBranchForCommit(context.Background(), path, sha)
 }
 
 // reviewAgentProblems checks every kind of review the global config can start:
