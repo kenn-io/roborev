@@ -810,7 +810,7 @@ func (s *StateStore) recordPostToolUse(ctx context.Context, req Request) (Respon
 			queuePendingReminder(&st, PendingReminder{
 				TriggeredBy:         "failed_reviews",
 				Reason:              deferredReminderReason(buildFailedReviewReason(req, st, actionableReviewIDs), scope.WorktreeRoot),
-				Instruction:         customInstruction(req.Instruction),
+				Instruction:         CustomInstruction(req.Instruction),
 				TrackedRepoRoot:     scope.TrackedRepoRoot,
 				TrackedRepoIdentity: scope.TrackedRepoIdentity,
 				WorktreeRoot:        scope.WorktreeRoot,
@@ -825,7 +825,7 @@ func (s *StateStore) recordPostToolUse(ctx context.Context, req Request) (Respon
 			queuePendingReminder(&st, PendingReminder{
 				TriggeredBy:         "commit",
 				Reason:              deferredReminderReason(buildCommitReason(req, triggeringCommitCount, scope.WorktreeRoot, actionableReviewIDs), scope.WorktreeRoot),
-				Instruction:         customInstruction(req.Instruction),
+				Instruction:         CustomInstruction(req.Instruction),
 				TrackedRepoRoot:     scope.TrackedRepoRoot,
 				TrackedRepoIdentity: scope.TrackedRepoIdentity,
 				WorktreeRoot:        scope.WorktreeRoot,

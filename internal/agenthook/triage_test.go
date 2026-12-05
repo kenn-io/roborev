@@ -38,13 +38,14 @@ inside the user's current task, decline or disprove the rest with a recorded
 reason, and ask the user about anything that would grow the task. Then return
 to the work this reminder interrupted.`,
 	}
+	assert := assert.New(t)
 	for _, text := range legacy {
-		assert.True(t, IsBuiltinInstruction(text), "%q", text)
-		assert.Empty(t, customInstruction(text), "%q", text)
-		assert.Equal(t, DefaultInstruction, effectiveInstruction(text), "%q", text)
+		assert.True(IsBuiltinInstruction(text), "%q", text)
+		assert.Empty(CustomInstruction(text), "%q", text)
+		assert.Equal(DefaultInstruction, effectiveInstruction(text), "%q", text)
 		for _, ws := range []string{" ", "\n", "\r\n", "\t", "  \n  "} {
 			rewrapped := ws + strings.Join(strings.Fields(text), ws) + ws
-			assert.True(t, IsBuiltinInstruction(rewrapped), "instruction=%q whitespace=%q", text, ws)
+			assert.True(IsBuiltinInstruction(rewrapped), "instruction=%q whitespace=%q", text, ws)
 		}
 	}
 	customDOT := strings.Replace(DefaultInstruction, "Finish it first", "Finish it\nfirst", 1)
@@ -59,7 +60,7 @@ to the work this reminder interrupted.`,
 		{"Ask me.", false},
 		{"Resolve open roborev findings now.", false},
 	} {
-		assert.Equal(t, tc.builtin, IsBuiltinInstruction(tc.instruction), "%q", tc.instruction)
+		assert.Equal(tc.builtin, IsBuiltinInstruction(tc.instruction), "%q", tc.instruction)
 	}
 	for _, tc := range []struct{ input, effective, custom string }{
 		{DefaultInstruction, DefaultInstruction, ""},
@@ -67,8 +68,8 @@ to the work this reminder interrupted.`,
 		{customDOT, customDOT, customDOT},
 		{"Invoke the /roborev-fix skill after asking me.", "Invoke the /roborev-fix skill after asking me.", "Invoke the /roborev-fix skill after asking me."},
 	} {
-		assert.Equal(t, tc.effective, effectiveInstruction(tc.input))
-		assert.Equal(t, tc.custom, customInstruction(tc.input))
+		assert.Equal(tc.effective, effectiveInstruction(tc.input))
+		assert.Equal(tc.custom, CustomInstruction(tc.input))
 	}
 }
 
@@ -96,33 +97,48 @@ func TestDeferredReminderInstructionDelivery(t *testing.T) {
 	}
 }
 
-// renderDefaultDOT runs Graphviz on the built-in flow and returns its output.
-func renderDefaultDOT(t *testing.T) string {
+// parseDefaultDOTEdges extracts directed edges from DefaultInstruction's DOT
+// block without requiring Graphviz on PATH, and also validates Graphviz syntax
+// when dot is installed.
+func parseDefaultDOTEdges(t *testing.T) map[string][]string {
 	t.Helper()
-	path, err := exec.LookPath("dot")
-	if err != nil {
-		t.Skip("Graphviz dot is not installed")
-	}
 	_, body, ok := strings.Cut(DefaultInstruction, "~~~dot\n")
 	require.True(t, ok)
 	body, _, ok = strings.Cut(body, "\n~~~")
 	require.True(t, ok)
-	cmd := exec.CommandContext(t.Context(), path, "-Tplain")
-	cmd.Stdin = strings.NewReader(body)
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	return string(output)
+	if path, err := exec.LookPath("dot"); err == nil {
+		cmd := exec.CommandContext(t.Context(), path, "-Tplain")
+		cmd.Stdin = strings.NewReader(body)
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+	}
+	_, inner, ok := strings.Cut(body, "{")
+	require.True(t, ok)
+	inner, _, ok = strings.Cut(inner, "}")
+	require.True(t, ok)
+	edges := map[string][]string{}
+	for stmt := range strings.SplitSeq(inner, ";") {
+		lhs, rhs, hasArrow := strings.Cut(stmt, "->")
+		if !hasArrow || strings.ContainsAny(lhs, "[\"") {
+			continue
+		}
+		if idx := strings.IndexByte(rhs, '['); idx >= 0 {
+			rhs = rhs[:idx]
+		}
+		from := strings.TrimSpace(lhs)
+		to := strings.TrimSpace(rhs)
+		require.NotEmpty(t, from)
+		require.NotEmpty(t, to)
+		edges[from] = append(edges[from], to)
+	}
+	require.NotEmpty(t, edges)
+	return edges
 }
 
-// A report-only hold must end waiting for the user, while ordinary triage
-// returns to the interrupted work.
+// An unfinished user request must finish before the hold gate, a report-only
+// hold must end waiting for the user, and ordinary triage returns to work.
 func TestDefaultInstructionHoldPathWaits(t *testing.T) {
-	edges := map[string][]string{}
-	for line := range strings.SplitSeq(renderDefaultDOT(t), "\n") {
-		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "edge" {
-			edges[fields[1]] = append(edges[fields[1]], fields[2])
-		}
-	}
+	edges := parseDefaultDOTEdges(t)
 	reach := func(from string) (reached, terminals []string) {
 		seen := map[string]bool{from: true}
 		for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
@@ -141,6 +157,9 @@ func TestDefaultInstructionHoldPathWaits(t *testing.T) {
 		return reached, terminals
 	}
 	assert := assert.New(t)
+	assert.Equal([]string{"busy"}, edges["start"])
+	assert.Equal([]string{"finish", "hold"}, edges["busy"])
+	assert.Equal([]string{"hold"}, edges["finish"])
 	reached, terminals := reach("report")
 	assert.NotContains(reached, "resume")
 	assert.Equal([]string{"wait"}, terminals)

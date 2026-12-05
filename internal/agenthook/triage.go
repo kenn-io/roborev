@@ -24,13 +24,13 @@ digraph roborev_triage {
   resume [shape=oval label="Return to the interrupted work"];
   held [label="Run the completion command\nor tool, if given"];
   wait [shape=oval label="Wait for the user's decision"];
-  start -> hold;
+  start -> busy;
   busy -> finish [label="yes"];
-  busy -> scope [label="no"];
-  finish -> scope;
-  scope -> triage;
+  busy -> hold [label="no"];
+  finish -> hold;
   hold -> report [label="yes"];
-  hold -> busy [label="no"];
+  hold -> scope [label="no"];
+  scope -> triage;
   triage -> fix [label="reachable defect,\nsmall fix in the task"];
   triage -> decline [label="true, not worth it now"];
   triage -> invalid [label="stale, unreachable, wrong"];
@@ -91,7 +91,9 @@ func effectiveInstruction(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func customInstruction(s string) string {
+// CustomInstruction returns the trimmed custom instruction, or "" when s is
+// empty or matches a built-in default.
+func CustomInstruction(s string) string {
 	if IsBuiltinInstruction(s) {
 		return ""
 	}

@@ -764,7 +764,7 @@ func TestLocalAgentHookSurfacesDiagnosisOnStderr(t *testing.T) {
 	assert.Equal(t, "{}", stdout.String())
 }
 
-func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
+func TestHookRunnersClearBuiltinInstructionsForOlderDaemons(t *testing.T) {
 	t.Setenv(roborevagent.HookSuppressEnv, "")
 	var captured *agenthook.Request
 	oldPost := postAgentHook
@@ -775,17 +775,17 @@ func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T
 	t.Cleanup(func() { postAgentHook = oldPost })
 	opts := agenthook.DefaultOptions()
 	instructions := []struct {
-		name     string
-		value    string
-		injected string
+		name  string
+		value string
+		want  string
 	}{
 		{name: "current built-in", value: agenthook.DefaultInstruction},
 		{name: "saved legacy", value: "Invoke the $roborev-fix skill now."},
-		{name: "custom", value: "Custom injected instruction.", injected: "Custom injected instruction."},
+		{name: "custom", value: "  Custom reminder instruction.  ", want: "Custom reminder instruction."},
 	}
-	for _, event := range []string{"UserPromptSubmit", "SessionStart"} {
+	for _, event := range []string{"UserPromptSubmit", "SessionStart", "Stop"} {
 		for _, tc := range instructions {
-			t.Run(event+"/"+tc.name, func(t *testing.T) {
+			t.Run("local/"+event+"/"+tc.name, func(t *testing.T) {
 				captured = nil
 				opts.Instruction = tc.value
 				err := runLocalAgentHook(agenthook.AgentZcode, opts,
@@ -793,21 +793,43 @@ func TestZcodeInjectedEventsClearBuiltinInstructionsForOlderDaemons(t *testing.T
 					&bytes.Buffer{}, io.Discard)
 				require.NoError(t, err)
 				require.NotNil(t, captured)
-				assert.Equal(t, tc.injected, captured.Instruction)
+				assert.Equal(t, tc.want, captured.Instruction)
 			})
 		}
 	}
-
-	t.Run("Stop/current built-in", func(t *testing.T) {
-		captured = nil
-		opts.Instruction = agenthook.DefaultInstruction
-		err := runLocalAgentHook(agenthook.AgentZcode, opts,
-			strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop","cwd":"/repo"}`),
-			&bytes.Buffer{}, io.Discard)
-		require.NoError(t, err)
-		require.NotNil(t, captured)
-		assert.Equal(t, agenthook.DefaultInstruction, captured.Instruction)
-	})
+	for _, tc := range instructions {
+		t.Run("kit/Stop/"+tc.name, func(t *testing.T) {
+			captured = nil
+			opts.Instruction = tc.value
+			h := newRoborevAgentHookHandler(kitagenthook.AgentClaude, opts, io.Discard)
+			_, err := h.Stop(t.Context(), kitagenthook.StopInput{
+				CommonInput: kitagenthook.CommonInput{
+					SessionID:     "s1",
+					CWD:           "/repo",
+					HookEventName: kitagenthook.EventStop,
+				},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, captured)
+			assert.Equal(t, tc.want, captured.Instruction)
+		})
+		t.Run("kit/PostToolUse/"+tc.name, func(t *testing.T) {
+			captured = nil
+			opts.Instruction = tc.value
+			h := newRoborevAgentHookHandler(kitagenthook.AgentClaude, opts, io.Discard)
+			_, err := h.PostToolUse(t.Context(), kitagenthook.PostToolUseInput{
+				CommonInput: kitagenthook.CommonInput{
+					SessionID:     "s1",
+					CWD:           "/repo",
+					HookEventName: kitagenthook.EventPostToolUse,
+				},
+				ToolName: "Bash",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, captured)
+			assert.Equal(t, tc.want, captured.Instruction)
+		})
+	}
 }
 
 func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {

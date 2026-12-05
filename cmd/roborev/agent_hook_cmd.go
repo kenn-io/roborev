@@ -128,14 +128,10 @@ func runLocalAgentHook(agent kitagenthook.Agent, opts agenthook.Options, stdin i
 	if input.SessionID == "" {
 		return fmt.Errorf("decode %s input: missing session_id", displayName)
 	}
-	instruction := opts.Instruction
-	if input.HookEventName == "UserPromptSubmit" || input.HookEventName == "SessionStart" {
-		// Empty lets new daemons choose their built-in flow while old daemons
-		// retain task-first injected guidance instead of honoring a saved default.
-		if agenthook.IsBuiltinInstruction(instruction) {
-			instruction = ""
-		}
-	}
+	// Send "" for built-in defaults on every event so new daemons pick the
+	// current flow and older daemons fall back to their own prose defaults
+	// instead of joining a fenced diagram with trailing text on the fence line.
+	instruction := agenthook.CustomInstruction(opts.Instruction)
 	resp, err := postAgentHook(context.Background(), opts.RoborevServerAddr, agenthook.Request{
 		MCP:                   opts.MCP,
 		Agent:                 agent,
