@@ -257,7 +257,11 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 		full, err = client.ShowPublicationIssue(ctx, destination, issueRef)
 	}
 	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) || errors.Is(err, kata.ErrPublicationIdentityMismatch) {
-		issue, showErr := client.Show(ctx, ref)
+		show := client.Show
+		if errors.Is(err, kata.ErrPublicationIdentityMismatch) {
+			show = client.ShowMoved
+		}
+		issue, showErr := show(ctx, ref)
 		if showErr != nil {
 			return nil, kataProxyError(showErr)
 		}

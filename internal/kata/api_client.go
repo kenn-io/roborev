@@ -470,6 +470,16 @@ func splitRef(ref string) (project, id string, err error) {
 
 // Show returns one issue by short ID, UID, or project#short ID.
 func (c *APIClient) Show(ctx context.Context, ref string) (Issue, error) {
+	return c.show(ctx, ref, true)
+}
+
+// ShowMoved reads an issue reference while allowing Kata to return a moved issue.
+// Daemon inspection uses this only after publication identity mismatch.
+func (c *APIClient) ShowMoved(ctx context.Context, ref string) (Issue, error) {
+	return c.show(ctx, ref, false)
+}
+
+func (c *APIClient) show(ctx context.Context, ref string, validate bool) (Issue, error) {
 	project, id, err := splitRef(ref)
 	if err != nil {
 		return Issue{}, err
@@ -484,8 +494,19 @@ func (c *APIClient) Show(ctx context.Context, ref string) (Issue, error) {
 	}
 	// Kata accepts a ULID in either case and returns it in uppercase, and
 	// ParseRefs lowercases every ref it finds in a commit message.
-	if !strings.EqualFold(shown.Issue.ShortID, id) && !strings.EqualFold(shown.Issue.UID, id) {
+	if validate && !strings.EqualFold(shown.Issue.ShortID, id) && !strings.EqualFold(shown.Issue.UID, id) {
 		return Issue{}, fmt.Errorf("%w: Kata returned a different issue than %q", ErrInvalidResponse, id)
+	}
+	if !validate && shown.Issue.ProjectID > 0 {
+		var projects gen.ListProjectsResponseBody
+		if _, err := c.tr.do(ctx, http.MethodGet, "/api/v1/projects", nil, nil, nil, &projects, http.StatusOK); err == nil {
+			for _, candidate := range projects.Projects {
+				if candidate.ID == shown.Issue.ProjectID && candidate.Name != "" {
+					project = candidate.Name
+					break
+				}
+			}
+		}
 	}
 	return mapShownIssue(project, shown.Issue, shown.Labels, shown.Links)
 }
