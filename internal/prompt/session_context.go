@@ -10,6 +10,8 @@ import (
 
 type sessionInput = provenance.Input
 
+var _ = (*Builder).resolveSessionContext
+
 func (b *Builder) WithSessionContext() *Builder { next := *b; next.sessionContext = true; return &next }
 
 func (b *Builder) resolveSessionContext(inputs []sessionInput) *MarkdownSection {

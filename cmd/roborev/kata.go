@@ -49,7 +49,7 @@ func kataCmd() *cobra.Command {
 				} else if idErr == nil && id > 0 {
 					query.JobID = &id
 				} else if _, parseErr := uuid.Parse(args[0]); parseErr == nil { //nolint:forbidigo // Parse the user-supplied selector.
-					u, _ := uuid.Parse(args[0])
+					u, _ := uuid.Parse(args[0]) //nolint:forbidigo // CLI selector crosses from text to UUID here.
 					query.ReviewUUID = &u
 				} else {
 					query.Issue = &args[0]

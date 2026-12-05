@@ -4,6 +4,10 @@
 
 export type KataStatusParams = {
   /**
+   * Return connection configuration without contacting Kata
+   */
+  connection_only?: boolean;
+  /**
    * Project to check instead of the default project
    */
   project?: string;

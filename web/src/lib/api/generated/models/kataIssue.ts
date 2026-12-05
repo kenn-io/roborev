@@ -20,10 +20,12 @@ export interface KataIssue {
   labels: string[];
   metadata?: KataIssueMetadata;
   parent?: KataLinkPeer;
+  project?: string;
   project_uid?: string;
   publication_envelope?: PublicationEnvelope;
   qualified_id: string;
   related?: KataLinkPeer[];
+  reply_teammate?: string;
   roots?: KataRoot[];
   short_id: string;
   status: string;

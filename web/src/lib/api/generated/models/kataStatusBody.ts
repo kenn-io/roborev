@@ -21,7 +21,7 @@ export interface KataStatusBody {
   server_version?: string;
   /** Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready */
   state: string;
-  /** Whether the server stores typed comment replies (API schema 0.28.0 or later) */
+  /** Whether the server stores typed comment replies */
   supports_replies: boolean;
   /** Teammate name for roborev's own Kata writes */
   teammate?: string;
