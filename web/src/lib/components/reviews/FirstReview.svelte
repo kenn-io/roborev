@@ -104,8 +104,8 @@
       <Notice tone="warning" variant="inline" live={false}>
         <p>
           Some configured reviews cannot run. A repository may use a different
-          agent. Check your review settings and sign in to the agents they use.
-          To select Claude Code for reviews, run <code
+          agent. Check your configured review agents and sign in to the ones you
+          use. To select Claude Code for reviews, run <code
             >roborev config set review_agent claude-code --global</code
           >.
         </p>
