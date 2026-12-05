@@ -249,28 +249,45 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	assert.Empty(t, reviewAgentProblems(ctx, cfg), "a cancelled check does not run its probes")
 }
 
-func TestAgentHealthDefaultIgnoresBrokenPanel(t *testing.T) {
+func TestAgentHealthManualPanel(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`default_agent = "test"
+	for _, tc := range []struct {
+		name, defaultAgent, member string
+		available                  bool
+	}{
+		{"working panel", "codex", "test", true},
+		{"unavailable panel member", "test", "codex", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := fmt.Sprintf(`default_agent = %q
 [review]
 default_panel = "guard"
 [review.subagents.one]
-agent = "codex"
+agent = "test"
+[review.subagents.two]
+agent = %q
 [review.panels.guard]
-members = ["one"]
-`), 0o600))
-	cfg, err := config.LoadGlobalFrom(path)
-	require.NoError(t, err)
-	cache := newAgentHealthCache()
-	t.Cleanup(cache.stop)
-	_, checked := cache.observeDefaultStatus(cfg)
-	assert.False(t, checked)
-	cache.wait()
-	available, checked := cache.observeDefaultStatus(cfg)
-	assert.True(t, checked)
-	assert.True(t, available)
-	cache.wait()
-	assert.False(t, cache.observe(cfg).Healthy)
-	cache.wait()
+members = ["one", "two"]
+synthesis_agent = "test"
+`, tc.defaultAgent, tc.member)
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			cfg, err := config.LoadGlobalFrom(path)
+			require.NoError(t, err)
+			server := setupTestServer(t)
+			server.agentHealth.wait()
+			*server.configWatcher.Config() = *cfg
+			server.agentHealth.mu.Lock()
+			server.agentHealth.checked = false
+			server.agentHealth.mu.Unlock()
+			_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+			require.NoError(t, err)
+			server.agentHealth.wait()
+			out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			require.NoError(t, err)
+			assert.True(t, out.Body.ReviewAgentsChecked)
+			assert.Equal(t, tc.available, out.Body.ReviewAgentsAvailable)
+			server.agentHealth.wait()
+		})
+	}
 }

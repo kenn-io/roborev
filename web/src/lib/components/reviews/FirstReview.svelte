@@ -60,7 +60,7 @@
     if (pending[path]) return;
     pending[path] = true;
     delete errors[path];
-    const request = runtime.runCommand(
+    runtime.runCommand(
       executeRoborevRequest("review latest commit", (signal) =>
         reviewWebRepository({ root_path: path }, { signal }),
       ).pipe(
@@ -73,7 +73,6 @@
         Effect.ensuring(
           Effect.sync(() => {
             delete pending[path];
-            requests.delete(request);
             if (reviewQueued && Object.keys(pending).length === 0) {
               reviewQueued = false;
               stores.roborevJobs?.loadJobs();
@@ -92,7 +91,6 @@
         },
       },
     );
-    requests.add(request);
   }
 
   load();
@@ -102,14 +100,19 @@
 </script>
 
 <div class="first-review">
-  <EmptyState title={agentReady ? "No reviews yet" : "Reviews can't run yet"}>
+  <EmptyState
+    title={agentReady
+      ? "No reviews yet"
+      : "Manual review setup needs attention"}
+  >
     <div class="content">
       {#if !agentReady}
         <Notice tone="warning" variant="inline" live={false}>
           <p>
-            The default review agent is unavailable on the computer hosting this
-            page. A repository may use a different agent. Install an agent and
-            sign in. To select Claude Code for reviews, run <code
+            Some configured manual reviews cannot run on the computer hosting
+            this page. A repository may use a different agent. Check the review
+            settings and sign in to the configured agents. To select Claude Code
+            for reviews, run <code
               >roborev config set review_agent claude-code --global</code
             >.
           </p>

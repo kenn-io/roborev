@@ -527,8 +527,8 @@ func TestWebReviewAgentStatus(t *testing.T) {
 	server.agentHealth.mu.Lock()
 	server.agentHealth.checked = true
 	server.agentHealth.latest = storage.ComponentHealth{Name: "agents", Healthy: false}
-	server.agentHealth.defaultAvailable = false
-	server.agentHealth.runDefault = func(context.Context, *config.Config) bool { return false }
+	server.agentHealth.manualAvailable = false
+	server.agentHealth.runManual = func(context.Context, *config.Config) bool { return false }
 	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
 		return storage.ComponentHealth{Name: "agents", Healthy: false}
 	}

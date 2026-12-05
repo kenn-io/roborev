@@ -41,23 +41,23 @@ type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
 	// run performs one check; it is a field so tests can control it.
-	run        func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
-	runDefault func(ctx context.Context, cfg *config.Config) bool
+	run       func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
+	runManual func(ctx context.Context, cfg *config.Config) bool
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
 
-	mu               sync.Mutex
-	latest           storage.ComponentHealth
-	defaultAvailable bool
-	checked          bool
-	refreshing       bool
-	wg               sync.WaitGroup
+	mu              sync.Mutex
+	latest          storage.ComponentHealth
+	manualAvailable bool
+	checked         bool
+	refreshing      bool
+	wg              sync.WaitGroup
 }
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, runDefault: func(ctx context.Context, cfg *config.Config) bool {
-		return singleReviewAgentError(nil, cfg) == nil
+	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, runManual: func(ctx context.Context, cfg *config.Config) bool {
+		return len(reviewAgentProblemsForSources(ctx, cfg, doctorPanelSources[1:2])) == 0
 	}}
 }
 
@@ -70,7 +70,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.refreshing = true
 	c.wg.Go(func() {
 		health := c.run(c.ctx, cfg)
-		defaultAvailable := c.runDefault(c.ctx, cfg)
+		manualAvailable := c.runManual(c.ctx, cfg)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -78,7 +78,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			return
 		}
 		first := !c.checked
-		c.latest, c.defaultAvailable, c.checked = health, defaultAvailable, true
+		c.latest, c.manualAvailable, c.checked = health, manualAvailable, true
 		if first && c.onFirst != nil {
 			c.onFirst(health)
 		}
@@ -110,14 +110,14 @@ func (c *agentHealthCache) observeStatus(cfg *config.Config) (storage.ComponentH
 	return c.latest, true
 }
 
-func (c *agentHealthCache) observeDefaultStatus(cfg *config.Config) (bool, bool) {
+func (c *agentHealthCache) observeManualStatus(cfg *config.Config) (bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
 		return true, false
 	}
-	return c.defaultAvailable, true
+	return c.manualAvailable, true
 }
 
 // wait blocks until a running background check finishes.
@@ -135,6 +135,10 @@ func (c *agentHealthCache) stop() {
 // arm of an enabled review experiment. Each one runs the panel it selects, or
 // else the single review agent, the way enqueue resolves them.
 func reviewAgentProblems(ctx context.Context, cfg *config.Config) []string {
+	return reviewAgentProblemsForSources(ctx, cfg, doctorPanelSources)
+}
+
+func reviewAgentProblemsForSources(ctx context.Context, cfg *config.Config, sources []struct{ use, source string }) []string {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
 	if err != nil {
 		return []string{firstLine(err.Error())}
@@ -149,7 +153,7 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) []string {
 		if !arm.Assignable {
 			continue
 		}
-		for _, src := range doctorPanelSources {
+		for _, src := range sources {
 			if ctx.Err() != nil {
 				return problems
 			}
