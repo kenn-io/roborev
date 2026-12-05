@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -45,6 +46,9 @@ type agentHealthCache struct {
 	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, bool)
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
+	// repoPaths, when set, lists the watched checkouts whose own config may
+	// select an agent that works when the global one does not.
+	repoPaths func() []string
 
 	mu              sync.Mutex
 	latest          storage.ComponentHealth
@@ -68,6 +72,9 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.refreshing = true
 	c.wg.Go(func() {
 		health, manualAvailable := c.run(c.ctx, cfg)
+		if !manualAvailable && c.repoPaths != nil {
+			manualAvailable = repoManualReviewAvailable(c.ctx, cfg, c.repoPaths())
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -124,6 +131,46 @@ func (c *agentHealthCache) stop() {
 	c.wg.Wait()
 }
 
+// repoManualReviewAvailable reports whether a manual review can run in any of
+// the checkouts, using the config enqueue selects for each one's current
+// branch, its experiment assignment included.
+func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, paths []string) bool {
+	for _, path := range paths {
+		if ctx.Err() != nil {
+			return false
+		}
+		arm, err := selectedReviewArm(cfg, path)
+		if err != nil {
+			continue
+		}
+		if _, manual := reviewArmsProblems(ctx, cfg, []config.ExperimentArmConfig{arm}); len(manual) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// selectedReviewArm returns the config a review of the checkout's current
+// branch runs with, the way enqueue selects it.
+func selectedReviewArm(cfg *config.Config, path string) (config.ExperimentArmConfig, error) {
+	repoCfg, raw, err := config.LoadRepoConfigWithRaw(path)
+	if err != nil {
+		return config.ExperimentArmConfig{}, err
+	}
+	sel, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+		Workflow: config.ExperimentWorkflowReview,
+		Subject: config.ExperimentSubject{
+			Repository: config.ResolveRepoIdentity(path, nil),
+			Branch:     git.GetCurrentBranch(path),
+		},
+		Global: cfg, Repo: repoCfg, RawRepo: raw,
+	})
+	return config.ExperimentArmConfig{
+		RepoConfig: sel.RepoConfig, Assignable: true,
+		Review: config.MergeReviewConfigFromConfig(sel.RepoConfig, cfg),
+	}, err
+}
+
 // reviewAgentProblems checks every kind of review the global config can start:
 // post-commit and manual reviews, in the default arm and in the experimental
 // arm of an enabled review experiment. Each one runs the panel it selects, or
@@ -135,6 +182,14 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, man
 		problem := []string{firstLine(err.Error())}
 		return problem, problem
 	}
+	return reviewArmsProblems(ctx, cfg, arms)
+}
+
+// reviewArmsProblems returns the problems of each assignable arm for every
+// kind of review, and separately those a manual review meets.
+func reviewArmsProblems(
+	ctx context.Context, cfg *config.Config, arms []config.ExperimentArmConfig,
+) (problems, manual []string) {
 	add := func(list *[]string, problem string) {
 		if !slices.Contains(*list, problem) {
 			*list = append(*list, problem)

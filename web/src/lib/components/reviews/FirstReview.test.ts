@@ -74,10 +74,8 @@ describe("first review", () => {
       screen.getByRole("link", { name: "Install Claude Code" }),
     ).toBeTruthy();
     expect(await screen.findByText("Automatic reviews paused")).toBeTruthy();
-    await fireEvent.click(
-      screen.getAllByRole("button", { name: "Review latest commit" })[1],
-    );
-    expect(state.review).toHaveBeenCalledWith("/other");
+    expect(screen.getByText("other")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
   });
   it("shows rows without a warning while the agent check runs", async () => {
     state.checked = false;
@@ -86,6 +84,14 @@ describe("first review", () => {
     expect(await screen.findByText("project")).toBeTruthy();
     expect(screen.getByText("No reviews yet")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Install Codex" })).toBeNull();
+  });
+  it("hides a pending repository action when no review agent is available", async () => {
+    state.available = false;
+    state.busy = new Set(["/project"]);
+    render(FirstReview);
+    expect(await screen.findByText("project")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Starting..." })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review latest commit" })).toBeNull();
   });
   it("starts a review of the latest commit", async () => {
     render(FirstReview);

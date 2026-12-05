@@ -619,6 +619,30 @@ func TestWebRepositoryReviewUsesRepositoryAgent(t *testing.T) {
 	assert.True(t, out.Body.Queued, out.Body.Reason)
 }
 
+func TestWebReviewAgentStatusUsesRepositoryAgent(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	server.configWatcher.Config().DefaultAgent = "unavailable-agent"
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	// Wait for the health check to observe the unavailable global agent.
+	_, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	server.agentHealth.wait()
+	out, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	require.NoError(t, err)
+	require.True(t, out.Body.ReviewAgentsChecked)
+	assert.True(t, out.Body.ReviewAgentsAvailable, "the repository's test agent can run manual reviews")
+
+	review, err := reviewWebRepository(ctx, server, repo.Path())
+	require.NoError(t, err)
+	assert.True(t, review.Body.Queued, review.Body.Reason)
+}
+
 func TestWebRepositoryReviewRejectsStaleNestedCheckout(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	parent := testutil.NewGitRepo(t)
@@ -698,6 +722,7 @@ func TestLockWebReviewRepoRemoved(t *testing.T) {
 	require.NotNil(t, out)
 	assert.Equal(t, http.StatusNotFound, out.Status)
 }
+
 func TestWebReviewAgentStatusUsesExperimentAgent(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	server.agentHealth.wait()
@@ -708,7 +733,7 @@ func TestWebReviewAgentStatusUsesExperimentAgent(t *testing.T) {
 		"review-test": {
 			Enabled: &enabled, Ratio: &ratio,
 			Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
-			Config: map[string]any{"review_agent": "test"},
+			Config:    map[string]any{"review_agent": "test"},
 		},
 	}
 	repo := testutil.NewGitRepo(t)
