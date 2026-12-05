@@ -248,6 +248,8 @@ export * from "./webRepository";
 export * from "./webRepositoryAddInputBody";
 export * from "./webRepositoryPausedInputBody";
 export * from "./webRepositoryRemoveInputBody";
+export * from "./webRepositoryReviewInputBody";
+export * from "./webReviewOutputBody";
 export * from "./webSessionCapabilities";
 export * from "./webSessionCredentials";
 export * from "./webSessionError";

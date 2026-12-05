@@ -13,14 +13,17 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 )
 
 type WebRepository struct {
-	Name     string `json:"name"`
-	RootPath string `json:"root_path"`
-	Paused   bool   `json:"paused"`
+	Name        string `json:"name"`
+	RootPath    string `json:"root_path"`
+	Paused      bool   `json:"paused"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	HeadSubject string `json:"head_subject,omitempty"`
 }
 
 type WebRepositories struct {
@@ -44,6 +47,12 @@ type WebRepositoryPausedInput struct {
 	}
 }
 
+type WebRepositoryReviewInput struct {
+	Body struct {
+		RootPath string `json:"root_path"`
+	}
+}
+
 type WebRepositoryRemoveInput struct {
 	Body struct {
 		RootPath string `json:"root_path"`
@@ -59,7 +68,18 @@ func requireLocalPrincipal(ctx context.Context) error {
 }
 
 func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebRepositoriesOutput, error) {
-	return s.webRepositories(ctx)
+	out, err := s.webRepositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out.Body.Repositories {
+		repo := &out.Body.Repositories[i]
+		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
+			repo.HeadSHA = head.SHA
+			repo.HeadSubject = head.Subject
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {
@@ -84,6 +104,24 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 		})
 	}
 	return out, nil
+}
+
+// watchedRepos lists the checkouts the web UI shows, with the identity stored
+// for each.
+func (s *Server) watchedRepos() []storage.Repo {
+	out, err := s.webRepositories(context.Background())
+	if err != nil {
+		return nil
+	}
+	repos := make([]storage.Repo, 0, len(out.Body.Repositories))
+	for _, shown := range out.Body.Repositories {
+		repo, err := s.db.GetRepoByPath(shown.RootPath)
+		if err != nil {
+			continue
+		}
+		repos = append(repos, *repo)
+	}
+	return repos
 }
 
 // humaAddWebRepository installs hooks in a checkout and registers it.
@@ -205,4 +243,61 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 	return s.webRepositories(ctx)
+}
+
+// humaReviewWebRepository queues a manual review of HEAD for a watched checkout.
+func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebRepositoryReviewInput) (*WebReviewOutput, error) {
+	if err := requireLocalPrincipal(ctx); err != nil {
+		return nil, err
+	}
+	repo, err := s.db.GetRepoByPath(input.Body.RootPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find repository: %v", err))
+	}
+	state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if state == storage.RepoReviewsRemoved {
+		return nil, huma.Error404NotFound("repository not found")
+	}
+	// A nested checkout that lost its .git resolves to its parent, which
+	// enqueue would then review in its place.
+	if root, err := gitrepo.Root(ctx, repo.RootPath); err != nil || !samePath(root, repo.RootPath) {
+		return nil, huma.Error404NotFound("checkout not found")
+	}
+	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
+	if err != nil {
+		return nil, err
+	}
+	out := &WebReviewOutput{}
+	switch body := result.Body.(type) {
+	case EnqueueSkippedResponse:
+		out.Body.Reason = body.Reason
+	case ErrorResponse:
+		out.Body.Reason = body.Error
+	default:
+		out.Body.Queued = true
+	}
+	return out, nil
+}
+
+type WebReviewOutput struct {
+	Body struct {
+		Queued bool   `json:"queued"`
+		Reason string `json:"reason"`
+	}
+}
+
+func samePath(a, b string) bool {
+	if resolved, err := filepath.EvalSymlinks(a); err == nil {
+		a = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(b); err == nil {
+		b = resolved
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
