@@ -127,10 +127,10 @@ cannot enable the feature.
 Roborev archives after the review completes, subject to these rules:
 
 - It attaches `roborev-rubric.<type>.<digest>.md` to every referenced issue in
-    the bound project. The name uses the first 16 SHA-256 characters; the
-    review records the full digest. A moved issue is skipped if it now belongs
-    to another project. A move between the last check and the attachment write
-    can still change the destination.
+    the bound project. The name uses the first 16 SHA-256 characters; the review
+    records the full digest. A moved issue is skipped if it now belongs to
+    another project. A move between the last check and the attachment write can
+    still change the destination.
 - Repeated reviews reuse an existing reference with the same name. Editing a
     rubric adds a new reference and retains the old ones. Concurrent archiving
     from separate machines can create duplicates.
