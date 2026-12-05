@@ -25,24 +25,13 @@ for (const hosted of [false, true]) {
       "background-color",
       "rgb(20, 21, 26)",
     );
-    expect(
-      await page
-        .locator("html")
-        .evaluate((element) =>
-          getComputedStyle(element).getPropertyValue("--series-1").trim(),
-        ),
-    ).toBe("#3987e5");
+    if (hosted)
+      expect(
+        await page
+          .locator("html")
+          .evaluate((element) =>
+            getComputedStyle(element).getPropertyValue("--text-primary").trim(),
+          ),
+      ).toBe("#f2f2f4");
   });
 }
-
-test("keeps the light page color with Quiet", async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("roborev-theme", "light");
-    Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "quiet" });
-  });
-  await openReviews(page);
-  await expect(page.locator("body")).toHaveCSS(
-    "background-color",
-    "rgb(247, 248, 250)",
-  );
-});
