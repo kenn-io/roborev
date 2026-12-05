@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
@@ -46,10 +47,10 @@ type agentHealthCache struct {
 	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, bool)
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
-	// repoPaths, when set, lists the watched checkouts. A manual review can
-	// only target one of them, so its availability follows the config each
-	// one selects, whatever the global agent can run.
-	repoPaths func() []string
+	// repos, when set, lists the watched checkouts. A manual review can only
+	// target one of them, so its availability follows the config each one
+	// selects, whatever the global agent can run.
+	repos func() []storage.Repo
 
 	mu              sync.Mutex
 	latest          storage.ComponentHealth
@@ -73,9 +74,9 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.refreshing = true
 	c.wg.Go(func() {
 		health, manualAvailable := c.run(c.ctx, cfg)
-		if c.repoPaths != nil {
-			if paths := c.repoPaths(); len(paths) > 0 {
-				manualAvailable = repoManualReviewAvailable(c.ctx, cfg, paths)
+		if c.repos != nil {
+			if repos := c.repos(); len(repos) > 0 {
+				manualAvailable = repoManualReviewAvailable(c.ctx, cfg, repos)
 			}
 		}
 		c.mu.Lock()
@@ -137,18 +138,22 @@ func (c *agentHealthCache) stop() {
 // repoManualReviewAvailable reports whether a manual review can run in any of
 // the checkouts, using the config enqueue selects for each one's current
 // branch (inferred from HEAD when detached), its experiment assignment
-// included.
-func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, paths []string) bool {
-	for _, path := range paths {
+// included. A path that is not the root of its own checkout is skipped, as
+// enqueue would review the enclosing checkout in its place.
+func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, repos []storage.Repo) bool {
+	for _, repo := range repos {
 		if ctx.Err() != nil {
 			return false
 		}
-		scoped := cfg.ForRepo(path)
-		arm, err := selectedReviewArm(scoped, path)
+		if root, err := gitrepo.Root(ctx, repo.RootPath); err != nil || !samePath(root, repo.RootPath) {
+			continue
+		}
+		scoped := cfg.ForRepo(repo.RootPath)
+		arm, err := selectedReviewArm(scoped, repo)
 		if err != nil {
 			continue
 		}
-		if _, manual := reviewArmsProblems(ctx, scoped, []config.ExperimentArmConfig{arm}); len(manual) == 0 {
+		if _, manual := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm}); len(manual) == 0 {
 			return true
 		}
 	}
@@ -156,18 +161,23 @@ func repoManualReviewAvailable(ctx context.Context, cfg *config.Config, paths []
 }
 
 // selectedReviewArm returns the config a review of the checkout's current
-// branch runs with, the way enqueue selects it. cfg is already scoped to the
-// checkout's project.
-func selectedReviewArm(cfg *config.Config, path string) (config.ExperimentArmConfig, error) {
-	repoCfg, raw, err := config.LoadRepoConfigWithRaw(path)
+// branch runs with, the way enqueue selects it: under the identity stored for
+// the repository, or the one it resolves when none is stored yet. cfg is
+// already scoped to the checkout's project.
+func selectedReviewArm(cfg *config.Config, repo storage.Repo) (config.ExperimentArmConfig, error) {
+	repoCfg, raw, err := config.LoadRepoConfigWithRaw(repo.RootPath)
 	if err != nil {
 		return config.ExperimentArmConfig{}, err
+	}
+	identity := repo.Identity
+	if identity == "" {
+		identity = config.ResolveRepoIdentity(repo.RootPath, nil)
 	}
 	sel, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
 		Workflow: config.ExperimentWorkflowReview,
 		Subject: config.ExperimentSubject{
-			Repository: config.ResolveRepoIdentity(path, nil),
-			Branch:     reviewBranch(path),
+			Repository: identity,
+			Branch:     reviewBranch(repo.RootPath),
 		},
 		Global: cfg, Repo: repoCfg, RawRepo: raw,
 	})
@@ -202,13 +212,15 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, man
 		problem := []string{firstLine(err.Error())}
 		return problem, problem
 	}
-	return reviewArmsProblems(ctx, cfg, arms)
+	return reviewArmsProblems(ctx, cfg, "", arms)
 }
 
 // reviewArmsProblems returns the problems of each assignable arm for every
-// kind of review, and separately those a manual review meets.
+// kind of review, and separately those a manual review meets. A non-empty
+// repo is the checkout the reviews run in, whose own ACP agents panel members
+// can use.
 func reviewArmsProblems(
-	ctx context.Context, cfg *config.Config, arms []config.ExperimentArmConfig,
+	ctx context.Context, cfg *config.Config, repo string, arms []config.ExperimentArmConfig,
 ) (problems, manual []string) {
 	add := func(list *[]string, problem string) {
 		if !slices.Contains(*list, problem) {
@@ -228,7 +240,7 @@ func reviewArmsProblems(
 				if err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
 					problem = firstLine(err.Error())
 				}
-			} else if p := planDoctorPanel("", name, arm.RepoConfig, cfg); p.Error != "" {
+			} else if p := planDoctorPanel(repo, name, arm.RepoConfig, cfg); p.Error != "" {
 				problem = fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
 			} else if p.Synthesis.Error != "" {
 				problem = fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
