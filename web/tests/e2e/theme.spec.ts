@@ -17,14 +17,14 @@ for (const hosted of [false, true]) {
         "data-kit-theme",
         "quiet",
       );
-      expect(
-        await page
-          .locator("html")
-          .evaluate((element) =>
-            getComputedStyle(element).getPropertyValue("--text-primary").trim(),
-          ),
-      ).toBe("#f2f2f4");
     }
+    expect(
+      await page
+        .locator("html")
+        .evaluate((element) =>
+          getComputedStyle(element).getPropertyValue("--text-primary").trim(),
+        ),
+    ).toBe("#f2f2f4");
     await expect(page.locator("body")).toHaveCSS(
       "background-color",
       "rgb(12, 13, 16)",

@@ -56,7 +56,6 @@
 }
 
 :root.dark {
-  --text-primary: #ececee;
   --text-secondary: #b8bcc3;
   --text-muted: #8f949c;
 
