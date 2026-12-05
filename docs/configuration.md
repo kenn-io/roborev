@@ -975,9 +975,9 @@ runtime settings are rejected because workers resolve those after enqueue.
 Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
-An experiment ID is immutable. To change its ratio, workflows, or overlay,
-create a new versioned ID. A repository can enable or disable a definition from
-global config by overriding only `enabled`:
+An experiment ID is immutable. To change its ratio, workflows, overlay, or
+success bar, create a new versioned ID. A repository can enable or disable a
+definition from global config by overriding only `enabled`:
 
 ```toml
 # .roborev.toml
@@ -987,6 +987,133 @@ enabled = false
 
 At most one enabled experiment may apply to a workflow. Disabled experiments do
 not record assignments.
+
+Read an enrolled experiment with
+`roborev experiments report review-session-resumption-v1`. Reporting does not
+change enrollment. The
+[experiment report contract](/docs/commands/#experiment-reports) explains UTC
+assignment cohorts, equally weighted branch subjects, full panel spend,
+latest-retained-attempt limits, metric coverage, and exploratory comparisons.
+Finding-level labels remain unavailable. Free comparisons declare no overall
+winner. An optional success bar evaluates a declared objective:
+
+```toml
+[experiments.review-session-resumption-v1.success]
+metric = "cost_per_review"
+direction = "lower"
+min_effect = "20%"
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
+```
+
+Declare the bar before enrollment. `metric` must be one of the report's exact
+metric names. `direction` is `higher` or `lower`, including for descriptive
+metrics such as finding counts. `min_effect` is a nonnegative absolute number in
+metric units, such as `0.2`, or a percent string, such as `"20%"`. Quoted
+absolute numbers also work. A zero minimum still requires detected improvement.
+Guards accept only `<metric> <= <signed number>` or
+`<metric> >= <signed number>`, with an optional `%` after the number. They bound
+experiment-minus-default changes; they do not execute expressions.
+
+Percentages use `abs(default)` as the baseline. A zero baseline makes a relative
+primary effect or guard unavailable, even when both arms are zero. When you
+expect a zero default, use an absolute tolerance: `job_failure_rate <= +0.05`
+can be evaluated against a zero default, but `job_failure_rate <= +5%` cannot.
+The report reads the stored definition, so editing current configuration cannot
+change an enrolled bar. Adding or changing a success bar requires a new
+experiment ID; definitions without a bar keep their existing hashes. Success
+settings belong beside `config`, not inside the review overlay.
+
+The primary must show improvement with both p \<= 0.05 and a 95% interval
+excluding zero in the declared direction. Its conservative improvement bound
+must also meet `min_effect`; each guard's conservative interval endpoint must
+meet its bound. A `<=` guard uses the upper endpoint and a `>=` guard uses the
+lower endpoint. Integrity and allocation-ratio checks come first. Requested
+metrics with missing observations, incomplete coverage in either arm,
+insufficient subjects, or unavailable labels yield `not enough data`. Unrelated
+unavailable label metrics do not block a cost objective. Otherwise the report
+prints `bar met` or `bar not met`.
+
+After the integrity and ratio checks, any requirement that fails on available
+evidence makes the bar `bar not met`, even when other requirements are
+`not enough data`:
+
+- A job-failure or off-plan regression is detectable.
+- The primary has no detected improvement, or its raw improvement bound misses
+    `min_effect`. This holds even when a relative `min_effect` is unavailable
+    for a zero baseline. A detected improvement then gives `not enough data`
+    unless another requirement fails.
+- A guard's raw endpoint misses its bound.
+
+The bar's reason names the first failure in that order. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard keeps its own state and reason, so every failure and
+every unknown stays visible.
+
+An explicit guard, and a primary with a positive `min_effect`, needs evidence
+that the change is bounded. The bootstrap cannot provide it when an arm's values
+are all at one extreme, because resampling identical values always yields the
+same value. For the bounded rates `job_failure_rate`, `off_plan_rate`, and
+`fail_verdict_rate`, an all-zero arm's true rate could be above zero, and an
+all-100% arm's true rate could be below 100%. The report widens the endpoint for
+each arm whose extreme could hide an adverse change. A `lower` primary is
+checked like a `<=` guard at `-min_effect`, and a `higher` primary like a `>=`
+guard at `+min_effect`:
+
+| Bar | Experiment arm widens when | Default arm widens when |
+|---|---|---|
+| `<=` guard or `lower` primary (upper endpoint, widened up) | all zero | all 100% |
+| `>=` guard or `higher` primary (lower endpoint, widened down) | all 100% | all zero |
+
+- Each widening is the exact bound `1 - 0.025^(1/n)` for that arm's `n`
+    subjects: the one-sided 97.5% distance the true rate can lie above zero or
+    below 100%. The explanation describes a mean within `1e-9` of 1 as all 100%
+    to account for rounding.
+- When both arms widen, which needs opposite extremes, each bound uses half the
+    tail: `1 - 0.0125^(1/n)`, one-sided 98.75%.
+- An arm near an extreme, such as one failure in 71 subjects or nine zeros and
+    one 0.04, clears no more easily than the same cohort with that arm exactly
+    at the extreme. The report uses the less favorable of the arm's own endpoint
+    and that exact-extreme endpoint, which keeps the other arm's uncertainty.
+    The both-arms-at-opposite-extremes endpoint applies the same way, so an
+    all-zero arm against an arm near 100% can be held to it. With 10 subjects
+    per arm, for example, no `<=` bound below about `-0.29` clears. This rule
+    only orders results; it does not make the interval exact for arms with a few
+    events.
+- For other metrics, an all-zero arm in the endpoint-setting position (the
+    experiment arm for `<=` or `lower`, the default arm for `>=` or `higher`)
+    cannot bound the change, so the guard or positive-minimum primary reports
+    `not enough data`. All-100% values have no special meaning for these
+    metrics.
+
+A guard or primary that meets its bound only before widening reports
+`not enough data`, with a reason that names the arm or arms that set the bound,
+each arm's `n`, the one-sided confidence level, and the bound. A zero
+`min_effect` asks only for detected improvement, so the primary is not widened.
+A guard's tolerance is the change it allows in its adverse direction. With both
+arms all zero, or both all 100%, only one arm widens. Examples:
+
+| Subjects in the widened arm | Bound | Guard it can clear |
+|---|---|---|
+| 4 | about 60.2% | `<= +0.61`, for example |
+| 17 | about 19.5% | `<= +0.20` |
+| 36 | about 9.7% | `<= +0.10` |
+| 72 | about 5.0% | `<= +0.05` |
+
+A cohort near zero, such as one failure in 72 subjects, can still clear
+`<= +0.05` when both its own endpoint and the all-zero bound meet it. A
+tolerance of zero or less, such as `job_failure_rate <= +0`, never clears when
+both arms are all zero or both are all 100%, at any `n`. It clears only when the
+interval shows a favorable change larger than the widening, for example an
+experiment failure rate detectably below a nonzero default.
+
+The implicit reliability gate is separate from explicit guards. It asks only
+whether a job-failure or off-plan regression is detectable, so an all-zero or
+all-100% cohort passes it. Use that gate, or a positive tolerance with enough
+subjects, when you expect few failures.
+
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`. `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality.
 
 Review, CI metrics, and CI cost exports include an `experiments` field. It is an
 array of assignments when an experiment applies and `null` otherwise. Each
