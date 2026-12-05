@@ -254,7 +254,7 @@ func newServerWithLogs(
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
 	}
-	s.agentHealth.repoPaths = s.watchedRepoPaths
+	s.agentHealth.repos = s.watchedRepos
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
