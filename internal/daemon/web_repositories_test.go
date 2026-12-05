@@ -598,7 +598,6 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			repo.CommitFile("a.txt", "a", "change")
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-
 		}},
 		{"RejectsStaleNestedCheckout", false, func(t *testing.T, server *Server) {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
@@ -609,7 +608,6 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(stale, ".roborev.toml"), []byte("review_agent = \"test\"\n"), 0o600))
 			_, err := server.db.GetOrCreateRepo(stale)
 			require.NoError(t, err)
-
 		}},
 		{"UsesRepositoryACPPanel", true, func(t *testing.T, server *Server) {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
@@ -629,7 +627,6 @@ members = ["one"]
 			repo.CommitFile("a.txt", "a", "change")
 			_, err = server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-
 		}},
 		{"UsesProjectReasoning", true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
@@ -646,7 +643,6 @@ members = ["one"]
 			repo.CommitFile("a.txt", "a", "change")
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-
 		}},
 		{"UsesStoredRepositoryIdentity", true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
@@ -668,7 +664,6 @@ members = ["one"]
 			_, err := server.db.GetOrCreateRepo(repo.Path(), savedRemote, "remote")
 			require.NoError(t, err)
 			repo.Run("remote", "set-url", "origin", currentRemote)
-
 		}},
 		{"RejectsUnavailableRepositoryOverride", false, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
@@ -679,7 +674,6 @@ members = ["one"]
 			repo.CommitFile("a.txt", "a", "change")
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-
 		}},
 		{"UsesDetachedHeadExperiment", true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()

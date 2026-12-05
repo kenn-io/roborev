@@ -5,7 +5,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { Effect } from "effect";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
@@ -40,7 +48,7 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
-let onError: ReturnType<typeof vi.fn>;
+let onError: Mock<(msg: string) => void>;
 
 function defaultRepos() {
   return [
@@ -56,7 +64,7 @@ function defaultRepos() {
 
 beforeEach(() => {
   runtime = makeTestAppRuntime();
-  onError = vi.fn();
+  onError = vi.fn<(msg: string) => void>();
   jobs = createJobsStore({
     runtime,
     owner: "first-review-test",
