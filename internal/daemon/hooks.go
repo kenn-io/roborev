@@ -347,6 +347,7 @@ func interpolate(cmd string, event Event) string {
 		"{repo_name}", ShellEscape(event.RepoName),
 		"{sha}", ShellEscape(event.SHA),
 		"{agent}", ShellEscape(event.Agent),
+		"{rubric_sha256}", ShellEscape(derefString(event.RubricSHA256)),
 		"{verdict}", ShellEscape(event.Verdict),
 		"{findings}", ShellEscape(event.Findings),
 		"{error}", ShellEscape(event.Error),
@@ -623,6 +624,9 @@ func buildKataHookBody(event Event, commit kataCommit) string {
 	}
 	if event.Verdict != "" {
 		fmt.Fprintf(&b, "- verdict: %s\n", event.Verdict)
+	}
+	if id := storage.RubricID(event.ReviewType, event.RubricSHA256); id != "" {
+		fmt.Fprintf(&b, "- rubric: %s\n", id)
 	}
 	fmt.Fprintf(&b, "- event: %s\n", event.Type)
 	if !event.TS.IsZero() {
