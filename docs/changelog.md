@@ -35,6 +35,8 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 
 **New features**
 
+- Set up an optional Kata swarm to confirm or refute review findings with
+    independent evidence.
 - Prebuilt release binaries are now available on
     [PyPI](https://pypi.org/project/roborev/) for macOS, Linux, and Windows via
     `uv tool install roborev` or `pip install roborev`. See
