@@ -162,7 +162,7 @@ describe("first review", () => {
       state.review
         .mockReturnValueOnce(refused.promise)
         .mockReturnValueOnce(accepted.promise);
-      render(FirstReview);
+      const view = render(FirstReview);
       const buttons = await screen.findAllByRole("button", {
         name: "Review latest commit",
       });
@@ -172,10 +172,13 @@ describe("first review", () => {
       expect(await screen.findByText("Review unavailable")).toBeVisible();
       if (!overlap) await fireEvent.click(buttons[1]);
       expect(state.review).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Review unavailable")).toBeVisible();
       accepted.resolve({ queued: true, reason: "" });
       await waitFor(() =>
         expect(jobs.isRepositoryReviewPending("/other")).toBe(false),
       );
+      view.unmount();
+      expect(onError).toHaveBeenCalledWith("Review unavailable");
     },
   );
   it("points to Settings when nothing is watched", async () => {
