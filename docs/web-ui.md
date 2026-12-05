@@ -62,7 +62,7 @@ made with `make build`.
 
 ## Reviews Workspace
 
-When no reviews exist, local users can select **Review latest commit** beside a watched repository. If a configured manual review cannot run, the empty page links to installation instructions; a repository with its own agent can still run a review.
+When no manual review agent can run, the status reads **No review agent** and the empty Reviews page links to installation instructions; until the first review exists, local users can select **Review latest commit** beside each watched repository.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review

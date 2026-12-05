@@ -1,12 +1,17 @@
 import { Effect, Option } from "effect";
 import type { AppRuntime } from "../../runtime/runtime";
-import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
+import {
+  executeRoborevRequest,
+  RoborevHTTPError,
+  RoborevStreamError,
+} from "../../api/client";
 import { retryIdempotentRead } from "../../api/retry-policy";
 import {
   cancelJob as cancelJobRequest,
   listJobs,
   rerunJob as rerunJobRequest,
 } from "../../api/generated/jobs/jobs";
+import { reviewWebRepository } from "../../api/generated/web-ui/web-ui";
 import type {
   CancelJobOutputBody,
   JobStats,
@@ -185,6 +190,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let selectedReviewRevision = $state(0);
   let highlightedJobId = $state<number | undefined>(undefined);
   let rerunningJobIds = $state<Set<number>>(new Set());
+  let reviewingRepoPaths = $state<Set<string>>(new Set());
   let loadedLimit = DEFAULT_PAGE_LIMIT;
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
@@ -808,6 +814,45 @@ export function createJobsStore(opts: JobsStoreOptions) {
     });
   }
 
+  // Starts a review of a watched repository's latest commit. The store owns the
+  // request, so an empty state that refreshes or unmounts can neither cancel it
+  // nor send a second one, and a refusal still reaches the app's error notice.
+  function reviewLatestCommit(rootPath: string): void {
+    if (reviewingRepoPaths.has(rootPath)) return;
+    reviewingRepoPaths = new Set(reviewingRepoPaths).add(rootPath);
+    const review = executeRoborevRequest("review latest commit", () =>
+      reviewWebRepository({ root_path: rootPath }),
+    ).pipe(
+      Effect.tap((result) =>
+        Effect.sync(() => {
+          if (result.queued) loadJobs();
+          else opts.onError?.(result.reason);
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          const next = new Set(reviewingRepoPaths);
+          next.delete(rootPath);
+          reviewingRepoPaths = next;
+        }),
+      ),
+    );
+    opts.runtime.runCommand(review, {
+      operation: "review latest commit",
+      safeContext: { owner: opts.owner },
+      onFailure: (failure) =>
+        opts.onError?.(
+          failure instanceof RoborevHTTPError && failure.detail
+            ? failure.detail
+            : "Could not start the review.",
+        ),
+    });
+  }
+
+  function isReviewingRepo(rootPath: string): boolean {
+    return reviewingRepoPaths.has(rootPath);
+  }
+
   function isRerunning(id: number): boolean {
     return rerunningJobIds.has(id);
   }
@@ -1277,6 +1322,8 @@ export function createJobsStore(opts: JobsStoreOptions) {
     rerunJob,
     rerunJobEffect,
     isRerunning,
+    reviewLatestCommit,
+    isReviewingRepo,
     setSelectedJobId,
     selectJob,
     deselectJob,
