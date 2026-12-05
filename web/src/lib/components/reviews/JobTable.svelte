@@ -113,9 +113,6 @@
 </script>
 
 <div class="table-frame" bind:this={frame}>
-  {#if jobsStore?.hasLoadedJobs() && !showFirstReview}
-    <FirstReview empty={false} />
-  {/if}
   <!-- Scrollable regions need keyboard access. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div

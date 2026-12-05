@@ -62,6 +62,8 @@ made with `make build`.
 
 ## Reviews Workspace
 
+When no reviews exist, local users can select **Review latest commit** beside a watched repository. If the default review agent is unavailable, the empty page links to installation instructions; a repository with its own agent can still run a review.
+
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review
 toggle to narrow the list. Hiding closed reviews also hides failed and canceled
@@ -234,8 +236,6 @@ connection failures when loading jobs, reviews, branches, or analytics. If a
 refresh for the current filters fails, the page labels the existing snapshot as
 stale and offers a retry. It never displays results from old filters under a new
 filter selection.
-
-When no review agent is available, the Reviews page shows how to install one. If there are no reviews yet, use **Review latest commit** beside a watched repository to start one.
 
 ## Settings
 

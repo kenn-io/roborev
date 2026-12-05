@@ -41,20 +41,24 @@ type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
 	// run performs one check; it is a field so tests can control it.
-	run func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
+	run        func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
+	runDefault func(ctx context.Context, cfg *config.Config) bool
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
 
-	mu         sync.Mutex
-	latest     storage.ComponentHealth
-	checked    bool
-	refreshing bool
-	wg         sync.WaitGroup
+	mu               sync.Mutex
+	latest           storage.ComponentHealth
+	defaultAvailable bool
+	checked          bool
+	refreshing       bool
+	wg               sync.WaitGroup
 }
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth}
+	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, runDefault: func(ctx context.Context, cfg *config.Config) bool {
+		return singleReviewAgentError(nil, cfg) == nil
+	}}
 }
 
 // refreshLocked starts a background check unless one is running or the cache is
@@ -66,6 +70,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.refreshing = true
 	c.wg.Go(func() {
 		health := c.run(c.ctx, cfg)
+		defaultAvailable := c.runDefault(c.ctx, cfg)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -73,7 +78,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			return
 		}
 		first := !c.checked
-		c.latest, c.checked = health, true
+		c.latest, c.defaultAvailable, c.checked = health, defaultAvailable, true
 		if first && c.onFirst != nil {
 			c.onFirst(health)
 		}
@@ -103,6 +108,16 @@ func (c *agentHealthCache) observeStatus(cfg *config.Config) (storage.ComponentH
 		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}, false
 	}
 	return c.latest, true
+}
+
+func (c *agentHealthCache) observeDefaultStatus(cfg *config.Config) (bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshLocked(cfg)
+	if !c.checked {
+		return true, false
+	}
+	return c.defaultAvailable, true
 }
 
 // wait blocks until a running background check finishes.

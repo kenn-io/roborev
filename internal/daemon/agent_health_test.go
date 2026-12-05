@@ -248,3 +248,29 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	cancel()
 	assert.Empty(t, reviewAgentProblems(ctx, cfg), "a cancelled check does not run its probes")
 }
+
+func TestAgentHealthDefaultIgnoresBrokenPanel(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`default_agent = "test"
+[review]
+default_panel = "guard"
+[review.subagents.one]
+agent = "codex"
+[review.panels.guard]
+members = ["one"]
+`), 0o600))
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	_, checked := cache.observeDefaultStatus(cfg)
+	assert.False(t, checked)
+	cache.wait()
+	available, checked := cache.observeDefaultStatus(cfg)
+	assert.True(t, checked)
+	assert.True(t, available)
+	cache.wait()
+	assert.False(t, cache.observe(cfg).Healthy)
+	cache.wait()
+}

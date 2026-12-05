@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -526,6 +527,8 @@ func TestWebReviewAgentStatus(t *testing.T) {
 	server.agentHealth.mu.Lock()
 	server.agentHealth.checked = true
 	server.agentHealth.latest = storage.ComponentHealth{Name: "agents", Healthy: false}
+	server.agentHealth.defaultAvailable = false
+	server.agentHealth.runDefault = func(context.Context, *config.Config) bool { return false }
 	server.agentHealth.run = func(context.Context, *config.Config) storage.ComponentHealth {
 		return storage.ComponentHealth{Name: "agents", Healthy: false}
 	}
@@ -594,4 +597,41 @@ func TestWebReviewAgentStatusPending(t *testing.T) {
 	<-started
 	close(release)
 	server.agentHealth.wait()
+}
+
+func TestWebRepositoryReviewRejectsStaleNestedCheckout(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	parent := testutil.NewGitRepo(t)
+	parent.CommitFile("parent.txt", "parent", "parent")
+	nested := filepath.Join(parent.Path(), "nested")
+	require.NoError(t, os.Mkdir(nested, 0o755))
+	_, err := server.db.GetOrCreateRepo(nested)
+	require.NoError(t, err)
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath = nested
+	out, err := server.humaReviewWebRepository(ctx, input)
+	require.NoError(t, err)
+	assert.False(t, out.Body.Queued)
+	assert.Contains(t, out.Body.Reason, "checkout is no longer available")
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}
+
+func TestWebRepositoryReviewDoesNotRecreateDeletedRepository(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	checkout := testutil.NewGitRepo(t)
+	checkout.CommitFile("a.txt", "a", "change")
+	repo, err := server.db.GetOrCreateRepo(checkout.Path())
+	require.NoError(t, err)
+	deleteInput := &DeleteRepoInput{}
+	deleteInput.Body.RepoID = repo.ID
+	_, err = server.humaDeleteRepo(ctx, deleteInput)
+	require.NoError(t, err)
+	ctx = context.WithValue(ctx, webReviewRepoKey{}, repo)
+	out, err := server.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
+	require.NoError(t, err)
+	assert.NotEqual(t, http.StatusCreated, out.Status)
+	_, err = server.db.GetRepoByPath(checkout.Path())
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }

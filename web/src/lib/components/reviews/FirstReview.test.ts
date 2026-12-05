@@ -56,9 +56,9 @@ describe("first review", () => {
     state.ready = false;
     state.repos = [];
     render(FirstReview);
-    expect(screen.getByText("Review setup needs attention")).toBeTruthy();
+    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
     expect(
-      screen.getByText(/Check your configured review agents/),
+      screen.getByText(/default review agent is unavailable/),
     ).toBeTruthy();
     expect(
       screen.getByText("roborev config set review_agent claude-code --global"),
@@ -78,7 +78,7 @@ describe("first review", () => {
       { name: "other", root_path: "/other", paused: false },
     ];
     render(FirstReview);
-    expect(screen.getByText("Review setup needs attention")).toBeTruthy();
+    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
     expect(await screen.findByText("Automatic reviews paused")).toBeTruthy();
     expect(screen.getByText("other")).toBeTruthy();
     await fireEvent.click(
@@ -116,6 +116,30 @@ describe("first review", () => {
       { root_path: "/project" },
       expect.anything(),
     );
+  });
+  it("finishes both submissions before refreshing the jobs", async () => {
+    state.repos = [
+      { name: "project", root_path: "/project", paused: false },
+      { name: "other", root_path: "/other", paused: false },
+    ];
+    const first = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    const second = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    state.review
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(FirstReview);
+    const buttons = await screen.findAllByRole("button", {
+      name: "Review latest commit",
+    });
+    await fireEvent.click(buttons[0]);
+    await fireEvent.click(buttons[1]);
+    first.resolve({ queued: true, reason: "" });
+    await waitFor(() => expect(screen.getByText("Starting...")).toBeTruthy());
+    expect(state.reload).not.toHaveBeenCalled();
+    const options = state.review.mock.calls[1][1] as RequestInit;
+    expect(options.signal?.aborted).toBe(false);
+    second.resolve({ queued: true, reason: "" });
+    await waitFor(() => expect(state.reload).toHaveBeenCalledTimes(1));
   });
   it("shows why a review was skipped", async () => {
     state.review.mockResolvedValue({
