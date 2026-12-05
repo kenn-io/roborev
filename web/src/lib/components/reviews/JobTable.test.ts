@@ -257,6 +257,46 @@ describe("JobTable infinite scroll", () => {
     context.repositories = [];
   });
 
+  it("keeps submitted reviews running after an event refresh removes the empty state", async () => {
+    context.repositories = [
+      { name: "project", root_path: "/project", paused: false },
+      { name: "other", root_path: "/other", paused: false },
+    ];
+    const first = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    const second = Promise.withResolvers<{ queued: boolean; reason: string }>();
+    context.review
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    let jobs: ReviewJob[] = [];
+    const api = mountTable(async () => ({
+      jobs,
+      has_more: false,
+      next_cursor: null,
+      stats: { done: 0, closed: 0, open: 0 },
+    }));
+    const buttons = await screen.findAllByRole("button", {
+      name: "Review latest commit",
+    });
+    await fireEvent.click(buttons[0]);
+    await fireEvent.click(buttons[1]);
+    const options = (
+      context.review.mock.calls as unknown as [unknown, RequestInit][]
+    )[1][1];
+    first.resolve({ queued: true, reason: "" });
+    jobs = [makeJob(1)];
+    context.jobs?.loadJobs();
+    await vi.waitFor(() => expect(renderedRows()).toBe(1));
+    expect(options.signal?.aborted).toBe(false);
+    const calls = api.mock.calls.length;
+    second.resolve({ queued: true, reason: "" });
+    await vi.waitFor(() =>
+      expect(api.mock.calls.length).toBeGreaterThan(calls),
+    );
+    context.repositories = [];
+    context.review.mockReset().mockResolvedValue({ queued: true, reason: "" });
+  });
+
   it("hides first-review guidance before the first load", () => {
     context.jobs = createJobsStore({
       api: {

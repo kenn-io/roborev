@@ -56,9 +56,11 @@ describe("first review", () => {
     state.ready = false;
     state.repos = [];
     render(FirstReview);
-    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
     expect(
-      screen.getByText(/default review agent is unavailable/),
+      screen.getByText("Manual review setup needs attention"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Some configured manual reviews cannot run/),
     ).toBeTruthy();
     expect(
       screen.getByText("roborev config set review_agent claude-code --global"),
@@ -78,7 +80,9 @@ describe("first review", () => {
       { name: "other", root_path: "/other", paused: false },
     ];
     render(FirstReview);
-    expect(screen.getByText("Reviews can't run yet")).toBeTruthy();
+    expect(
+      screen.getByText("Manual review setup needs attention"),
+    ).toBeTruthy();
     expect(await screen.findByText("Automatic reviews paused")).toBeTruthy();
     expect(screen.getByText("other")).toBeTruthy();
     await fireEvent.click(
