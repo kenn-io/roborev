@@ -316,10 +316,10 @@ func TestArchiveRubricReportsBindingAndAttachmentFailures(t *testing.T) {
 	}
 }
 
-func TestArchiveRubricDeadlineStopsPass(t *testing.T) {
+func TestArchiveRubricCancellationStopsPass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fake := &blockedArchiveClient{FakeClient: &katatest.FakeClient{}, started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
-		ctx, cancel := context.WithTimeout(t.Context(), rubricArchiveTimeout)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var failures []error
 		done := make(chan struct{})
@@ -328,9 +328,9 @@ func TestArchiveRubricDeadlineStopsPass(t *testing.T) {
 			close(done)
 		}()
 		<-fake.started
-		time.Sleep(rubricArchiveTimeout)
+		cancel()
 		<-done
 		require.Len(t, failures, 1)
-		assert.ErrorIs(t, failures[0], context.DeadlineExceeded)
+		assert.ErrorIs(t, failures[0], context.Canceled)
 	})
 }
