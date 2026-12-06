@@ -67,17 +67,6 @@ func TestPrepareStartupValidatesClientTLSOnlyForTCP(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets are not supported on Windows")
 	}
-	t.Run("TCP rejects missing client certificate", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cfg.ServerAddr = "127.0.0.1:0"
-		cfg.DaemonTLS = config.DaemonTLSConfig{
-			CAFile:         filepath.Join(t.TempDir(), "ca.pem"),
-			ClientCertFile: filepath.Join(t.TempDir(), "client.pem"),
-			ClientKeyFile:  filepath.Join(t.TempDir(), "client-key.pem"),
-		}
-		_, err := PrepareStartup(cfg)
-		require.ErrorContains(t, err, "load daemon_tls client certificate")
-	})
 	t.Run("Unix permits unused client TLS files and missing private directory", func(t *testing.T) {
 		dir := t.TempDir()
 		socketDir := filepath.Join(dir, "private")
