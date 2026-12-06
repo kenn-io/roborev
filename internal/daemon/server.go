@@ -2658,7 +2658,9 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
-	resp.Body.ReviewAgentsAvailable = s.agentHealth.observeManual(s.configWatcher.Config())
+	availability := s.agentHealth.observeAvailability(s.configWatcher.Config())
+	resp.Body.ReviewAgentsAvailable = availability.manual
+	resp.Body.AutomaticReviewAgentsAvailable = availability.automatic
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy

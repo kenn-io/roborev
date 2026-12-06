@@ -31,6 +31,7 @@ vi.mock("../../stores/context", () => ({
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 const loadRepositories = vi.hoisted(() => vi.fn());
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
+  addWebRepository: vi.fn(),
   getWebRepositories: loadRepositories,
   reviewWebRepository: vi.fn(),
 }));
@@ -227,6 +228,7 @@ describe("JobTable infinite scroll", () => {
           name: "project",
           root_path: "/project",
           paused: false,
+          post_commit_hook: true,
           head_sha: "abc123456789",
           head_subject: "latest change",
         },

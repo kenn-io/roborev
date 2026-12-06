@@ -510,11 +510,13 @@ describe("SettingsView repositories", () => {
     name: "app",
     root_path: "/work/app",
     paused: false,
+    post_commit_hook: true,
   };
   const lib: WebRepository = {
     name: "lib",
     root_path: "/work/lib",
     paused: false,
+    post_commit_hook: true,
   };
 
   beforeEach(() => {

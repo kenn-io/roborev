@@ -12,7 +12,7 @@
   import PlusIcon from "@lucide/svelte/icons/plus";
   import { Effect } from "effect";
   import { onDestroy } from "svelte";
-  import { SvelteMap } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
@@ -52,9 +52,15 @@
   let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined;
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
+  const hookRequests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
+  const installingHooks = new SvelteSet<string>();
+  const hookErrors = new SvelteMap<string, string>();
   const local = $derived(stores.getCapabilities().rerunJob);
-  const noAgent = $derived(
+  const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
+  );
+  const automaticNoAgent = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -62,11 +68,16 @@
     stores.roborevDaemon?.getWasEverAvailable() ?? true,
   );
   const reviewing = $derived(
-    repositories?.filter((repo) => !repo.paused).length ?? 0,
+    repositories?.filter((repo) => !repo.paused && repo.post_commit_hook) ?? [],
   );
-  // A commit starts a review only when an agent can run and some repository
-  // has automatic reviews on; until then the page walks through setup.
-  const ready = $derived(!noAgent && reviewing > 0);
+  const missingHook = $derived(
+    repositories?.filter((repo) => !repo.paused && !repo.post_commit_hook) ??
+      [],
+  );
+  // A commit starts a review only when an automatic review agent can run and
+  // some unpaused repository has an active post-commit hook; until then the
+  // page walks through setup.
+  const ready = $derived(!automaticNoAgent && reviewing.length > 0);
   // Each repository's own refusal, so retrying one leaves another's visible.
   const reviewErrors = new SvelteMap<string, string>();
   let destroyed = false;
@@ -152,6 +163,7 @@
             path = "";
             // Only the repository list reports each one's latest commit.
             load();
+            stores.roborevDaemon?.loadStatus();
           }),
         ),
         Effect.ensuring(
@@ -173,6 +185,46 @@
     );
   }
 
+  function installHook(rootPath: string): void {
+    if (installingHooks.has(rootPath) || adding) return;
+    installingHooks.add(rootPath);
+    hookErrors.delete(rootPath);
+    const hookRequest = runtime.runCommand(
+      executeRoborevRequest("install post-commit hook", (signal) =>
+        addWebRepository({ path: rootPath }, { signal }),
+      ).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            repositories = result.repositories;
+            hookErrors.delete(rootPath);
+            // Only the repository list reports each one's latest commit.
+            load();
+            stores.roborevDaemon?.loadStatus();
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            installingHooks.delete(rootPath);
+            hookRequests.delete(hookRequest);
+          }),
+        ),
+      ),
+      {
+        operation: "install post-commit hook",
+        safeContext: {},
+        onFailure: (failure) => {
+          hookErrors.set(
+            rootPath,
+            failure instanceof RoborevHTTPError && failure.detail
+              ? failure.detail
+              : "Could not install the post-commit hook.",
+          );
+        },
+      },
+    );
+    hookRequests.add(hookRequest);
+  }
+
   async function copyPrompt(): Promise<void> {
     if (!(await copyToClipboard(setupPrompt)) || destroyed) return;
     promptCopied = true;
@@ -189,6 +241,7 @@
     }
     request?.interrupt();
     addRequest?.interrupt();
+    for (const hookRequest of hookRequests) hookRequest.interrupt();
   });
 </script>
 
@@ -205,8 +258,9 @@
     {#if ready}
       <h2>No reviews yet</h2>
       <p class="description">
-        New commits in these repositories are reviewed as you make them. Start
-        with the latest one.
+        New commits in these repositories are reviewed as you make them.{#if !manualNoAgent}
+          Start with the latest one.{:else}
+          Manual reviews can't run with the current agent settings.{/if}
       </p>
       {#each [...reviewErrors] as [rootPath, message] (rootPath)}
         <Notice tone="error" variant="inline" {message} />
@@ -228,10 +282,10 @@
             {#if local}
               <Button
                 size="sm"
-                tone={index === 0 ? "info" : "neutral"}
-                surface={index === 0 ? "solid" : "outline"}
+                tone={index === 0 && !manualNoAgent ? "info" : "neutral"}
+                surface={index === 0 && !manualNoAgent ? "solid" : "outline"}
                 label={busy ? "Starting..." : "Review latest commit"}
-                disabled={busy}
+                disabled={busy || manualNoAgent}
                 onclick={() => review(repo.root_path)}
               />
             {/if}
@@ -245,7 +299,7 @@
           </li>
         {/if}
       </ul>
-      {#if !local}
+      {#if !local && !manualNoAgent}
         <p class="description">
           To review the latest commit, run this in the repository on the
           computer hosting this page:
@@ -265,8 +319,8 @@
       </p>
       <ol class="steps">
         <li class="step" aria-label="Review agent">
-          <span class="marker" class:done={!noAgent} aria-hidden="true"
-            >{#if noAgent}1{:else}<CheckIcon
+          <span class="marker" class:done={!automaticNoAgent} aria-hidden="true"
+            >{#if automaticNoAgent}1{:else}<CheckIcon
                 size={14}
                 aria-hidden="true"
               />{/if}</span
@@ -274,13 +328,16 @@
           <div class="step-body">
             <div class="step-head">
               <span class="step-title">Review agent</span>
-              <span class="state" class:warning={noAgent}
-                >{noAgent ? "None detected" : "Ready"}</span
+              <span class="state" class:warning={automaticNoAgent}
+                >{#if !automaticNoAgent}Ready{:else if manualNoAgent}None
+                  detected{:else}Unavailable{/if}</span
               >
             </div>
-            {#if noAgent}
+            {#if automaticNoAgent}
               <p class="hint">
-                Install one, then sign in to it once in a terminal.
+                {manualNoAgent
+                  ? "Install one, then sign in to it once in a terminal."
+                  : "Automatic reviews can't run with the current agent settings."}
               </p>
               <div class="links">
                 <a
@@ -313,8 +370,11 @@
           </div>
         </li>
         <li class="step" aria-label="Repository">
-          <span class="marker" class:done={reviewing > 0} aria-hidden="true"
-            >{#if reviewing > 0}<CheckIcon
+          <span
+            class="marker"
+            class:done={reviewing.length > 0}
+            aria-hidden="true"
+            >{#if reviewing.length > 0}<CheckIcon
                 size={14}
                 aria-hidden="true"
               />{:else}2{/if}</span
@@ -322,8 +382,9 @@
           <div class="step-body">
             <div class="step-head">
               <span class="step-title">Repository</span>
-              <span class="state" class:warning={reviewing === 0}
-                >{#if reviewing > 0}{reviewing} added{:else if repositories.length > 0}Paused{:else}None
+              <span class="state" class:warning={reviewing.length === 0}
+                >{#if reviewing.length > 0}{reviewing.length} added{:else if missingHook.length > 0}Hook
+                  missing{:else if repositories.length > 0}Paused{:else}None
                   added{/if}</span
               >
             </div>
@@ -370,7 +431,57 @@
                   title="Copy command"
                 /></span
               >
-            {:else if reviewing === 0}
+            {:else if reviewing.length === 0 && missingHook.length > 0}
+              {#if local}
+                <ul class="hook-repos">
+                  {#each missingHook as repo (repo.root_path)}
+                    {@const installing = installingHooks.has(repo.root_path)}
+                    {@const hookError = hookErrors.get(repo.root_path)}
+                    <li class="hook-repo">
+                      <div class="hook-repo-row">
+                        <div class="details">
+                          <span class="name">{repo.name}</span>
+                          <span class="path">{repo.root_path}</span>
+                        </div>
+                        <Button
+                          size="sm"
+                          tone="info"
+                          surface="solid"
+                          label={installing ? "Installing..." : "Install hook"}
+                          busy={installing}
+                          disabled={installing || adding}
+                          onclick={() => installHook(repo.root_path)}
+                        />
+                      </div>
+                      {#if hookError}
+                        <Notice
+                          tone="error"
+                          variant="inline"
+                          message={hookError}
+                        />
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+                <p class="hint">
+                  Or run in a repository, or manage repositories in <a
+                    href={appPath("/settings")}>Settings</a
+                  >:
+                </p>
+              {:else}
+                <p class="hint">
+                  No repository has an active post-commit hook. Run this on the
+                  computer hosting this page:
+                </p>
+              {/if}
+              <span class="command"
+                ><code>{initCommand}</code><CopyButton
+                  text={initCommand}
+                  ariaLabel="Copy command"
+                  title="Copy command"
+                /></span
+              >
+            {:else if reviewing.length === 0}
               {#if local}
                 <p class="hint">
                   Reviews are paused in every repository. Resume one in <a
@@ -576,6 +687,29 @@
     flex: 1 1 auto;
     min-width: 0;
   }
+  .hook-repos {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+  .hook-repo {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .hook-repo + .hook-repo {
+    border-top: 1px solid var(--border-muted);
+  }
+  .hook-repo-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
   .command {
     display: inline-flex;
     align-items: center;
@@ -624,6 +758,13 @@
     }
     .details {
       flex-basis: calc(100% - 40px);
+    }
+    .hook-repo-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .hook-repo-row .details {
+      flex-basis: auto;
     }
     .add {
       flex-direction: column;

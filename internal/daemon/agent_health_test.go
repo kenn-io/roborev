@@ -55,6 +55,7 @@ synthesis_agent = "test"
 		config      string
 		problem     string
 		manual      string
+		automatic   string
 		checkHealth bool
 	}{
 		{
@@ -62,17 +63,19 @@ synthesis_agent = "test"
 			config: `default_agent = "test"`,
 		},
 		{
-			name:    "single agent that cannot run",
-			config:  `default_agent = "codex"`,
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			name:      "single agent that cannot run",
+			config:    `default_agent = "codex"`,
+			problem:   `"codex"`,
+			manual:    `"codex"`,
+			automatic: `"codex"`,
 		},
 		{
 			name: "agent chosen by the default reasoning level",
 			config: `default_agent = "test"
 review_agent_thorough = "codex"`,
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			problem:   `"codex"`,
+			manual:    `"codex"`,
+			automatic: `"codex"`,
 		},
 		{
 			name: "agent chosen by another reasoning level is not used",
@@ -85,8 +88,9 @@ review_agent_fast = "codex"`,
 [review]
 hook_review_panel = "guard"
 ` + panels,
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			problem:     `"codex"`,
+			manual:      `"codex"`,
+			checkHealth: true,
 		},
 		{
 			name: "manual panel does not hide a broken post-commit single agent",
@@ -94,7 +98,9 @@ hook_review_panel = "guard"
 [review]
 default_panel = "guard"
 ` + panels,
-			problem: `"codex"`,
+			problem:     `"codex"`,
+			automatic:   `"codex"`,
+			checkHealth: true,
 		},
 		{
 			name: "panels for both kinds of review",
@@ -108,6 +114,7 @@ hook_review_panel = "guard"
 			name:        "working manual panel with a missing single agent",
 			config:      "default_agent = \"codex\"\n[review]\ndefault_panel = \"guard\"\n" + panel("test"),
 			problem:     `"codex"`,
+			automatic:   `"codex"`,
 			checkHealth: true,
 		},
 		{
@@ -121,23 +128,26 @@ hook_review_panel = "guard"
 			name:        "broken post-commit panel alone",
 			config:      "default_agent = \"test\"\n[review]\nhook_review_panel = \"guard\"\n" + panel("codex"),
 			problem:     "panel member",
+			automatic:   "panel member",
 			checkHealth: true,
 		},
 		{
-			name:    "experiment arm with a broken single agent",
-			config:  `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			name:      "experiment arm with a broken single agent",
+			config:    `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
+			problem:   `"codex"`,
+			manual:    `"codex"`,
+			automatic: `"codex"`,
 		},
 		{
 			name:   "experiment arm that no review is assigned to is not checked",
 			config: `default_agent = "test"` + fmt.Sprintf(experiment, "0"),
 		},
 		{
-			name:    "experiment arm that every review is assigned to is checked",
-			config:  `default_agent = "test"` + fmt.Sprintf(experiment, "1"),
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			name:      "experiment arm that every review is assigned to is checked",
+			config:    `default_agent = "test"` + fmt.Sprintf(experiment, "1"),
+			problem:   `"codex"`,
+			manual:    `"codex"`,
+			automatic: `"codex"`,
 		},
 		{
 			name: "default arm is checked at ratio 1 because unenrolled reviews use it",
@@ -150,8 +160,9 @@ workflows = ["review"]
 [experiments.try.config]
 agent = "test"
 `,
-			problem: `"codex"`,
-			manual:  `"codex"`,
+			problem:   `"codex"`,
+			manual:    `"codex"`,
+			automatic: `"codex"`,
 		},
 		{
 			name: "panel with one voting member needs no synthesis agent",
@@ -196,8 +207,9 @@ agent = "test"
 members = ["one", "two"]
 synthesis_agent = "codex"
 `,
-			problem: "synthesis",
-			manual:  "synthesis",
+			problem:   "synthesis",
+			manual:    "synthesis",
+			automatic: "synthesis",
 		},
 	}
 	for _, tt := range tests {
@@ -207,11 +219,11 @@ synthesis_agent = "codex"
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 
-			problems, manual := reviewAgentProblems(t.Context(), cfg)
+			problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
 			for _, check := range []struct {
 				got  []string
 				want string
-			}{{problems, tt.problem}, {manual, tt.manual}} {
+			}{{problems, tt.problem}, {manual, tt.manual}, {automatic, tt.automatic}} {
 				if check.want == "" {
 					assert.Empty(t, check.got)
 				} else if assert.NotEmpty(t, check.got) {
@@ -219,8 +231,9 @@ synthesis_agent = "codex"
 				}
 			}
 			if tt.checkHealth {
-				_, available := reviewAgentHealth(t.Context(), cfg)
-				assert.Equal(t, tt.manual == "", available)
+				_, availability := reviewAgentHealth(t.Context(), cfg)
+				assert.Equal(t, tt.manual == "", availability.manual)
+				assert.Equal(t, tt.automatic == "", availability.automatic)
 			}
 		})
 	}
@@ -229,7 +242,7 @@ synthesis_agent = "codex"
 func TestAgentHealthCache(t *testing.T) {
 	cfg := config.DefaultConfig()
 	unhealthy := storage.ComponentHealth{Name: "agents", Message: "no agent"}
-	newCache := func(t *testing.T, run func(context.Context, *config.Config) (storage.ComponentHealth, bool)) *agentHealthCache {
+	newCache := func(t *testing.T, run func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability)) *agentHealthCache {
 		c := newAgentHealthCache()
 		c.run = run
 		t.Cleanup(c.stop)
@@ -240,11 +253,11 @@ func TestAgentHealthCache(t *testing.T) {
 		started := make(chan struct{}, 10)
 		release := make(chan struct{})
 		var runs atomic.Int32
-		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, bool) {
+		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 			runs.Add(1)
 			started <- struct{}{}
 			<-release
-			return unhealthy, false
+			return unhealthy, agentAvailability{manual: true, automatic: false}
 		})
 		var firsts []storage.ComponentHealth
 		c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
@@ -253,7 +266,7 @@ func TestAgentHealthCache(t *testing.T) {
 			pending := c.observe(cfg)
 			assert.True(t, pending.Healthy)
 			assert.Contains(t, pending.Message, "still running")
-			assert.True(t, c.observeManual(cfg), "manual reviews read as available until the first check ends")
+			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg), "reviews read as available until the first check ends")
 		}
 		<-started
 		assert.EqualValues(t, 1, runs.Load(), "concurrent requests start one check")
@@ -261,19 +274,44 @@ func TestAgentHealthCache(t *testing.T) {
 		close(release)
 		c.wait()
 		assert.Equal(t, unhealthy, c.observe(cfg))
-		assert.False(t, c.observeManual(cfg))
+		assert.Equal(t, agentAvailability{manual: true, automatic: false}, c.observeAvailability(cfg))
 		c.wait()
 		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
+	})
+
+	t.Run("refresh queues one follow-up check when a check is in flight", func(t *testing.T) {
+		started := make(chan int32, 10)
+		releaseFirst := make(chan struct{})
+		var runs atomic.Int32
+		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			n := runs.Add(1)
+			started <- n
+			if n == 1 {
+				<-releaseFirst
+				return unhealthy, agentAvailability{manual: false, automatic: false}
+			}
+			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+		})
+
+		c.start(cfg)
+		assert.EqualValues(t, 1, <-started)
+		c.refresh(cfg)
+		c.refresh(cfg)
+		close(releaseFirst)
+		assert.EqualValues(t, 2, <-started)
+		c.wait()
+		assert.EqualValues(t, 2, runs.Load())
+		assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg))
 	})
 
 	t.Run("stop cancels a running check, waits for it, and starts no more", func(t *testing.T) {
 		started := make(chan struct{}, 10)
 		var runs atomic.Int32
-		c := newCache(t, func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, bool) {
+		c := newCache(t, func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
 			runs.Add(1)
 			started <- struct{}{}
 			<-ctx.Done()
-			return unhealthy, false
+			return unhealthy, agentAvailability{}
 		})
 
 		c.observe(cfg)
@@ -291,12 +329,12 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	problems, _ := reviewAgentProblems(t.Context(), cfg)
+	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.NotEmpty(t, problems, "codex is unavailable")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	problems, _ = reviewAgentProblems(ctx, cfg)
+	problems, _, _ = reviewAgentProblems(ctx, cfg)
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
 }
 
@@ -337,10 +375,12 @@ esac
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
 			t.Setenv("PATH", dir)
 			c := newAgentHealthCache()
-			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, bool) {
-				return storage.ComponentHealth{}, true
+			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+				return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
 			}
-			c.repos = func() []storage.Repo { return []storage.Repo{{RootPath: dir, Identity: tc.identity}} }
+			c.repos = func(context.Context) []watchedRepo {
+				return []watchedRepo{{RootPath: dir, Identity: tc.identity, PostCommitHook: true}}
+			}
 			t.Cleanup(func() { _, _ = pipe.WriteString("release\n"); c.stop() })
 			cfg := config.DefaultConfig()
 			if tc.projects {

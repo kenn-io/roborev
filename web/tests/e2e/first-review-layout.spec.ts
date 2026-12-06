@@ -20,6 +20,7 @@ async function openNoAgentReviews(page: Page): Promise<void> {
     const response = await route.fetch();
     const json = (await response.json()) as Record<string, unknown>;
     json.review_agents_available = false;
+    json.automatic_review_agents_available = false;
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
