@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { Button, CopyButton, Notice, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    CopyButton,
+    Notice,
+    TextInput,
+    copyToClipboard,
+  } from "@kenn-io/kit-ui";
   import CheckIcon from "@lucide/svelte/icons/check";
+  import CopyIcon from "@lucide/svelte/icons/copy";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import { Effect } from "effect";
@@ -41,6 +48,8 @@
   let path = $state("");
   let adding = $state(false);
   let addError = $state<string | null>(null);
+  let promptCopied = $state(false);
+  let promptCopiedTimer: ReturnType<typeof setTimeout> | undefined;
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
   const local = $derived(stores.getCapabilities().rerunJob);
@@ -155,8 +164,16 @@
     );
   }
 
+  async function copyPrompt(): Promise<void> {
+    if (!(await copyToClipboard(setupPrompt))) return;
+    promptCopied = true;
+    clearTimeout(promptCopiedTimer);
+    promptCopiedTimer = setTimeout(() => (promptCopied = false), 1500);
+  }
+
   load();
   onDestroy(() => {
+    clearTimeout(promptCopiedTimer);
     destroyed = true;
     if (reviewErrors.size > 0) {
       stores.roborevJobs?.reportError([...reviewErrors.values()].join(" "));
@@ -354,19 +371,25 @@
         </li>
       </ol>
     {/if}
-    <section class="prompt" aria-labelledby="first-review-prompt">
-      <div class="prompt-head">
-        <h3 id="first-review-prompt">
-          Ask your coding agent to set up Roborev
-        </h3>
-        <CopyButton
-          text={setupPrompt}
-          ariaLabel="Copy prompt"
-          title="Copy prompt"
-        />
-      </div>
-      <p class="prompt-text">{setupPrompt}</p>
-    </section>
+    {#if !ready}
+      <section class="prompt" aria-labelledby="first-review-prompt">
+        <div class="prompt-head">
+          <h3 id="first-review-prompt">Set up with your coding agent</h3>
+          <Button
+            size="sm"
+            label={promptCopied ? "Copied" : "Copy prompt"}
+            onclick={copyPrompt}
+          >
+            {#if promptCopied}
+              <CheckIcon size={14} aria-hidden="true" />
+            {:else}
+              <CopyIcon size={14} aria-hidden="true" />
+            {/if}
+          </Button>
+        </div>
+        <p class="prompt-text">{setupPrompt}</p>
+      </section>
+    {/if}
     <nav class="docs" aria-label="Documentation">
       {#each docs as doc (doc.href)}
         <a href={doc.href} target="_blank" rel="noopener"
@@ -559,9 +582,10 @@
   }
   .prompt-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 6px 6px 6px 14px;
     border-bottom: 1px solid var(--border-muted);
   }
@@ -572,10 +596,8 @@
   }
   .prompt-text {
     padding: 10px 14px;
-    background: var(--bg-inset);
     color: var(--text-secondary);
-    font-family: var(--font-mono);
-    font-size: var(--font-size-xs);
+    font-size: var(--font-size-sm);
     line-height: 1.5;
     overflow-wrap: anywhere;
   }

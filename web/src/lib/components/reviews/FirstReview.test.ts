@@ -129,6 +129,31 @@ describe("first review", () => {
     expect(step("Repository").getByText("None added")).toBeTruthy();
     expect(screen.queryByText("No reviews yet")).toBeNull();
   });
+  it("offers the agent setup prompt only until setup is done", async () => {
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue();
+    state.repos = [];
+    state.add.mockResolvedValue({ repositories: defaultRepos() });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Copy prompt" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      "Read https://roborev.io/docs/agent-setup.md and follow it to set up roborev in this repository.",
+    );
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Repository path" }),
+      { target: { value: "/project" } },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("No reviews yet");
+    expect(screen.queryByText("Set up with your coding agent")).toBeNull();
+    writeText.mockRestore();
+  });
   it("treats repositories with paused reviews as not set up", async () => {
     state.repos = [{ ...defaultRepos()[0], paused: true }];
     render(FirstReview);
