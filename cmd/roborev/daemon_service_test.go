@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,6 +133,69 @@ func TestUnmanagedRecoveryDrainsDiscoveredRuntimes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTakeOverFromUnmanagedDaemon(t *testing.T) {
+	drainErr := errors.New("drain failed")
+	otherErr := errors.New("other failure")
+	for _, tc := range []struct {
+		name                                  string
+		selfOwner                             *daemonService
+		holderOwner                           *daemonService
+		holderErr, lockErr, drainErr, wantErr error
+		wantDrain                             bool
+	}{
+		{name: "service takes over", selfOwner: &daemonService{mainPID: os.Getpid()}, lockErr: errDaemonLogsOwned, wantDrain: true},
+		{name: "manual start", lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "service child", selfOwner: &daemonService{mainPID: -1}, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{}, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "ownership lookup fails", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: otherErr, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "drain fails", selfOwner: &daemonService{mainPID: os.Getpid()}, lockErr: errDaemonLogsOwned, drainErr: drainErr, wantErr: drainErr, wantDrain: true},
+		{name: "unrelated error", selfOwner: &daemonService{mainPID: os.Getpid()}, lockErr: otherErr, wantErr: otherErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				if pid == os.Getpid() {
+					return tc.selfOwner, nil
+				}
+				return tc.holderOwner, tc.holderErr
+			}
+			drained := false
+			drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return tc.drainErr }
+			err := takeOverFromUnmanagedDaemon(t.Context(), tc.lockErr)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantDrain, drained)
+		})
+	}
+}
+
+func TestTakeOverExtendsServiceTimeoutDuringDrain(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList, oldNotify := listAllRuntimes, notifyService
+	t.Cleanup(func() { listAllRuntimes, notifyService = oldList, oldNotify })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return &daemonService{mainPID: pid}, nil
+		}
+		return nil, nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var messages []string
+		notifyService = func(_ bool, message string) (bool, error) { messages = append(messages, message); return true, nil }
+		drainManagedDaemon = func(*daemon.RuntimeInfo) error { time.Sleep(65 * time.Second); return nil }
+		require.NoError(t, takeOverFromUnmanagedDaemon(t.Context(), errDaemonLogsOwned))
+		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=90000000", "EXTEND_TIMEOUT_USEC=90000000", "EXTEND_TIMEOUT_USEC=90000000"}, messages)
+	})
 }
 
 func TestRecoverDaemonLockFilesystemFailure(t *testing.T) {

@@ -131,6 +131,7 @@ func TestDaemonLoggingRejectsSecondOwnerBeforeTouchingFiles(t *testing.T) {
 		require.NoError(t, closeSecond())
 	}
 	require.ErrorContains(t, err, "daemon logs are already owned")
+	require.ErrorIs(t, err, errDaemonLogsOwned)
 	for _, name := range []string{"first.db", "second.db"} {
 		cmd := daemonRunCmd()
 		cmd.SetArgs([]string{"--db", filepath.Join(dir, name), "--config", filepath.Join(dir, "missing.toml")})
