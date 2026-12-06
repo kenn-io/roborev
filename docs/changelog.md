@@ -19,6 +19,14 @@ All notable changes to roborev, grouped by minor release.
     independent evidence. See
     [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
 
+**Improvements**
+
+- Agent Hook reminders use the same triage diagram for Stop, commit,
+    failed-review, and injected reminders. Custom instructions still replace the
+    built-in flow, and saved copies of shipped defaults follow its current
+    version. When the user paused or asked to see findings first, the flow ends
+    waiting for their decision instead of returning to other work.
+
 ## 0.77.0
 
 <small>2026-12-01</small>
