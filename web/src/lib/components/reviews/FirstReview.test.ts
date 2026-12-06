@@ -237,7 +237,10 @@ describe("first review", () => {
     await fireEvent.click(
       await screen.findByRole("button", { name: "Install hook" }),
     );
-    expect(state.add.mock.calls[0]?.[0]).toEqual({ path: "/project" });
+    expect(state.add.mock.calls[0]?.[0]).toEqual({
+      path: "/project",
+      exact_root: true,
+    });
     expect(state.loadStatus).toHaveBeenCalledTimes(1);
     expect(await screen.findByText("No reviews yet")).toBeTruthy();
     expect(await screen.findByText("abc1234 latest change")).toBeTruthy();

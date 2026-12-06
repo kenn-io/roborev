@@ -191,7 +191,7 @@
     hookErrors.delete(rootPath);
     const hookRequest = runtime.runCommand(
       executeRoborevRequest("install post-commit hook", (signal) =>
-        addWebRepository({ path: rootPath }, { signal }),
+        addWebRepository({ path: rootPath, exact_root: true }, { signal }),
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {

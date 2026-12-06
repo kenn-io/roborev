@@ -403,6 +403,72 @@ func runGitIn(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, "%s", output)
 }
 
+func TestWebRepositoriesExactRoot(t *testing.T) {
+	t.Run("installs hooks at checkout root", func(t *testing.T) {
+		server, ctx := repositoriesTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("a.txt", "a\n", "init")
+		_, err := server.db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+
+		input := &WebRepositoryAddInput{}
+		input.Body.Path = repo.Path()
+		input.Body.ExactRoot = true
+		out, err := server.humaAddWebRepository(ctx, input)
+		require.NoError(t, err)
+		row, ok := listedWebRepository(out, repo.Path())
+		require.True(t, ok)
+		assert.True(t, row.PostCommitHook)
+	})
+
+	t.Run("missing checkout returns not found", func(t *testing.T) {
+		server, ctx := repositoriesTestServer(t)
+		input := &WebRepositoryAddInput{}
+		input.Body.Path = t.TempDir()
+		input.Body.ExactRoot = true
+		_, err := server.humaAddWebRepository(ctx, input)
+		assert.Equal(t, http.StatusNotFound, errorStatus(err))
+	})
+
+	for _, parentState := range []string{"unregistered", storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
+		t.Run("rejects enclosing parent "+parentState, func(t *testing.T) {
+			server, ctx := repositoriesTestServer(t)
+			parent := testutil.NewGitRepo(t)
+			parent.CommitFile("a.txt", "a\n", "parent")
+			if parentState != "unregistered" {
+				_, err := server.db.GetOrCreateRepo(parent.Path())
+				require.NoError(t, err)
+				require.NoError(t, server.db.SetRepoReviewState(ctx, parent.Path(), parentState))
+			}
+
+			child := testutil.NewGitRepo(t)
+			child.CommitFile("b.txt", "b\n", "child")
+			nested := filepath.Join(parent.Path(), "nested")
+			require.NoError(t, os.Rename(child.Path(), nested))
+			_, err := server.db.GetOrCreateRepo(nested)
+			require.NoError(t, err)
+			require.NoError(t, os.Rename(filepath.Join(nested, ".git"), filepath.Join(t.TempDir(), "child-git")))
+
+			beforeHooks := checkoutFiles(t, parent.Path())
+			input := &WebRepositoryAddInput{}
+			input.Body.Path = nested
+			input.Body.ExactRoot = true
+			_, err = server.humaAddWebRepository(ctx, input)
+			assert.Equal(t, http.StatusNotFound, errorStatus(err))
+			assert.Equal(t, beforeHooks, checkoutFiles(t, parent.Path()))
+
+			if parentState == "unregistered" {
+				_, err = server.db.GetRepoByPath(parent.Path())
+				assert.Error(t, err, "parent repo must not be registered")
+			} else {
+				state, stateErr := server.db.RepoReviewState(ctx, parent.Path())
+				require.NoError(t, stateErr)
+				assert.Equal(t, parentState, state, "parent review state must not be cleared")
+			}
+		})
+	}
+}
+
 func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	for _, path := range []string{"", "relative/path", t.TempDir()} {

@@ -5443,8 +5443,9 @@ func (w WebRepository) Validate() error {
 
 type WebRepositoryAddInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	Path   string  `json:"path" validate:"required"`
+	Schema    *string `json:"$schema,omitempty"`
+	ExactRoot *bool   `json:"exact_root,omitempty"`
+	Path      string  `json:"path" validate:"required"`
 }
 
 func (w WebRepositoryAddInputBody) Validate() error {

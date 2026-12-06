@@ -6075,6 +6075,8 @@ components:
           format: uri
           readOnly: true
           type: string
+        exact_root:
+          type: boolean
         path:
           type: string
       required:

@@ -37,7 +37,8 @@ type WebRepositoriesOutput struct {
 
 type WebRepositoryAddInput struct {
 	Body struct {
-		Path string `json:"path"`
+		Path      string `json:"path"`
+		ExactRoot bool   `json:"exact_root,omitempty"`
 	}
 }
 
@@ -148,7 +149,13 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	}
 	checkoutRoot, err := gitrepo.Root(ctx, path)
 	if err != nil {
+		if input.Body.ExactRoot {
+			return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
+		}
 		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
+	}
+	if input.Body.ExactRoot && !samePath(checkoutRoot, path) {
+		return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
 	}
 	mainRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
 	if err != nil {
