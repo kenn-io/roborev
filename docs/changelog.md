@@ -25,7 +25,8 @@ All notable changes to roborev, grouped by minor release.
 
 **Improvements**
 
-- Starting the service drains and replaces an unmanaged daemon using the same data directory.
+- Starting the service drains and replaces an unmanaged daemon using the same
+    data directory.
 - Agent Hook reminders use the same triage diagram for Stop, commit,
     failed-review, and injected reminders. Custom instructions still replace the
     built-in flow, and saved copies of shipped defaults follow its current

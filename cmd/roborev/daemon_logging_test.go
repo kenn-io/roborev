@@ -130,12 +130,14 @@ func TestDaemonLoggingRejectsSecondOwnerBeforeTouchingFiles(t *testing.T) {
 	require.ErrorContains(t, err, "daemon logs are already owned")
 	configPath := filepath.Join(dir, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
-	for _, name := range []string{"first.db", "second.db"} {
+	for _, name := range []string{"first.db", "nested/second.db"} {
 		cmd := daemonRunCmd()
 		cmd.SetArgs([]string{"--db", filepath.Join(dir, name), "--config", configPath})
 		require.ErrorContains(t, cmd.Execute(), "daemon logs are already owned")
 		assert.NoFileExists(t, filepath.Join(dir, name))
+		assert.NoFileExists(t, filepath.Join(dir, name)+".daemon.lock")
 	}
+	assert.NoDirExists(t, filepath.Join(dir, "nested"))
 	current, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
 	require.NoError(t, err)
 	assert.Equal(t, active, current, "rejected startups must leave the active file intact")

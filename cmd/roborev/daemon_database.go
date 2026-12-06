@@ -37,6 +37,50 @@ func checkExistingDaemonDatabase(path string) error {
 	return nil
 }
 
+func preflightDaemonDatabase(path string) (*daemonDatabaseOwner, error) {
+	exists, err := checkDaemonDatabasePath(path)
+	if err != nil || !exists {
+		return nil, err
+	}
+	owner, err := lockDaemonDatabase(path)
+	if errors.Is(err, errDaemonDatabaseOwned) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := checkExistingDaemonDatabase(path); err != nil {
+		_ = owner.Close()
+		return nil, err
+	}
+	return owner, nil
+}
+
+func checkDaemonDatabasePath(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return false, fmt.Errorf("database path %s is a directory", path)
+		}
+		return true, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return false, fmt.Errorf("database parent %s is not a directory", dir)
+			}
+			return false, nil
+		}
+		if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+}
+
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
 func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {

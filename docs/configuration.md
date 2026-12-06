@@ -2208,8 +2208,9 @@ systemctl --user enable --now roborev
 
 When the service starts, it checks its configuration, activated socket, TLS
 files, and database path before stopping a manually started daemon using the
-same data directory. It waits for running reviews to finish. A daemon that is
-another service's main process stays in use. Daemon descendants of other
+same data directory. It waits without a timeout for running reviews to finish.
+Stopping the service during this wait leaves the old daemon draining. A daemon
+that is another service's main process stays in use. Daemon descendants of other
 services, including wrapper children, are drained.
 
 Ordinary CLI commands replace a responsive outdated daemon through its owning
