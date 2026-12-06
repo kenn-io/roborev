@@ -90,7 +90,18 @@
     { value: "critical", label: "Critical" },
   ];
 
-  let active = $state("agents");
+  const categoryIds = new Set(categories.map((category) => category.id));
+  function hashCategory(): string | null {
+    const hash = globalThis.location.hash.replace(/^#/, "");
+    return categoryIds.has(hash) ? hash : null;
+  }
+
+  let active = $state(hashCategory() ?? "agents");
+  const syncHash = () => {
+    const next = hashCategory();
+    if (next !== null) active = next;
+  };
+  globalThis.addEventListener("hashchange", syncHash);
   let newAgent = $state("");
   let settings = $state<WebSettings | null>(null);
   let draft = $state<Draft | null>(null);
@@ -137,6 +148,7 @@
   load();
 
   onDestroy(() => {
+    globalThis.removeEventListener("hashchange", syncHash);
     request?.interrupt();
     clearTimeout(savedTimer);
   });

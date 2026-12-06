@@ -24,7 +24,10 @@ async function openNoAgentReviews(page: Page): Promise<void> {
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
-  await authenticateIfNeeded(page, page.getByText("None detected"));
+  await authenticateIfNeeded(
+    page,
+    page.locator('[aria-label="Review agent"]').getByText("No review agent"),
+  );
   await page.evaluate(() => document.fonts.ready);
 }
 

@@ -538,6 +538,17 @@ describe("SettingsView repositories", () => {
     await screen.findByText("/work/app");
   }
 
+  it("opens the repositories section directly when the URL hash selects it", async () => {
+    window.location.hash = "#repositories";
+    try {
+      render(SettingsView, { props: { editable: true } });
+      expect(await screen.findByText("/work/app")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    } finally {
+      window.location.hash = "";
+    }
+  });
+
   it("lists repositories without the save footer", async () => {
     await openRepositories();
     expect(screen.getByText("app")).toBeInTheDocument();

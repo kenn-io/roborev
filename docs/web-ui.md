@@ -68,9 +68,11 @@ the first review exists, the Reviews page shows **Set up automatic reviews**
 while either step is missing: an automatic review agent, or an unpaused
 repository with an active post-commit hook. Local users can add a repository by
 its full path or install a missing post-commit hook there; anyone can copy
-`roborev init` or a setup prompt for their coding agent. Once both steps are
-done, local users can select **Review latest commit** beside each watched
-repository when a manual review agent is available.
+`roborev init` or a setup prompt for their coding agent. When an agent is ready
+but every repository is paused, the page shows **Reviews paused** so local users
+can resume one directly. Once both steps are done, local users can select
+**Review latest commit** beside each watched repository when a manual review
+agent is available.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review
