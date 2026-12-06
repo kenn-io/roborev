@@ -100,6 +100,14 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 		out, err := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=SubState", "--value", unit).Output()
 		return err == nil && strings.TrimSpace(string(out)) == "start"
 	}, 10*time.Second, 50*time.Millisecond)
+	// The original daemon logs when it enters shutdown and waits for its workers.
+	require.Eventually(t, func() bool {
+		return strings.Contains(original.output.String(), "Stopping worker pool...")
+	}, 10*time.Second, 50*time.Millisecond, "daemon output:\n%s", original.output.String())
+	job, err := readUpdateJob(t.Context(), original.endpoint, active.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusRunning, job.Status)
+	assert.True(t, daemon.ProcessExists(original.cmd.Process.Pid))
 	require.NoError(t, os.WriteFile(release, nil, 0o600))
 	require.NoError(t, starter.Wait(), "%s", output.String())
 	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)

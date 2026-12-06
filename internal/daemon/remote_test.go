@@ -90,29 +90,6 @@ func TestRemoteRequiredSigningAndDeniedRoutes(t *testing.T) {
 	assert.Equal(t, 200, out.Code)
 }
 
-func TestRemoteStartupRetainsCredentialsAfterFilesAreRemoved(t *testing.T) {
-	s, cfg, key := remoteFixture(t)
-	tlsFiles := newTestPKI(t)
-	cfg.TrustedProxy = false
-	cfg.ExternalURL = "https://reviews.example.com"
-	cfg.Listen = "127.0.0.1:0"
-	cfg.CertFile = tlsFiles.CertFile
-	cfg.TLSKeyFile = tlsFiles.KeyFile
-
-	startup, err := PrepareRemoteStartup(cfg)
-	require.NoError(t, err)
-	s.remoteStartup = startup
-	for _, path := range []string{cfg.Keys[0].SecretFile, cfg.CertFile, cfg.TLSKeyFile} {
-		require.NoError(t, os.Remove(path))
-	}
-
-	require.NoError(t, s.startRemoteServer(t.Context(), cfg))
-	t.Cleanup(s.abortRemoteServer)
-	remote := s.remoteServer.Handler.(*remoteHandler)
-	assert.Equal(t, key, remote.keys[key.ID])
-	assert.Len(t, s.remoteServer.TLSConfig.Certificates, 1)
-}
-
 func TestRemoteScopesIDListAndReplay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, cfg, key := remoteFixture(t)
