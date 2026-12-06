@@ -8,6 +8,8 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/storage"
 )
 
 var errDaemonDatabaseOwned = errors.New("database is already owned by a daemon")
@@ -17,10 +19,28 @@ type daemonDatabaseOwner struct {
 	path string
 }
 
+func checkExistingDaemonDatabase(path string) error {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	db, err := storage.OpenReadOnly(path)
+	if err != nil {
+		return fmt.Errorf("failed to open database: %w", err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow("PRAGMA schema_version").Scan(&version); err != nil {
+		return fmt.Errorf("failed to open database: %w", err)
+	}
+	return nil
+}
+
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
 func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {
-	path, err := filepath.Abs(dbPath)
+	path, err := resolveDaemonDatabasePath(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
@@ -75,6 +95,21 @@ func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {
 		return nil, fmt.Errorf("%w: %s", errDaemonDatabaseOwned, resolved)
 	}
 	return &daemonDatabaseOwner{Flock: lock, path: resolved}, nil
+}
+
+func resolveDaemonDatabasePath(dbPath string) (string, error) {
+	path, err := filepath.Abs(dbPath)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	if err == nil && info.IsDir() {
+		return "", fmt.Errorf("database path %s is a directory", path)
+	}
+	return path, nil
 }
 
 // daemonDatabaseOwnerExists checks whether another daemon currently owns the

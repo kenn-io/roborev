@@ -120,8 +120,15 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go cw.watchLoop(ctx, configFile)
+	cw.startWatching(ctx, configFile)
 	return nil
+}
+
+func (cw *ConfigWatcher) startWatching(ctx context.Context, configFile string) {
+	if err := cw.reloadConfig(); err != nil {
+		log.Printf("Failed to reload config: %v", err)
+	}
+	go cw.watchLoop(ctx, configFile)
 }
 
 // OnReload registers fn to run with the new config after each successful
