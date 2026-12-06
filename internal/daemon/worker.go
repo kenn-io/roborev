@@ -2239,6 +2239,8 @@ func (wp *WorkerPool) finishCanceledAttempt(workerID string, job *storage.Review
 				Branch:            job.HookBranch(),
 				Source:            job.Source,
 				PanelRole:         job.PanelRole,
+				ReviewType:        job.ReviewType,
+				RubricSHA256:      job.RubricSHA256,
 				Agent:             agentName,
 				WorktreePath:      eventWorktreePath,
 				SuppressHooks:     suppressJobHooks(job),
