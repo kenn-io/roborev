@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -152,7 +153,8 @@ func TestTakeOverUnmanagedDaemons(t *testing.T) {
 		{name: "service child", selfOwner: &daemonService{mainPID: -1}},
 		{name: "transient service", selfOwner: &daemonService{mainPID: os.Getpid(), transient: true}},
 		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{mainPID: os.Getppid()}},
-		{name: "holder under terminal service", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{mainPID: -1}, wantDrain: true},
+		{name: "holder under terminal service", selfOwner: &daemonService{mainPID: os.Getpid()}, wantDrain: true},
+		{name: "holder under service wrapper", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{mainPID: -1}},
 		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist},
 		{name: "ownership lookup fails", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: errors.New("lookup failed")},
 		{name: "drain fails", selfOwner: &daemonService{mainPID: os.Getpid()}, drainErr: drainErr, wantDrain: true},
@@ -189,6 +191,25 @@ func TestTakeOverUnmanagedDaemons(t *testing.T) {
 			assert.Equal(t, tc.wantDrain, drained)
 		})
 	}
+}
+
+func TestDaemonRunNewerOwnedDatabaseKeepsDaemon(t *testing.T) {
+	stubServiceRecovery(t)
+	path := filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "reviews.db")
+	db, err := storage.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (1000000, 'future', '2026-01-01')`)
+	require.NoError(t, err)
+	owner, err := lockDaemonDatabase(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	drained := false
+	findDaemonService = func(context.Context, int) (*daemonService, error) { drained = true; return nil, nil }
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--db", path})
+	require.ErrorIs(t, cmd.ExecuteContext(t.Context()), storage.ErrSchemaTooNew)
+	assert.False(t, drained)
 }
 
 func TestDaemonRunInvalidConfigBeforeTakeover(t *testing.T) {

@@ -33,7 +33,7 @@ func acquireDaemonOwnership(ctx context.Context, dbPath string) (_ *daemonDataba
 	if _, err := gate.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 		return nil, nil, err
 	}
-	owner, err := preflightDaemonDatabase(dbPath)
+	owner, err := preflightDaemonDatabase(ctx, dbPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -77,7 +77,7 @@ func takeOverUnmanagedDaemons(ctx context.Context) error {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || (owner != nil && owner.mainPID == info.PID) {
+		if err != nil || owner != nil {
 			return nil
 		}
 		holders = append(holders, info)

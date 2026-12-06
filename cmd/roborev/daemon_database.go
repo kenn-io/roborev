@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,33 +20,31 @@ type daemonDatabaseOwner struct {
 	path string
 }
 
-func checkExistingDaemonDatabase(path string) error {
+func checkExistingDaemonDatabase(ctx context.Context, path string) error {
 	db, err := storage.OpenReadOnly(path)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
 	defer db.Close()
-	var version int
-	if err := db.QueryRow("PRAGMA schema_version").Scan(&version); err != nil {
+	if err := db.ValidateSchemaVersion(ctx); err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
 	return nil
 }
 
-func preflightDaemonDatabase(path string) (*daemonDatabaseOwner, error) {
+func preflightDaemonDatabase(ctx context.Context, path string) (*daemonDatabaseOwner, error) {
 	exists, err := checkDaemonDatabasePath(path)
 	if err != nil || !exists {
 		return nil, err
 	}
 	owner, err := lockDaemonDatabase(path)
-	if errors.Is(err, errDaemonDatabaseOwned) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errDaemonDatabaseOwned) {
 		return nil, err
 	}
-	if err := checkExistingDaemonDatabase(path); err != nil {
-		_ = owner.Close()
+	if err := checkExistingDaemonDatabase(ctx, path); err != nil {
+		if owner != nil {
+			_ = owner.Close()
+		}
 		return nil, err
 	}
 	return owner, nil
