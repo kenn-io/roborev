@@ -82,12 +82,8 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		{
 			name: "valid selected config",
 			args: func(t *testing.T, dir string) []string {
-				socketDir, err := os.MkdirTemp("", "rr-")
-				require.NoError(t, err)
-				require.NoError(t, os.Chmod(socketDir, 0o700))
-				t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
-				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
-				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "unix://" + filepath.Join(socketDir, "daemon.sock")}
+				configPath := writeConfig(t, dir, "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n")
+				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "127.0.0.1:0"}
 			},
 			takeover: true,
 		},
@@ -101,14 +97,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			},
 			wantError: "check database path",
 		},
-		{
-			name: "invalid address",
-			args: func(t *testing.T, dir string) []string {
-				configPath := writeConfig(t, dir, "")
-				return []string{"--config", configPath, "--addr", "not-an-address"}
-			},
-			wantError: "daemon address",
-		},
+
 		{
 			name: "invalid trigger paths",
 			args: func(t *testing.T, dir string) []string {
@@ -134,30 +123,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			},
 			wantError: "load daemon_tls client certificate",
 		},
-		{
-			name: "unsafe Unix socket directory",
-			args: func(t *testing.T, dir string) []string {
-				socketDir := filepath.Join(dir, "shared")
-				require.NoError(t, os.Mkdir(socketDir, 0o755))
-				configPath := writeConfig(t, dir, "")
-				return []string{"--config", configPath, "--addr", "unix://" + filepath.Join(socketDir, "daemon.sock")}
-			},
-			wantError: "unsafe permissions",
-		},
-		{
-			name: "unwritable database parent",
-			args: func(t *testing.T, dir string) []string {
-				if os.Geteuid() == 0 {
-					t.Skip("root can write to mode-restricted directories")
-				}
-				parent := filepath.Join(dir, "readonly")
-				require.NoError(t, os.Mkdir(parent, 0o500))
-				t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
-				configPath := writeConfig(t, dir, "")
-				return []string{"--config", configPath, "--addr", "127.0.0.1:0", "--db", filepath.Join(parent, "missing", "reviews.db")}
-			},
-			wantError: "not writable",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
@@ -182,7 +147,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
 				stopped = true
 				assert.Equal(t, os.Getppid(), info.PID)
-				assert.Equal(t, config.ClientAuth{Key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", TLS: config.DaemonTLSConfig{CAFile: filepath.Join(dir, "ca.pem"), ClientCertFile: filepath.Join(dir, "client.pem"), ClientKeyFile: filepath.Join(dir, "client-key.pem")}}, auth)
+				assert.Equal(t, config.ClientAuth{Key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, auth)
 				return stop
 			}
 

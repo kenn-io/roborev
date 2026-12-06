@@ -45,13 +45,18 @@ func TestCheckDaemonDatabasePath(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+			if tc.name == "missing nested path" {
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				assert.Len(t, entries, 1, "the permission check must remove its temporary probe")
+			}
 		})
 	}
 	_, err := os.Stat(filepath.Join(dir, "missing"))
 	assert.True(t, os.IsNotExist(err))
 }
 
-func TestCheckDaemonDatabasePathChecksWritableAncestorWithoutLeavingProbe(t *testing.T) {
+func TestCheckDaemonDatabasePathRejectsUnwritableAncestor(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permission check requires a non-root POSIX user")
 	}
@@ -61,9 +66,6 @@ func TestCheckDaemonDatabasePathChecksWritableAncestorWithoutLeavingProbe(t *tes
 
 	path := filepath.Join(dir, "missing", "nested", "reviews.db")
 	require.ErrorContains(t, checkDaemonDatabasePath(path), "not writable")
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the permission check must remove its temporary probe")
 	assert.NoDirExists(t, filepath.Join(dir, "missing"))
 }
 

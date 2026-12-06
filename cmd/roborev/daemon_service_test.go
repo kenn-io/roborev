@@ -180,6 +180,11 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 			s.transient = true
 			return s
 		}},
+		{name: "unsupported service main process", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.transient = true
+			return s
+		}},
 		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
 		{name: "holder started from terminal service", owner: ownedDaemonService, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
 		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
@@ -187,11 +192,8 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stubServiceRecovery(t)
-				oldList, oldNotify, oldEvery, oldTimeout := listAllRuntimes, notifyService, takeoverExtendEvery, takeoverExtendTimeout
-				t.Cleanup(func() {
-					listAllRuntimes, notifyService = oldList, oldNotify
-					takeoverExtendEvery, takeoverExtendTimeout = oldEvery, oldTimeout
-				})
+				oldList := listAllRuntimes
+				t.Cleanup(func() { listAllRuntimes = oldList })
 				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
 				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 					if pid == os.Getpid() {
@@ -199,19 +201,9 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					}
 					return tc.holder, tc.lookupErr
 				}
-				takeoverExtendEvery = time.Second
-				takeoverExtendTimeout = 2 * takeoverExtendEvery
-				extended := make(chan string, 2)
-				notifyService = func(state string) { extended <- state }
-				var observed []string
 				drained := false
 				drainManagedDaemon = func(*daemon.RuntimeInfo) error {
 					drained = true
-					if tc.wantDrain {
-						for range 2 {
-							observed = append(observed, <-extended)
-						}
-					}
 					return nil
 				}
 				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
@@ -225,10 +217,28 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					require.NoError(t, err)
 				}
 				assert.Equal(t, tc.wantDrain, drained)
-				if tc.wantDrain {
-					assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, observed)
-				}
 			})
 		})
 	}
+}
+
+func TestExtendServiceStartTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldNotify, oldEvery, oldTimeout := notifyService, takeoverExtendEvery, takeoverExtendTimeout
+		t.Cleanup(func() { notifyService, takeoverExtendEvery, takeoverExtendTimeout = oldNotify, oldEvery, oldTimeout })
+		takeoverExtendEvery = time.Second
+		takeoverExtendTimeout = 2 * time.Second
+		var notifications []string
+		notifyService = func(state string) { notifications = append(notifications, state) }
+		stop := extendServiceStartTimeout()
+		synctest.Wait()
+		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000"}, notifications)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, notifications)
+		stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Len(t, notifications, 2)
+	})
 }
