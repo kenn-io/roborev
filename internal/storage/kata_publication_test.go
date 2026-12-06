@@ -42,7 +42,7 @@ func TestKataPublicationMigrationIsRepeatable(t *testing.T) {
 		var count int
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM pragma_table_info('reviews') WHERE name = 'kata_publication' AND type = 'TEXT'`).Scan(&count))
 		assert.Equal(t, 1, count)
-		_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 24`)
+		_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 26`)
 		require.NoError(t, err)
 	}
 }

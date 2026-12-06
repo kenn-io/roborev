@@ -60,9 +60,9 @@ var schemaMigrations = []schemaMigration{
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
 	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
 	{23, "repository identity source", migrateRepoIdentitySource},
-	{24, "local Kata publication", migrateKataPublication},
-	{25, "resume token cost lookups", migrateResumeTokenCostLookups},
-	{26, "rubric digest", migrateRubricDigest},
+	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
+	{25, "rubric digest", migrateRubricDigest},
+	{26, "local Kata publication", migrateKataPublication},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
