@@ -334,29 +334,6 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
-			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
-			if err != nil {
-				if err := takeOverFromUnmanagedDaemon(cmd.Context(), err); err != nil {
-					return err
-				}
-				closeLogs, err = setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
-				if err != nil {
-					return err
-				}
-			}
-			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
-			log.Printf("Starting roborev daemon (version %s)...", version.Version)
-			extendDaemonPATH()
-
-			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
-			if exePath, err := os.Executable(); err == nil {
-				oldDaemonPath := filepath.Join(filepath.Dir(exePath), "roborevd")
-				if runtime.GOOS == "windows" {
-					oldDaemonPath += ".exe"
-				}
-				os.Remove(oldDaemonPath) // Ignore errors silently
-			}
-
 			// An explicitly selected config must exist; never silently start an
 			// unauthenticated daemon because its credential file is missing.
 			if cmd.Flags().Changed("config") {
@@ -368,8 +345,6 @@ func daemonRunCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
 			}
-			logGlobalConfigDiagnostics(configPath, cfg)
-
 			// Fail fast on invalid auto-design heuristic config. An
 			// unchecked typo in trigger_paths/skip_paths or in one of
 			// the message-pattern regexes would otherwise surface only
@@ -380,6 +355,26 @@ func daemonRunCmd() *cobra.Command {
 				if err := globalHeuristics.Validate(); err != nil {
 					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
 				}
+			}
+
+			closeLogs, err := setupDaemonLoggingWithTakeover(cmd.Context(), func() (func() error, error) {
+				return setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+			})
+			if err != nil {
+				return err
+			}
+			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+			log.Printf("Starting roborev daemon (version %s)...", version.Version)
+			extendDaemonPATH()
+			logGlobalConfigDiagnostics(configPath, cfg)
+
+			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
+			if exePath, err := os.Executable(); err == nil {
+				oldDaemonPath := filepath.Join(filepath.Dir(exePath), "roborevd")
+				if runtime.GOOS == "windows" {
+					oldDaemonPath += ".exe"
+				}
+				os.Remove(oldDaemonPath) // Ignore errors silently
 			}
 
 			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
