@@ -691,10 +691,11 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 			require.NoError(t, err)
 			good, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "good"), "https://example.com/good.git")
 			require.NoError(t, err)
+			badCount := syncBatchSize + 1
 			for _, repo := range []*Repo{bad, good} {
 				count := 2
 				if repo.ID == bad.ID {
-					count = syncBatchSize
+					count = badCount
 				}
 				for range count {
 					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -703,35 +704,24 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 				}
 			}
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `
-     CREATE FUNCTION roborev.reject_slow_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-     BEGIN
-      IF NEW.identity = 'https://example.com/bad.git' THEN
-       PERFORM pg_sleep(0.08);
-       RAISE EXCEPTION 'repository rejected' USING ERRCODE = '23514';
-      END IF;
-      RETURN NEW;
-     END $$;
-     CREATE TRIGGER reject_slow_repo BEFORE INSERT ON roborev.repos
-     FOR EACH ROW EXECUTE FUNCTION roborev.reject_slow_repo()`)
+				env.rejectWrites("repos", "NEW.identity = 'https://example.com/bad.git'", "23514", "repository rejected", true)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = '' WHERE id = ?`, bad.ID)
+				require.NoError(t, err)
 			}
-			require.NoError(t, err)
 			worker := NewSyncWorker(db, config.SyncConfig{})
 			worker.pgPool = env.Pool
-			if rejected {
-				require.NoError(t, worker.syncPass(300*time.Millisecond, &pushCursor{})) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
-			} else {
-				require.NoError(t, worker.doSync())
-			}
+			require.NoError(t, worker.doSync())
 			var remote, pending int
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
 			assert.Equal(t, 2, remote)
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ? AND synced_at IS NULL`, bad.ID).Scan(&pending))
-			assert.Equal(t, syncBatchSize, pending)
+			assert.Equal(t, badCount, pending)
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_slow_repo ON roborev.repos`)
+				var attempts int
+				require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM roborev.rejected_job_writes`).Scan(&attempts))
+				assert.Equal(t, 1, attempts)
+				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_job_write ON roborev.repos`)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = 'https://example.com/bad.git' WHERE id = ?`, bad.ID)
 			}
