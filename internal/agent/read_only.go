@@ -20,5 +20,6 @@ func WithReadOnlyReview(ctx context.Context) context.Context {
 func (*CodexAgent) SupportsReadOnlyReview() bool  { return true }
 func (*ClaudeAgent) SupportsReadOnlyReview() bool { return true }
 func (*PiAgent) SupportsReadOnlyReview() bool     { return true }
+func (*OmpAgent) SupportsReadOnlyReview() bool    { return true }
 func (*GrokAgent) SupportsReadOnlyReview() bool   { return true }
 func (*TestAgent) SupportsReadOnlyReview() bool   { return true }

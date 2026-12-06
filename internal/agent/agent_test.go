@@ -577,6 +577,22 @@ func TestSessionAgentsPreserveStateAcrossCloneMethods(t *testing.T) {
 			},
 		},
 		{
+			name: "omp",
+			agent: NewOmpAgent("omp").
+				WithSessionID("session-123").
+				WithModel("anthropic/claude-sonnet-4-5").
+				WithReasoning(ReasoningThorough).
+				WithAgentic(true),
+			verify: func(t *testing.T, a Agent) {
+				omp, ok := a.(*OmpAgent)
+				require.True(t, ok)
+				assert.Equal(t, "session-123", omp.SessionID)
+				assert.Equal(t, "anthropic/claude-sonnet-4-5", omp.Model)
+				assert.Equal(t, ReasoningThorough, omp.Reasoning)
+				assert.True(t, omp.Agentic)
+			},
+		},
+		{
 			name: "grok",
 			agent: NewGrokAgent("grok").
 				WithSessionID("session-123").
@@ -924,4 +940,8 @@ func TestGetAvailableBackupUnavailableFallsToChain(t *testing.T) {
 	resolved, err := GetAvailable("codex", "gemini")
 	require.NoError(t, err)
 	assert.Equal(t, "claude-code", resolved.Name())
+}
+
+func TestSupportsSessionResumeIncludesOmp(t *testing.T) {
+	assert.True(t, SupportsSessionResume("omp"))
 }

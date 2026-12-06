@@ -17,7 +17,8 @@ All notable changes to roborev, grouped by minor release.
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
-    untrusted checkouts. See [omp](/docs/agents/#omp).
+    untrusted checkouts. omp resumes sessions for branch session reuse,
+    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
 - Set up an optional Kata swarm with `/roborev-kata-swarm`
     (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
     independent evidence. See

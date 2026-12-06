@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -43,6 +44,7 @@ type OmpAgent struct {
 	Model     string // bare name (fuzzy match) or provider/model (exact)
 	Reasoning ReasoningLevel
 	Agentic   bool
+	SessionID string // Existing session ID to resume
 }
 
 func NewOmpAgent(command string) *OmpAgent {
@@ -53,9 +55,19 @@ func NewOmpAgent(command string) *OmpAgent {
 }
 
 func (a *OmpAgent) clone(opts ...agentCloneOption) *OmpAgent {
-	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, "", opts...)
-	return &OmpAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic}
+	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, a.SessionID, opts...)
+	return &OmpAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic, SessionID: cfg.SessionID}
 }
+
+// WithSessionID returns a copy of the agent configured to resume a prior session.
+func (a *OmpAgent) WithSessionID(sessionID string) Agent {
+	return a.clone(withClonedSessionID(sessionID))
+}
+
+// SessionCLI lets the worker replace the queued session id with the one omp
+// reports when it starts a fresh session (see ompResumeArgs), and keeps
+// sessions apart by CLI as for Gemini.
+func (a *OmpAgent) SessionCLI() string { return "omp" }
 
 func (a *OmpAgent) Name() string        { return "omp" }
 func (a *OmpAgent) CommandName() string { return a.Command }
@@ -107,12 +119,95 @@ func (a *OmpAgent) PlanningCommandLine() string {
 	return a.Command + " " + strings.Join(a.buildArgs(false), " ")
 }
 
+// ompResumeArgs returns the flags that continue sessionID for a run in
+// workDir: --resume with the path of the session file, or no flags, which
+// starts a fresh session. omp resumes in the directory recorded in the
+// session and ignores --cwd, so the file's header cwd must be workDir (after
+// resolving symlinks); a session recorded in another checkout would make omp
+// work in the wrong directory. Such a session starts fresh rather than
+// forking into workDir, because a fork copies the earlier conversation, and
+// its cost, into the new session. An id with no file here also starts fresh:
+// the session may live in another omp store (a profile or PI_CONFIG_DIR). The
+// path, not the id, is passed so omp opens exactly the file checked here; omp
+// treats an argument containing a path separator as a path. Review turns "no
+// flags" into an error for read-only (rebuttal) runs.
+func ompResumeArgs(sessionID, workDir string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	id, cwd := ompSessionHeader(matches[0])
+	if id != sessionID || cwd == "" || resolveOmpDir(cwd) != resolveOmpDir(workDir) {
+		return nil
+	}
+	return []string{"--resume", matches[0]}
+}
+
+// resolveOmpDir returns dir with symlinks resolved, or cleaned when they
+// cannot be.
+func resolveOmpDir(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
+// ompDataDir is the directory holding omp's sessions directory.
+func ompDataDir() string {
+	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".omp", "agent")
+}
+
+// ompSessionHeader returns the id and directory recorded in the session
+// header of an omp session file, or empty strings when the file has none. The
+// header is the first line of type "session"; a title line may precede it.
+func ompSessionHeader(path string) (id, cwd string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		line, readErr := r.ReadBytes('\n')
+		var header struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			Cwd  string `json:"cwd"`
+		}
+		if json.Unmarshal(line, &header) == nil && header.Type == "session" {
+			return header.ID, header.Cwd
+		}
+		if readErr != nil {
+			return "", ""
+		}
+	}
+}
+
 func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 	// omp has no mode that ignores project configuration: it reads the
 	// checkout's SYSTEM.md, which replaces its system prompt, and merges its
 	// .omp/config.yml.
 	if untrustedCheckout(ctx) {
 		return "", errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
+	}
+	// --cwd is resolved against the launch directory, so it gets an absolute
+	// path.
+	workDir, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve omp working directory: %w", err)
+	}
+	resumeArgs := ompResumeArgs(a.SessionID, workDir)
+	// Only rebuttal assessments run read-only with a session id (planning
+	// clears it), and a fresh session would judge a finding it never produced.
+	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
+		return "", errors.New("omp session cannot be resumed in this directory or was not found in omp's default session store; a rebuttal needs the original review conversation")
 	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {
@@ -144,13 +239,8 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		return "", err
 	}
 	defer cleanup()
-	// --cwd is resolved against the launch directory, so it gets an absolute
-	// path.
-	workDir, err := filepath.Abs(repoPath)
-	if err != nil {
-		return "", fmt.Errorf("resolve omp working directory: %w", err)
-	}
-	args := append(a.buildArgs(agentic), "--cwd", workDir,
+	args := append(a.buildArgs(agentic), resumeArgs...)
+	args = append(args, "--cwd", workDir,
 		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
 	var stream ompStream

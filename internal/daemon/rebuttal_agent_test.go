@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 // Catch unsafe-mode overrides at the subprocess boundary, including session resume.
@@ -201,4 +203,21 @@ func TestAssessmentFallsBackWhenStructuredModeDisabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "fallback", got)
 	assert.False(t, a.structuredCalled)
+}
+
+// rebuttalAgent must accept an omp review: omp resumes sessions and enforces
+// read-only permissions.
+func TestRebuttalAgentAcceptsOmpReview(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	job := &storage.ReviewJob{Agent: "omp", SessionID: "omp-session", SessionCLI: "omp", RepoPath: t.TempDir()}
+
+	a, err := rebuttalAgent(job, config.DefaultConfig())
+
+	require.NoError(t, err)
+	assert.Equal(t, "omp", a.Name())
 }

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"uuid"
 
@@ -17,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -418,4 +421,77 @@ func TestRebuttalCannotRerunWithoutSession(t *testing.T) {
 	require.NoError(t, err)
 	rr := serveHuma(t, s, http.MethodPost, "/api/job/rerun", fmt.Appendf(nil, `{"job_id":%d}`, j.ID))
 	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+}
+
+func TestRebuttalJobCarriesSessionCLI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli='omp' WHERE id=?`, parent.ID)
+	require.NoError(t, err)
+	body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+
+	rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	var out storage.ReviewJob
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+	stored, err := db.GetJobByID(out.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "original-session", stored.SessionID)
+	assert.Equal(t, "omp", stored.SessionCLI)
+}
+
+// A rebuttal never starts a fresh session: one stored without the CLI that
+// created it (an omp review from before omp reported a session CLI) is
+// refused at enqueue, before the explanation is saved, and fails in the worker.
+func TestRebuttalRefusesSessionWithoutCLIRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	testenv.SetDataDir(t)
+	argsLog := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OMP_ARGS_LOG", argsLog)
+	script := "#!/bin/sh\n[ \"$1\" = --version ] && { echo omp/19.2.1; exit 0; }\nprintf '%s\\n' \"$@\" >> \"$OMP_ARGS_LOG\"\nexit 0\n"
+	t.Cleanup(testutil.MockBinaryInPath(t, "omp", script))
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli=NULL WHERE id=?`, parent.ID)
+	require.NoError(t, err)
+
+	t.Run("enqueue", func(t *testing.T) {
+		body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+		rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "session record")
+		comments, err := db.GetCommentsForJob(parent.ID)
+		require.NoError(t, err)
+		assert.Empty(t, comments)
+	})
+
+	t.Run("worker", func(t *testing.T) {
+		queued, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: parent.RepoID, GitRef: parent.GitRef, Agent: "omp",
+			SessionID: "original-session", Prompt: "assess", JobType: storage.JobTypeTask,
+			Source: storage.JobSourceRebuttal, ParentJobID: parent.ID,
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		s.workerPool.processJob(testWorkerID, claimed)
+
+		stored, err := db.GetJobByID(queued.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusFailed, stored.Status)
+		assert.Contains(t, stored.Error, "session record")
+		assert.NoFileExists(t, argsLog, "omp must not run a review for the failed rebuttal")
+	})
 }
