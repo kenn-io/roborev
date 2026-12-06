@@ -65,8 +65,8 @@ type WorkerPool struct {
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
-	archiveClient func(string) kata.Client
-	readKataContext      prompt.KataContextReader
+	archiveClient   func(string) kata.Client
+	readKataContext prompt.KataContextReader
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.

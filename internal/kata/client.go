@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,18 +83,22 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 		}
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr := strings.TrimSpace(string(ee.Stderr))
-			// The CLI may print warnings before its JSON error, which is the
-			// final line.
+			// The CLI may print warnings before or after its JSON error. Search
+			// from the end so coverage/runtime warnings do not hide the code.
 			final := stderr
-			if i := strings.LastIndexByte(final, '\n'); i >= 0 {
-				final = strings.TrimSpace(final[i+1:])
-			}
 			var envelope struct {
 				Error struct {
 					Code string `json:"code"`
 				} `json:"error"`
 			}
-			if json.Unmarshal([]byte(final), &envelope) == nil {
+			for _, line := range slices.Backward(strings.Split(final, "\n")) {
+				line = strings.TrimSpace(line)
+				if line == "" || json.Unmarshal([]byte(line), &envelope) != nil || envelope.Error.Code == "" {
+					continue
+				}
+				break
+			}
+			if envelope.Error.Code != "" {
 				switch envelope.Error.Code {
 				case "docbank_not_configured":
 					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDocbankNotConfigured, stderr)
