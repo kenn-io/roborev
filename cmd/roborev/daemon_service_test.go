@@ -160,6 +160,12 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 	}{
 		{name: "service", owner: ownedDaemonService, wantDrain: true},
 		{name: "manual", owner: func(*testing.T) *daemonService { return nil }},
+		{name: "exec wrapper service", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit = "roborev.service"
+			s.executable = os.DevNull
+			return s
+		}, wantDrain: true},
 		{name: "service child", owner: func(t *testing.T) *daemonService {
 			s := ownedDaemonService(t)
 			s.unit = "roborev.service"

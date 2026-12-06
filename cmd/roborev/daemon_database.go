@@ -39,6 +39,9 @@ func checkDaemonDatabasePath(path string) error {
 		if !os.IsNotExist(err) {
 			return err
 		}
+		if filepath.Dir(dir) == dir {
+			return err
+		}
 	}
 }
 

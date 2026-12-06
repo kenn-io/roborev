@@ -57,11 +57,15 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 	if err != nil || owner == nil {
 		return nil
 	}
-	if owner.mainPID == pid {
+	if owner.unit == "roborev.service" {
+		if owner.supported() != nil {
+			return nil
+		}
+	} else if owner.mainPID == pid {
 		if owner.keepReason(pid) != "" {
 			return nil
 		}
-	} else if owner.unit != "roborev.service" || owner.supported() != nil {
+	} else {
 		return nil
 	}
 	runtimes, err := liveDaemonRuntimes()
