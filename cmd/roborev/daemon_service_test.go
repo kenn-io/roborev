@@ -149,7 +149,7 @@ func TestTakeOverFromUnmanagedDaemon(t *testing.T) {
 		{name: "manual start", lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
 		{name: "service child", selfOwner: &daemonService{mainPID: -1}, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
 		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{}, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
-		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
+		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist, lockErr: errDaemonLogsOwned, wantErr: errTakeoverHolderPending},
 		{name: "ownership lookup fails", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: otherErr, lockErr: errDaemonLogsOwned, wantErr: errDaemonLogsOwned},
 		{name: "drain fails", selfOwner: &daemonService{mainPID: os.Getpid()}, lockErr: errDaemonLogsOwned, drainErr: drainErr, wantErr: drainErr, wantDrain: true},
 		{name: "unrelated error", selfOwner: &daemonService{mainPID: os.Getpid()}, lockErr: otherErr, wantErr: otherErr},
@@ -176,6 +176,92 @@ func TestTakeOverFromUnmanagedDaemon(t *testing.T) {
 			assert.Equal(t, tc.wantDrain, drained)
 		})
 	}
+}
+
+func TestTakeoverRetriesCompetingStartAndUnpublishedHolder(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return &daemonService{mainPID: pid}, nil
+		}
+		return nil, nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		stage, polls := 0, 0
+		dir := os.Getenv("ROBOREV_DATA_DIR")
+		owner, err := setupDaemonLogging(dir, os.Stderr, maxDaemonLogBytes)
+		require.NoError(t, err)
+		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			polls++
+			if stage == 1 && polls < 3 {
+				return nil, nil
+			}
+			return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+		}
+		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+			require.NoError(t, owner())
+			stage++
+			if stage == 1 {
+				owner, err = setupDaemonLogging(dir, os.Stderr, maxDaemonLogBytes)
+				require.NoError(t, err)
+			}
+			return nil
+		}
+		setup := func() (func() error, error) {
+			return setupDaemonLogging(dir, os.Stderr, maxDaemonLogBytes)
+		}
+		closeLogs, err := setupDaemonLoggingWithTakeover(t.Context(), setup)
+		require.NoError(t, err)
+		require.NoError(t, closeLogs())
+		assert.Equal(t, 2, stage)
+		assert.GreaterOrEqual(t, polls, 3)
+	})
+}
+
+func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+	closeLogs, err := setupDaemonLogging(os.Getenv("ROBOREV_DATA_DIR"), os.Stderr, maxDaemonLogBytes)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closeLogs()) })
+	drained := false
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return &daemonService{mainPID: pid}, nil
+		}
+		return nil, nil
+	}
+	drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", filepath.Join(t.TempDir(), "missing.toml")})
+	err = cmd.ExecuteContext(t.Context())
+	require.ErrorContains(t, err, "failed to read daemon config")
+	assert.False(t, drained)
+	owned, err := daemonLogOwnerExists(os.Getenv("ROBOREV_DATA_DIR"))
+	require.NoError(t, err)
+	assert.True(t, owned)
+}
+
+func TestTakeoverWaitForUnpublishedHolderIsBounded(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return nil, nil }
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		return &daemonService{mainPID: pid}, nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		_, err := setupDaemonLoggingWithTakeover(t.Context(), func() (func() error, error) {
+			return nil, errDaemonLogsOwned
+		})
+		require.ErrorIs(t, err, errDaemonLogsOwned)
+		assert.Equal(t, daemonStartTimeout, time.Since(started))
+	})
 }
 
 func TestTakeOverExtendsServiceTimeoutDuringDrain(t *testing.T) {

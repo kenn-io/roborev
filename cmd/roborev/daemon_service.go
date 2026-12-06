@@ -17,6 +17,43 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+var errTakeoverHolderPending = errors.New("daemon lock holder has not published its runtime")
+
+func setupDaemonLoggingWithTakeover(ctx context.Context, setup func() (func() error, error)) (func() error, error) {
+	var pendingSince time.Time
+	var lastNotify time.Time
+	for {
+		closeLogs, lockErr := setup()
+		if lockErr == nil {
+			return closeLogs, nil
+		}
+		err := takeOverFromUnmanagedDaemon(ctx, lockErr)
+		if err == nil {
+			pendingSince = time.Time{}
+			continue
+		}
+		if !errors.Is(err, errTakeoverHolderPending) {
+			return nil, err
+		}
+		now := time.Now()
+		if pendingSince.IsZero() {
+			pendingSince = now
+		}
+		if now.Sub(pendingSince) >= daemonStartTimeout {
+			return nil, lockErr
+		}
+		if lastNotify.IsZero() || now.Sub(lastNotify) >= 30*time.Second {
+			_, _ = notifyService(false, "EXTEND_TIMEOUT_USEC=90000000")
+			lastNotify = now
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func takeOverFromUnmanagedDaemon(ctx context.Context, lockErr error) error {
 	if !errors.Is(lockErr, errDaemonLogsOwned) {
 		return lockErr
@@ -45,7 +82,7 @@ func takeOverFromUnmanagedDaemon(ctx context.Context, lockErr error) error {
 		holders = append(holders, info)
 	}
 	if len(holders) == 0 {
-		return lockErr
+		return errTakeoverHolderPending
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})

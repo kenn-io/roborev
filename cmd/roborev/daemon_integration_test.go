@@ -598,13 +598,17 @@ func holdUpdateAgent(t *testing.T, script, release string) {
 }
 
 func startIsolatedUpdateDaemon(
-	t *testing.T, binary, dataDir, dbPath, configPath string,
+	t *testing.T, binary, dataDir, dbPath, configPath string, addresses ...string,
 ) *isolatedUpdateDaemon {
 	t.Helper()
+	addr := "127.0.0.1:0"
+	if len(addresses) > 0 {
+		addr = addresses[0]
+	}
 	cmd := exec.CommandContext(t.Context(), binary, "daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,
-		"--addr", "127.0.0.1:0",
+		"--addr", addr,
 	)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
 	output := new(syncBuffer)

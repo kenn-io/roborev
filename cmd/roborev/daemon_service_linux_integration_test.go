@@ -48,7 +48,11 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	holdUpdateAgent(t, script, release)
 	configPath := filepath.Join(dataDir, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\ncodex_cmd = "+strconv.Quote(script)+"\n"), 0o600))
-	original := startIsolatedUpdateDaemon(t, binary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
+	socketDir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "roborev-socket-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(socketDir)) })
+	addr := "unix://" + filepath.Join(socketDir, "daemon.sock")
+	original := startIsolatedUpdateDaemon(t, binary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath, addr)
 	repo := testutil.NewGitRepo(t)
 	active := enqueueUpdateJob(t, original.endpoint, repo.Path(), repo.CommitFile("first.txt", "first\n", "first"))
 	waitForUpdateJobStatus(t, original.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
@@ -62,7 +66,7 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	}
 	require.NoError(t, os.MkdirAll(unitDir, 0o700))
 	unitPath := filepath.Join(unitDir, unit)
-	body := fmt.Sprintf("[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\nEnvironment=%s\nExecStart=%s daemon run --addr 127.0.0.1:0\n", strconv.Quote("ROBOREV_DATA_DIR="+dataDir), strconv.Quote(binary))
+	body := fmt.Sprintf("[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\nEnvironment=%s\nExecStart=%s daemon run --addr %s\n", strconv.Quote("ROBOREV_DATA_DIR="+dataDir), strconv.Quote(binary), strconv.Quote(addr))
 	require.NoError(t, os.WriteFile(unitPath, []byte(body), 0o600))
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
