@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"crypto/tls"
-	"errors"
 	"net"
 
 	"go.kenn.io/roborev/internal/config"
@@ -20,9 +19,6 @@ type PreparedStartup struct {
 
 // PrepareStartup validates startup settings and loads startup credentials.
 func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
-	if cfg == nil {
-		return nil, errors.New("daemon startup config is nil")
-	}
 	listener, endpoint, err := getSystemdListenerForServer()
 	if err != nil {
 		return nil, err
@@ -80,14 +76,4 @@ func prepareListenerTLS(endpoint DaemonEndpoint, settings config.DaemonTLSConfig
 		return nil, nil
 	}
 	return serverTLSConfig(settings)
-}
-
-func (p *PreparedStartup) validate() error {
-	if p == nil {
-		return errors.New("prepared daemon startup is nil")
-	}
-	if p.endpoint.Network == "" {
-		return errors.New("prepared daemon startup has no endpoint")
-	}
-	return nil
 }

@@ -58,8 +58,8 @@ type Server struct {
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
-	preparedStartup         *PreparedStartup
-	tcpTLS                  bool // The TCP API listener requires mutual TLS.
+	preparedStartup         *PreparedStartup       // Resources prepared before takeover.
+	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
 	broadcaster             Broadcaster
@@ -306,10 +306,6 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 	s.preparedStartup = nil
-	if err := prepared.validate(); err != nil {
-		_ = prepared.Close()
-		return err
-	}
 	defer prepared.Close()
 	listener, ep := prepared.listener, prepared.endpoint
 	listenerTLS := prepared.listenerTLS

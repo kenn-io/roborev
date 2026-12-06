@@ -161,10 +161,14 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 		name      string
 		owner     func(*testing.T) *daemonService
 		wantDrain bool
+		holder    *daemonService
+		lookupErr error
 	}{
-		{"service", ownedDaemonService, true},
-		{"manual", func(*testing.T) *daemonService { return nil }, false},
-		{"service child", func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }, false},
+		{name: "service", owner: ownedDaemonService, wantDrain: true},
+		{name: "manual", owner: func(*testing.T) *daemonService { return nil }},
+		{name: "service child", owner: func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }},
+		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service"}},
+		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -179,7 +183,7 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					if pid == os.Getpid() {
 						return tc.owner(t), nil
 					}
-					return nil, nil
+					return tc.holder, tc.lookupErr
 				}
 				takeoverExtendEvery = time.Second
 				takeoverExtendTimeout = 2 * takeoverExtendEvery
@@ -196,45 +200,21 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					}
 					return nil
 				}
-				require.NoError(t, takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon))
+				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+				if tc.holder != nil || tc.lookupErr != nil {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), fmt.Sprint(os.Getppid()))
+					if tc.holder != nil {
+						assert.Contains(t, err.Error(), tc.holder.unit)
+					}
+				} else {
+					require.NoError(t, err)
+				}
 				assert.Equal(t, tc.wantDrain, drained)
 				if tc.wantDrain {
 					assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, observed)
 				}
 			})
-		})
-	}
-}
-
-func TestTakeOverPreservesServiceOwnedHolders(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		owner     *daemonService
-		lookupErr error
-	}{
-		{name: "service", owner: &daemonService{unit: "other.service"}},
-		{name: "lookup error", lookupErr: errors.New("lookup failed")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-				if pid == os.Getpid() {
-					return ownedDaemonService(t), nil
-				}
-				return tc.owner, tc.lookupErr
-			}
-			drained := false
-			drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
-			err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), fmt.Sprint(os.Getppid()))
-			if tc.owner != nil {
-				assert.Contains(t, err.Error(), tc.owner.unit)
-			}
-			assert.False(t, drained)
 		})
 	}
 }

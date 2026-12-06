@@ -465,7 +465,7 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			require.NoError(t, os.WriteFile(configPath, []byte(configBody), 0o600))
 			dbPath := filepath.Join(dataDir, "reviews.db")
 
-			old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, dbPath, configPath)
+			old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, dbPath, configPath, "127.0.0.1:0")
 			assertDaemonUpdateVersion(t, old.endpoint, "v-old")
 			active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 			waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
@@ -488,7 +488,7 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			require.NoError(t, session.shutdown(t.Context()))
 			waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
 
-			replacement := startIsolatedUpdateDaemon(t, newBinary, dataDir, dbPath, configPath)
+			replacement := startIsolatedUpdateDaemon(t, newBinary, dataDir, dbPath, configPath, "127.0.0.1:0")
 			assertDaemonUpdateVersion(t, replacement.endpoint, "v-new")
 			waitForUpdateJobStatus(t, replacement.endpoint, active.ID, storage.JobStatusDone, 15*time.Second)
 			waitForUpdateJobStatus(t, replacement.endpoint, queued.ID, storage.JobStatusDone, 15*time.Second)
@@ -521,7 +521,7 @@ func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
 	holdUpdateAgent(t, script, release)
 	configPath := filepath.Join(dataDir, "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))), 0o600))
-	old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
+	old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath, "127.0.0.1:0")
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0o600)
 	})
@@ -601,13 +601,9 @@ func holdUpdateAgent(t *testing.T, script, release string) {
 }
 
 func startIsolatedUpdateDaemon(
-	t *testing.T, binary, dataDir, dbPath, configPath string, addresses ...string,
+	t *testing.T, binary, dataDir, dbPath, configPath, addr string,
 ) *isolatedUpdateDaemon {
 	t.Helper()
-	addr := "127.0.0.1:0"
-	if len(addresses) > 0 {
-		addr = addresses[0]
-	}
 	cmd := exec.CommandContext(t.Context(), binary, "daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,

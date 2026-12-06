@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -78,13 +77,6 @@ func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, erro
 	if err != nil {
 		return nil, err
 	}
-	address := cfg.Listen
-	if address == "" {
-		address = "127.0.0.1:7375"
-	}
-	if _, err := net.ResolveTCPAddr("tcp", address); err != nil {
-		return nil, fmt.Errorf("invalid remote listener address: %w", err)
-	}
 	prepared := &preparedRemoteStartup{
 		external: external,
 		keys:     make(map[string]requestsigning.Key, len(cfg.Keys)),
@@ -116,9 +108,6 @@ func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, erro
 }
 
 func (s *Server) newRemoteHandlerPrepared(cfg config.RemoteConfig, prepared *preparedRemoteStartup) (*remoteHandler, error) {
-	if err := config.ValidateRemote(cfg); err != nil {
-		return nil, err
-	}
 	if prepared == nil {
 		return nil, errors.New("remote startup credentials were not prepared")
 	}
@@ -381,9 +370,6 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 }
 
 func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig) error {
-	if !cfg.Enabled {
-		return nil
-	}
 	prepared, err := prepareRemoteStartup(cfg)
 	if err != nil {
 		return err
@@ -413,11 +399,6 @@ func (s *Server) startRemoteServerPrepared(ctx context.Context, cfg config.Remot
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: headerBudget, ReadTimeout: readBudget, MaxHeaderBytes: cfg.MaxHeaderBytes, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, BaseContext: func(net.Listener) context.Context { return requestContext }}
 	srv.RegisterOnShutdown(cancelRequests)
 	if !cfg.TrustedProxy {
-		if prepared.certificate == nil {
-			cancelRequests()
-			_ = listener.Close()
-			return errors.New("remote TLS identity was not prepared")
-		}
 		srv.TLSConfig.Certificates = []tls.Certificate{*prepared.certificate}
 		listener = tls.NewListener(listener, srv.TLSConfig)
 	}

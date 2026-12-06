@@ -38,9 +38,12 @@ func TestAuthShutdownReportsDeniedRequest(t *testing.T) {
 	defer cancel()
 	err := requestDaemonShutdown(ctx, ep, func() bool { return false }, false)
 	require.ErrorIs(t, err, ErrDaemonAccessDenied)
+}
 
+func TestKillDaemonWithAuthSendsStartupCredential(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	requests := make(chan string, 3)
+	requests := make(chan string, 4)
 	selected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path + " " + r.Header.Get("Authorization")
 		if r.Header.Get("Authorization") != "Bearer "+key {
@@ -59,7 +62,7 @@ func TestAuthShutdownReportsDeniedRequest(t *testing.T) {
 	require.ErrorIs(t, KillDaemon(info), ErrDaemonAccessDenied)
 	assert.Equal(t, "/api/ping ", <-requests)
 	assert.Equal(t, "/api/shutdown ", <-requests)
-	err = KillDaemonWithAuth(info, config.ClientAuth{Key: key})
+	err := KillDaemonWithAuth(info, config.ClientAuth{Key: key})
 	require.ErrorContains(t, err, "403")
 	assert.Equal(t, "/api/ping Bearer "+key, <-requests)
 	assert.Equal(t, "/api/shutdown Bearer "+key, <-requests)

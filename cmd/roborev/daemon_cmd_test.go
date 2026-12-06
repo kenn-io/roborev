@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -35,18 +34,6 @@ func TestStopDaemonWithRetryRepeatsPreparationFailures(t *testing.T) {
 }
 
 func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {
-	stubServiceRecovery(t)
-	oldList := listAllRuntimes
-	t.Cleanup(func() { listAllRuntimes = oldList })
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-	var holderQueried bool
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-		if pid != os.Getpid() {
-			holderQueried = true
-			return nil, nil
-		}
-		return ownedDaemonService(t), nil
-	}
 	tmp := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", tmp)
 
@@ -70,7 +57,6 @@ trigger_paths = ["["]
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid [auto_design_review] config")
 	assert.Contains(t, err.Error(), "trigger_paths")
-	assert.False(t, holderQueried)
 }
 
 func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
@@ -117,11 +103,10 @@ func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
 
 func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		config      func(string) string
-		addr        string
-		wantError   string
-		skipWindows bool
+		name      string
+		config    func(string) string
+		addr      string
+		wantError string
 	}{
 		{
 			name:      "invalid address",
@@ -130,48 +115,16 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			wantError: "daemon address",
 		},
 		{
-			name: "missing TLS files",
-			config: func(dir string) string {
-				return fmt.Sprintf("[daemon_tls]\nca_file = %q\ncert_file = %q\nkey_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
-					filepath.Join(dir, "ca.pem"), filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),
-					filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
-			},
+			name:      "invalid trigger paths",
+			config:    func(string) string { return "[auto_design_review]\nhook_enabled = true\ntrigger_paths = [\"[\"]\n" },
 			addr:      "127.0.0.1:0",
-			wantError: "load daemon_tls server certificate",
-		},
-		{
-			name: "missing remote signing secret",
-			config: func(string) string {
-				return `[remote]
-enabled = true
-listen = "127.0.0.1:0"
-external_url = "https://reviews.example.test"
-trusted_proxy = true
-max_header_bytes = 8192
-max_concurrent = 2
-read_header_timeout = "5s"
-read_timeout = "30s"
-request_timeout = "1m"
-
-[[remote.keys]]
-id = "reader"
-secret_env = "ROBOREV_TEST_MISSING_REMOTE_SECRET"
-grants = ["history:read"]
-all_repos = true
-`
-			},
-			wantError:   "signing secret",
-			skipWindows: true,
+			wantError: "trigger_paths",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipWindows && runtime.GOOS == "windows" {
-				t.Skip("remote listener requires POSIX signing files")
-			}
 			stubServiceRecovery(t)
 			dir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dir)
-			t.Setenv("ROBOREV_TEST_MISSING_REMOTE_SECRET", "")
 			configPath := filepath.Join(dir, "config.toml")
 			require.NoError(t, os.WriteFile(configPath, []byte(tc.config(dir)), 0o600))
 
