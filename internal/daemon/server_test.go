@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -713,8 +714,13 @@ func TestPrepareStartupRetainsTLS(t *testing.T) {
 }
 
 func TestPrepareStartupWithoutTCPEncryption(t *testing.T) {
-	for _, addr := range []string{"127.0.0.1:0", "unix:///tmp/roborev-test.sock"} {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	for _, addr := range []string{"127.0.0.1:0", "unix://" + filepath.Join(dir, "daemon.sock")} {
 		t.Run(addr, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.HasPrefix(addr, "unix:") {
+				t.Skip("Unix sockets are not supported on Windows")
+			}
 			cfg := config.DefaultConfig()
 			cfg.ServerAddr = addr
 			if strings.HasPrefix(addr, "unix:") {

@@ -368,11 +368,33 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 			defer startup.Close()
-			if err := checkDaemonDatabasePath(dbPath); err != nil {
+			owner, err := lockDaemonDatabase(dbPath)
+			if err != nil && !errors.Is(err, errDaemonDatabaseOwned) {
 				return err
+			}
+			var db *storage.DB
+			if owner != nil {
+				defer owner.Close()
+				db, err = storage.Open(dbPath)
+				if err != nil {
+					return fmt.Errorf("failed to open database: %w", err)
+				}
+				defer db.Close()
 			}
 			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
 				return err
+			}
+			if owner == nil {
+				owner, err = lockDaemonDatabase(dbPath)
+				if err != nil {
+					return err
+				}
+				defer owner.Close()
+				db, err = storage.Open(dbPath)
+				if err != nil {
+					return fmt.Errorf("failed to open database: %w", err)
+				}
+				defer db.Close()
 			}
 			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
 			if err != nil {
@@ -396,19 +418,6 @@ func daemonRunCmd() *cobra.Command {
 				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
 			}
 
-			// Establish database ownership before opening or migrating SQLite.
-			owner, err := lockDaemonDatabase(dbPath)
-			if err != nil {
-				return err
-			}
-			defer owner.Close()
-
-			// Open database
-			db, err := storage.Open(dbPath)
-			if err != nil {
-				return fmt.Errorf("failed to open database: %w", err)
-			}
-			defer db.Close()
 			if cmd.Flags().Changed("queue-paused") {
 				if err := db.SetQueuePaused(queuePaused); err != nil {
 					return fmt.Errorf("persist initial queue pause state: %w", err)

@@ -32,6 +32,65 @@ func serviceMainPIDForTest(t *testing.T, unit string) int {
 	return pid
 }
 
+func TestBadSelectedDatabaseKeepsRunningDaemonIntegration(t *testing.T) {
+	stubServiceRecovery(t)
+	dataDir := os.Getenv("ROBOREV_DATA_DIR")
+	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
+	require.NoError(t, err)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
+	original := startIsolatedUpdateDaemon(t, binary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
+	badPath := filepath.Join(dataDir, "bad.db")
+	require.NoError(t, os.WriteFile(badPath, []byte("invalid database contents"), 0o600))
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return ownedDaemonService(t), nil
+		}
+		return nil, nil
+	}
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--db", badPath, "--config", configPath})
+	require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "failed to open database")
+	assert.True(t, daemon.IsDaemonAlive(original.endpoint))
+}
+
+func TestHeldDatabaseTakeoverStartsDaemonIntegration(t *testing.T) {
+	stubServiceRecovery(t)
+	dataDir := os.Getenv("ROBOREV_DATA_DIR")
+	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
+	require.NoError(t, err)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
+	dbPath := filepath.Join(dataDir, "reviews.db")
+	original := startIsolatedUpdateDaemon(t, binary, dataDir, dbPath, configPath)
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return ownedDaemonService(t), nil
+		}
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--db", dbPath, "--config", configPath, "--addr", "127.0.0.1:0"})
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			assert.Fail(t, "daemon did not stop")
+		}
+	})
+	// The old and replacement daemons run in separate processes.
+	require.Eventually(t, func() bool {
+		info, err := daemon.ReadRuntimeForPID(os.Getpid())
+		return err == nil && daemon.IsDaemonAlive(info.Endpoint())
+	}, 30*time.Second, 50*time.Millisecond)
+	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
+}
+
 func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		t.Skip("systemctl unavailable")
