@@ -218,8 +218,9 @@ The separate project `synthesis_model`, when set, overrides a panel's explicit
 changing reviewer models alone does not change synthesis.
 
 Daemon-free `roborev ci review` also honors the project `synthesis_model`, ahead
-of global `[ci].synthesis_model`, in GitHub and GitLab CI runs. If neither is
-set, it leaves synthesis model selection to the agent.
+of global `[ci].synthesis_model`, in GitHub and GitLab CI runs. An explicit
+`--synthesis-model` flag overrides both. If none is set, it leaves synthesis
+model selection to the agent.
 
 `override_panel_reasoning = true` similarly forces the project
 `review_reasoning` across panel members of every type, including pinned member
