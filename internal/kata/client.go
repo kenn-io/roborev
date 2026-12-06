@@ -93,6 +93,11 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 					Code string `json:"code"`
 				} `json:"error"`
 			}
+			if start := strings.IndexByte(final, '{'); start >= 0 {
+				if end := strings.LastIndexByte(final, '}'); end >= start {
+					final = final[start : end+1]
+				}
+			}
 			if json.Unmarshal([]byte(final), &envelope) == nil {
 				switch envelope.Error.Code {
 				case "docbank_not_configured":
