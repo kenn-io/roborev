@@ -36,16 +36,6 @@ type integrationEnv struct {
 	pgURL  string
 }
 
-func (e *integrationEnv) stallRepoWrites() {
-	e.T.Helper()
-	_, err := e.Pool.pool.Exec(e.T.Context(), `
-		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
-		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
-	require.NoError(e.T, err)
-}
-
 func (e *integrationEnv) rejectWrites(table, condition, errorCode, message string, count bool) {
 	e.T.Helper()
 	counter := ""
@@ -601,17 +591,32 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
 	cur := pushCursor{}
-	env.stallRepoWrites()
+	tx, err := env.Pool.pool.Begin(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+	_, err = tx.Exec(t.Context(), `LOCK TABLE roborev.repos IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
 	attempts := 0
+	unlocked := false
 	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		}
+		return worker.syncPass(timeout, &cur)
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
 		}
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
-		return err
+		if unlocked {
+			return nil
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			return err
+		}
+		unlocked = true
+		return nil
 	})
 	require.True(t, connected)
 	require.Equal(t, 2, attempts)
@@ -645,9 +650,13 @@ func TestIntegration_InitialSyncReplaysCommentsAfterDeadline(t *testing.T) { //n
 	attempts := 0
 	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return node.Worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+		}
+		return node.Worker.syncPass(timeout, &cur)
 	}, func() error {
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_comment ON roborev.responses`)
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER IF EXISTS slow_comment ON roborev.responses`)
 		return err
 	})
 	require.True(t, connected)
