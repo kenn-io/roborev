@@ -27,6 +27,7 @@ import (
 )
 
 func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
+	stubUnmanagedDaemon(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping daemon integration test on Windows due to file locking differences")
 	}
@@ -275,6 +276,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 }
 
 func TestDaemonSignalCleanup(t *testing.T) {
+	stubUnmanagedDaemon(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping daemon signal test on Windows due to file locking differences")
 	}
@@ -442,6 +444,7 @@ type isolatedUpdateDaemon struct {
 	endpoint daemon.DaemonEndpoint
 	done     chan error
 	output   *syncBuffer
+	waited   bool
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -598,13 +601,17 @@ func holdUpdateAgent(t *testing.T, script, release string) {
 }
 
 func startIsolatedUpdateDaemon(
-	t *testing.T, binary, dataDir, dbPath, configPath string,
+	t *testing.T, binary, dataDir, dbPath, configPath string, addresses ...string,
 ) *isolatedUpdateDaemon {
 	t.Helper()
+	addr := "127.0.0.1:0"
+	if len(addresses) > 0 {
+		addr = addresses[0]
+	}
 	cmd := exec.CommandContext(t.Context(), binary, "daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,
-		"--addr", "127.0.0.1:0",
+		"--addr", addr,
 	)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
 	output := new(syncBuffer)
@@ -616,7 +623,7 @@ func startIsolatedUpdateDaemon(
 	}
 	go func() { instance.done <- cmd.Wait() }()
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+		if !instance.waited {
 			_ = cmd.Process.Kill()
 			select {
 			case <-instance.done:
@@ -645,6 +652,7 @@ func waitForIsolatedUpdateDaemonExit(
 	select {
 	case exitErr = <-instance.done:
 		exited = true
+		instance.waited = true
 	case <-time.After(timeout):
 	}
 	require.True(t, exited, "daemon exit timed out; output:\n%s", instance.output.String())

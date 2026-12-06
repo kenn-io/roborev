@@ -17,6 +17,7 @@ import (
 func TestDaemonRunAppliesInitialPauseBeforeWorkers(t *testing.T) {
 	for _, paused := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pause", false: "unpause"}[paused], func(t *testing.T) {
+			stubUnmanagedDaemon(t)
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			original := openDaemonSearchIndex
 			stop := errors.New("stop before starting workers")

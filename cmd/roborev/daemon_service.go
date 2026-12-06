@@ -10,11 +10,76 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	sdnotify "github.com/coreos/go-systemd/v22/daemon"
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
+
+var (
+	notifyService         = func(state string) { _, _ = sdnotify.SdNotify(false, state) }
+	takeoverExtendEvery   = 30 * time.Second
+	takeoverExtendTimeout = 2 * takeoverExtendEvery
+)
+
+// extendServiceStartTimeout keeps systemd from killing a service that waits
+// for running reviews before it reports ready. Call the result when the wait ends.
+func extendServiceStartTimeout() (stop func()) {
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	extend := func() {
+		notifyService(fmt.Sprintf("EXTEND_TIMEOUT_USEC=%d", takeoverExtendTimeout.Microseconds()))
+	}
+	extend()
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(takeoverExtendEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				extend()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
+}
+
+func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
+	pid := os.Getpid()
+	owner, err := findDaemonService(ctx, pid)
+	if err != nil || owner == nil || owner.keepReason(pid) != "" {
+		return nil
+	}
+	runtimes, err := liveDaemonRuntimes()
+	if err != nil {
+		return nil
+	}
+	var holders []*daemon.RuntimeInfo
+	for _, info := range runtimes {
+		if info.PID != pid {
+			service, err := findDaemonService(ctx, info.PID)
+			if err != nil {
+				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
+			}
+			if service != nil {
+				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
+			}
+			holders = append(holders, info)
+		}
+	}
+	if len(holders) == 0 {
+		return nil
+	}
+	defer extendServiceStartTimeout()()
+	return stopDaemonSnapshotWithMessage(holders, drain, os.Stderr, daemonShutdownWaitMessage)
+}
 
 type daemonService struct {
 	unit, executable string

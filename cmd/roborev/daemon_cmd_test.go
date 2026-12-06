@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -33,6 +34,18 @@ func TestStopDaemonWithRetryRepeatsPreparationFailures(t *testing.T) {
 }
 
 func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+	var holderQueried bool
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid != os.Getpid() {
+			holderQueried = true
+			return nil, nil
+		}
+		return ownedDaemonService(t), nil
+	}
 	tmp := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", tmp)
 
@@ -56,6 +69,7 @@ trigger_paths = ["["]
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid [auto_design_review] config")
 	assert.Contains(t, err.Error(), "trigger_paths")
+	assert.False(t, holderQueried)
 }
 
 func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
@@ -63,6 +77,41 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 	flag := cmd.Flags().Lookup("web-dev-origin")
 	require.NotNil(t, flag)
 	assert.True(t, flag.Hidden)
+}
+
+func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
+	stubServiceRecovery(t)
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+		return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+	}
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return ownedDaemonService(t), nil
+		}
+		return nil, nil
+	}
+	dir := t.TempDir()
+	wantTLS := config.DaemonTLSConfig{CAFile: filepath.Join(dir, "ca.pem"), ClientCertFile: filepath.Join(dir, "client.pem"), ClientKeyFile: filepath.Join(dir, "client-key.pem")}
+	configPath := filepath.Join(dir, "custom.toml")
+	contents := fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", key, wantTLS.CAFile, wantTLS.ClientCertFile, wantTLS.ClientKeyFile)
+	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
+	oldKill := killDaemonWithAuth
+	t.Cleanup(func() { killDaemonWithAuth = oldKill })
+	var gotAuth config.ClientAuth
+	stop := errors.New("stop at drain")
+	killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
+		assert.Equal(t, os.Getppid(), info.PID)
+		gotAuth = auth
+		return stop
+	}
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", configPath})
+	err := cmd.Execute()
+	require.ErrorIs(t, err, stop)
+	assert.Equal(t, config.ClientAuth{Key: key, TLS: wantTLS}, gotAuth)
 }
 
 func TestDaemonStartShowsWebUIURL(t *testing.T) {

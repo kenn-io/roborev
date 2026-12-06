@@ -667,21 +667,27 @@ var ErrInterruptUnsupported = errors.New(
 // Returns nil if the daemon is no longer running.
 // Only removes runtime file if the daemon is confirmed dead.
 func KillDaemon(info *RuntimeInfo) error {
-	return stopDaemonProcess(info, false)
+	return stopDaemonProcess(info, false, nil)
+}
+
+// KillDaemonWithAuth uses the starting daemon's selected configuration.
+func KillDaemonWithAuth(info *RuntimeInfo, auth config.ClientAuth) error {
+	return stopDaemonProcess(info, false, &auth)
 }
 
 // InterruptDaemon is KillDaemon, except that the daemon requeues its running
 // jobs instead of waiting for them.
 func InterruptDaemon(info *RuntimeInfo) error {
-	return stopDaemonProcess(info, true)
+	return stopDaemonProcess(info, true, nil)
 }
 
-func stopDaemonProcess(info *RuntimeInfo, interrupt bool) error {
+func stopDaemonProcess(info *RuntimeInfo, interrupt bool, startupAuth *config.ClientAuth) error {
 	if info == nil {
 		return nil
 	}
 
 	ep := info.Endpoint()
+	ep.startupAuth = startupAuth
 
 	// Remove only this process's runtime record. The endpoint may already belong
 	// to a service-manager replacement.
@@ -727,6 +733,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool) error {
 	selected, answeredByOther := false, map[DaemonEndpoint]bool{}
 	var probeErr error
 	for _, candidate := range info.PreferredEndpoints() {
+		candidate.startupAuth = startupAuth
 		ping, err := ProbeDaemon(candidate, 2*time.Second)
 		if errors.Is(err, ErrDaemonAccessDenied) || err == nil && (info.PID <= 0 || ping.PID == info.PID) {
 			ep, selected = candidate, true
@@ -761,6 +768,7 @@ func stopDaemonProcess(info *RuntimeInfo, interrupt bool) error {
 		// and the cost is a failed stop that succeeds when run again.
 		ep = DaemonEndpoint{}
 		for _, candidate := range info.PreferredEndpoints() {
+			candidate.startupAuth = startupAuth
 			if !answeredByOther[candidate] {
 				ep = candidate
 				break

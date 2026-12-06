@@ -32,6 +32,93 @@ func serviceMainPIDForTest(t *testing.T, unit string) int {
 	return pid
 }
 
+func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		t.Skip("systemctl unavailable")
+	}
+	if err := exec.CommandContext(t.Context(), "systemctl", "--user", "show-environment").Run(); err != nil {
+		t.Skip("user manager unavailable")
+	}
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
+	require.NoError(t, err)
+	script := writeSlowUpdateAgent(t, dataDir)
+	release := filepath.Join(dataDir, "release")
+	holdUpdateAgent(t, script, release)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\ncodex_cmd = "+strconv.Quote(script)+"\n"), 0o600))
+	socketDir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "roborev-socket-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(socketDir)) })
+	addr := "unix://" + filepath.Join(socketDir, "daemon.sock")
+	original := startIsolatedUpdateDaemon(t, binary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath, addr)
+	repo := testutil.NewGitRepo(t)
+	active := enqueueUpdateJob(t, original.endpoint, repo.Path(), repo.CommitFile("first.txt", "first\n", "first"))
+	waitForUpdateJobStatus(t, original.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
+	unit := fmt.Sprintf("roborev-test-takeover-%d.service", os.Getpid())
+	unitDir := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "systemd", "user")
+	if !filepath.IsAbs(unitDir) {
+		t.Skip("XDG_RUNTIME_DIR unavailable")
+	}
+	require.NoError(t, os.MkdirAll(unitDir, 0o700))
+	unitPath := filepath.Join(unitDir, unit)
+	body := "[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\n"
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		dir := filepath.Join(dataDir, name)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		body += "Environment=" + strconv.Quote(name+"="+dir) + "\n"
+	}
+	gitConfig := filepath.Join(dataDir, "gitconfig")
+	require.NoError(t, os.WriteFile(gitConfig, nil, 0o600))
+	for _, env := range []string{"ROBOREV_DATA_DIR=" + dataDir, "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "GIT_CONFIG_GLOBAL=" + gitConfig, "GIT_CONFIG_NOSYSTEM=1"} {
+		body += "Environment=" + strconv.Quote(env) + "\n"
+	}
+	body += fmt.Sprintf("ExecStart=%s daemon run --addr %s\n", strconv.Quote(binary), strconv.Quote(addr))
+	require.NoError(t, os.WriteFile(unitPath, []byte(body), 0o600))
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_ = os.WriteFile(release, nil, 0o600)
+		out, err := exec.CommandContext(ctx, "systemctl", "--user", "stop", unit).CombinedOutput()
+		assert.NoError(t, err, "%s", out)
+		assert.NoError(t, os.Remove(unitPath))
+		assert.NoError(t, exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run())
+	})
+	require.NoError(t, exec.CommandContext(t.Context(), "systemctl", "--user", "daemon-reload").Run())
+	starter := exec.CommandContext(t.Context(), "systemctl", "--user", "start", unit)
+	var output bytes.Buffer
+	starter.Stdout, starter.Stderr = &output, &output
+	require.NoError(t, starter.Start())
+	t.Cleanup(func() {
+		if starter.ProcessState == nil {
+			_ = starter.Process.Kill()
+			_ = starter.Wait()
+		}
+	})
+	// The service and the review run in separate processes.
+	require.Eventually(t, func() bool {
+		out, err := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=SubState", "--value", unit).Output()
+		return err == nil && strings.TrimSpace(string(out)) == "start"
+	}, 10*time.Second, 50*time.Millisecond)
+	// The original daemon logs when it enters shutdown and waits for its workers.
+	require.Eventually(t, func() bool {
+		return strings.Contains(original.output.String(), "Stopping worker pool...")
+	}, 10*time.Second, 50*time.Millisecond, "daemon output:\n%s", original.output.String())
+	job, err := readUpdateJob(t.Context(), original.endpoint, active.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusRunning, job.Status)
+	assert.True(t, daemon.ProcessExists(original.cmd.Process.Pid))
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	require.NoError(t, starter.Wait(), "%s", output.String())
+	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
+	info, err := daemon.GetAnyRunningDaemon()
+	require.NoError(t, err)
+	assert.Equal(t, serviceMainPIDForTest(t, unit), info.PID)
+	out, err := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=NRestarts", "--value", unit).Output()
+	require.NoError(t, err)
+	assert.Equal(t, "0", strings.TrimSpace(string(out)))
+}
+
 func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		t.Skip("systemctl unavailable")

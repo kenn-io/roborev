@@ -2140,7 +2140,7 @@ retrying.
 
     If you manage the daemon with systemd or launchd, use `roborev init --no-daemon`
     when registering repos. Otherwise, `roborev init` auto-starts a background
-    daemon that conflicts with the service-managed one.
+    daemon that the service must stop before it can start.
 
 **macOS (launchd):**
 

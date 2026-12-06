@@ -308,6 +308,8 @@ func displayWebUI(status webUIStatus) string {
 	return "unavailable"
 }
 
+var killDaemonWithAuth = daemon.KillDaemonWithAuth
+
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
 	var (
@@ -334,6 +336,36 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
+			// An explicitly selected config must exist; never silently start an
+			// unauthenticated daemon because its credential file is missing.
+			if cmd.Flags().Changed("config") {
+				if _, err := os.Stat(configPath); err != nil {
+					return fmt.Errorf("failed to read daemon config: %w", err)
+				}
+			}
+			cfg, err := config.LoadGlobalFrom(configPath)
+			if err != nil {
+				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
+			}
+			if addr != "" {
+				cfg.ServerAddr = addr
+			}
+			if workers > 0 {
+				cfg.MaxWorkers = workers
+			}
+			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
+				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
+				if err := globalHeuristics.Validate(); err != nil {
+					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
+				}
+			}
+			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
+			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
+				return killDaemonWithAuth(info, clientAuth)
+			}); err != nil {
+				return err
+			}
+
 			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
 			if err != nil {
 				return err
@@ -351,41 +383,10 @@ func daemonRunCmd() *cobra.Command {
 				os.Remove(oldDaemonPath) // Ignore errors silently
 			}
 
-			// An explicitly selected config must exist; never silently start an
-			// unauthenticated daemon because its credential file is missing.
-			if cmd.Flags().Changed("config") {
-				if _, err := os.Stat(configPath); err != nil {
-					return fmt.Errorf("failed to read daemon config: %w", err)
-				}
-			}
-			cfg, err := config.LoadGlobalFrom(configPath)
-			if err != nil {
-				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
-			}
 			logGlobalConfigDiagnostics(configPath, cfg)
-
-			// Fail fast on invalid auto-design heuristic config. An
-			// unchecked typo in trigger_paths/skip_paths or in one of
-			// the message-pattern regexes would otherwise surface only
-			// at dispatch time as a "heuristic error" skipped row,
-			// silently suppressing every automatic design review.
-			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
-				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
-				if err := globalHeuristics.Validate(); err != nil {
-					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
-				}
-			}
 
 			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
 				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
-			}
-
-			// Apply flag overrides
-			if addr != "" {
-				cfg.ServerAddr = addr
-			}
-			if workers > 0 {
-				cfg.MaxWorkers = workers
 			}
 
 			// Establish database ownership before opening or migrating SQLite.
