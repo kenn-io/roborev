@@ -235,8 +235,8 @@ func readKataProjectName(path string, local bool) (name string, found bool, err 
 	if _, err := toml.Decode(string(data), &doc); err != nil {
 		return "", false, fmt.Errorf("kata: parse %s: %w", path, err)
 	}
-	if doc.Version != 1 {
-		return "", false, fmt.Errorf("kata: unsupported binding version %d (expected 1)", doc.Version)
+	if doc.Version != 0 && doc.Version != 1 {
+		return "", false, fmt.Errorf("kata: unsupported binding version %d (expected 1 or omitted)", doc.Version)
 	}
 	name = strings.TrimSpace(doc.Project.Name)
 	identity := strings.TrimSpace(doc.Project.Identity)
