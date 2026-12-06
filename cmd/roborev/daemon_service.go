@@ -75,7 +75,7 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 			if err != nil {
 				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
 			}
-			if service != nil {
+			if service != nil && service.mainPID == info.PID {
 				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
 			}
 			holders = append(holders, info)

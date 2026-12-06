@@ -185,8 +185,9 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 			s.unit = "roborev.service"
 			s.mainPID = -1
 			return s
-		}, holder: &daemonService{unit: "other.service"}},
-		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service"}},
+		}, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
+		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
+		{name: "holder started from terminal service", owner: ownedDaemonService, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
 		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,7 +221,7 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					return nil
 				}
 				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
-				if tc.holder != nil || tc.lookupErr != nil {
+				if (tc.holder != nil && !tc.wantDrain) || tc.lookupErr != nil {
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), fmt.Sprint(os.Getppid()))
 					if tc.holder != nil {
