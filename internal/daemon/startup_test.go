@@ -76,7 +76,9 @@ func TestPrepareStartupValidatesClientTLSOnlyForTCP(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Unix sockets are not supported on Windows")
 		}
-		dir := t.TempDir()
+		dir, err := os.MkdirTemp("/tmp", "rr-start-*")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		socketDir := filepath.Join(dir, "private")
 		cfg := config.DefaultConfig()
 		cfg.ServerAddr = "unix://" + filepath.Join(socketDir, "daemon.sock")
@@ -97,7 +99,9 @@ func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix sockets are not supported on Windows")
 	}
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "rr-start-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	socketDir := filepath.Join(dir, "shared")
 	require.NoError(t, os.Mkdir(socketDir, 0o755))
 	require.NoError(t, os.Chmod(socketDir, 0o755))
