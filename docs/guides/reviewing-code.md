@@ -454,6 +454,7 @@ following agents support it:
 | OpenCode | `opencode run --session <session>` |
 | Kilo | `kilo run --session <session>` |
 | Pi | `pi --session <path>` |
+| omp | `omp --resume <session>`, or `omp --fork <session>` for a session recorded in another checkout |
 
 Session reuse requires Gemini CLI 0.20.0 or Antigravity 1.1.8 or later.
 
