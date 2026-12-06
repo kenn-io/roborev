@@ -182,6 +182,11 @@ func PrepareStartup(cfg *config.Config) (*Startup, error) {
 		if err != nil {
 			return nil, err
 		}
+		if endpoint.IsUnix() {
+			if err := prepareUnixSocketDirectory(endpoint); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var tlsConfig *tls.Config
 	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {

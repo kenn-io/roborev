@@ -199,6 +199,7 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 	}{
 		{name: "missing config", missing: true},
 		{name: "invalid address flag", args: []string{"--addr", "0.0.0.0:1234"}},
+		{name: "unsafe socket directory", args: []string{"--addr", "unix:///tmp/roborev-test.sock"}},
 		{name: "invalid configured address", config: "server_addr = \"0.0.0.0:1234\"\n"},
 		{name: "invalid remote", config: "[remote]\nenabled = true\n"},
 		{name: "invalid toml", config: "[bad\n"},
@@ -207,6 +208,9 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 		{name: "missing TLS files", config: "server_addr = \"127.0.0.1:7373\"\n[daemon_tls]\nca_file = \"/missing/ca\"\ncert_file = \"/missing/cert\"\nkey_file = \"/missing/key\"\nclient_cert_file = \"/missing/client\"\nclient_key_file = \"/missing/client-key\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unsafe socket directory" && runtime.GOOS == "windows" {
+				t.Skip("Unix sockets are not supported on Windows")
+			}
 			stubServiceRecovery(t)
 			oldList := listAllRuntimes
 			t.Cleanup(func() { listAllRuntimes = oldList })
@@ -260,13 +264,52 @@ func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
 			assert.False(t, owned)
 		})
 	}
-	t.Run("missing parent", func(t *testing.T) {
-		root := t.TempDir()
-		parent := filepath.Join(root, "missing")
-		require.NoError(t, checkDaemonDatabasePath(filepath.Join(parent, "db")))
-		_, err := os.Stat(parent)
-		assert.ErrorIs(t, err, os.ErrNotExist)
-	})
+}
+
+func TestDaemonRunDatabaseTakeover(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(strconv.FormatBool(held), func(t *testing.T) {
+			stubServiceRecovery(t)
+			path := filepath.Join(t.TempDir(), "reviews.db")
+			if !held {
+				require.NoError(t, os.WriteFile(path, []byte("invalid database contents"), 0o600))
+			}
+			var owner *daemonDatabaseOwner
+			if held {
+				var err error
+				owner, err = lockDaemonDatabase(path)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = owner.Close() })
+			}
+			closeLogs, err := setupDaemonLogging(os.Getenv("ROBOREV_DATA_DIR"), os.Stderr, maxDaemonLogBytes)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, closeLogs()) })
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				if pid == os.Getpid() {
+					return ownedDaemonService(t), nil
+				}
+				return nil, nil
+			}
+			drained := false
+			drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+				drained = true
+				return owner.Close()
+			}
+			cmd := daemonRunCmd()
+			cmd.SetArgs([]string{"--db", path})
+			err = cmd.ExecuteContext(t.Context())
+			if held {
+				require.ErrorContains(t, err, "daemon logs are already owned")
+				assert.FileExists(t, path)
+			} else {
+				require.ErrorContains(t, err, "failed to open database")
+			}
+			assert.Equal(t, held, drained)
+		})
+	}
 }
 
 func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
@@ -279,7 +322,10 @@ func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 			mode os.FileMode
 		}{{"safe", 0o600}, {"unsafe", 0o666}, {"abstract", 0}} {
 			t.Run(tc.name, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "daemon.sock")
+				dir, err := os.MkdirTemp("/tmp", "rr-")
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+				path := filepath.Join(dir, "d.sock")
 				if tc.name == "abstract" {
 					path = "@roborev-test-" + strconv.Itoa(os.Getpid())
 				}

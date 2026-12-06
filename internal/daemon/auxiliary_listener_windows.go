@@ -9,6 +9,10 @@ import (
 
 var errUnixSocketsUnsupported = errors.New("unix sockets are not supported on Windows")
 
+func prepareUnixSocketDirectory(DaemonEndpoint) error {
+	return errUnixSocketsUnsupported
+}
+
 func listenUnixEndpoint(DaemonEndpoint) (net.Listener, error) {
 	return nil, errUnixSocketsUnsupported
 }
