@@ -14,7 +14,7 @@ import (
 )
 
 func TestCIRewriteValidationAndThreshold(t *testing.T) {
-	doc := structuredreview.Document{SchemaVersion: 3, Summary: "original", Verdict: "fail", SourceLabels: []string{"reviewer"}, Findings: []structuredreview.Finding{
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "original", Verdict: "fail", SourceLabels: []string{"reviewer"}, Findings: []structuredreview.Finding{
 		{Severity: "low", Kind: "defect", Confidence: .9, Problem: "minor", Fix: "minor fix", Sources: []int{1}},
 		{Severity: "high", Kind: "defect", Confidence: .9, Location: "save.go:4", Problem: "data loss", Fix: "preserve files", Sources: []int{1}},
 		{Severity: "medium", Kind: "defect", Confidence: .9, Location: "load.go:8", Problem: "load fails", Fix: "load files", Sources: []int{1}},

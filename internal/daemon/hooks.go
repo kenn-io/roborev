@@ -37,21 +37,27 @@ const hookOutputWaitDelay = time.Second
 
 // HookRunner listens for broadcaster events and runs configured hooks.
 type HookRunner struct {
-	cfgGetter     ConfigGetter
-	broadcaster   Broadcaster
-	logger        *log.Logger
-	subID         int
-	stopCh        chan struct{}
-	idleCh        chan chan struct{}
-	wg            sync.WaitGroup
-	shellCtx      context.Context //nolint:containedctx // The runner owns this context until shutdown.
-	cancelShell   context.CancelFunc
-	shutdownGrace time.Duration
-	newKataClient func(workdir string) kata.Client
+	cfgGetter          ConfigGetter
+	broadcaster        Broadcaster
+	logger             *log.Logger
+	subID              int
+	stopCh             chan struct{}
+	idleCh             chan chan struct{}
+	wg                 sync.WaitGroup
+	shellCtx           context.Context //nolint:containedctx // runner-owned shell lifetime
+	cancelShell        context.CancelFunc
+	shutdownGrace      time.Duration
+	newKataClient      func(workdir string) kata.Client
+	publisher          *kataPublisher
+	publicationCtx     context.Context //nolint:containedctx // owns the hook runner's publication lifetime
+	cancelPublications context.CancelFunc
+	startupCh          chan struct{}
+	doneCh             chan struct{}
+	manualKataCh       chan kataManualRequest
 }
 
 // NewHookRunner creates a new HookRunner that subscribes to events from the broadcaster.
-func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.Logger) *HookRunner {
+func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.Logger, databases ...*storage.DB) *HookRunner {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -68,9 +74,17 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		shellCtx:      shellCtx,
 		cancelShell:   cancelShell,
 		shutdownGrace: 5 * time.Second,
-		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
+	hr.newKataClient = hr.defaultKataClient
 
+	// The runner is a lifecycle root; it has no caller context at construction.
+	hr.publicationCtx, hr.cancelPublications = context.WithCancel(context.Background())
+	hr.startupCh = make(chan struct{}, 1)
+	hr.doneCh = make(chan struct{})
+	hr.manualKataCh = make(chan kataManualRequest)
+	if len(databases) != 0 && databases[0] != nil {
+		hr.publisher = newKataPublisher(databases[0], cfgGetter)
+	}
 	go hr.listen(queue)
 
 	return hr
@@ -78,6 +92,7 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 
 // listen processes events from the broadcaster and fires matching hooks.
 func (hr *HookRunner) listen(queue *EventQueue) {
+	defer close(hr.doneCh)
 	drain := func() bool {
 		for _, event := range queue.Take() {
 			select {
@@ -98,10 +113,16 @@ func (hr *HookRunner) listen(queue *EventQueue) {
 				close(req)
 				return
 			}
-			// Wait for in-flight hooks here (inside the listener) so
-			// no new wg.Add(1) can race with wg.Wait().
 			hr.wg.Wait()
 			close(req)
+		case req := <-hr.manualKataCh:
+			hr.wg.Add(1)
+			go hr.runManualKata(req)
+		case <-hr.startupCh:
+			if hr.publisher != nil {
+				hr.wg.Add(1)
+				go hr.recoverKataPublications()
+			}
 		case <-queue.Ready():
 			if !drain() {
 				return
@@ -131,15 +152,27 @@ func (hr *HookRunner) WaitUntilIdle() {
 // prevent the broadcaster from blocking on a full channel after the
 // event loop exits.
 func (hr *HookRunner) Stop() {
+	if hr.cancelShell != nil {
+		hr.cancelShell()
+	}
+	hr.cancelPublications()
 	close(hr.stopCh)
 	hr.broadcaster.Unsubscribe(hr.subID)
+	<-hr.doneCh
 	hr.wg.Wait()
-	hr.cancelShell()
 }
 
-// Shutdown drains queued hooks, giving shell hooks a grace period to finish.
+// Shutdown drains queued hooks, allowing quick shell actions to finish before
+// cancellation prevents stalled commands from delaying daemon shutdown.
 func (hr *HookRunner) Shutdown() {
-	timer := time.AfterFunc(hr.shutdownGrace, hr.cancelShell)
+	timer := time.AfterFunc(hr.shutdownGrace, func() {
+		if hr.cancelShell != nil {
+			hr.cancelShell()
+		}
+		if hr.cancelPublications != nil {
+			hr.cancelPublications()
+		}
+	})
 	defer timer.Stop()
 	hr.WaitUntilIdle()
 	hr.Stop()
@@ -179,6 +212,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 	}
 
 	fired := 0
+	publicationScheduled := false
 	for _, hook := range hooks {
 		if !matchEvent(hook.Event, event.Type) {
 			continue
@@ -191,7 +225,6 @@ func (hr *HookRunner) handleEvent(event Event) {
 		if !matchSource(hook.Sources, event.Source) {
 			continue
 		}
-
 		if event.PanelFailureSummary && hook.Type != "kata" {
 			continue
 		}
@@ -208,6 +241,19 @@ func (hr *HookRunner) handleEvent(event Event) {
 		}
 
 		if hook.Type == "kata" {
+			if event.SuppressKataHooks {
+				continue
+			}
+			if hook.Findings != "" && event.Type == "review.completed" {
+				if hr.publisher != nil && event.Verdict == "F" && !publicationScheduled {
+
+					publicationScheduled = true
+					fired++
+					hr.wg.Add(1)
+					go hr.publishKata(event.JobID)
+				}
+				continue
+			}
 			fired++
 			hr.wg.Add(1)
 			go hr.runKataHook(hook, event, effectiveRepo)
@@ -236,6 +282,14 @@ func (hr *HookRunner) handleEvent(event Event) {
 var HookEvents = []string{
 	"review.started", "review.completed", "review.failed", "review.canceled",
 	"review.closed", "review.reopened", "review.commented", "review.remapped",
+}
+
+// HookSources lists source values accepted by [[hooks]]. The empty source
+// denotes an explicit foreground review and is represented by "local" in
+// configuration for readability.
+var HookSources = []string{
+	storage.JobSourceCI, storage.JobSourceCIBranch, storage.JobSourcePostCommit,
+	storage.JobSourceAutoDesign, storage.JobSourceReviewPrompt,
 }
 
 // HookEventFires reports whether a hook's event pattern matches any event the
@@ -285,20 +339,24 @@ func matchBranch(patterns []string, branch string) bool {
 	return false
 }
 
-// HookSources are the job sources a hook's sources allowlist can match. Add a
-// source here when hooks start receiving its events, so configuration checks
-// such as roborev doctor accept hooks that filter on it. Rebuttal jobs are
-// left out: their events never reach hooks.
-var HookSources = []string{
-	storage.JobSourceCI, storage.JobSourceCIBranch, storage.JobSourcePostCommit,
-	storage.JobSourceAutoDesign, storage.JobSourceReviewPrompt, storage.JobSourceScheduled,
-}
-
-// matchSource reports whether an event's job source satisfies a hook's sources
-// allowlist. An empty allowlist matches every event. Explicit reviews have no
-// source, so a non-empty allowlist never matches them.
+// matchSource applies a hook source allowlist. An empty list matches every
+// source. Each configured source is an exact match; list both "ci" and
+// "ci_branch" when a hook should run for both pull-request and landed-commit
+// reviews.
 func matchSource(sources []string, source string) bool {
-	return len(sources) == 0 || (source != "" && slices.Contains(sources, source))
+	if len(sources) == 0 {
+		return true
+	}
+	for _, allowed := range sources {
+		allowed = strings.TrimSpace(strings.ToLower(allowed))
+		if allowed != "" && allowed == source {
+			return true
+		}
+		if allowed == "local" && source == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveCommand builds the shell command for a hook, handling built-in types
@@ -373,7 +431,6 @@ func ShellEscape(s string) string {
 }
 
 // runHook executes a shell command in the given working directory.
-// Hooks outlive the event that fired them and are canceled only during shutdown.
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
@@ -513,23 +570,15 @@ func redactURLError(err error) error {
 
 const kataHookMaxBodyBytes = 16384
 
-// kataCommit identifies the reviewed commit in issue text. Fields the
-// repository cannot supply stay empty and are left out of the issue.
 type kataCommit struct {
 	SHA            string
 	Subject        string
 	URL            string
 	PullRequestURL string
-	// RepoIdentity is the repository's roborev identity, which survives
-	// `roborev repo rename` and tells same-named repositories apart.
-	RepoIdentity string
+	RepoIdentity   string
 }
 
-// kataEventFiles reports whether an event should open an issue: a failed
-// review, or a completed review with findings.
 func kataEventFiles(event Event) bool {
-	// The synthesis review carries the panel's result; filing for each member
-	// too would open duplicate issues for the same findings.
 	if event.PanelRole == storage.PanelRoleMember {
 		return false
 	}
@@ -538,15 +587,20 @@ func kataEventFiles(event Event) bool {
 		return true
 	case "review.completed":
 		return event.Verdict == "F"
+	default:
+		return false
 	}
-	return false
 }
 
 // kataCreateRequest builds the kata issue for an event, or ok=false when no
 // issue should be filed (e.g. a passing review).
-func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (kata.CreateReq, bool) {
+func kataCreateRequest(hook config.HookConfig, event Event, commits ...kataCommit) (kata.CreateReq, bool) {
 	if !kataEventFiles(event) {
 		return kata.CreateReq{}, false
+	}
+	var commit kataCommit
+	if len(commits) > 0 {
+		commit = commits[0]
 	}
 	repoName := event.RepoName
 	if repoName == "" {
@@ -582,10 +636,6 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 		idempotencyKey = fmt.Sprintf("roborev:job:%s:%s", event.JobUUID, event.Type)
 	}
 	if event.Source == storage.JobSourceCIBranch {
-		// Rerunning a landed commit's review queues new jobs. Keying on the
-		// repository and commit keeps one findings issue and one failure
-		// issue per commit. The identity is hashed so local paths and remote
-		// URLs stay out of the key the issue tracker stores.
 		repoKey := commit.RepoIdentity
 		if repoKey == "" {
 			repoKey = "name:" + repoName
@@ -596,7 +646,7 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 
 	return kata.CreateReq{
 		Title:          title,
-		Body:           buildKataHookBody(event, commit),
+		Body:           buildKataHookBody(event, commit, hook.Findings),
 		Project:        hook.Project,
 		Labels:         dedupeStrings(append([]string{kata.RoborevLabel, marker}, hook.Labels...)),
 		Priority:       &priority,
@@ -604,7 +654,7 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 	}, true
 }
 
-func buildKataHookBody(event Event, commit kataCommit) string {
+func buildKataHookBody(event Event, commit kataCommit, findings string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "- repo: %s\n", event.RepoName)
 	if commit.SHA != "" && commit.SHA != event.SHA {
@@ -636,7 +686,7 @@ func buildKataHookBody(event Event, commit kataCommit) string {
 	if event.Type == "review.completed" && event.Verdict == "F" {
 		fmt.Fprintf(&b, "\nFix: `roborev fix %d`\n", event.JobID)
 	}
-	if event.Error != "" {
+	if event.Error != "" && findings != "summary" {
 		fmt.Fprintf(&b, "\n## Error\n\n%s\n", event.Error)
 	}
 	if event.Findings != "" {
@@ -645,8 +695,6 @@ func buildKataHookBody(event Event, commit kataCommit) string {
 	return capBody(b.String(), event.JobID)
 }
 
-// reviewedHead returns the newest commit of a reviewed git ref: the end of a
-// range, or the ref itself.
 func reviewedHead(gitRef string) string {
 	if _, head, ok := strings.Cut(gitRef, ".."); ok {
 		return strings.TrimPrefix(head, ".")
@@ -654,16 +702,10 @@ func reviewedHead(gitRef string) string {
 	return gitRef
 }
 
-// pullRequestSubject matches the subjects GitHub writes for squash merges,
-// "Title (#123)", and merge commits, "Merge pull request #123 from ...".
 var pullRequestSubject = regexp.MustCompile(`\(#(\d+)\)$|^Merge pull request #(\d+) `)
 
-// lookupKataCommit describes the reviewed commit from the local repository.
-// Links are added only for a GitHub remote, so they never point at a host
-// whose URL layout is unknown.
 func lookupKataCommit(ctx context.Context, workdir string, event Event) kataCommit {
 	commit := kataCommit{SHA: reviewedHead(event.SHA)}
-	// The main checkout owns the identity; a linked worktree shares it.
 	if root := cmp.Or(event.Repo, workdir); root != "" {
 		commit.RepoIdentity = config.ResolveRepoIdentity(root, nil)
 	}
@@ -686,9 +728,6 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 	return commit
 }
 
-// githubWebURL turns a GitHub remote URL into the repository's web URL, or
-// returns "" for other remotes. It keeps only the host and path, so
-// credentials embedded in a clone URL never reach issue text.
 func githubWebURL(remote string) string {
 	var host, repoPath string
 	if rest, ok := strings.CutPrefix(remote, "git@"); ok && !strings.Contains(remote, "://") {
@@ -735,27 +774,38 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
+// defaultKataClient builds the Kata client for workdir from the current
+// configuration: the API connection when [integrations.kata] is enabled, the
+// kata CLI otherwise. Configuration is read per call, so a reloaded connection
+// applies to the next hook run.
+func (hr *HookRunner) defaultKataClient(workdir string) kata.Client {
+	var cfg *config.Config
+	if hr.cfgGetter != nil {
+		cfg = hr.cfgGetter.Config()
+	}
+	return kata.NewFromConfig(workdir, cfg)
+}
+
 // runKataHook files a kata issue for the event. Every failure is logged
 // visibly because the hook is explicitly configured.
 func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir string) {
 	defer hr.wg.Done()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	if !kataEventFiles(event) {
+		return
+	}
+	req, ok := kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
+	if !ok {
 		return
 	}
 
 	factory := hr.newKataClient
 	if factory == nil {
-		factory = func(wd string) kata.Client { return kata.NewCLIClient(wd) }
+		factory = hr.defaultKataClient
 	}
 	client := factory(workdir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	req, ok := kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
-	if !ok {
-		return
-	}
 
 	if req.Project == "" {
 		if _, err := client.Binding(ctx); err != nil {
@@ -773,5 +823,93 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		hr.logger.Printf("kata hook: reused issue %s (job %d)", res.ShortID, event.JobID)
 		return
 	}
+	if author := res.Attribution.Author; author != "" {
+		hr.logger.Printf("kata hook: created issue %s (job %d) as %s", res.ShortID, event.JobID, author)
+		return
+	}
 	hr.logger.Printf("kata hook: created issue %s (job %d)", res.ShortID, event.JobID)
+}
+
+// startKataRecovery requests one startup pass through the listener, which owns
+// all wait-group registrations.
+func (hr *HookRunner) startKataRecovery() {
+	select {
+	case hr.startupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (hr *HookRunner) publishKata(jobID int64) {
+	defer hr.wg.Done()
+	if _, err := hr.publisher.Publish(hr.publicationCtx, jobID); err != nil {
+		hr.logger.Printf("Kata publication for job %d: %v", jobID, err)
+	}
+}
+
+func (hr *HookRunner) recoverKataPublications() {
+	defer hr.wg.Done()
+	records, err := hr.publisher.db.PendingKataPublications(hr.publicationCtx)
+	if err != nil {
+		hr.logger.Printf("Kata publication recovery: %v", err)
+		return
+	}
+	for _, record := range records {
+		if hr.publicationCtx.Err() != nil {
+			return
+		}
+		_, err := hr.publisher.Publish(hr.publicationCtx, record.JobID)
+		if err != nil {
+			hr.logger.Printf("Kata publication recovery for job %d: %v", record.JobID, err)
+		}
+	}
+}
+
+type kataManualRequest struct {
+	ctx    context.Context //nolint:containedctx // caller request lifetime is passed to the queued publication attempt
+	jobID  int64
+	policy string
+	result chan kataManualResult
+}
+type kataManualResult struct {
+	status *KataPublicationStatus
+	err    error
+}
+
+func (hr *HookRunner) publishKataManual(ctx context.Context, jobID int64, policy string) (*KataPublicationStatus, error) {
+	if hr.publisher == nil {
+		return nil, errors.New("kata publisher unavailable")
+	}
+	req := kataManualRequest{ctx: ctx, jobID: jobID, policy: policy, result: make(chan kataManualResult, 1)}
+	select {
+	case hr.manualKataCh <- req:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-hr.stopCh:
+		return nil, context.Canceled
+	}
+	select {
+	case result := <-req.result:
+		return result.status, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-hr.stopCh:
+		return nil, context.Canceled
+	}
+}
+
+func (hr *HookRunner) runManualKata(req kataManualRequest) {
+	defer hr.wg.Done()
+	ctx, cancel := context.WithCancel(req.ctx)
+	stop := context.AfterFunc(hr.publicationCtx, cancel)
+	defer stop()
+	defer cancel()
+	var status *KataPublicationStatus
+	var err error
+	if req.policy != "" {
+		err = hr.publisher.Authorize(ctx, req.jobID, req.policy)
+	}
+	if err == nil {
+		status, err = hr.publisher.Publish(ctx, req.jobID)
+	}
+	req.result <- kataManualResult{status: status, err: err}
 }

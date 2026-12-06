@@ -31,6 +31,7 @@ func TestRealRunErrorTransport(t *testing.T) {
 		{name: "docbank", stderr: `{"error":{"code":"docbank_not_configured"}}`, want: ErrDocbankNotConfigured},
 		{name: "daemon", stderr: `{"error":{"code":"daemon_unavailable"}}`, want: ErrDaemonUnavailable},
 		{name: "warning prefix", stderr: "kata: ignoring invalid KATA_HTTP_TIMEOUT=\"30\" (expected a Go duration like 30s or 2m); using default 30s\n" + `{"error":{"code":"docbank_not_configured"}}` + "\n", want: ErrDocbankNotConfigured},
+		{name: "warning suffix", stderr: `{"error":{"code":"docbank_not_configured"}}` + "\nwarning: GOCOVERDIR not set, no coverage data emitted", want: ErrDocbankNotConfigured},
 		{name: "malformed", stderr: `not json`},
 		{name: "unknown", stderr: `{"error":{"code":"unknown"}}`},
 		{name: "stdout error", stdout: `{"error":{"code":"docbank_not_configured"}}`, stderr: "failure"},

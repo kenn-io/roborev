@@ -21,6 +21,9 @@ var (
 	ErrDaemonUnavailable = errors.New("kata: daemon unavailable; check the Kata daemon")
 	// ErrDocbankNotConfigured means the Kata daemon has no Docbank configured.
 	ErrDocbankNotConfigured = errors.New("kata: Docbank not configured; run kata docbank setup")
+
+	// ErrInvalidBinding means a workspace binding exists but cannot be used.
+	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
 
 // Issue is the subset of a kata issue roborev consumes. Field names match the
@@ -47,9 +50,18 @@ type LinkPeer struct {
 	Status      string `json:"status,omitempty"`
 }
 
-// Binding identifies the kata project a workspace is bound to.
+// ProjectAlias identifies a workspace independently of its current project name.
+type ProjectAlias struct {
+	Identity string
+	Kind     string
+}
+
+// Binding identifies the Kata project a workspace is bound to. Alias is set
+// for a committed workspace binding so a remote daemon can resolve the
+// registered project after a rename. Local overrides remain name-based.
 type Binding struct {
 	Project string
+	Alias   *ProjectAlias
 }
 
 // ArchiveIssue identifies the current issue within the selected project.
@@ -79,6 +91,16 @@ type CreateReq struct {
 type CreateResult struct {
 	ShortID string
 	Reused  bool
+	// Attribution is who Kata says wrote the issue. The kata CLI client leaves
+	// it empty; the API client records what the server returned.
+	Attribution Attribution
+}
+
+// Attribution is who Kata says wrote an issue. An authenticated credential can
+// override the actor a request names, so callers record this, never what they
+// asked for.
+type Attribution struct {
+	Author string
 }
 
 // Client is the kata interface roborev depends on.

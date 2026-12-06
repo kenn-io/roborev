@@ -65,7 +65,8 @@ type WorkerPool struct {
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
-	archiveClient func(string) kata.Client
+	archiveClient   func(string) kata.Client
+	readKataContext prompt.KataContextReader
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.
@@ -848,9 +849,6 @@ func (wp *WorkerPool) prepareJobCheckout(
 		}
 		checkout.isolatedLocalReview = true
 	}
-	// A CI checkout can be a fork's pull request head, so it keeps kit's
-	// isolated git config. A local review checks out the user's own commits
-	// and needs their credentials and URL rewrites to clone private submodules.
 	var setupRunner gitcmd.Runner
 	if checkout.isolatedLocalReview {
 		setupRunner = gitpkg.UserConfigRunner()
@@ -907,8 +905,11 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 		WithStructuredOutput(reviewJobUsesStructuredOutput(job))
 	if !job.IsCIReview() {
 		builder = builder.WithKataClient(
-			kata.NewCLIClient(checkout.resolvedConfigRepoPath()),
+			kata.NewFromConfig(checkout.resolvedConfigRepoPath(), cfg),
 		)
+		if cfg.Integrations.Kata.Enabled && !job.UsesStoredPrompt() && wp.readKataContext != nil {
+			builder = builder.WithKataReplies(prompt.NewKataContextCache(wp.readKataContext))
+		}
 	}
 	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
 		builder = builder.WithSessionContext()
@@ -941,7 +942,7 @@ func (wp *WorkerPool) jobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 	if job == nil || job.PanelRunUUID == nil || job.IsFixJob() {
 		return false, nil
 	}
-	if job.Source == storage.JobSourceCI || job.Source == storage.JobSourceCIBranch {
+	if job.IsCIReview() {
 		return true, nil
 	}
 	if wp.db == nil {
@@ -958,10 +959,8 @@ func (wp *WorkerPool) jobRequiresCIExactCheckout(job *storage.ReviewJob) (bool, 
 
 // createExactCheckout shares the CI checkout lifecycle, including its on-disk
 // directory and marker format so startup cleanup handles all detached reviews.
-// A zero setupRunner uses kit's isolated gitcmd.New configuration.
 func (wp *WorkerPool) createExactCheckout(
-	ctx context.Context, workerID string, job *storage.ReviewJob,
-	setupRunner gitcmd.Runner,
+	ctx context.Context, workerID string, job *storage.ReviewJob, setup ...gitcmd.Runner,
 ) (string, func(), error) {
 	headRef := strings.TrimSpace(headOf(job.GitRef))
 	if headRef == "" {
@@ -976,12 +975,16 @@ func (wp *WorkerPool) createExactCheckout(
 		return "", nil, fmt.Errorf("create review worktree parent: %w", err)
 	}
 	unlock := lockGitMetadata(job.RepoPath)
+	var runner gitcmd.Runner
+	if len(setup) > 0 {
+		runner = setup[0]
+	}
 	wt, createErr := createWorkerWorktree(ctx, job.RepoPath, headRef, gitworktree.Options{
+		Runner:         runner,
 		ParentDir:      parentDir,
 		Prefix:         fmt.Sprintf("%s%d-", ciWorktreePrefix, job.ID),
 		InitSubmodules: true,
 		PullLFS:        true,
-		Runner:         setupRunner,
 	})
 	if createErr == nil {
 		// Bare-backed repositories may be registered at a disposable checkout.
@@ -1317,8 +1320,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	// Resolve alias so "claude" checks cooldown for "claude-code".
 	canonicalAgent := agent.CanonicalName(job.Agent)
 	if wp.isAgentCoolingDown(canonicalAgent) {
-		// A review with nothing to review needs no agent, so it is skipped
-		// rather than failed for the agent's cooldown.
 		if wp.skipUnreviewableWithoutAgent(ctx, workerID, job, cfg) {
 			return
 		}
@@ -1524,10 +1525,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				ctx, checkout.resolvedConfigRepoPath(), cfg, job.ReviewType,
 			)
 			census := reviewPathCensusForJob(ctx, checkout.promptRepoPath, job, excludes)
-			// The CI poller skips a PR or landed commit with nothing to
-			// review before it enqueues, and publishes that skip itself.
-			if !ciPollerJob(job) &&
-				wp.skipUnreviewableCensus(ctx, workerID, job, census, settings.BinaryEvidence) {
+			// CI pollers already check reviewability before enqueueing and publish
+			// their own skip result; ordinary jobs must skip before invoking agents.
+			if !ciPollerJob(job) && wp.skipUnreviewableCensus(ctx, workerID, job, census, settings.BinaryEvidence) {
 				return
 			}
 			var built prompt.BuildResult
@@ -1679,10 +1679,22 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	eventWorktreePath := checkout.eventWorktreePath
 
 	// Broadcast started event
-	started := eventForJob("review.started", job, job.ID)
-	started.Agent = agentName
-	started.WorktreePath = eventWorktreePath
-	wp.broadcaster.Broadcast(started)
+	wp.broadcaster.Broadcast(Event{
+		Type:              "review.started",
+		TS:                time.Now(),
+		JobID:             job.ID,
+		Repo:              job.RepoPath,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             agentName,
+		WorktreePath:      eventWorktreePath,
+		SuppressHooks:     suppressJobHooks(job),
+		SuppressKataHooks: suppressKataHooks(job),
+		SuppressRepoHooks: hasSuppliedReviewSettings(job),
+	})
 
 	// Create output writer for tail command
 	normalizer := GetNormalizer(agentName)
@@ -1692,7 +1704,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.outputBuffers.CloseJob(job.ID)
 	}()
 
-	// Store agent output in a per-job log file on disk. The writer retries
+	// Tee raw agent output to a per-job log file on disk. The writer retries
 	// transient filesystem failures so resource pressure does not permanently
 	// disable logging for the rest of the job.
 	var jobLog *jobLogWriter
@@ -1712,8 +1724,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}()
 	displayOutput := io.MultiWriter(jobLog, outputWriter)
-	logOutput := newPiInvocationLogWriter(a.Name(), jobLog)
-	agentOutput := io.MultiWriter(logOutput, outputWriter)
+	agentOutput := displayOutput
 	var planningUsageCapture *tokens.CodexUsageCaptureWriter
 	var implementationUsageCapture *tokens.CodexUsageCaptureWriter
 	var planningSessionWriter *agent.SessionCaptureWriter
@@ -1721,7 +1732,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	if planningPrompt != "" {
 		planningUsageCapture = tokens.NewCodexUsageCaptureWriter()
 		implementationUsageCapture = tokens.NewCodexUsageCaptureWriter()
-		agentOutput = io.MultiWriter(logOutput, outputWriter, implementationUsageCapture)
+		agentOutput = io.MultiWriter(jobLog, outputWriter, implementationUsageCapture)
 	}
 	var invocationStream invocationOutput
 	if hasSuppliedReviewSettings(job) {
@@ -1812,7 +1823,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		implementationRef, err = gitrepo.Resolve(ctx, reviewRepoPath, "HEAD")
 		if err == nil {
 			planningSessionWriter = agent.NewSessionCaptureWriter(
-				io.MultiWriter(newPiInvocationLogWriter(a.Name(), jobLog), outputWriter, planningUsageCapture), nil, nil,
+				io.MultiWriter(jobLog, outputWriter, planningUsageCapture), nil, nil,
 			)
 			fixPlan, reviewPrompt, err = wp.prepareFixPlan(
 				ctx, planningTimeout, workerID, a, job, reviewRepoPath,
@@ -1881,6 +1892,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	log.Printf("[%s] Running %s %sreview (job %d)...",
 		workerID, agentName, rtTag, job.ID)
 	var agentReview review.ReviewResult
+	if job.IsCIReview() {
+		// CI checkout configuration is controlled by the reviewed change; mark
+		// it untrusted so adapters suppress startup hooks and MCP servers.
+		ctx = agent.WithUntrustedCheckout(ctx)
+	}
 	if err == nil && job.Source == storage.JobSourceRebuttal {
 		agentReview.Output, err = runRebuttalAssessment(
 			ctx, a, reviewRepoPath, implementationRef, reviewPrompt, agentOutput,
@@ -1998,6 +2014,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		tokenUsage = &collected
 	}
 
+	var kataSeed *storage.KataPublicationSeed
+	if !job.IsFixJob() {
+		kataSeed = wp.prepareKataPublication(ctx, workerID, job, checkout.resolvedConfigRepoPath())
+	}
 	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
 		// Store the result (use actual agent name, not requested).
@@ -2038,23 +2058,23 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			}
 		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
-			if err := wp.db.CompleteJobResult(
-				job.ID, agentName, storage.ReviewCompletion{
+			if err := wp.completeReviewResult(
+				job, agentName, storage.ReviewCompletion{
 					Output:           output,
 					Verdict:          agentReview.Verdict,
 					StructuredOutput: agentReview.StructuredOutput,
 					MinSeverity:      effectiveMinSeverity,
 					FileCoverage:     fileCoverage,
-				},
+				}, kataSeed,
 			); err != nil {
 				log.Printf("[%s] Error storing review verdict: %v", workerID, err)
 				storeFailed(fmt.Sprintf("store review: %v", err))
 				return
 			}
-		} else if err := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
+		} else if err := wp.completeReviewResult(job, agentName, storage.ReviewCompletion{
 			Output:       output,
 			FileCoverage: fileCoverage,
-		}); err != nil {
+		}, kataSeed); err != nil {
 			log.Printf("[%s] Error storing review: %v", workerID, err)
 			storeFailed(fmt.Sprintf("store review: %v", err))
 			return
@@ -2126,12 +2146,25 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
-		event := eventForJob("review.completed", job, job.ID)
-		event.Agent = agentName
-		event.Verdict = eventVerdict
-		event.Findings = output
-		event.WorktreePath = eventWorktreePath
-		wp.broadcaster.Broadcast(event)
+		wp.broadcaster.Broadcast(Event{
+			Type:              "review.completed",
+			TS:                time.Now(),
+			JobID:             job.ID,
+			JobUUID:           job.UUID,
+			Repo:              job.RepoPath,
+			RepoName:          job.RepoName,
+			SHA:               job.GitRef,
+			Branch:            job.HookBranch(),
+			Source:            job.Source,
+			PanelRole:         job.PanelRole,
+			Agent:             agentName,
+			Verdict:           eventVerdict,
+			Findings:          output,
+			WorktreePath:      eventWorktreePath,
+			SuppressHooks:     suppressJobHooks(job),
+			SuppressKataHooks: suppressKataHooks(job),
+			SuppressRepoHooks: hasSuppliedReviewSettings(job),
+		})
 	})
 	if completed && jobEligibleForArchive && rubricArchiveSkipReason != "" {
 		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
@@ -2200,10 +2233,24 @@ func (wp *WorkerPool) finishCanceledAttempt(workerID string, job *storage.Review
 	wp.runAttemptTransition(workerID, job, func() {
 		log.Printf("[%s] Job %d was canceled", workerID, job.ID)
 		if !wp.cancellationEventOwnedByCaller(job.ID) {
-			event := eventForJob(jobEventType(job, "canceled"), job, job.ID)
-			event.Agent = agentName
-			event.WorktreePath = eventWorktreePath
-			wp.broadcaster.Broadcast(event)
+			wp.broadcaster.Broadcast(Event{
+				Type:              jobEventType(job, "canceled"),
+				TS:                time.Now(),
+				JobID:             job.ID,
+				Repo:              job.RepoPath,
+				RepoName:          job.RepoName,
+				SHA:               job.GitRef,
+				Branch:            job.HookBranch(),
+				Source:            job.Source,
+				PanelRole:         job.PanelRole,
+				ReviewType:        job.ReviewType,
+				RubricSHA256:      job.RubricSHA256,
+				Agent:             agentName,
+				WorktreePath:      eventWorktreePath,
+				SuppressHooks:     suppressJobHooks(job),
+				SuppressKataHooks: suppressKataHooks(job),
+				SuppressRepoHooks: hasSuppliedReviewSettings(job),
+			})
 		}
 		// Member canceled is terminal — release the panel synthesis.
 		wp.releaseIfPanelMember(job)
@@ -2701,11 +2748,24 @@ func (wp *WorkerPool) broadcastFailed(job *storage.ReviewJob, agentName, errorMs
 			wtPath = job.WorktreePath
 		}
 	}
-	event := eventForJob(jobEventType(job, "failed"), job, job.ID)
-	event.Agent = agentName
-	event.Error = errorMsg
-	event.WorktreePath = wtPath
-	wp.broadcaster.Broadcast(event)
+	wp.broadcaster.Broadcast(Event{
+		Type:              jobEventType(job, "failed"),
+		TS:                time.Now(),
+		JobID:             job.ID,
+		JobUUID:           job.UUID,
+		Repo:              job.RepoPath,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             agentName,
+		Error:             errorMsg,
+		WorktreePath:      wtPath,
+		SuppressHooks:     suppressJobHooks(job),
+		SuppressKataHooks: suppressKataHooks(job),
+		SuppressRepoHooks: hasSuppliedReviewSettings(job),
+	})
 	// broadcastFailed is the terminal-failure chokepoint (never reached on
 	// retry/failover), so a member that finally fails releases its panel's
 	// synthesis here. No-op for non-member and synthesis jobs (role gate).

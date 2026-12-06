@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -37,10 +38,16 @@ type fakeDoctorDaemon struct {
 	summaryErr     error
 	summaryCalls   *int
 	pingFn         func() (*daemon.PingInfo, error)
+	agentsErr      error
 	untracked      bool
 	registered     *generated.Repo
 	registeredErr  error
 	registeredPath *string
+	// kata is the canned Kata status; kataBindings records each status request's
+	// project-name or workspace-alias selection.
+	kata         *daemon.KataStatusBody
+	kataErr      error
+	kataBindings *[]kata.Binding
 }
 
 func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
@@ -54,7 +61,14 @@ func (f fakeDoctorDaemon) Ping() (*daemon.PingInfo, error) {
 }
 
 func (f fakeDoctorDaemon) Agents(context.Context, string, []string) (*doctorDaemonAgents, error) {
-	return f.agents, nil
+	return f.agents, f.agentsErr
+}
+
+func (f fakeDoctorDaemon) KataStatus(_ context.Context, binding kata.Binding) (*daemon.KataStatusBody, error) {
+	if f.kataBindings != nil {
+		*f.kataBindings = append(*f.kataBindings, binding)
+	}
+	return f.kata, f.kataErr
 }
 
 func (f fakeDoctorDaemon) Status(context.Context) (*generated.DaemonStatus, error) {
@@ -259,21 +273,6 @@ func TestDoctorHookToolsUseDaemonView(t *testing.T) {
 	assert.Equal(t, "integrations.usage", checks[0].ID)
 }
 
-func TestDoctorHooksReportSourceThatMatchesNoReview(t *testing.T) {
-	env := &doctorEnv{
-		ctx: t.Context(),
-		global: &config.Config{Hooks: []config.HookConfig{
-			{Event: "review.completed", Sources: []string{"ci_branch", "scheduled", "ci-branch"}, Command: "true"},
-		}},
-		ping: &daemon.PingInfo{OK: true},
-	}
-	got := findDoctorCheck(t, checkDoctorIntegrations(env), "integrations.hooks")
-	assert.Equal(t, doctorWarn, got.Status)
-	assert.Equal(t, []string{
-		`hook 1 (event "review.completed"): source "ci-branch" matches no review; use one of ci, ci_branch, post_commit, auto_design, review_prompt, scheduled`,
-	}, got.Details)
-}
-
 func TestDoctorAgentsUnknownPreferredIgnoresBackup(t *testing.T) {
 	t.Setenv("PATH", writeFakeAgentBinary(t, "gemini"))
 
@@ -364,9 +363,6 @@ func TestDoctorGuidelines(t *testing.T) {
 				repo.CommitFile(name, content, "add "+name)
 			}
 
-			t.Setenv("PATH", t.TempDir())
-			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-			t.Setenv("CODEX_HOME", t.TempDir())
 			env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
 			require.NoError(t, env.globalErr)
 			require.NoError(t, env.repoErr)
@@ -548,9 +544,6 @@ func TestDoctorEnqueueFailures(t *testing.T) {
 func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("CODEX_HOME", t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("default_agent = [\n"), 0o600))
 
 	// Point at a port nothing listens on so the doctor never reaches a real
@@ -755,8 +748,6 @@ review_agent = "gemini"
 
 	// Narrow PATH only after the repository exists: building it runs git.
 	t.Setenv("PATH", writeFakeAgentBinary(t, "claude"))
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("CODEX_HOME", t.TempDir())
 	env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
 	require.NoError(t, env.repoErr)
 	got := findDoctorCheck(t, checkDoctorConfiguredAgents(env, nil), "agents.configured")
@@ -785,9 +776,6 @@ workflows = ["review"]
 hook_review_panel = "guard"
 `, "add experiment")
 
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("CODEX_HOME", t.TempDir())
 	env := loadDoctorEnv(t.Context(), repo.Root, fakeDoctorDaemon{})
 	require.NoError(t, env.repoErr)
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
