@@ -96,8 +96,8 @@ func TestHealthReportsMissingCostSourceAndConfigChanges(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	server := setupTestServer(t)
 	// Keep agent availability independent of the deliberately empty PATH.
-	server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, bool) {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}, true
+	server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 	}
 	for _, provider := range []string{"none", "agentsview", "endpoint", "none"} {
 		cfg := config.DefaultConfig()
@@ -139,8 +139,8 @@ func TestHealthMissingCostSourcePreservesCIRecovery(t *testing.T) {
 	server.configWatcher.cfgMu.Lock()
 	server.configWatcher.cfg = &cfg
 	server.configWatcher.cfgMu.Unlock()
-	server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, bool) {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}, true
+	server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 	}
 	health, ci := readCIHealth(t, server)
 	assertMissingCostComponent(t, health.Components)

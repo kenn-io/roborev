@@ -46,6 +46,7 @@ describe("native daemon store", () => {
     runtime = makeTestAppRuntime();
     const get = vi.fn().mockResolvedValue({
       review_agents_available: false,
+      automatic_review_agents_available: true,
       active_workers: 1,
       canceled_jobs: 2,
       completed_jobs: 3,
@@ -61,6 +62,7 @@ describe("native daemon store", () => {
 
     await vi.waitFor(() => expect(store.isAvailable()).toBe(true));
     expect(store.getReviewAgentsAvailable()).toBe(false);
+    expect(store.getAutomaticReviewAgentsAvailable()).toBe(true);
     expect(store.getVersion()).toBe("test-version");
     expect(store.getEndpoint()).toBe(window.location.origin);
     expect(store.getQueuedJobs()).toBe(6);

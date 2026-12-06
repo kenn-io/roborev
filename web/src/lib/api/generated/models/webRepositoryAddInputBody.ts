@@ -5,5 +5,6 @@
 export interface WebRepositoryAddInputBody {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  exact_root?: boolean;
   path: string;
 }

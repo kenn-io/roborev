@@ -1094,6 +1094,8 @@ components:
           type: integer
         auto_design:
           $ref: "#/components/schemas/AutoDesignStatus"
+        automatic_review_agents_available:
+          type: boolean
         canceled_jobs:
           format: int64
           type: integer
@@ -1165,6 +1167,7 @@ components:
         - update_draining
         - web_capabilities
         - review_agents_available
+        - automatic_review_agents_available
       type: object
     DeleteRepoInputBody:
       additionalProperties: false
@@ -6052,12 +6055,15 @@ components:
           type: string
         paused:
           type: boolean
+        post_commit_hook:
+          type: boolean
         root_path:
           type: string
       required:
         - name
         - root_path
         - paused
+        - post_commit_hook
       type: object
     WebRepositoryAddInputBody:
       additionalProperties: false
@@ -6069,6 +6075,8 @@ components:
           format: uri
           readOnly: true
           type: string
+        exact_root:
+          type: boolean
         path:
           type: string
       required:

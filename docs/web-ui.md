@@ -63,10 +63,14 @@ made with `make build`.
 
 ## Reviews Workspace
 
-When no manual review agent can run, the status reads **No review agent** and
-the empty Reviews page links to installation instructions; until the first
-review exists, local users can select **Review latest commit** beside each
-watched repository.
+When no manual review agent can run, the status reads **No review agent**. Until
+the first review exists, the Reviews page shows **Set up automatic reviews**
+while either step is missing: an automatic review agent, or an unpaused
+repository with an active post-commit hook. Local users can add a repository by
+its full path or install a missing post-commit hook there; anyone can copy
+`roborev init` or a setup prompt for their coding agent. Once both steps are
+done, local users can select **Review latest commit** beside each watched
+repository when a manual review agent is available.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review
