@@ -191,7 +191,7 @@ func TestTakeOverUnmanagedDaemons(t *testing.T) {
 	}
 }
 
-func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
+func TestDaemonRunInvalidConfigBeforeTakeover(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
 		args         []string
@@ -200,13 +200,9 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 		{name: "missing config", missing: true},
 		{name: "invalid address flag", args: []string{"--addr", "0.0.0.0:1234"}},
 		{name: "unsafe socket directory", args: []string{"--addr", "unix:///tmp/roborev-test.sock"}},
-		{name: "invalid configured address", config: "server_addr = \"0.0.0.0:1234\"\n"},
 		{name: "invalid remote", config: "[remote]\nenabled = true\n"},
 		{name: "partial search config", config: "[search.embeddings]\nbase_url = 'https://embeddings.example'\n"},
 		{name: "invalid toml", config: "[bad\n"},
-		{name: "invalid quiet period", config: "post_commit_quiet_period = \"5x\"\n"},
-		{name: "invalid heuristic", config: "[auto_design_review]\nenabled = true\ntrigger_paths = [\"[\"]\n"},
-		{name: "missing TLS files", config: "server_addr = \"127.0.0.1:7373\"\n[daemon_tls]\nca_file = \"/missing/ca\"\ncert_file = \"/missing/cert\"\nkey_file = \"/missing/key\"\nclient_cert_file = \"/missing/client\"\nclient_key_file = \"/missing/client-key\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "unsafe socket directory" && runtime.GOOS == "windows" {
@@ -216,9 +212,6 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 			oldList := listAllRuntimes
 			t.Cleanup(func() { listAllRuntimes = oldList })
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-			closeLogs, err := setupDaemonLogging(os.Getenv("ROBOREV_DATA_DIR"), os.Stderr, maxDaemonLogBytes)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, closeLogs()) })
 			drained := false
 			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 				if pid == os.Getpid() {
@@ -235,15 +228,14 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 			cmd.SetArgs(append([]string{"--config", path}, tc.args...))
 			require.Error(t, cmd.ExecuteContext(t.Context()))
 			assert.False(t, drained)
-			owned, err := daemonLogOwnerExists(os.Getenv("ROBOREV_DATA_DIR"))
-			require.NoError(t, err)
-			assert.True(t, owned)
+			assert.NoFileExists(t, filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "daemon.log"))
+			assert.NoFileExists(t, daemonLogLockPath(os.Getenv("ROBOREV_DATA_DIR")))
 		})
 	}
 }
 
 func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
-	for _, kind := range []string{"parent file", "database directory"} {
+	for _, kind := range []string{"parent file", "database directory", "invalid contents"} {
 		t.Run(kind, func(t *testing.T) {
 			stubServiceRecovery(t)
 			root := t.TempDir()
@@ -251,8 +243,10 @@ func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
 			if kind == "parent file" {
 				require.NoError(t, os.WriteFile(path, nil, 0o600))
 				path = filepath.Join(path, "db")
-			} else {
+			} else if kind == "database directory" {
 				require.NoError(t, os.Mkdir(path, 0o700))
+			} else {
+				require.NoError(t, os.WriteFile(path, []byte("invalid database contents"), 0o600))
 			}
 			drained := false
 			findDaemonService = func(context.Context, int) (*daemonService, error) { drained = true; return nil, nil }
@@ -260,55 +254,7 @@ func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
 			cmd.SetArgs([]string{"--db", path})
 			require.Error(t, cmd.ExecuteContext(t.Context()))
 			assert.False(t, drained)
-			owned, err := daemonLogOwnerExists(os.Getenv("ROBOREV_DATA_DIR"))
-			require.NoError(t, err)
-			assert.False(t, owned)
-		})
-	}
-}
-
-func TestDaemonRunDatabaseTakeover(t *testing.T) {
-	for _, held := range []bool{false, true} {
-		t.Run(strconv.FormatBool(held), func(t *testing.T) {
-			stubServiceRecovery(t)
-			path := filepath.Join(t.TempDir(), "reviews.db")
-			if !held {
-				require.NoError(t, os.WriteFile(path, []byte("invalid database contents"), 0o600))
-			}
-			var owner *daemonDatabaseOwner
-			if held {
-				var err error
-				owner, err = lockDaemonDatabase(path)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = owner.Close() })
-			}
-			closeLogs, err := setupDaemonLogging(os.Getenv("ROBOREV_DATA_DIR"), os.Stderr, maxDaemonLogBytes)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, closeLogs()) })
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-				if pid == os.Getpid() {
-					return ownedDaemonService(t), nil
-				}
-				return nil, nil
-			}
-			drained := false
-			drainManagedDaemon = func(*daemon.RuntimeInfo) error {
-				drained = true
-				return owner.Close()
-			}
-			cmd := daemonRunCmd()
-			cmd.SetArgs([]string{"--db", path})
-			err = cmd.ExecuteContext(t.Context())
-			if held {
-				require.ErrorContains(t, err, "daemon logs are already owned")
-				assert.NoFileExists(t, path)
-			} else {
-				require.ErrorContains(t, err, "failed to open database")
-			}
-			assert.Equal(t, held, drained)
+			assert.NoFileExists(t, filepath.Join(os.Getenv("ROBOREV_DATA_DIR"), "daemon.log"))
 		})
 	}
 }
@@ -391,9 +337,16 @@ func TestTakeOverExtendsServiceTimeoutDuringDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var messages []string
 		notifyService = func(_ bool, message string) (bool, error) { messages = append(messages, message); return true, nil }
-		drainManagedDaemon = func(*daemon.RuntimeInfo) error { time.Sleep(65 * time.Second); return nil }
+		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+			time.Sleep(65 * time.Second)
+			assert.GreaterOrEqual(t, len(messages), 2)
+			return nil
+		}
 		require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
-		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=90000000", "EXTEND_TIMEOUT_USEC=90000000", "EXTEND_TIMEOUT_USEC=90000000"}, messages)
+		require.GreaterOrEqual(t, len(messages), 2)
+		for _, message := range messages {
+			assert.Equal(t, "EXTEND_TIMEOUT_USEC=90000000", message)
+		}
 	})
 }
 

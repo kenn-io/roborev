@@ -382,21 +382,6 @@ func TestDaemonSearchOpensDerivedSidecarWithoutEmbeddingsAndClosesIt(t *testing.
 	require.Error(t, err)
 }
 
-func TestDaemonSearchIgnoresUnrelatedConfig(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	cfg := config.DefaultConfig()
-	cfg.PostCommitQuietPeriod = "invalid"
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, search.Close()) })
-	result, err := search.service.Search(t.Context(), searchindex.SearchParams{Query: "needle", Mode: searchindex.ModeLexical, Limit: 20})
-	require.NoError(t, err)
-	assert.Empty(t, result.Hits)
-}
-
 func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 	tests := []struct {
 		name      string

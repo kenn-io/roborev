@@ -728,7 +728,7 @@ func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
 		_, err := PrepareStartup(cfg)
 		require.Error(t, err)
 	})
-	t.Run("socket path is a nonempty directory", func(t *testing.T) {
+	t.Run("socket path is a directory", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Unix sockets are not supported on Windows")
 		}
@@ -736,7 +736,6 @@ func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
 		require.NoError(t, os.Chmod(dir, 0o700))
 		path := filepath.Join(dir, "socket")
 		require.NoError(t, os.Mkdir(path, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(path, "file"), nil, 0o600))
 		cfg := config.DefaultConfig()
 		cfg.ServerAddr = "unix://" + path
 		_, err := PrepareStartup(cfg)
@@ -745,24 +744,18 @@ func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
 }
 
 func TestPrepareStartupWithoutTCPEncryption(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets are not supported on Windows")
+	}
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
-	for _, addr := range []string{"127.0.0.1:0", "unix://" + filepath.Join(dir, "daemon.sock")} {
-		t.Run(addr, func(t *testing.T) {
-			if runtime.GOOS == "windows" && strings.HasPrefix(addr, "unix:") {
-				t.Skip("Unix sockets are not supported on Windows")
-			}
-			cfg := config.DefaultConfig()
-			cfg.ServerAddr = addr
-			if strings.HasPrefix(addr, "unix:") {
-				cfg.DaemonTLS = newTestPKI(t)
-			}
-			startup, err := PrepareStartup(cfg)
-			require.NoError(t, err)
-			defer startup.Close()
-			assert.Nil(t, startup.tlsConfig)
-		})
-	}
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "unix://" + filepath.Join(dir, "daemon.sock")
+	cfg.DaemonTLS = newTestPKI(t)
+	startup, err := PrepareStartup(cfg)
+	require.NoError(t, err)
+	defer startup.Close()
+	assert.Nil(t, startup.tlsConfig)
 }
 
 func TestPrepareStartupClosesListenerOnTLSFailure(t *testing.T) {

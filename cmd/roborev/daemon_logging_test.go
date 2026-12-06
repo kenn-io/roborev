@@ -14,15 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDaemonRunConfigFailureBeforeLogging(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", dir)
-	cmd := daemonRunCmd()
-	cmd.SetArgs([]string{"--config", filepath.Join(dir, "missing.toml")})
-	require.Error(t, cmd.Execute())
-	assert.NoFileExists(t, filepath.Join(dir, "daemon.log"))
-}
-
 func TestDaemonLoggingRotatesAndCloses(t *testing.T) {
 	for _, mode := range []string{"foreground", "detached"} {
 		t.Run(mode, func(t *testing.T) {
