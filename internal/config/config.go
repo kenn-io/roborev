@@ -2999,3 +2999,26 @@ func RedactRemoteCredentials(remote string) string {
 	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
 	return parsed.String()
 }
+
+func validateKataRubricsMode(mode string, global, present bool) error {
+	if mode == "" && !present {
+		return nil
+	}
+	if mode == KataModeOff || (global && mode == KataModeCurrent) {
+		return nil
+	}
+	if global {
+		return fmt.Errorf("kata_rubrics.mode must be off or current")
+	}
+	return fmt.Errorf("kata_rubrics.mode in repository configuration must be off")
+}
+
+func ResolveKataRubricsMode(repo *RepoConfig, global *Config) string {
+	if repo != nil && repo.KataRubrics.Mode == KataModeOff {
+		return KataModeOff
+	}
+	if global != nil && global.KataRubrics.Mode == KataModeCurrent {
+		return KataModeCurrent
+	}
+	return KataModeOff
+}
