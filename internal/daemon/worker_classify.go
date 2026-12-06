@@ -7,11 +7,11 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
-	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -175,7 +175,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		if !ok {
 			return false, "", selectedName, fmt.Errorf("classify_agent %q lost SchemaAgent capability after WithReasoning/WithModel", name)
 		}
-		classifier := newClassifierAdapter(sa, maxBytes, newPiInvocationLogWriter(sa.Name(), jobLog)).withBeforeInvoke(func() {
+		classifier := newClassifierAdapter(sa, maxBytes, jobLog).withBeforeInvoke(func() {
 			if err := wp.db.MarkClassifyAgentInvoked(
 				job.ID, workerID, selectedName, model, sa.CommandLine(),
 			); err != nil {
@@ -199,7 +199,7 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		return
 	}
 	if err != nil &&
-		proctrack.FromContext(ctx).Breach() == nil &&
+		wp.attemptMemoryBreach(job.ID) == nil &&
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
@@ -352,9 +352,21 @@ func (wp *WorkerPool) broadcastClassifyFailed(job *storage.ReviewJob, errMsg str
 	if wp.broadcaster == nil {
 		return
 	}
-	event := eventForJob("review.failed", job, job.ID)
-	event.Error = errMsg
-	wp.broadcaster.Broadcast(event)
+	wp.broadcaster.Broadcast(Event{
+		SuppressKataHooks: suppressKataHooks(job),
+		Type:              "review.failed",
+		TS:                time.Now(),
+		JobID:             job.ID,
+		JobUUID:           job.UUID,
+		Repo:              job.RepoPath,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             job.Agent,
+		Error:             errMsg,
+	})
 }
 
 // broadcastClassifyTerminal emits a review.completed event after a
@@ -368,7 +380,20 @@ func (wp *WorkerPool) broadcastClassifyTerminal(job *storage.ReviewJob) {
 	if wp.broadcaster == nil {
 		return
 	}
-	wp.broadcaster.Broadcast(eventForJob("review.completed", job, job.ID))
+	wp.broadcaster.Broadcast(Event{
+		SuppressKataHooks: suppressKataHooks(job),
+		Type:              "review.completed",
+		TS:                time.Now(),
+		JobID:             job.ID,
+		JobUUID:           job.UUID,
+		Repo:              job.RepoPath,
+		RepoName:          job.RepoName,
+		SHA:               job.GitRef,
+		Branch:            job.HookBranch(),
+		Source:            job.Source,
+		PanelRole:         job.PanelRole,
+		Agent:             job.Agent,
+	})
 }
 
 // resolveClassifyDiff returns the diff to feed to the classifier. When

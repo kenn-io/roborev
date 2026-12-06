@@ -216,7 +216,7 @@ func newServerWithLogs(
 	configWatcher := NewConfigWatcher(configPath, cfg, broadcaster, activityLog)
 
 	// Create hook runner to fire hooks on review events
-	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default())
+	hookRunner := NewHookRunner(configWatcher, broadcaster, log.Default(), db)
 
 	releaseNotesOptions := []github.ClientOptionsFunc{
 		github.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}),
@@ -584,6 +584,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.readyOnce.Do(func() { close(s.readyCh) })
+	if s.hookRunner != nil {
+		s.hookRunner.startKataRecovery()
+	}
 
 	if err := <-serveErrCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.configWatcher.Stop()
@@ -3316,6 +3319,17 @@ func (s *Server) humaEnqueue(
 		req.Branch = currentBranch
 	}
 
+	// Keep the test seam outside the lifecycle lock. The hook deliberately
+	// performs a repository state update to exercise the post-commit race, and
+	// that update takes the same lock.
+	if req.Source == storage.JobSourcePostCommit && s.testBeforePostCommitCheck != nil {
+		s.testBeforePostCommitCheck()
+	}
+
+	if _, locked := ctx.Value(scheduledEnqueueLockKey{}).(bool); !locked {
+		s.scheduledRepoMu.Lock()
+		defer s.scheduledRepoMu.Unlock()
+	}
 	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	if err != nil {
@@ -3471,9 +3485,6 @@ func (s *Server) humaEnqueue(
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
 	}
 	if req.Source == storage.JobSourcePostCommit {
-		if s.testBeforePostCommitCheck != nil {
-			s.testBeforePostCommitCheck()
-		}
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
 		state, err := s.db.RepoReviewState(ctx, repoRoot)

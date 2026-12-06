@@ -22,7 +22,6 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
-	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
@@ -102,6 +101,7 @@ type HookConfig struct {
 	Command  string   `toml:"command"`              // shell command with {var} templates
 	Type     string   `toml:"type"`                 // "beads", "kata", or "webhook"; empty or "command" runs Command
 	URL      string   `toml:"url" sensitive:"true"` // webhook destination URL when Type is "webhook"
+	Findings string   `toml:"findings"`             // kata: "comments" or "summary" enables structured publication
 	Project  string   `toml:"project"`              // kata: project name (defaults to .kata.toml binding)
 	Labels   []string `toml:"labels"`               // kata: extra labels (roborev is always added)
 	Priority *int     `toml:"priority"`             // kata: issue priority (0..4); nil = kata default
@@ -235,6 +235,7 @@ func (c CostConfig) ResolvedTimeout() time.Duration {
 
 // Config holds the daemon configuration
 type Config struct {
+	Integrations IntegrationsConfig `toml:"integrations"`
 	// project holds the remote-specific defaults selected by ForRepo.
 	project                   ProjectConfig
 	daemonErrs                []error
@@ -659,6 +660,7 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 		return err
 	}
 	var review ReviewConfig
+	var hooks []HookConfig
 	switch typed := cfg.(type) {
 	case *Config:
 		for identity, project := range typed.Projects {
@@ -675,8 +677,15 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 			}
 		}
 		review = typed.Review
+		hooks = typed.Hooks
 	case *RepoConfig:
 		review = typed.Review
+		hooks = typed.Hooks
+	}
+	for i, hook := range hooks {
+		if hook.Findings != "" && (hook.Type != "kata" || (hook.Findings != "comments" && hook.Findings != "summary")) {
+			return fmt.Errorf("hooks.%d.findings: expected comments or summary on a kata hook", i)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(review.Panels)) {
 		if _, err := NormalizeReasoning(review.Panels[name].SynthesisReasoning); err != nil {
@@ -769,6 +778,9 @@ func (c *Config) Validate() (err error) {
 	if err := validateSearchConfig(c.Search); err != nil {
 		return err
 	}
+	if err := c.Integrations.Kata.Validate(); err != nil {
+		return fmt.Errorf("integrations.kata: %w", err)
+	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
@@ -800,6 +812,7 @@ func (c *Config) Validate() (err error) {
 
 // RepoConfig holds per-repo overrides
 type RepoConfig struct {
+	AgentHook                       RepoAgentHookConfig `toml:"agent_hook"`
 	experimentOverlay               map[string]any
 	Agent                           string                          `toml:"agent" comment:"Default agent for this repo when no workflow-specific agent is set."`
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
@@ -1003,6 +1016,9 @@ func (c *RepoConfig) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
+	if err := ValidateAgentHookReviewFlow(c.AgentHook.ReviewFlow); err != nil {
+		return err
+	}
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
@@ -1104,8 +1120,9 @@ func DefaultConfig() *Config {
 			FailedReviewThreshold: 4,
 			Instruction:           "",
 		},
-		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
-		KataRubrics: KataRubricsConfig{Mode: KataModeOff},
+		KataContext:  KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataRubrics:  KataRubricsConfig{Mode: KataModeOff},
+		Integrations: IntegrationsConfig{Kata: KataIntegrationConfig{Teammate: DefaultKataTeammate}},
 		Agent: AgentConfig{
 			Codex: CodexConfig{
 				DisableReviewSkills:    true,
@@ -1276,6 +1293,7 @@ func applyDaemonSections(c *Config) []error {
 		}},
 		{"schedule", c.Schedule.Validate},
 		{"search", func() error { return validateSearchConfig(c.Search) }},
+		{"integrations.kata", c.Integrations.Kata.Validate},
 		{"remote", func() error { return validateRemoteConfig(c.Remote) }},
 		{"web", func() error { return normalizeWebConfig(&c.Web, c.AuthKey) }},
 	} {
@@ -1619,6 +1637,18 @@ func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error)
 
 // LoadRepoConfigWithRawCtx loads repository configuration using ctx for git lookups.
 func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
+	return loadRepoConfigWithRawCtx(ctx, repoPath, false)
+}
+
+// LoadRepoConfigForAgentHookGuidelines loads repository settings for the
+// Agent Hook's reminder eligibility check. The review flow is optional hook
+// metadata, so malformed flow values do not hide otherwise valid guidelines.
+func LoadRepoConfigForAgentHookGuidelines(repoPath string) (*RepoConfig, error) {
+	cfg, _, err := loadRepoConfigWithRawCtx(context.Background(), repoPath, true)
+	return cfg, err
+}
+
+func loadRepoConfigWithRawCtx(ctx context.Context, repoPath string, ignoreAgentHookReviewFlow bool) (*RepoConfig, map[string]any, error) {
 	path := RepoConfigPathCtx(ctx, repoPath)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -1636,8 +1666,15 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 		return nil, nil, err
 	}
 
+	typedData := data
+	if ignoreAgentHookReviewFlow {
+		typedData, err = omitAgentHookReviewFlow(data, raw)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	var cfg RepoConfig
-	md, err := toml.Decode(string(data), &cfg)
+	md, err := toml.Decode(string(typedData), &cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1655,6 +1692,33 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 	}
 
 	return &cfg, raw, nil
+}
+
+// omitAgentHookReviewFlow removes only the optional hook flow before typed
+// decoding. Other malformed repository settings remain visible to the normal
+// decoder and validator.
+func omitAgentHookReviewFlow(data []byte, raw map[string]any) ([]byte, error) {
+	agentHook, ok := raw["agent_hook"].(map[string]any)
+	if !ok {
+		return data, nil
+	}
+	if _, ok := agentHook["review_flow"]; !ok {
+		return data, nil
+	}
+	configCopy := make(map[string]any, len(raw))
+	maps.Copy(configCopy, raw)
+	agentHookCopy := make(map[string]any, len(agentHook)-1)
+	for key, value := range agentHook {
+		if key != "review_flow" {
+			agentHookCopy[key] = value
+		}
+	}
+	configCopy["agent_hook"] = agentHookCopy
+	var encoded strings.Builder
+	if err := toml.NewEncoder(&encoded).Encode(configCopy); err != nil {
+		return nil, err
+	}
+	return []byte(encoded.String()), nil
 }
 
 func validateRepoConfigScope(md toml.MetaData) error {
@@ -1676,6 +1740,12 @@ func validateRepoConfigScope(md toml.MetaData) error {
 		return fmt.Errorf(
 			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
 			"goal_review.kata_gate",
+		)
+	}
+	if md.IsDefined("integrations", "kata") {
+		return fmt.Errorf(
+			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
+			"integrations.kata",
 		)
 	}
 	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir"} {
@@ -1903,7 +1973,19 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	return loadRepoConfigFromRefWithRawContext(context.Background(), repoPath, ref, false)
+}
+
+// LoadRepoConfigFromRefForAgentHookGuidelines loads trusted repository
+// settings for Agent Hook reminder eligibility, ignoring only malformed
+// agent_hook.review_flow values.
+func LoadRepoConfigFromRefForAgentHookGuidelines(ctx context.Context, repoPath, ref string) (*RepoConfig, error) {
+	cfg, _, err := loadRepoConfigFromRefWithRawContext(ctx, repoPath, ref, true)
+	return cfg, err
+}
+
+func loadRepoConfigFromRefWithRawContext(ctx context.Context, repoPath, ref string, ignoreAgentHookReviewFlow bool) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadFile(ctx, repoPath, ref, ".roborev.toml")
 	if err != nil {
 		if git.IsMissingPathError(err) {
 			return nil, nil, nil
@@ -1911,8 +1993,22 @@ func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string
 		return nil, nil, fmt.Errorf("read .roborev.toml at %s: %w", ref, err)
 	}
 
+	var raw map[string]any
+	if ignoreAgentHookReviewFlow {
+		raw = make(map[string]any)
+		if _, err := toml.Decode(string(data), &raw); err != nil {
+			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+		}
+	}
+	typedData := data
+	if ignoreAgentHookReviewFlow {
+		typedData, err = omitAgentHookReviewFlow(data, raw)
+		if err != nil {
+			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+		}
+	}
 	var cfg RepoConfig
-	md, err := toml.Decode(string(data), &cfg)
+	md, err := toml.Decode(string(typedData), &cfg)
 	if err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
 	}
@@ -1930,7 +2026,9 @@ func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
 	}
-	raw := make(map[string]any)
+	if raw == nil {
+		raw = make(map[string]any)
+	}
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
 	}
@@ -1953,15 +2051,27 @@ type RepoConfigSource struct {
 func LoadRepoConfigWithFallback(
 	repoPath, ref string,
 ) (RepoConfigSource, error) {
+	return LoadRepoConfigWithFallbackContext(context.Background(), repoPath, ref)
+}
+
+// LoadRepoConfigWithFallbackContext observes cancellation during Git reads
+// and before falling back to the working tree.
+func LoadRepoConfigWithFallbackContext(ctx context.Context, repoPath, ref string) (RepoConfigSource, error) {
+	if err := ctx.Err(); err != nil {
+		return RepoConfigSource{Ref: ref}, err
+	}
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := loadRepoConfigFromRefWithRawContext(ctx, repoPath, ref, false)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}
 		if cfg != nil {
 			return RepoConfigSource{Config: cfg, Raw: raw, Ref: ref}, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return RepoConfigSource{Ref: ref}, err
 	}
 	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
 	return RepoConfigSource{Config: cfg, Raw: raw}, err
@@ -2255,8 +2365,12 @@ func ResolveExcludePatternsLocal(
 // .roborev.toml not yet committed). This mirrors loadGuidelines
 // to prevent untrusted branches from controlling review scope.
 func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
-	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil {
-		cfg, err := LoadRepoConfigFromRef(repoPath, defaultBranch)
+	ref, revision, err := ResolveDefaultBranchRevision(ctx, repoPath)
+	if err != nil && (ctx.Err() != nil || ref != "") {
+		return nil
+	}
+	if err == nil && revision != "" {
+		cfg, err := LoadRepoConfigFromRef(repoPath, revision)
 		if err != nil {
 			if IsConfigParseError(err) {
 				return nil
@@ -2265,6 +2379,9 @@ func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
 		} else if cfg != nil {
 			return cfg.ExcludePatterns
 		}
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
 		return fsCfg.ExcludePatterns

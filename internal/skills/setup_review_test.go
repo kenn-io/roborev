@@ -33,51 +33,58 @@ func TestInstallSetupReviewWorkflow(t *testing.T) {
 // load and validate as roborev reads it, and its hook panel must resolve to the
 // custom review types it names.
 func TestSetupReviewConfigExampleValidates(t *testing.T) {
-	repo := setupReviewExampleRepo(t, codexSkills, "codex", "# .roborev.toml")
-	repoCfg, err := config.LoadRepoConfig(repo)
+	content, err := fs.ReadFile(codexSkills, path.Join("codex", "roborev-setup-review", "SKILL.md"))
 	require.NoError(t, err)
-	require.NotNil(t, repoCfg)
-	require.NoError(t, config.ValidateEffectiveReviewConfig(nil, repoCfg))
+	for _, tc := range []struct {
+		name, marker string
+		swarm        bool
+	}{{"base", "# .roborev.toml", false}, {"swarm", "# .roborev.toml (swarm)", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			example := setupReviewTOMLExample(t, string(content), tc.marker)
 
-	panel, ok := repoCfg.Review.Panels[repoCfg.Review.HookPanel]
-	require.True(t, ok, "example hook panel %q is not defined", repoCfg.Review.HookPanel)
-	require.NotEmpty(t, panel.Members)
-	for _, member := range panel.Members {
-		subagent, ok := repoCfg.Review.Subagents[member]
-		require.True(t, ok, "panel member %s is not defined", member)
-		_, ok = config.ResolveCustomReviewTypeFromConfig(subagent.ReviewType, repoCfg, nil)
-		require.True(t, ok, "member %s uses undefined custom type %q", member, subagent.ReviewType)
-	}
+			repo := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
+			repoCfg, err := config.LoadRepoConfig(repo)
 
-	// Custom types do not inherit review_agent. Resolve the example with
-	// different generic defaults to ensure it follows the selected default
-	// rather than pinning a reviewer in the example.
-	for _, defaultAgent := range []string{"grok", "pi"} {
-		t.Run(defaultAgent, func(t *testing.T) {
-			assert := assert.New(t)
-			members, _, err := config.ResolvePanel(
-				repoCfg.Review.HookPanel,
-				repo,
-				&config.Config{ReviewAgent: "codex", DefaultAgent: defaultAgent},
-			)
 			require.NoError(t, err)
-			require.NotEmpty(t, members)
-			for _, member := range members {
-				assert.Equal(defaultAgent, member.Agent,
-					"custom reviewer %s should follow default_agent", member.Name)
+			require.NotNil(t, repoCfg)
+			require.NoError(t, config.ValidateEffectiveReviewConfig(nil, repoCfg))
+
+			if tc.swarm {
+				require.Contains(t, repoCfg.Hooks, config.HookConfig{Event: "review.completed", Type: "kata", Findings: "comments", Labels: []string{"swarm"}})
+			}
+
+			panel, ok := repoCfg.Review.Panels[repoCfg.Review.HookPanel]
+			require.True(t, ok, "example hook panel %q is not defined", repoCfg.Review.HookPanel)
+			require.NotEmpty(t, panel.Members)
+			for _, member := range panel.Members {
+				subagent, ok := repoCfg.Review.Subagents[member]
+				require.True(t, ok, "panel member %s is not defined", member)
+				_, ok = config.ResolveCustomReviewTypeFromConfig(subagent.ReviewType, repoCfg, nil)
+				require.True(t, ok, "member %s uses undefined custom type %q", member, subagent.ReviewType)
+			}
+
+			// Custom types do not inherit review_agent. Resolve the example with
+			// different generic defaults to ensure it follows the selected default
+			// rather than pinning a reviewer in the example.
+			for _, defaultAgent := range []string{"grok", "pi"} {
+				t.Run(defaultAgent, func(t *testing.T) {
+					assert := assert.New(t)
+					members, _, err := config.ResolvePanel(
+						repoCfg.Review.HookPanel,
+						repo,
+						&config.Config{ReviewAgent: "codex", DefaultAgent: defaultAgent},
+					)
+					require.NoError(t, err)
+					require.NotEmpty(t, members)
+					for _, member := range members {
+						assert.Equal(defaultAgent, member.Agent,
+							"custom reviewer %s should follow default_agent", member.Name)
+					}
+				})
 			}
 		})
 	}
-}
-
-func setupReviewExampleRepo(t *testing.T, source fs.FS, dir, marker string) string {
-	t.Helper()
-	content, err := fs.ReadFile(source, path.Join(dir, "roborev-setup-review", "SKILL.md"))
-	require.NoError(t, err)
-	example := setupReviewTOMLExample(t, string(content), marker)
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
-	return repo
 }
 
 // setupReviewTOMLExample returns the one fenced TOML block whose first line is
@@ -105,7 +112,16 @@ func setupReviewTOMLExample(t *testing.T, content, marker string) string {
 	return matches[0]
 }
 
-// Each distinct embedded setup workflow proposes loadable experiment settings.
+func setupReviewExampleRepo(t *testing.T, source fs.FS, dir, marker string) string {
+	t.Helper()
+	content, err := fs.ReadFile(source, path.Join(dir, "roborev-setup-review", "SKILL.md"))
+	require.NoError(t, err)
+	example := setupReviewTOMLExample(t, string(content), marker)
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
+	return repo
+}
+
 func TestSetupReviewExperimentExampleValidates(t *testing.T) {
 	for _, spec := range []struct {
 		name   string
