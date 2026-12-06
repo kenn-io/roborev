@@ -161,6 +161,14 @@ func (c *lazyKataClient) Create(ctx context.Context, req kata.CreateReq) (kata.C
 	return c.resolve(ctx).Create(ctx, req)
 }
 
+func (c *lazyKataClient) ResolveArchiveIssue(ctx context.Context, project, ref string) (kata.ArchiveIssue, error) {
+	return c.resolve(ctx).ResolveArchiveIssue(ctx, project, ref)
+}
+
+func (c *lazyKataClient) ArchiveRubric(ctx context.Context, project string, issue kata.ArchiveIssue, name string, data []byte) error {
+	return c.resolve(ctx).ArchiveRubric(ctx, project, issue, name, data)
+}
+
 // failedKataClient reports one error from every call.
 type failedKataClient struct{ err error }
 
@@ -178,6 +186,14 @@ func (c failedKataClient) Show(context.Context, string) (kata.Issue, error) {
 
 func (c failedKataClient) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) {
 	return kata.CreateResult{}, c.err
+}
+
+func (c failedKataClient) ResolveArchiveIssue(context.Context, string, string) (kata.ArchiveIssue, error) {
+	return kata.ArchiveIssue{}, c.err
+}
+
+func (c failedKataClient) ArchiveRubric(context.Context, string, kata.ArchiveIssue, string, []byte) error {
+	return c.err
 }
 
 // daemonKataClient implements kata.Client through the daemon's Kata endpoints.
@@ -274,6 +290,14 @@ func (c *daemonKataClient) Show(ctx context.Context, ref string) (kata.Issue, er
 
 func (c *daemonKataClient) Create(_ context.Context, _ kata.CreateReq) (kata.CreateResult, error) {
 	return kata.CreateResult{}, errors.New("creating Kata issues through the daemon is not supported")
+}
+
+func (c *daemonKataClient) ResolveArchiveIssue(context.Context, string, string) (kata.ArchiveIssue, error) {
+	return kata.ArchiveIssue{}, errors.New("archiving Kata rubrics through the daemon is not supported")
+}
+
+func (c *daemonKataClient) ArchiveRubric(context.Context, string, kata.ArchiveIssue, string, []byte) error {
+	return errors.New("archiving Kata rubrics through the daemon is not supported")
 }
 
 // localKataBinding resolves the repository's local selection and captures the
