@@ -134,6 +134,34 @@ func (c *APIClient) CloseIdleConnections() {
 	}
 }
 
+// ResolveArchiveIssue verifies that ref still belongs to project and returns
+// the server identities needed by the CLI-era archive contract.
+func (c *APIClient) ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error) {
+	if err := validatePathSegment(ref); err != nil {
+		return ArchiveIssue{}, err
+	}
+	projectID, projectName, _, err := c.selectProject(ctx, project)
+	if err != nil {
+		return ArchiveIssue{}, err
+	}
+	path := "/api/v1/projects/" + strconv.FormatInt(projectID, 10) + "/issues/" + ref
+	var shown gen.ShowIssueResponseBody
+	if _, err := c.tr.do(ctx, http.MethodGet, path, nil, nil, nil, &shown, http.StatusOK); err != nil {
+		return ArchiveIssue{}, fmt.Errorf("resolve issue: %w", err)
+	}
+	if shown.Issue.ProjectID != projectID || shown.Issue.UID == "" || shown.Issue.ShortID == "" ||
+		(!strings.EqualFold(shown.Issue.UID, ref) && !strings.EqualFold(shown.Issue.ShortID, ref)) {
+		return ArchiveIssue{}, fmt.Errorf("%w: issue %s moved outside project %s or has incomplete identity", ErrInvalidResponse, ref, projectName)
+	}
+	return ArchiveIssue{UID: shown.Issue.UID, ShortID: shown.Issue.ShortID}, nil
+}
+
+// ArchiveRubric is currently implemented by the kata CLI's Docbank commands;
+// the public API has no attachment endpoint yet.
+func (c *APIClient) ArchiveRubric(context.Context, string, ArchiveIssue, string, []byte) error {
+	return fmt.Errorf("%w: rubric archive is unavailable through Kata API", ErrIncompatible)
+}
+
 func (c *APIClient) Binding(ctx context.Context) (Binding, error) {
 	_, project, _, err := c.selectProject(ctx, "")
 	if err != nil {

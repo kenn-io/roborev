@@ -36,3 +36,9 @@ func (c failedClient) Show(context.Context, string) (Issue, error)     { return 
 func (c failedClient) Create(context.Context, CreateReq) (CreateResult, error) {
 	return CreateResult{}, c.err
 }
+func (c failedClient) ResolveArchiveIssue(context.Context, string, string) (ArchiveIssue, error) {
+	return ArchiveIssue{}, c.err
+}
+func (c failedClient) ArchiveRubric(context.Context, string, ArchiveIssue, string, []byte) error {
+	return c.err
+}
