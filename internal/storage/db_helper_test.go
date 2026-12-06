@@ -47,7 +47,7 @@ func getTemplatePath() (string, error) {
 	return templatePath, templateErr
 }
 
-func openTestDB(t *testing.T) *DB {
+func openTestDB(t testing.TB) *DB {
 	t.Helper()
 	tmpl, err := getTemplatePath()
 	require.NoError(t, err, "Failed to create template DB: %v")

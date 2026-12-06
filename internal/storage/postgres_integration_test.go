@@ -30,7 +30,7 @@ func getIntegrationPostgresURL() string {
 
 // integrationEnv manages Postgres connection, schema, and temp directory for integration tests.
 type integrationEnv struct {
-	T      *testing.T
+	T      testing.TB
 	Pool   *PgPool
 	TmpDir string
 	pgURL  string
@@ -78,7 +78,7 @@ func (e *integrationEnv) rejectWrites(table, condition, errorCode, message strin
 
 // newIntegrationEnv creates a test environment: connects to Postgres, wipes and recreates the schema,
 // and provides a temp directory for SQLite databases.
-func newIntegrationEnv(t *testing.T) *integrationEnv {
+func newIntegrationEnv(t testing.TB) *integrationEnv {
 	t.Helper()
 	url := getIntegrationPostgresURL()
 	ctx := t.Context()
@@ -278,7 +278,7 @@ func createCompletedReview(t *testing.T, db *DB, repoID int64, sha, author, subj
 
 // startSyncWorker creates a SyncWorker with the given config, starts it, waits for connection,
 // and registers cleanup. Returns the worker.
-func startSyncWorker(t *testing.T, db *DB, pgURL, machineName, interval string) *SyncWorker {
+func startSyncWorker(t testing.TB, db *DB, pgURL, machineName, interval string) *SyncWorker {
 	t.Helper()
 	if interval == "" {
 		interval = "100ms"
@@ -329,7 +329,7 @@ func waitForSyncWorkerConnection(worker *SyncWorker, timeout time.Duration) erro
 // until the first ticker tick. Use this when testing
 // ticker-driven sync behavior.
 func startSyncWorkerNoSync(
-	t *testing.T,
+	t testing.TB,
 	db *DB,
 	pgURL, machineName, interval string,
 ) *SyncWorker {
