@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/config"
 )
 
@@ -30,7 +31,7 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "config.toml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.config(dir)), 0600))
+			require.NoError(t, os.WriteFile(path, []byte(tc.config(dir)), 0o600))
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 			cfg.ServerAddr = "127.0.0.1:0"
@@ -54,5 +55,4 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		}
 		require.ErrorContains(t, err, "signing files must be regular owner-only files")
 	})
-
 }
