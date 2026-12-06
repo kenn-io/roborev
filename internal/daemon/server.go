@@ -58,7 +58,8 @@ type Server struct {
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
-	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
+	preparedStartup         *PreparedStartup
+	tcpTLS                  bool // The TCP API listener requires mutual TLS.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
 	broadcaster             Broadcaster
@@ -296,31 +297,25 @@ func newServerWithLogs(
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
 	cfg := s.configWatcher.Config()
-	if err := config.ValidateRemote(cfg.Remote); err != nil {
-		return err
-	}
-
-	// Check for socket activation before falling back to the config
-	listener, ep, err := getSystemdListenerForServer()
-	if err != nil {
-		return err
-	}
-	if listener != nil {
-		s.socketActivated = true
-		log.Printf("Using systemd socket activation on %s", ep)
-	} else {
-		ep, err = ParseEndpoint(cfg.ServerAddr)
+	prepared := s.preparedStartup
+	if prepared == nil {
+		var err error
+		prepared, err = PrepareStartup(cfg)
 		if err != nil {
 			return err
 		}
 	}
-
-	listenerTLS, err := s.listenerTLSConfig(ep)
-	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
+	s.preparedStartup = nil
+	if err := prepared.validate(); err != nil {
+		_ = prepared.Close()
 		return err
+	}
+	defer prepared.Close()
+	listener, ep := prepared.listener, prepared.endpoint
+	listenerTLS := prepared.listenerTLS
+	s.socketActivated = prepared.socketActivated
+	if s.socketActivated {
+		log.Printf("Using systemd socket activation on %s", ep)
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
@@ -497,7 +492,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.alternateEndpoint = alternate
 	s.endpointMu.Unlock()
 
-	if err := s.startRemoteServer(ctx, cfg.Remote); err != nil {
+	if err := s.startRemoteServerPrepared(ctx, cfg.Remote, prepared.remote); err != nil {
 		_ = s.httpServer.Close()
 		s.configWatcher.Stop()
 		s.workerPool.Stop()
@@ -4469,15 +4464,6 @@ func mcpURLForEndpoint(enabled bool, ep DaemonEndpoint, mutualTLS bool) string {
 // startupAuth is the credential and TLS settings this daemon started with.
 func (s *Server) startupAuth() config.ClientAuth {
 	return config.ClientAuth{Key: s.authKey, TLS: s.daemonTLS}
-}
-
-// listenerTLSConfig returns mutual TLS settings for a TCP API listener, or
-// nil when the listener serves plain HTTP.
-func (s *Server) listenerTLSConfig(ep DaemonEndpoint) (*tls.Config, error) {
-	if ep.IsUnix() || !s.daemonTLS.Enabled() {
-		return nil, nil
-	}
-	return serverTLSConfig(s.daemonTLS)
 }
 
 // humaShutdown requests a graceful daemon shutdown. This is the only

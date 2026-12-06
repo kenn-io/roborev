@@ -359,6 +359,11 @@ func daemonRunCmd() *cobra.Command {
 					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
 				}
 			}
+			preparedStartup, err := daemon.PrepareStartup(cfg)
+			if err != nil {
+				return fmt.Errorf("prepare daemon startup: %w", err)
+			}
+			defer func() { runErr = errors.Join(runErr, preparedStartup.Close()) }()
 			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
 			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
 				return killDaemonWithAuth(info, clientAuth)
@@ -452,6 +457,7 @@ func daemonRunCmd() *cobra.Command {
 
 			// Create and start server
 			var serverOptions []daemon.ServerOption
+			serverOptions = append(serverOptions, daemon.WithPreparedStartup(preparedStartup))
 			if webDevOrigin != "" {
 				serverOptions = append(serverOptions, daemon.WithWebDevelopmentOrigin(webDevOrigin))
 			}

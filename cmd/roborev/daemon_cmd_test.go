@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -108,10 +109,103 @@ func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
 		return stop
 	}
 	cmd := daemonRunCmd()
-	cmd.SetArgs([]string{"--config", configPath})
+	cmd.SetArgs([]string{"--config", configPath, "--addr", "unix://" + filepath.Join(dir, "daemon.sock")})
 	err := cmd.Execute()
 	require.ErrorIs(t, err, stop)
 	assert.Equal(t, config.ClientAuth{Key: key, TLS: wantTLS}, gotAuth)
+}
+
+func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		config      func(string) string
+		addr        string
+		wantError   string
+		skipWindows bool
+	}{
+		{
+			name:      "invalid address",
+			config:    func(string) string { return "" },
+			addr:      "not-an-address",
+			wantError: "daemon address",
+		},
+		{
+			name: "missing TLS files",
+			config: func(dir string) string {
+				return fmt.Sprintf("[daemon_tls]\nca_file = %q\ncert_file = %q\nkey_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
+					filepath.Join(dir, "ca.pem"), filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),
+					filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+			},
+			addr:      "127.0.0.1:0",
+			wantError: "load daemon_tls server certificate",
+		},
+		{
+			name: "missing remote signing secret",
+			config: func(string) string {
+				return `[remote]
+enabled = true
+listen = "127.0.0.1:0"
+external_url = "https://reviews.example.test"
+trusted_proxy = true
+max_header_bytes = 8192
+max_concurrent = 2
+read_header_timeout = "5s"
+read_timeout = "30s"
+request_timeout = "1m"
+
+[[remote.keys]]
+id = "reader"
+secret_env = "ROBOREV_TEST_MISSING_REMOTE_SECRET"
+grants = ["history:read"]
+all_repos = true
+`
+			},
+			wantError:   "signing secret",
+			skipWindows: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipWindows && runtime.GOOS == "windows" {
+				t.Skip("remote listener requires POSIX signing files")
+			}
+			stubServiceRecovery(t)
+			dir := t.TempDir()
+			t.Setenv("ROBOREV_DATA_DIR", dir)
+			t.Setenv("ROBOREV_TEST_MISSING_REMOTE_SECRET", "")
+			configPath := filepath.Join(dir, "config.toml")
+			require.NoError(t, os.WriteFile(configPath, []byte(tc.config(dir)), 0o600))
+
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+			}
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				if pid == os.Getpid() {
+					return ownedDaemonService(t), nil
+				}
+				return nil, nil
+			}
+			oldKill := killDaemonWithAuth
+			t.Cleanup(func() { killDaemonWithAuth = oldKill })
+			stopped := false
+			killDaemonWithAuth = func(*daemon.RuntimeInfo, config.ClientAuth) error {
+				stopped = true
+				return errors.New("stop called")
+			}
+
+			args := []string{"--config", configPath}
+			if tc.addr != "" {
+				args = append(args, "--addr", tc.addr)
+			}
+			cmd := daemonRunCmd()
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+			assert.False(t, stopped, "startup preparation must finish before takeover")
+		})
+	}
 }
 
 func TestDaemonStartShowsWebUIURL(t *testing.T) {

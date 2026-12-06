@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -59,7 +60,17 @@ type remoteHandler struct {
 	budget   time.Duration
 }
 
-func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, error) {
+type preparedRemoteStartup struct {
+	external    *url.URL
+	keys        map[string]requestsigning.Key
+	certificate *tls.Certificate
+	budget      time.Duration
+}
+
+func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
 	if err := config.ValidateRemote(cfg); err != nil {
 		return nil, err
 	}
@@ -67,14 +78,52 @@ func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, erro
 	if err != nil {
 		return nil, err
 	}
-	h := &remoteHandler{server: s, cfg: cfg, external: external, keys: map[string]requestsigning.Key{}, grants: map[string]remoteGrant{}, nonces: requestsigning.NewNonceCache(time.Now()), slots: make(chan struct{}, cfg.MaxConcurrent)}
-	h.budget, _ = time.ParseDuration(cfg.RequestTimeout)
+	address := cfg.Listen
+	if address == "" {
+		address = "127.0.0.1:7375"
+	}
+	if _, err := net.ResolveTCPAddr("tcp", address); err != nil {
+		return nil, fmt.Errorf("invalid remote listener address: %w", err)
+	}
+	prepared := &preparedRemoteStartup{
+		external: external,
+		keys:     make(map[string]requestsigning.Key, len(cfg.Keys)),
+	}
+	prepared.budget, _ = time.ParseDuration(cfg.RequestTimeout)
 	for _, entry := range cfg.Keys {
 		key, err := requestsigning.ReadKey(entry.ID, entry.SecretFile, entry.SecretEnv)
 		if err != nil {
 			return nil, err
 		}
-		h.keys[entry.ID] = key
+		prepared.keys[entry.ID] = key
+	}
+	if !cfg.TrustedProxy {
+		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return nil, errors.New("cannot load remote TLS identity")
+		}
+		prepared.certificate = &certificate
+	}
+	return prepared, nil
+}
+
+func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, error) {
+	prepared, err := prepareRemoteStartup(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return s.newRemoteHandlerPrepared(cfg, prepared)
+}
+
+func (s *Server) newRemoteHandlerPrepared(cfg config.RemoteConfig, prepared *preparedRemoteStartup) (*remoteHandler, error) {
+	if err := config.ValidateRemote(cfg); err != nil {
+		return nil, err
+	}
+	if prepared == nil {
+		return nil, errors.New("remote startup credentials were not prepared")
+	}
+	h := &remoteHandler{server: s, cfg: cfg, external: prepared.external, keys: prepared.keys, grants: map[string]remoteGrant{}, nonces: requestsigning.NewNonceCache(time.Now()), slots: make(chan struct{}, cfg.MaxConcurrent), budget: prepared.budget}
+	for _, entry := range cfg.Keys {
 		g := remoteGrant{allRepos: entry.AllRepos, repoIDs: map[int64]bool{}}
 		for _, grant := range entry.Grants {
 			g.read = g.read || grant == "history:read"
@@ -335,7 +384,18 @@ func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig)
 	if !cfg.Enabled {
 		return nil
 	}
-	handler, err := s.newRemoteHandler(cfg)
+	prepared, err := prepareRemoteStartup(cfg)
+	if err != nil {
+		return err
+	}
+	return s.startRemoteServerPrepared(ctx, cfg, prepared)
+}
+
+func (s *Server) startRemoteServerPrepared(ctx context.Context, cfg config.RemoteConfig, prepared *preparedRemoteStartup) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	handler, err := s.newRemoteHandlerPrepared(cfg, prepared)
 	if err != nil {
 		return err
 	}
@@ -353,13 +413,12 @@ func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: headerBudget, ReadTimeout: readBudget, MaxHeaderBytes: cfg.MaxHeaderBytes, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, BaseContext: func(net.Listener) context.Context { return requestContext }}
 	srv.RegisterOnShutdown(cancelRequests)
 	if !cfg.TrustedProxy {
-		cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.TLSKeyFile)
-		if err != nil {
+		if prepared.certificate == nil {
 			cancelRequests()
 			_ = listener.Close()
-			return errors.New("cannot load remote TLS identity")
+			return errors.New("remote TLS identity was not prepared")
 		}
-		srv.TLSConfig.Certificates = []tls.Certificate{cert}
+		srv.TLSConfig.Certificates = []tls.Certificate{*prepared.certificate}
 		listener = tls.NewListener(listener, srv.TLSConfig)
 	}
 	s.browserMu.Lock()

@@ -49,6 +49,17 @@ func remoteFixture(t *testing.T) (*Server, config.RemoteConfig, requestsigning.K
 	return s, cfg, key
 }
 
+func TestPreparedRemoteStartupRetainsSigningKey(t *testing.T) {
+	s, cfg, key := remoteFixture(t)
+	prepared, err := prepareRemoteStartup(cfg)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfg.Keys[0].SecretFile, []byte("rotated after preparation"), 0o600))
+
+	handler, err := s.newRemoteHandlerPrepared(cfg, prepared)
+	require.NoError(t, err)
+	assert.Equal(t, key.Secret, handler.keys[key.ID].Secret)
+}
+
 func remoteRequest(t *testing.T, key requestsigning.Key, path string) *http.Request {
 	t.Helper()
 	r, err := http.NewRequestWithContext(t.Context(), "GET", "https://reviews.example.com/history"+path, nil)
