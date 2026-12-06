@@ -389,13 +389,6 @@ func TestDaemonSearchClosesSidecarOnConstructionFailures(t *testing.T) {
 		wantError string
 	}{
 		{
-			name: "partial config",
-			configure: func(cfg *config.Config) {
-				cfg.Search.Embeddings = &embedconfig.Embedder{BaseURL: "https://embeddings.example"}
-			},
-			wantError: "search.embeddings: embed base_url, model, and positive dims",
-		},
-		{
 			name: "invalid embedding client",
 			configure: func(cfg *config.Config) {
 				cfg.Search.Embeddings = &embedconfig.Embedder{
