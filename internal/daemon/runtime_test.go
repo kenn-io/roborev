@@ -103,27 +103,6 @@ func mockIdentifyProcess(t *testing.T, mock func(int) processIdentity) {
 	t.Cleanup(func() { identifyProcess = orig })
 }
 
-func TestParseDaemonBindAddrPortRange(t *testing.T) {
-	for _, tc := range []struct {
-		addr  string
-		valid bool
-	}{
-		{"127.0.0.1:0", true},
-		{"127.0.0.1:65535", true},
-		{"127.0.0.1:-1", false},
-		{"127.0.0.1:65536", false},
-	} {
-		t.Run(tc.addr, func(t *testing.T) {
-			_, _, err := parseDaemonBindAddr(tc.addr)
-			if tc.valid {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
-		})
-	}
-}
-
 func TestFindAvailablePort(t *testing.T) {
 	// Test finding an available port
 	addr, port, err := FindAvailablePort(t.Context(), defaultTestAddr)

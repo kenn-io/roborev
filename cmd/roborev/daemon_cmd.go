@@ -65,6 +65,10 @@ func newDaemonSearch(
 		}
 	}()
 
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate daemon config: %w", err)
+	}
+
 	var embedder searchindex.Embedder
 	reconcilerConfig := searchindex.ReconcilerConfig{}
 	if embeddings := cfg.Search.Embeddings; embeddings != nil && embeddings.Enabled() {
@@ -330,6 +334,27 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
+			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
+				return err
+			}
+
+			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+			if err != nil {
+				return err
+			}
+			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+			log.Printf("Starting roborev daemon (version %s)...", version.Version)
+			extendDaemonPATH()
+
+			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
+			if exePath, err := os.Executable(); err == nil {
+				oldDaemonPath := filepath.Join(filepath.Dir(exePath), "roborevd")
+				if runtime.GOOS == "windows" {
+					oldDaemonPath += ".exe"
+				}
+				os.Remove(oldDaemonPath) // Ignore errors silently
+			}
+
 			// An explicitly selected config must exist; never silently start an
 			// unauthenticated daemon because its credential file is missing.
 			if cmd.Flags().Changed("config") {
@@ -341,6 +366,8 @@ func daemonRunCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
 			}
+			logGlobalConfigDiagnostics(configPath, cfg)
+
 			// Fail fast on invalid auto-design heuristic config. An
 			// unchecked typo in trigger_paths/skip_paths or in one of
 			// the message-pattern regexes would otherwise surface only
@@ -353,45 +380,31 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
+			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
+				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
+			}
+
+			// Apply flag overrides
 			if addr != "" {
 				cfg.ServerAddr = addr
 			}
 			if workers > 0 {
 				cfg.MaxWorkers = workers
 			}
-			startup, err := daemon.PrepareStartup(cfg)
-			if err != nil {
-				return err
-			}
-			defer startup.Close()
-			owner, closeLogs, err := acquireDaemonOwnership(cmd.Context(), dbPath)
+
+			// Establish database ownership before opening or migrating SQLite.
+			owner, err := lockDaemonDatabase(dbPath)
 			if err != nil {
 				return err
 			}
 			defer owner.Close()
-			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+
+			// Open database
 			db, err := storage.Open(dbPath)
 			if err != nil {
 				return fmt.Errorf("failed to open database: %w", err)
 			}
 			defer db.Close()
-			log.Printf("Starting roborev daemon (version %s)...", version.Version)
-			extendDaemonPATH()
-			logGlobalConfigDiagnostics(configPath, cfg)
-
-			// Silently clean up old roborevd binary if it exists (consolidated into roborev)
-			if exePath, err := os.Executable(); err == nil {
-				oldDaemonPath := filepath.Join(filepath.Dir(exePath), "roborevd")
-				if runtime.GOOS == "windows" {
-					oldDaemonPath += ".exe"
-				}
-				os.Remove(oldDaemonPath) // Ignore errors silently
-			}
-
-			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
-				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
-			}
-
 			if cmd.Flags().Changed("queue-paused") {
 				if err := db.SetQueuePaused(queuePaused); err != nil {
 					return fmt.Errorf("persist initial queue pause state: %w", err)
@@ -441,7 +454,7 @@ func daemonRunCmd() *cobra.Command {
 			defer cancel()
 
 			// Create and start server
-			serverOptions := []daemon.ServerOption{daemon.WithStartup(startup)}
+			var serverOptions []daemon.ServerOption
 			if webDevOrigin != "" {
 				serverOptions = append(serverOptions, daemon.WithWebDevelopmentOrigin(webDevOrigin))
 			}

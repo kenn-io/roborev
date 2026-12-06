@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,8 +8,6 @@ import (
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/pathresolve"
-
-	"go.kenn.io/roborev/internal/storage"
 )
 
 var errDaemonDatabaseOwned = errors.New("database is already owned by a daemon")
@@ -18,61 +15,6 @@ var errDaemonDatabaseOwned = errors.New("database is already owned by a daemon")
 type daemonDatabaseOwner struct {
 	*flock.Flock
 	path string
-}
-
-func checkExistingDaemonDatabase(ctx context.Context, path string) error {
-	db, err := storage.OpenReadOnly(path)
-	if err != nil {
-		return fmt.Errorf("failed to open database: %w", err)
-	}
-	defer db.Close()
-	if err := db.ValidateSchemaVersion(ctx); err != nil {
-		return fmt.Errorf("failed to open database: %w", err)
-	}
-	return nil
-}
-
-func preflightDaemonDatabase(ctx context.Context, path string) (*daemonDatabaseOwner, error) {
-	exists, err := checkDaemonDatabasePath(path)
-	if err != nil || !exists {
-		return nil, err
-	}
-	owner, err := lockDaemonDatabase(path)
-	if err != nil && !errors.Is(err, errDaemonDatabaseOwned) {
-		return nil, err
-	}
-	if err := checkExistingDaemonDatabase(ctx, path); err != nil {
-		if owner != nil {
-			_ = owner.Close()
-		}
-		return nil, err
-	}
-	return owner, nil
-}
-
-func checkDaemonDatabasePath(path string) (bool, error) {
-	info, err := os.Stat(path)
-	if err == nil {
-		if info.IsDir() {
-			return false, fmt.Errorf("database path %s is a directory", path)
-		}
-		return true, nil
-	}
-	if !os.IsNotExist(err) {
-		return false, err
-	}
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err == nil {
-			if !info.IsDir() {
-				return false, fmt.Errorf("database parent %s is not a directory", dir)
-			}
-			return false, nil
-		}
-		if !os.IsNotExist(err) {
-			return false, err
-		}
-	}
 }
 
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened

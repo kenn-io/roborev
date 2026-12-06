@@ -262,29 +262,6 @@ func migrateCostAggregateIndex(ctx context.Context, db *DB) error {
 // ErrSchemaTooNew reports a database written by a newer roborev release.
 var ErrSchemaTooNew = errors.New("database schema is newer than this roborev release")
 
-// ValidateSchemaVersion checks an existing database without applying migrations.
-func (db *DB) ValidateSchemaVersion(ctx context.Context) error {
-	var exists bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')`).Scan(&exists); err != nil {
-		return fmt.Errorf("inspect schema migrations: %w", err)
-	}
-	if !exists {
-		return nil
-	}
-	var current int
-	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
-		return fmt.Errorf("read schema version: %w", err)
-	}
-	return checkSchemaVersion(current, schemaMigrations[len(schemaMigrations)-1].version)
-}
-
-func checkSchemaVersion(current, latest int) error {
-	if current > latest {
-		return fmt.Errorf("%w: the database is at schema version %d and this release supports up to %d; upgrade roborev", ErrSchemaTooNew, current, latest)
-	}
-	return nil
-}
-
 // migrateBaseline brings a database that predates numbered migrations to the
 // schema of the release that introduced them. A new database takes the same
 // path. Its steps check the current schema before each change, so it also
@@ -313,8 +290,9 @@ func (db *DB) runSchemaMigrations(ctx context.Context, migrations []schemaMigrat
 		return fmt.Errorf("read schema version: %w", err)
 	}
 	latest := migrations[len(migrations)-1].version
-	if err := checkSchemaVersion(current, latest); err != nil {
-		return err
+	if current > latest {
+		return fmt.Errorf("%w: the database is at schema version %d and this release supports up to %d; upgrade roborev",
+			ErrSchemaTooNew, current, latest)
 	}
 	for _, m := range migrations {
 		if m.version <= current {

@@ -14,28 +14,22 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func prepareUnixSocketDirectory(ep DaemonEndpoint) error {
+func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
 	socketDir := filepath.Dir(ep.Address)
 	if err := os.MkdirAll(socketDir, 0o700); err != nil {
-		return fmt.Errorf("create socket directory: %w", err)
+		return nil, fmt.Errorf("create socket directory: %w", err)
 	}
 	fi, err := os.Stat(socketDir)
 	if err != nil {
-		return fmt.Errorf("stat socket directory: %w", err)
+		return nil, fmt.Errorf("stat socket directory: %w", err)
 	}
 	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"socket directory %s has unsafe permissions %o (must not be group/world accessible)",
 			socketDir, perm,
 		)
 	}
-	return nil
-}
 
-func listenUnixEndpoint(ep DaemonEndpoint) (net.Listener, error) {
-	if err := prepareUnixSocketDirectory(ep); err != nil {
-		return nil, err
-	}
 	_ = os.Remove(ep.Address)
 	listener, err := ep.Listener()
 	if err != nil {

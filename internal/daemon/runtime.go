@@ -623,9 +623,6 @@ func parseDaemonBindAddr(addr string) (string, int, error) {
 	if err != nil {
 		return "", 0, fmt.Errorf("invalid daemon server port %q: %w", portText, err)
 	}
-	if port < 0 || port > 65535 {
-		return "", 0, fmt.Errorf("invalid daemon server port %q: out of range", portText)
-	}
 
 	return host, port, nil
 }

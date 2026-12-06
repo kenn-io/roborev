@@ -114,7 +114,6 @@ type Server struct {
 	endpoint                DaemonEndpoint
 	alternateEndpoint       *DaemonEndpoint
 	socketActivated         bool // true if started via systemd socket activation
-	startup                 *Startup
 	stopOnce                sync.Once
 	stopErr                 error
 	sweepMu                 sync.Mutex         // protects sweepCancel and sweepDone
@@ -157,92 +156,6 @@ var (
 
 // ServerOption customizes a daemon server before it starts.
 type ServerOption func(*Server)
-
-// Startup holds the validated endpoint and any inherited listener until startup.
-type Startup struct {
-	listener  net.Listener
-	endpoint  DaemonEndpoint
-	tlsConfig *tls.Config
-}
-
-// PrepareStartup validates settings and takes ownership of an activated listener.
-func PrepareStartup(cfg *config.Config) (*Startup, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("validate daemon config: %w", err)
-	}
-	if err := config.ValidateRemote(cfg.Remote); err != nil {
-		return nil, err
-	}
-	listener, endpoint, err := getSystemdListenerForServer()
-	if err != nil {
-		return nil, err
-	}
-	if listener == nil {
-		endpoint, err = ParseEndpoint(cfg.ServerAddr)
-		if err != nil {
-			return nil, err
-		}
-		if err := validateStartupEndpoint(endpoint); err != nil {
-			return nil, err
-		}
-	}
-	var tlsConfig *tls.Config
-	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
-		tlsConfig, err = startupTLSConfig(cfg.DaemonTLS)
-		if err != nil {
-			if listener != nil {
-				_ = listener.Close()
-			}
-			return nil, err
-		}
-	}
-	return &Startup{listener: listener, endpoint: endpoint, tlsConfig: tlsConfig}, nil
-}
-
-func validateStartupEndpoint(endpoint DaemonEndpoint) error {
-	if !endpoint.IsUnix() {
-		_, _, err := parseDaemonBindAddr(endpoint.Address)
-		return err
-	}
-	if err := prepareUnixSocketDirectory(endpoint); err != nil {
-		return err
-	}
-	info, err := os.Lstat(endpoint.Address)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("socket path %s is not a socket", endpoint.Address)
-	}
-	return nil
-}
-
-func startupTLSConfig(cfg config.DaemonTLSConfig) (*tls.Config, error) {
-	server, err := serverTLSConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := clientTLSConfig(cfg); err != nil {
-		return nil, err
-	}
-	return server, nil
-}
-
-// Close releases an inherited listener when startup does not complete.
-func (s *Startup) Close() error {
-	if s.listener != nil {
-		return s.listener.Close()
-	}
-	return nil
-}
-
-// WithStartup uses a listener prepared before the server was constructed.
-func WithStartup(startup *Startup) ServerOption {
-	return func(s *Server) { s.startup = startup }
-}
 
 // WithPinnedMaxWorkers keeps the worker pool at n workers for the daemon's
 // lifetime, ignoring max_workers changes in the config file. The --workers
@@ -383,21 +296,32 @@ func newServerWithLogs(
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
 	cfg := s.configWatcher.Config()
-	startup := s.startup
-	if startup == nil {
-		var err error
-		startup, err = PrepareStartup(cfg)
+	if err := config.ValidateRemote(cfg.Remote); err != nil {
+		return err
+	}
+
+	// Check for socket activation before falling back to the config
+	listener, ep, err := getSystemdListenerForServer()
+	if err != nil {
+		return err
+	}
+	if listener != nil {
+		s.socketActivated = true
+		log.Printf("Using systemd socket activation on %s", ep)
+	} else {
+		ep, err = ParseEndpoint(cfg.ServerAddr)
 		if err != nil {
 			return err
 		}
 	}
-	listener, ep := startup.listener, startup.endpoint
-	if listener != nil {
-		s.socketActivated = true
-		log.Printf("Using systemd socket activation on %s", ep)
-	}
 
-	listenerTLS := startup.tlsConfig
+	listenerTLS, err := s.listenerTLSConfig(ep)
+	if err != nil {
+		if listener != nil {
+			_ = listener.Close()
+		}
+		return err
+	}
 
 	// Clean up any zombie daemons first (there can be only one)
 	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
@@ -4545,6 +4469,15 @@ func mcpURLForEndpoint(enabled bool, ep DaemonEndpoint, mutualTLS bool) string {
 // startupAuth is the credential and TLS settings this daemon started with.
 func (s *Server) startupAuth() config.ClientAuth {
 	return config.ClientAuth{Key: s.authKey, TLS: s.daemonTLS}
+}
+
+// listenerTLSConfig returns mutual TLS settings for a TCP API listener, or
+// nil when the listener serves plain HTTP.
+func (s *Server) listenerTLSConfig(ep DaemonEndpoint) (*tls.Config, error) {
+	if ep.IsUnix() || !s.daemonTLS.Enabled() {
+		return nil, nil
+	}
+	return serverTLSConfig(s.daemonTLS)
 }
 
 // humaShutdown requests a graceful daemon shutdown. This is the only
