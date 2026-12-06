@@ -33,6 +33,12 @@ type failedClient struct{ err error }
 
 var _ Client = failedClient{}
 
+func (c failedClient) ResolveArchiveIssue(context.Context, string, string) (ArchiveIssue, error) {
+	return ArchiveIssue{}, c.err
+}
+func (c failedClient) ArchiveRubric(context.Context, string, ArchiveIssue, string, []byte) error {
+	return c.err
+}
 func (c failedClient) Binding(context.Context) (Binding, error)        { return Binding{}, c.err }
 func (c failedClient) List(context.Context, ListOpts) ([]Issue, error) { return nil, c.err }
 func (c failedClient) Show(context.Context, string) (Issue, error)     { return Issue{}, c.err }

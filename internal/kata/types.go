@@ -17,6 +17,10 @@ var (
 	ErrUnavailable = errors.New("kata: binary not found on PATH")
 	// ErrNoBinding means no .kata.toml binding was found for the workdir.
 	ErrNoBinding = errors.New("kata: no .kata.toml binding for workdir")
+	// ErrDaemonUnavailable means the Kata daemon could not be reached.
+	ErrDaemonUnavailable = errors.New("kata: daemon unavailable; check the Kata daemon")
+	// ErrDocbankNotConfigured means the Kata daemon has no Docbank configured.
+	ErrDocbankNotConfigured = errors.New("kata: Docbank not configured; run kata docbank setup")
 	// ErrInvalidBinding means a workspace binding cannot select a project.
 	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
@@ -59,6 +63,12 @@ type Binding struct {
 	Alias   *ProjectAlias
 }
 
+// ArchiveIssue identifies the current issue within the selected project.
+type ArchiveIssue struct {
+	UID     string
+	ShortID string
+}
+
 // ListOpts controls a List call.
 type ListOpts struct {
 	Status    string // "open" (default) | "closed" | "all"
@@ -94,6 +104,9 @@ type Attribution struct {
 
 // Client is the kata interface roborev depends on.
 type Client interface {
+	ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error)
+	// ArchiveRubric attaches data under name to a resolved issue within project.
+	ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error
 	Binding(ctx context.Context) (Binding, error)
 	List(ctx context.Context, opts ListOpts) ([]Issue, error)
 	Show(ctx context.Context, ref string) (Issue, error)

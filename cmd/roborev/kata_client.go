@@ -178,6 +178,14 @@ func (c *lazyKataClient) Create(ctx context.Context, req kata.CreateReq) (kata.C
 	return c.resolve(ctx).Create(ctx, req)
 }
 
+func (c *lazyKataClient) ResolveArchiveIssue(ctx context.Context, project, ref string) (kata.ArchiveIssue, error) {
+	return c.resolve(ctx).ResolveArchiveIssue(ctx, project, ref)
+}
+
+func (c *lazyKataClient) ArchiveRubric(ctx context.Context, project string, issue kata.ArchiveIssue, name string, data []byte) error {
+	return c.resolve(ctx).ArchiveRubric(ctx, project, issue, name, data)
+}
+
 // daemonKataClient implements kata.Client through the daemon's Kata endpoints.
 // The workspace binding is read here, because the daemon may be on another
 // host; the daemon applies its default project when there is none.
@@ -289,6 +297,14 @@ func (c *daemonKataClient) ShowInProject(ctx context.Context, project, ref strin
 
 func (c *daemonKataClient) Create(_ context.Context, _ kata.CreateReq) (kata.CreateResult, error) {
 	return kata.CreateResult{}, errors.New("creating Kata issues through the daemon is not supported")
+}
+
+func (c *daemonKataClient) ResolveArchiveIssue(context.Context, string, string) (kata.ArchiveIssue, error) {
+	return kata.ArchiveIssue{}, errors.New("archiving Kata rubrics through the daemon is not supported")
+}
+
+func (c *daemonKataClient) ArchiveRubric(context.Context, string, kata.ArchiveIssue, string, []byte) error {
+	return errors.New("archiving Kata rubrics through the daemon is not supported")
 }
 
 func kataSelectionFields(binding kata.Binding) (project, aliasIdentity, aliasKind *string) {

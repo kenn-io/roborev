@@ -90,6 +90,19 @@ type APIClient struct {
 
 var _ Client = (*APIClient)(nil)
 
+// ResolveArchiveIssue is intentionally unsupported by the HTTP connection;
+// rubric attachments remain a CLI-only operation until the Kata API exposes
+// Docbank writes.
+func (c *APIClient) ResolveArchiveIssue(context.Context, string, string) (ArchiveIssue, error) {
+	return ArchiveIssue{}, fmt.Errorf("%w: rubric archival requires the kata CLI", ErrIncompatible)
+}
+
+// ArchiveRubric is intentionally unsupported by the HTTP connection; see
+// ResolveArchiveIssue.
+func (c *APIClient) ArchiveRubric(context.Context, string, ArchiveIssue, string, []byte) error {
+	return fmt.Errorf("%w: rubric archival requires the kata CLI", ErrIncompatible)
+}
+
 // NewAPIClient builds a client for cfg. It reads the credential and checks the
 // endpoint but does not contact Kata, so construction is cheap and a
 // misconfiguration surfaces here, never as a silent fall back to the CLI.
