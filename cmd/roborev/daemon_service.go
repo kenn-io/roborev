@@ -10,11 +10,46 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	sdnotify "github.com/coreos/go-systemd/v22/daemon"
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
+
+var (
+	notifyService         = func(state string) { _, _ = sdnotify.SdNotify(false, state) }
+	takeoverExtendEvery   = 30 * time.Second
+	takeoverExtendTimeout = 2 * takeoverExtendEvery
+)
+
+// extendServiceStartTimeout keeps systemd from killing a service that waits
+// for running reviews before it reports ready. Call the result when the wait ends.
+func extendServiceStartTimeout() (stop func()) {
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	extend := func() {
+		notifyService(fmt.Sprintf("EXTEND_TIMEOUT_USEC=%d", takeoverExtendTimeout.Microseconds()))
+	}
+	extend()
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(takeoverExtendEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				extend()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
+}
 
 func takeOverUnmanagedDaemons(ctx context.Context) error {
 	pid := os.Getpid()
@@ -35,6 +70,7 @@ func takeOverUnmanagedDaemons(ctx context.Context) error {
 	if len(holders) == 0 {
 		return nil
 	}
+	defer extendServiceStartTimeout()()
 	return stopDaemonSnapshotWithMessage(holders, drainManagedDaemon, os.Stderr, daemonShutdownWaitMessage)
 }
 
