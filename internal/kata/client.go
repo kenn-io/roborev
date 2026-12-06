@@ -26,7 +26,6 @@ type CLIClient struct {
 	workdir      string
 	env          []string
 	run          func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
-	archiveSem   chan struct{}
 	projectIDsMu sync.Mutex
 	projectIDs   map[string]int64
 }

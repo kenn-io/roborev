@@ -8,17 +8,10 @@ import (
 	"path/filepath"
 )
 
-// defaultArchiveSem serializes in-process list-then-add pairs across clients so
+// archiveSem serializes in-process list-then-add pairs across clients so
 // concurrent local reviews referencing the same issue do not race to attach
 // duplicates.
-var defaultArchiveSem = make(chan struct{}, 1)
-
-func (c *CLIClient) archiveSemaphore() chan struct{} {
-	if c.archiveSem != nil {
-		return c.archiveSem
-	}
-	return defaultArchiveSem
-}
+var archiveSem = make(chan struct{}, 1)
 
 func (c *CLIClient) resolveProjectID(ctx context.Context, project string) (int64, error) {
 	c.projectIDsMu.Lock()
@@ -78,7 +71,7 @@ func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string
 // ArchiveRubric serializes the list/add pair for a resolved issue and an exact
 // file name.
 func (c *CLIClient) ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error {
-	sem := c.archiveSemaphore()
+	sem := archiveSem
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()

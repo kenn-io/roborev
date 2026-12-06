@@ -91,12 +91,13 @@ func TestArchiveRubricReportsAddFailure(t *testing.T) {
 }
 
 func TestArchiveRubricSerializesConcurrentAdds(t *testing.T) {
-	c := NewCLIClient(t.TempDir())
+	firstClient := NewCLIClient(t.TempDir())
+	secondClient := NewCLIClient(t.TempDir())
 	var firstList, release chan struct{}
 	calls := 0
 	adds := 0
 	var mu sync.Mutex
-	c.run = func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+	run := func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
 		if args[2] == "ls" {
 			mu.Lock()
 			calls++
@@ -117,15 +118,23 @@ func TestArchiveRubricSerializesConcurrentAdds(t *testing.T) {
 		mu.Unlock()
 		return []byte(`{"results":[{"attachment_id":"attachment.test"}]}`), nil
 	}
+	firstClient.run = run
+	secondClient.run = run
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	synctest.Test(t, func(t *testing.T) {
-		c.archiveSem = make(chan struct{}, 1)
+		prev := archiveSem
+		archiveSem = make(chan struct{}, 1)
+		defer func() { archiveSem = prev }()
 		firstList = make(chan struct{})
 		release = make(chan struct{})
 		result := make(chan error, 2)
-		go func() { result <- c.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
+		go func() {
+			result <- firstClient.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n"))
+		}()
 		<-firstList
-		go func() { result <- c.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
+		go func() {
+			result <- secondClient.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n"))
+		}()
 		synctest.Wait()
 		close(release)
 		require.NoError(t, <-result)
@@ -136,10 +145,11 @@ func TestArchiveRubricSerializesConcurrentAdds(t *testing.T) {
 }
 
 func TestArchiveRubricCancelWaitingForLock(t *testing.T) {
-	c := NewCLIClient(t.TempDir())
+	firstClient := NewCLIClient(t.TempDir())
+	secondClient := NewCLIClient(t.TempDir())
 	started := make(chan struct{})
 	release := make(chan struct{})
-	c.run = func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+	firstClient.run = func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
 		if args[2] == "ls" {
 			close(started)
 			<-release
@@ -147,13 +157,14 @@ func TestArchiveRubricCancelWaitingForLock(t *testing.T) {
 		}
 		return nil, nil
 	}
+	secondClient.run = firstClient.run
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	done := make(chan error, 1)
-	go func() { done <- c.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
+	go func() { done <- firstClient.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
 	<-started
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, c.ArchiveRubric(ctx, "demo", issue, "rubric.md", []byte("rubric\n")), context.Canceled)
+	require.ErrorIs(t, secondClient.ArchiveRubric(ctx, "demo", issue, "rubric.md", []byte("rubric\n")), context.Canceled)
 	close(release)
 	require.NoError(t, <-done)
 }
