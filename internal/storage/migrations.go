@@ -60,8 +60,9 @@ var schemaMigrations = []schemaMigration{
 	{21, "normalize unknown synced job origins", migrateUnknownSyncedJobOrigins},
 	{22, "allow pulled automatic design jobs", migrateAutoDesignLookupIndexes},
 	{23, "repository identity source", migrateRepoIdentitySource},
-	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
-	{25, "rubric digest", migrateRubricDigest},
+	{24, "local Kata publication", migrateKataPublication},
+	{25, "resume token cost lookups", migrateResumeTokenCostLookups},
+	{26, "rubric digest", migrateRubricDigest},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -113,6 +114,15 @@ func migrateRepoIdentitySource(ctx context.Context, db *DB) error {
 		}
 	}
 	return nil
+}
+
+func migrateKataPublication(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "reviews", "kata_publication")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN kata_publication TEXT`)
+	return err
 }
 
 func migrateAutoDesignLookupIndexes(ctx context.Context, db *DB) error {
