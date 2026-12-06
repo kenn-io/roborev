@@ -66,7 +66,18 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	}
 	require.NoError(t, os.MkdirAll(unitDir, 0o700))
 	unitPath := filepath.Join(unitDir, unit)
-	body := fmt.Sprintf("[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\nEnvironment=%s\nExecStart=%s daemon run --addr %s\n", strconv.Quote("ROBOREV_DATA_DIR="+dataDir), strconv.Quote(binary), strconv.Quote(addr))
+	body := "[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\n"
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		dir := filepath.Join(dataDir, name)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		body += "Environment=" + strconv.Quote(name+"="+dir) + "\n"
+	}
+	gitConfig := filepath.Join(dataDir, "gitconfig")
+	require.NoError(t, os.WriteFile(gitConfig, nil, 0o600))
+	for _, env := range []string{"ROBOREV_DATA_DIR=" + dataDir, "XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "GIT_CONFIG_GLOBAL=" + gitConfig, "GIT_CONFIG_NOSYSTEM=1"} {
+		body += "Environment=" + strconv.Quote(env) + "\n"
+	}
+	body += fmt.Sprintf("ExecStart=%s daemon run --addr %s\n", strconv.Quote(binary), strconv.Quote(addr))
 	require.NoError(t, os.WriteFile(unitPath, []byte(body), 0o600))
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
