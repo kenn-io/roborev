@@ -714,6 +714,12 @@ func TestPrepareStartupRetainsTLS(t *testing.T) {
 }
 
 func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
+	t.Run("TCP port out of range", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:99999"
+		_, err := PrepareStartup(cfg)
+		require.Error(t, err)
+	})
 	t.Run("invalid TCP port", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.ServerAddr = "127.0.0.1:abc"

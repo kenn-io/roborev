@@ -103,6 +103,21 @@ func TestRunSchemaMigrationsRefusesNewerDatabase(t *testing.T) {
 	require.ErrorIs(t, err, ErrSchemaTooNew)
 }
 
+func TestValidateSchemaVersion(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, db.ValidateSchemaVersion(t.Context()))
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`)
+	require.NoError(t, err)
+	require.NoError(t, db.ValidateSchemaVersion(t.Context()))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO schema_migrations (version) VALUES (?)`, schemaMigrations[len(schemaMigrations)-1].version)
+	require.NoError(t, err)
+	require.NoError(t, db.ValidateSchemaVersion(t.Context()))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO schema_migrations (version) VALUES (?)`, schemaMigrations[len(schemaMigrations)-1].version+1)
+	require.NoError(t, err)
+	require.ErrorIs(t, db.ValidateSchemaVersion(t.Context()), ErrSchemaTooNew)
+}
+
 func TestOpenBaselinesDatabaseFromBeforeNumberedMigrations(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
