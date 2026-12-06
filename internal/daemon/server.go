@@ -39,6 +39,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -95,6 +96,7 @@ type Server struct {
 	activityLog             *ActivityLog
 	releaseNotesClient      *github.Client
 	releaseNotesNow         func() time.Time
+	doctorKataHealth        func(ctx context.Context, repo string) (kata.DocbankHealth, error)
 	telemetry               telemetry.Client
 	telemetryOnce           sync.Once
 	telemetryStop           chan struct{}
