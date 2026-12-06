@@ -114,6 +114,14 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if untrustedCheckout(ctx) {
 		return "", errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
 	}
+	command := a.Command
+	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {
+		absCmd, err := filepath.Abs(command)
+		if err != nil {
+			return "", fmt.Errorf("resolve omp command: %w", err)
+		}
+		command = absCmd
+	}
 	// omp loads the .env in the directory it starts in (omp 19.2.1
 	// packages/utils/src/env.ts), before --cwd moves it into the repository.
 	// That file can set provider base URLs and keys, so omp starts in an
@@ -125,7 +133,7 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	defer os.RemoveAll(launchDir)
 	agentic := effectiveAgentic(ctx, a.Agentic)
 	if !agentic {
-		if err := ompCheckReadOnlyVersion(ctx, a.Command, launchDir); err != nil {
+		if err := ompCheckReadOnlyVersion(ctx, command, launchDir); err != nil {
 			return "", err
 		}
 	}
@@ -147,7 +155,7 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 
 	var stream ompStream
 	result, err := runStreamingCLI(ctx, streamingCLISpec{
-		Name: "omp", Command: a.Command, Args: args,
+		Name: "omp", Command: command, Args: args,
 		Dir: launchDir, Output: output, StreamStderr: true, DrainStdout: true,
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			if err := scanStreamJSONLines(r, sw, stream.observe); err != nil {
@@ -204,17 +212,16 @@ type ompStream struct {
 }
 
 func (s *ompStream) observe(line string) error {
-	if reason := ompStopReason(line); reason != "" {
-		s.StopReason = reason
-	}
+	s.observeStopReason(line)
 	return s.piStream.observe(line)
 }
 
-// ompStopReason returns the cost gate's refusal or an aborted assistant
-// message's error when line reports one.
-func ompStopReason(line string) string {
-	if !strings.Contains(line, `"cost-gate"`) && !strings.Contains(line, `"aborted"`) {
-		return ""
+// observeStopReason records the cost gate's refusal or an aborted assistant
+// message's error, and clears a prior stop reason once a later assistant
+// message completes without aborting.
+func (s *ompStream) observeStopReason(line string) {
+	if !strings.Contains(line, `"cost-gate"`) && !strings.Contains(line, `"message_end"`) {
+		return
 	}
 	var ev struct {
 		Type    string         `json:"type"`
@@ -223,13 +230,15 @@ func ompStopReason(line string) string {
 		Message jsontext.Value `json:"message"`
 	}
 	if json.Unmarshal([]byte(line), &ev) != nil {
-		return ""
+		return
 	}
 	switch ev.Type {
 	case "notice":
 		var message string
 		if ev.Level == "error" && ev.Source == "cost-gate" && json.Unmarshal(ev.Message, &message) == nil {
-			return strings.TrimSpace(message)
+			if reason := strings.TrimSpace(message); reason != "" {
+				s.StopReason = reason
+			}
 		}
 	case "message_end":
 		var message struct {
@@ -237,11 +246,16 @@ func ompStopReason(line string) string {
 			StopReason   string `json:"stopReason"`
 			ErrorMessage string `json:"errorMessage"`
 		}
-		if json.Unmarshal(ev.Message, &message) == nil && message.Role == "assistant" && message.StopReason == "aborted" {
-			return strings.TrimSpace(message.ErrorMessage)
+		if json.Unmarshal(ev.Message, &message) == nil && message.Role == "assistant" {
+			if message.StopReason == "aborted" {
+				if reason := strings.TrimSpace(message.ErrorMessage); reason != "" {
+					s.StopReason = reason
+				}
+			} else {
+				s.StopReason = ""
+			}
 		}
 	}
-	return ""
 }
 
 // ompCheckReadOnlyVersion returns an error unless command is an omp release

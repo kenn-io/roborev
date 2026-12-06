@@ -65,16 +65,18 @@ func TestOmpReviewRequiresReadOnlyVersion(t *testing.T) {
 		name    string
 		version string
 		agentic bool
+		unsafe  bool
 		wantErr string
 	}{
 		{name: "review on 19.1", version: "omp/19.1.1", wantErr: `reports "omp/19.1.1"; upgrade omp`},
 		{name: "review without a version", version: "unknown", wantErr: `reports "unknown"; upgrade omp`},
 		{name: "review on 19.2.0", version: "omp/19.2.0"},
 		{name: "agentic on 19.1", version: "omp/19.1.1", agentic: true},
+		{name: "unsafe review on 19.1", version: "omp/19.1.1", unsafe: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			withUnsafeAgents(t, false)
+			withUnsafeAgents(t, tt.unsafe)
 			mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: tt.version, StdoutLines: strings.Split(ompReviewStream, "\n")})
 			_, err := NewOmpAgent(mock.CmdPath).WithAgentic(tt.agentic).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
 			if tt.wantErr != "" {
@@ -163,6 +165,17 @@ EOF
 	assert.NoDirExists(starts[0][1], "the launch directory is removed after the run")
 }
 
+// A relative omp_cmd containing a path separator must resolve against the
+// caller's working directory before omp starts in its empty launch directory.
+func TestOmpReviewResolvesRelativeCommand(t *testing.T) {
+	mock := mockAgentCLI(t, MockCLIOpts{Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
+	t.Chdir(filepath.Dir(mock.CmdPath))
+	relCmd := "./" + filepath.Base(mock.CmdPath)
+	result, err := NewOmpAgent(relCmd).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "No issues found.", result)
+}
+
 func TestOmpReviewPromptAndOutput(t *testing.T) {
 	command := writeTempCommand(t, `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; --version) echo `+ompVersionOutput+`; exit 0;; esac
@@ -188,12 +201,22 @@ echo 'status message' >&2
 	assert.Contains(output.String(), "status message\n")
 }
 
-// omp exits 1 when the provider ends the run with an error, and JSON mode
-// writes the provider's message only to the event stream.
+// omp exits 1 (or 0 like Pi) when the provider ends the run with an error, and
+// JSON mode writes the provider's message only to the event stream.
 func TestOmpReviewReportsProviderError(t *testing.T) {
-	mock := mockAgentCLI(t, MockCLIOpts{Version: ompVersionOutput, StdoutLines: []string{piBedrockImageError}, ExitCode: 1})
-	_, err := NewOmpAgent(mock.CmdPath).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
-	require.ErrorContains(t, err, "This model doesn't support the image field")
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+	}{
+		{name: "exit 0", exitCode: 0},
+		{name: "exit 1", exitCode: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := mockAgentCLI(t, MockCLIOpts{Version: ompVersionOutput, StdoutLines: []string{piBedrockImageError}, ExitCode: tc.exitCode})
+			_, err := NewOmpAgent(mock.CmdPath).Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
+			require.ErrorContains(t, err, "This model doesn't support the image field")
+		})
+	}
 }
 
 // A cost cap or an abort ends the run with a non-zero exit. JSON mode reports
@@ -245,6 +268,15 @@ func TestOmpReviewReportsStopReason(t *testing.T) {
 			exitCode: 1,
 			stdout:   []string{`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"Request was aborted"}}`},
 			want:     "exit status 1: Request was aborted",
+		},
+		{
+			name:     "aborted cleared by later assistant message",
+			exitCode: 1,
+			stdout: []string{
+				`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"Request was aborted"}}`,
+				`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Recovered."}],"stopReason":"stop"}}`,
+			},
+			want: "omp failed: exit status 1\nstderr:",
 		},
 		{
 			name:     "error notice from another source",
