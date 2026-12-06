@@ -107,7 +107,7 @@ func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
 	require.NoError(t, os.Chmod(socketDir, 0o755))
 	t.Cleanup(func() { _ = os.Chmod(socketDir, 0o700) })
 	socketPath := filepath.Join(socketDir, "daemon.sock")
-	listener, err := net.Listen("unix", socketPath)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close(); _ = os.Remove(socketPath) })
 	cfg := config.DefaultConfig()
