@@ -18,6 +18,12 @@ var (
 	runSystemctl           = runUserSystemctl
 )
 
+// Explicit restart and update hand a unit-owned daemon back to systemd. A
+// detached copy would run outside the unit and die with the calling session.
+// cliExecutableInfo stats /proc/self/exe, which keeps naming the running
+// binary after an update replaces the installed file.
+func init() { restartThroughService = true }
+
 // runUserSystemctl runs a user-manager command bounded by ctx.
 func runUserSystemctl(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...)
