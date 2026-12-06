@@ -68,10 +68,10 @@ access is not a bypass.
 
 Rubric archiving is off by default and requires a global operator opt-in;
 repositories can opt out, and CI reviews are excluded. For archive
-eligibility, files from repository-defined review types must remain inside the
-repository. Global review types are operator-owned and may use external
-files, including targets of repository-relative symlinks. A contributor who
-controls such a path can redirect it to another readable file. The operator's
+eligibility, all files from repository-defined review types and any
+repository-relative paths from global review types must resolve inside the
+repository. Global review types are operator-owned and may archive external
+files only when configured via explicit absolute or `~` paths. The operator's
 grant permits publishing the rendered content to the Kata vault audience.
 
 ## Docs publication assets

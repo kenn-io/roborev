@@ -6,25 +6,30 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
-type archiveLock struct {
-	token chan struct{}
-	users int
+// defaultArchiveSem serializes in-process list-then-add pairs across clients so
+// concurrent local reviews referencing the same issue do not race to attach
+// duplicates.
+var defaultArchiveSem = make(chan struct{}, 1)
+
+func (c *CLIClient) archiveSemaphore() chan struct{} {
+	if c.archiveSem != nil {
+		return c.archiveSem
+	}
+	return defaultArchiveSem
 }
 
-var archiveLocks = struct {
-	sync.Mutex
-	locks map[string]*archiveLock
-}{locks: make(map[string]*archiveLock)}
-
-// ResolveArchiveIssue compares identities returned by Kata, rather than
-// inferring a project from the spelling of a possibly moved reference.
-func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error) {
-	out, err := c.run(ctx, c, []string{"projects", "show", project, "--json"}, nil)
+func (c *CLIClient) resolveProjectID(ctx context.Context, project string) (int64, error) {
+	c.projectIDsMu.Lock()
+	id, ok := c.projectIDs[project]
+	c.projectIDsMu.Unlock()
+	if ok {
+		return id, nil
+	}
+	out, err := c.run(ctx, c, []string{"projects", "show", "--json", "--", project}, nil)
 	if err != nil {
-		return ArchiveIssue{}, fmt.Errorf("resolve project: %w", err)
+		return 0, fmt.Errorf("resolve project: %w", err)
 	}
 	var p struct {
 		Project struct {
@@ -32,9 +37,25 @@ func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string
 		} `json:"project"`
 	}
 	if err := json.Unmarshal(out, &p); err != nil || p.Project.ID <= 0 {
-		return ArchiveIssue{}, fmt.Errorf("resolve project: missing project identity")
+		return 0, fmt.Errorf("resolve project: missing project identity")
 	}
-	out, err = c.run(ctx, c, []string{"show", ref, "--json", "--project", project}, nil)
+	c.projectIDsMu.Lock()
+	if c.projectIDs == nil {
+		c.projectIDs = make(map[string]int64)
+	}
+	c.projectIDs[project] = p.Project.ID
+	c.projectIDsMu.Unlock()
+	return p.Project.ID, nil
+}
+
+// ResolveArchiveIssue compares identities returned by Kata, rather than
+// inferring a project from the spelling of a possibly moved reference.
+func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error) {
+	projectID, err := c.resolveProjectID(ctx, project)
+	if err != nil {
+		return ArchiveIssue{}, err
+	}
+	out, err := c.run(ctx, c, []string{"show", "--json", "--project", project, "--", ref}, nil)
 	if err != nil {
 		return ArchiveIssue{}, fmt.Errorf("resolve issue: %w", err)
 	}
@@ -48,48 +69,24 @@ func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string
 	if err := json.Unmarshal(out, &result); err != nil || result.Issue.ProjectID <= 0 || result.Issue.UID == "" || result.Issue.ShortID == "" {
 		return ArchiveIssue{}, fmt.Errorf("resolve issue: Kata did not return complete identity; update Kata and retry")
 	}
-	if result.Issue.ProjectID != p.Project.ID {
+	if result.Issue.ProjectID != projectID {
 		return ArchiveIssue{}, fmt.Errorf("issue %s moved outside project %s; update the commit reference", ref, project)
 	}
 	return ArchiveIssue{UID: result.Issue.UID, ShortID: result.Issue.ShortID}, nil
 }
 
-// ArchiveRubric serializes the list/add pair for a canonical UID returned by
-// ResolveArchiveIssue and an exact file name.
-func (c *CLIClient) ArchiveRubric(ctx context.Context, project, uid, name string, data []byte) error {
-	key := project + "#" + uid + "/" + name
-	archiveLocks.Lock()
-	lock := archiveLocks.locks[key]
-	if lock == nil {
-		lock = &archiveLock{token: make(chan struct{}, 1)}
-		lock.token <- struct{}{}
-		archiveLocks.locks[key] = lock
-	}
-	lock.users++
-	archiveLocks.Unlock()
-	defer func() {
-		archiveLocks.Lock()
-		lock.users--
-		if lock.users == 0 {
-			delete(archiveLocks.locks, key)
-		}
-		archiveLocks.Unlock()
-	}()
+// ArchiveRubric serializes the list/add pair for a resolved issue and an exact
+// file name.
+func (c *CLIClient) ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error {
+	sem := c.archiveSemaphore()
 	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-lock.token:
-	}
-	defer func() { lock.token <- struct{}{} }()
-	issue, err := c.ResolveArchiveIssue(ctx, project, uid)
-	if err != nil {
-		return err
-	}
-	if issue.UID != uid {
-		return fmt.Errorf("resolve issue: identity changed; retry archive")
 	}
 	ref := issue.ShortID
-	out, err := c.run(ctx, c, []string{"docbank", "attachments", "ls", ref, "--json", "--project", project}, nil)
+	out, err := c.run(ctx, c, []string{"docbank", "attachments", "ls", "--json", "--project", project, "--", ref}, nil)
 	if err != nil {
 		return fmt.Errorf("list attachments: %w", err)
 	}
@@ -118,14 +115,7 @@ func (c *CLIClient) ArchiveRubric(ctx context.Context, project, uid, name string
 	if err := os.WriteFile(file, data, 0o600); err != nil {
 		return fmt.Errorf("write rubric: %w", err)
 	}
-	issue, err = c.ResolveArchiveIssue(ctx, project, uid)
-	if err != nil {
-		return err
-	}
-	if issue.UID != uid {
-		return fmt.Errorf("resolve issue: identity changed; retry archive")
-	}
-	out, err = c.run(ctx, c, []string{"docbank", "attachments", "add", issue.ShortID, file, "--json", "--project", project}, nil)
+	out, err = c.run(ctx, c, []string{"docbank", "attachments", "add", "--json", "--project", project, "--", ref, file}, nil)
 	if err != nil {
 		return fmt.Errorf("add attachment: %w", err)
 	}

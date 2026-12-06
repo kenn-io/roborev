@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 
@@ -21,10 +22,13 @@ import (
 
 // CLIClient implements Client by shelling out to the kata CLI.
 type CLIClient struct {
-	bin     string
-	workdir string
-	env     []string
-	run     func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
+	bin          string
+	workdir      string
+	env          []string
+	run          func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error)
+	archiveSem   chan struct{}
+	projectIDsMu sync.Mutex
+	projectIDs   map[string]int64
 }
 
 var _ Client = (*CLIClient)(nil)
@@ -89,9 +93,9 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 			if json.Unmarshal([]byte(final), &envelope) == nil {
 				switch envelope.Error.Code {
 				case "docbank_not_configured":
-					return nil, ErrDocbankNotConfigured
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDocbankNotConfigured, stderr)
 				case "daemon_unavailable":
-					return nil, ErrDaemonUnavailable
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDaemonUnavailable, stderr)
 				}
 			}
 			return nil, fmt.Errorf("kata %s: exit %d: %s", verb, ee.ExitCode(), stderr)

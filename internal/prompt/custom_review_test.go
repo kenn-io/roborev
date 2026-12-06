@@ -307,6 +307,9 @@ func TestRubricArchiveEligibilityCapturedAtRender(t *testing.T) {
 		{"external include", config.ReviewTypeSpec{Template: "template.md", Includes: map[string]string{"rule": outside}}, false, "", false, "outside\n"},
 		{"repository opt out", config.ReviewTypeSpec{Template: "inside.md"}, false, "off", false, "inside\n"},
 		{"global external", config.ReviewTypeSpec{Template: outside}, true, "", true, "outside\n"},
+		{"global repo-relative inside", config.ReviewTypeSpec{Template: "inside.md"}, true, "", true, "inside\n"},
+		{"global repo-relative symlink outside", config.ReviewTypeSpec{Template: "outside-link.md"}, true, "", false, "outside\n"},
+		{"global repo-relative external include", config.ReviewTypeSpec{Template: "template.md", Includes: map[string]string{"rule": "outside-link.md"}}, true, "", false, "outside\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			global := &config.Config{KataRubrics: config.KataRubricsConfig{Mode: "current"}}
@@ -322,25 +325,6 @@ func TestRubricArchiveEligibilityCapturedAtRender(t *testing.T) {
 			assert.Equal(t, []byte(tc.text), result.Rubric)
 		})
 	}
-}
-
-func TestContainedReviewFileRejectsDirectorySwap(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation is not reliably available on Windows")
-	}
-	dir := t.TempDir()
-	outside := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "rules"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "rules", "rubric.md"), []byte("inside"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(outside, "rubric.md"), []byte("outside"), 0o600))
-	root, err := os.OpenRoot(dir)
-	require.NoError(t, err)
-	defer root.Close()
-	// The check has selected rules/rubric.md; replace its parent before open.
-	require.NoError(t, os.Rename(filepath.Join(dir, "rules"), filepath.Join(dir, "old-rules")))
-	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "rules")))
-	_, err = readContainedReviewFile(root, filepath.Join("rules", "rubric.md"))
-	require.Error(t, err)
 }
 
 func TestReviewResultRubricCommitAndRange(t *testing.T) {

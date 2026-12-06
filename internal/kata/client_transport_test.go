@@ -3,6 +3,7 @@ package kata
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,8 @@ func TestRealRunErrorTransport(t *testing.T) {
 			assert.Nil(t, out)
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
+				require.ErrorContains(t, err, "exit 1")
+				require.ErrorContains(t, err, strings.TrimSpace(tc.stderr))
 			} else {
 				require.ErrorContains(t, err, "exit 1")
 				require.ErrorContains(t, err, tc.stderr)

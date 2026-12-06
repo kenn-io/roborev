@@ -334,7 +334,7 @@ max_chars = 50000
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
 | `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
-| `kata_rubrics.mode` | string | Global rubric archiving: `off` or `current`; repositories may only set `off`. See [Kata integration](/docs/integrations/kata/#archiving-custom-rubrics) |
+| `kata_rubrics.mode` | string | Set `off` to opt out of global rubric archiving. Repositories cannot turn it on. See [Kata integration](/docs/integrations/kata/#archiving-custom-rubrics) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |
 | `kata_context.max_chars` | int | Maximum bytes of Kata issue context to include (default: `50000`) |
 | `goal_review.enabled` | bool | Automatically review Superpowers spec/plan and Kata changes (default: `false`; repo only) |

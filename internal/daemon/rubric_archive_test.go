@@ -28,8 +28,8 @@ type recordingArchiveClient struct {
 	refs []string
 }
 
-func (f *recordingArchiveClient) ArchiveRubric(_ context.Context, _, ref, _ string, _ []byte) error {
-	f.refs = append(f.refs, ref)
+func (f *recordingArchiveClient) ArchiveRubric(_ context.Context, _ string, issue kata.ArchiveIssue, _ string, _ []byte) error {
+	f.refs = append(f.refs, issue.UID)
 	return nil
 }
 
@@ -78,33 +78,28 @@ func TestArchiveRubricRefs(t *testing.T) {
 	}
 }
 
-func TestPrepareRubricArchiveEligibility(t *testing.T) {
-	data := []byte("rubric\n")
-	digest := fmt.Sprintf("%x", sha256.Sum256(data))
-	base := storage.ReviewJob{JobType: storage.JobTypeReview, RubricSHA256: &digest}
+func TestRubricArchiveEligibility(t *testing.T) {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("rubric\n")))
+	shortDigest := "1234"
 	tests := []struct {
-		name    string
-		job     storage.ReviewJob
-		enabled bool
-		data    []byte
-		want    bool
+		name string
+		job  storage.ReviewJob
+		want bool
 	}{
-		{"local", base, true, data, true},
-		{"off", base, false, data, false},
-		{"CI", storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceCI, RubricSHA256: &digest}, true, data, false},
-		{"CI branch", storage.ReviewJob{JobType: storage.JobTypeReview, Source: "ci_branch", RubricSHA256: &digest}, true, data, false},
-		{"dirty", storage.ReviewJob{JobType: storage.JobTypeDirty, RubricSHA256: &digest}, true, data, false},
-		{"synthesis", storage.ReviewJob{JobType: storage.JobTypeSynthesis, RubricSHA256: &digest}, true, data, false},
-		{"supplied prompt", storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, RubricSHA256: &digest}, true, data, false},
-		{"prebuilt", storage.ReviewJob{JobType: storage.JobTypeReview, PromptPrebuilt: true, RubricSHA256: &digest}, true, data, false},
+		{"local", storage.ReviewJob{JobType: storage.JobTypeReview, RubricSHA256: &digest}, true},
+		{"missing digest", storage.ReviewJob{JobType: storage.JobTypeReview}, false},
+		{"short digest", storage.ReviewJob{JobType: storage.JobTypeReview, RubricSHA256: &shortDigest}, false},
+		{"CI", storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceCI, RubricSHA256: &digest}, false},
+		{"CI branch", storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceCIBranch, RubricSHA256: &digest}, false},
+		{"dirty", storage.ReviewJob{JobType: storage.JobTypeDirty, RubricSHA256: &digest}, false},
+		{"goal", storage.ReviewJob{JobType: storage.JobTypeGoalReview, RubricSHA256: &digest}, false},
+		{"synthesis", storage.ReviewJob{JobType: storage.JobTypeSynthesis, RubricSHA256: &digest}, false},
+		{"supplied prompt", storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, RubricSHA256: &digest}, false},
+		{"prebuilt", storage.ReviewJob{JobType: storage.JobTypeReview, PromptPrebuilt: true, RubricSHA256: &digest}, false},
 	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, prepareRubricArchive(&tc.job, tc.enabled, tc.data)) })
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, rubricArchiveEligible(&tc.job)) })
 	}
-	large := make([]byte, 1<<20+1)
-	largeDigest := fmt.Sprintf("%x", sha256.Sum256(large))
-	base.RubricSHA256 = &largeDigest
-	assert.True(t, prepareRubricArchive(&base, true, large))
 }
 
 func TestArchiveRubricCommitAndRange(t *testing.T) {
@@ -140,7 +135,7 @@ type blockedArchiveClient struct {
 	data     []byte
 }
 
-func (f *blockedArchiveClient) ArchiveRubric(ctx context.Context, _, _, _ string, data []byte) error {
+func (f *blockedArchiveClient) ArchiveRubric(ctx context.Context, _ string, _ kata.ArchiveIssue, _ string, data []byte) error {
 	f.data = append([]byte(nil), data...)
 	close(f.started)
 	defer close(f.finished)
@@ -162,7 +157,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 		result: jsontext.Value(`{"schema_version":4,"source_labels":[],"summary":"No findings.","verdict":"pass","findings":[]}`),
 	})
 	cfg := config.DefaultConfig()
-	cfg.KataRubrics.Mode = "current"
+	cfg.KataRubrics.Mode = config.KataModeCurrent
 	tc.Pool.cfgGetter = NewStaticConfig(cfg)
 	sha := tc.GitRepo.CommitFile("file.txt", "change", "change\n\nCloses: demo#abc4")
 	worktree := filepath.Join(t.TempDir(), "worktree")
@@ -178,71 +173,68 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 	id, events := tc.Broadcaster.Subscribe("")
 	defer tc.Broadcaster.Unsubscribe(id)
 
-	synctest.Test(t, func(t *testing.T) {
-		fake := &blockedArchiveClient{
-			FakeClient: &katatest.FakeClient{},
-			started:    make(chan struct{}),
-			release:    make(chan struct{}),
-			canceled:   make(chan struct{}),
-			cleanup:    make(chan struct{}),
-			finished:   make(chan struct{}),
+	fake := &blockedArchiveClient{
+		FakeClient: &katatest.FakeClient{},
+		started:    make(chan struct{}),
+		release:    make(chan struct{}),
+		canceled:   make(chan struct{}),
+		cleanup:    make(chan struct{}),
+		finished:   make(chan struct{}),
+	}
+	var archivePath string
+	tc.Pool.archiveClient = func(path string) kata.Client {
+		archivePath = path
+		binding, bindingErr := kata.NewCLIClient(path).Binding(t.Context())
+		if bindingErr != nil {
+			fake.BindingErr = bindingErr
+		} else {
+			fake.BindingResult = binding
 		}
-		var archivePath string
-		tc.Pool.archiveClient = func(path string) kata.Client {
-			archivePath = path
-			binding, bindingErr := kata.NewCLIClient(path).Binding(t.Context())
-			if bindingErr != nil {
-				fake.BindingErr = bindingErr
-			} else {
-				fake.BindingResult = binding
-			}
-			return fake
+		return fake
+	}
+	tc.Pool.Start()
+	defer tc.Pool.Stop()
+	// Archive startup runs external Git subprocesses and reads SQLite.
+	<-fake.started
+	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	assert.Equal(t, worktree, archivePath)
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	assert.Contains(t, review.Output, "No findings.")
+	require.NotNil(t, review.VerdictBool)
+	assert.Equal(t, 1, *review.VerdictBool)
+	var completed bool
+	for len(events) > 0 {
+		event := <-events
+		if event.Type == "review.completed" {
+			completed = true
+			assert.False(t, event.SuppressHooks)
+			assert.False(t, event.SuppressRepoHooks)
 		}
-		tc.Pool.Start()
-		defer tc.Pool.Stop()
-		// Archive startup runs external Git subprocesses and reads SQLite.
-		<-fake.started
-		tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-		assert.Equal(t, worktree, archivePath)
-		review, err := tc.DB.GetReviewByJobID(job.ID)
-		require.NoError(t, err)
-		require.NotNil(t, review)
-		assert.Contains(t, review.Output, "No findings.")
-		require.NotNil(t, review.VerdictBool)
-		assert.Equal(t, 1, *review.VerdictBool)
-		var completed bool
-		for len(events) > 0 {
-			event := <-events
-			if event.Type == "review.completed" {
-				completed = true
-				assert.False(t, event.SuppressHooks)
-				assert.False(t, event.SuppressRepoHooks)
-			}
-		}
-		assert.True(t, completed)
-		stored, err := tc.DB.GetJobByID(job.ID)
-		require.NoError(t, err)
-		assert.Equal(t, tc.Repo.RootPath, stored.RepoPath)
-		require.NotNil(t, stored.RubricSHA256)
-		assert.Equal(t, []byte("check correctness\n"), fake.data)
-		assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(fake.data)), *stored.RubricSHA256)
+	}
+	assert.True(t, completed)
+	stored, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, tc.Repo.RootPath, stored.RepoPath)
+	require.NotNil(t, stored.RubricSHA256)
+	assert.Equal(t, []byte("check correctness\n"), fake.data)
+	assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(fake.data)), *stored.RubricSHA256)
 
-		stopped := make(chan struct{})
-		go func() { tc.Pool.Stop(); close(stopped) }()
-		<-fake.canceled
-		synctest.Wait()
-		var stoppedEarly bool
-		select {
-		case <-stopped:
-			stoppedEarly = true
-		default:
-		}
-		assert.True(t, stoppedEarly, "pool shutdown should not wait for archive completion")
-		close(fake.cleanup)
-		<-fake.finished
-		<-stopped
-		tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-	})
+	stopped := make(chan struct{})
+	go func() { tc.Pool.Stop(); close(stopped) }()
+	<-fake.canceled
+	var stoppedBeforeCleanup bool
+	select {
+	case <-stopped:
+		stoppedBeforeCleanup = true
+	case <-time.After(5 * time.Second): // WorkerPool runs external git/SQLite work; cannot use synctest
+	}
+	assert.True(t, stoppedBeforeCleanup, "pool shutdown should not wait for archive completion")
+	close(fake.cleanup)
+	<-fake.finished
+	<-stopped
+	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 }
 
 type panelArchiveRecord struct {
@@ -255,8 +247,8 @@ type panelArchiveClient struct {
 	records chan panelArchiveRecord
 }
 
-func (f *panelArchiveClient) ArchiveRubric(_ context.Context, _, ref, name string, data []byte) error {
-	f.records <- panelArchiveRecord{ref: ref, name: name, data: append([]byte(nil), data...)}
+func (f *panelArchiveClient) ArchiveRubric(_ context.Context, _ string, issue kata.ArchiveIssue, name string, data []byte) error {
+	f.records <- panelArchiveRecord{ref: issue.UID, name: name, data: append([]byte(nil), data...)}
 	return nil
 }
 
@@ -268,7 +260,7 @@ func TestPanelMembersArchiveDistinctRubrics(t *testing.T) {
 		result: jsontext.Value(`{"schema_version":4,"source_labels":[],"summary":"No findings.","verdict":"pass","findings":[]}`),
 	})
 	cfg := config.DefaultConfig()
-	cfg.KataRubrics.Mode = "current"
+	cfg.KataRubrics.Mode = config.KataModeCurrent
 	tc.Pool.cfgGetter = NewStaticConfig(cfg)
 	tc.GitRepo.CommitFile("file", "change", "change\n\nCloses: demo#abc4")
 	require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("[review.types.alpha]\ntemplate = 'alpha.md'\n[review.types.beta]\ntemplate = 'beta.md'\n"), 0o600))
@@ -279,29 +271,27 @@ func TestPanelMembersArchiveDistinctRubrics(t *testing.T) {
 		{name: "beta", agent: agentName, reviewType: "beta"},
 	})
 
-	synctest.Test(t, func(t *testing.T) {
-		fake := &panelArchiveClient{FakeClient: &katatest.FakeClient{BindingResult: kata.Binding{Project: "demo"}}, records: make(chan panelArchiveRecord)}
-		tc.Pool.archiveClient = func(string) kata.Client { return fake }
-		for i, expected := range []struct{ reviewType, content string }{{"alpha", "alpha checks\n"}, {"beta", "beta checks\n"}} {
-			claimed, err := tc.DB.ClaimJob(testWorkerID)
-			require.NoError(t, err)
-			require.NotNil(t, claimed)
-			require.Equal(t, members[i].ID, claimed.ID)
-			tc.Pool.processJob(testWorkerID, claimed)
-			// Attachment discovery runs external Git subprocesses.
-			record := <-fake.records
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(expected.content)))
-			assert.Equal(t, "abc4", record.ref)
-			assert.Equal(t, fmt.Sprintf("roborev-rubric.%s.%s.md", expected.reviewType, digest[:16]), record.name)
-			assert.Equal(t, []byte(expected.content), record.data)
-			stored, err := tc.DB.GetJobByID(claimed.ID)
-			require.NoError(t, err)
-			require.NotNil(t, stored.RubricSHA256)
-			assert.Equal(t, digest, *stored.RubricSHA256)
-			tc.assertJobStatus(t, claimed.ID, storage.JobStatusDone)
-		}
-		tc.Pool.wg.Wait()
-	})
+	fake := &panelArchiveClient{FakeClient: &katatest.FakeClient{BindingResult: kata.Binding{Project: "demo"}}, records: make(chan panelArchiveRecord)}
+	tc.Pool.archiveClient = func(string) kata.Client { return fake }
+	for i, expected := range []struct{ reviewType, content string }{{"alpha", "alpha checks\n"}, {"beta", "beta checks\n"}} {
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.Equal(t, members[i].ID, claimed.ID)
+		tc.Pool.processJob(testWorkerID, claimed)
+		// Attachment discovery runs external Git subprocesses.
+		record := <-fake.records
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(expected.content)))
+		assert.Equal(t, "abc4", record.ref)
+		assert.Equal(t, fmt.Sprintf("roborev-rubric.%s.%s.md", expected.reviewType, digest[:16]), record.name)
+		assert.Equal(t, []byte(expected.content), record.data)
+		stored, err := tc.DB.GetJobByID(claimed.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored.RubricSHA256)
+		assert.Equal(t, digest, *stored.RubricSHA256)
+		tc.assertJobStatus(t, claimed.ID, storage.JobStatusDone)
+	}
+	tc.Pool.wg.Wait()
 }
 
 func TestArchiveRubricReportsBindingAndAttachmentFailures(t *testing.T) {

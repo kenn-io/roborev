@@ -30,7 +30,7 @@ func archiveRubricMessages(ctx context.Context, client kata.Client, project stri
 				continue
 			}
 			seen[issue.UID] = true
-			if err := client.ArchiveRubric(ctx, project, issue.UID, name, data); err != nil {
+			if err := client.ArchiveRubric(ctx, project, issue, name, data); err != nil {
 				report(fmt.Errorf("attach rubric to %s#%s: %w", project, ref, err))
 				if archiveGlobalFailure(ctx, err) {
 					return
@@ -71,9 +71,9 @@ func archiveRubric(ctx context.Context, client kata.Client, job storage.ReviewJo
 	archiveRubricMessages(ctx, client, binding.Project, messages, name, data, report)
 }
 
-func prepareRubricArchive(job *storage.ReviewJob, enabled bool, data []byte) bool {
-	if !enabled || job.IsCIReview() || job.Source == "ci_branch" || job.IsDirtyJob() || !job.IsReviewJob() || job.IsGoalReviewJob() || job.PromptPrebuilt || job.Source == storage.JobSourceReviewPrompt {
+func rubricArchiveEligible(job *storage.ReviewJob) bool {
+	if job.IsCIReview() || job.IsDirtyJob() || !job.IsReviewJob() || job.IsGoalReviewJob() || job.PromptPrebuilt || job.Source == storage.JobSourceReviewPrompt {
 		return false
 	}
-	return true
+	return job.RubricSHA256 != nil && len(*job.RubricSHA256) >= 16
 }

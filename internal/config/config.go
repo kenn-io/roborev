@@ -3036,7 +3036,7 @@ func validateKataRubricsMode(mode string, global, present bool) error {
 	if mode == "" && !present {
 		return nil
 	}
-	if mode == "off" || (global && mode == "current") {
+	if mode == KataModeOff || (global && mode == KataModeCurrent) {
 		return nil
 	}
 	if global {
@@ -3047,11 +3047,11 @@ func validateKataRubricsMode(mode string, global, present bool) error {
 
 // ResolveKataRubricsMode applies the repository opt-out to the global setting.
 func ResolveKataRubricsMode(repo *RepoConfig, global *Config) string {
-	if repo != nil && repo.KataRubrics.Mode == "off" {
-		return "off"
+	if repo != nil && repo.KataRubrics.Mode == KataModeOff {
+		return KataModeOff
 	}
-	if global != nil && global.KataRubrics.Mode == "current" {
-		return "current"
+	if global != nil && global.KataRubrics.Mode == KataModeCurrent {
+		return KataModeCurrent
 	}
-	return "off"
+	return KataModeOff
 }

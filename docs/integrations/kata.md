@@ -129,8 +129,8 @@ reproduce and fix them.
 ## Archiving custom rubrics
 
 Roborev can attach the exact rendered custom rubric to issues referenced by a
-local commit or range review. This requires Kata 0.21.0 or later, with `kata` on
-the roborev daemon's `PATH`. First configure the Kata vault with
+local commit, range, or panel member review. This requires Kata 0.21.0 or later,
+with `kata` on the roborev daemon's `PATH`. First configure the Kata vault with
 `kata docbank setup`. Then opt in globally in `~/.roborev/config.toml`:
 
 ```toml
@@ -155,8 +155,9 @@ Roborev archives after the review completes, subject to these rules:
     from separate machines can create duplicates.
 - A repository-defined type is eligible only when its template and all includes
     resolve inside the repository, including through symlinks. Untracked and
-    ignored files are eligible. Global types are operator-owned and can use
-    external sources.
+    ignored files are eligible. Global types can use external absolute or `~`
+    paths, while any repository-relative paths they use must also resolve inside
+    the repository.
 - The full rendered rubric is preserved. Built-in types, supplied prompts or
     settings, dirty reviews, CI reviews and synthesis are excluded.
 - Archiving is best effort. Failures are logged without a durable retry; the

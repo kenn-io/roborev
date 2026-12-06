@@ -1582,7 +1582,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 
 	job.RubricSHA256 = rubricDigest
-	archiveEligible := prepareRubricArchive(job, rubricArchiveEnabled, rubricBytes)
+	jobEligibleForArchive := rubricArchiveEligible(job)
+	archiveEligible := jobEligibleForArchive && rubricArchiveEnabled
 
 	// Get the configured job agent. Backup failover is handled explicitly by
 	// failOrRetryAgent so jobs never silently run on the hardcoded fallback chain.
@@ -2132,7 +2133,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		event.WorktreePath = eventWorktreePath
 		wp.broadcaster.Broadcast(event)
 	})
-	if completed && rubricArchiveSkipReason != "" {
+	if completed && jobEligibleForArchive && rubricArchiveSkipReason != "" {
 		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
 	}
 	if completed && archiveEligible {

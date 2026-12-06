@@ -95,12 +95,15 @@ func (b *Builder) resolveSystemPromptWithRubric(
 			"custom review type %q is not configured", reviewType,
 		)
 	}
-	archiveAllowed := config.ResolveKataRubricsMode(repoCfg, b.globalCfg) == "current"
+	archiveAllowed := config.ResolveKataRubricsMode(repoCfg, b.globalCfg) == config.KataModeCurrent
 	read := func(filePath string) (string, error) {
-		data, inside, readErr := b.readCustomReviewFile(filePath)
-		if resolved.RepoDefined && !inside {
-			if archiveAllowed && result != nil {
-				result.RubricArchiveSkipReason = "repository rubric files must resolve inside the repository"
+		trimmedPath := strings.TrimSpace(filePath)
+		repoRelative := !isHomeRelativePath(trimmedPath) && !filepath.IsAbs(trimmedPath)
+		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
+		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
+		if checkContainment && !inside {
+			if result != nil {
+				result.RubricArchiveSkipReason = "rubric files resolved from the repository must remain inside the repository"
 			}
 			archiveAllowed = false
 		}
@@ -172,13 +175,16 @@ func (b *Builder) ReviewContextCount() (int, error) {
 	return config.ResolveReviewContextCount(repoCfg, b.globalCfg), nil
 }
 
+func isHomeRelativePath(filePath string) bool {
+	return filePath == "~" || strings.HasPrefix(filePath, "~/") || strings.HasPrefix(filePath, `~\`)
+}
+
 func (b *Builder) readCustomReviewFile(
-	filePath string,
+	filePath string, checkContainment bool,
 ) ([]byte, bool, error) {
 	filePath = strings.TrimSpace(filePath)
 	resolvedPath := filePath
-	if filePath == "~" || strings.HasPrefix(filePath, "~/") ||
-		strings.HasPrefix(filePath, `~\`) {
+	if isHomeRelativePath(filePath) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, false, err
@@ -194,6 +200,10 @@ func (b *Builder) readCustomReviewFile(
 	} else if !filepath.IsAbs(filePath) {
 		resolvedPath = filepath.Join(b.resolvedConfigRepoPath(), filePath)
 	}
+	if !checkContainment {
+		data, err := os.ReadFile(resolvedPath)
+		return data, false, err
+	}
 	root, rootErr := filepath.EvalSymlinks(b.resolvedConfigRepoPath())
 	if rootErr == nil {
 		root, rootErr = filepath.Abs(root)
@@ -207,35 +217,23 @@ func (b *Builder) readCustomReviewFile(
 	}
 	// Read the canonical path used for the containment decision, so a later
 	// change to the configured symlink cannot change the file we read.
-	canonical, err := filepath.EvalSymlinks(resolvedPath)
-	if err != nil {
-		return nil, false, err
+	canonical, canonErr := filepath.EvalSymlinks(resolvedPath)
+	if canonErr == nil {
+		canonical, canonErr = filepath.Abs(canonical)
 	}
-	canonical, err = filepath.Abs(canonical)
-	if err != nil {
-		return nil, false, err
-	}
-	inside := false
-	if rootErr == nil {
+	if rootErr == nil && canonErr == nil {
 		rel, relErr := filepath.Rel(root, canonical)
-		inside = relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-	}
-	if inside {
-		// Root confines the actual open even if a directory is replaced after
-		// the containment check. External sources remain renderable below.
-		rel, relErr := filepath.Rel(root, canonical)
-		if relErr != nil {
-			return nil, false, relErr
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// Root confines the actual open even if a directory is replaced after
+			// the containment check. External sources remain renderable below.
+			data, readErr := repoRoot.ReadFile(rel)
+			return data, true, readErr
 		}
-		data, readErr := readContainedReviewFile(repoRoot, rel)
-		return data, true, readErr
+		data, err := os.ReadFile(canonical)
+		return data, false, err
 	}
-	data, err := os.ReadFile(canonical)
+	data, err := os.ReadFile(resolvedPath)
 	return data, false, err
-}
-
-func readContainedReviewFile(root *os.Root, rel string) ([]byte, error) {
-	return root.ReadFile(rel)
 }
 
 func (b *Builder) readCustomReviewRefFile(
