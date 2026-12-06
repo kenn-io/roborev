@@ -20,7 +20,7 @@ import (
 func takeOverUnmanagedDaemons(ctx context.Context) error {
 	pid := os.Getpid()
 	owner, err := findDaemonService(ctx, pid)
-	if err != nil || owner == nil || owner.mainPID != pid {
+	if err != nil || owner == nil {
 		return nil
 	}
 	runtimes, err := liveDaemonRuntimes()

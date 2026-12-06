@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -147,7 +149,7 @@ func TestTakeOverUnmanagedDaemons(t *testing.T) {
 		{name: "service takes over", selfOwner: &daemonService{mainPID: os.Getpid()}, wantDrain: true},
 		{name: "manual start"},
 		{name: "no holders", selfOwner: &daemonService{mainPID: os.Getpid()}, noHolders: true},
-		{name: "service child", selfOwner: &daemonService{mainPID: -1}},
+		{name: "service child", selfOwner: &daemonService{mainPID: -1}, wantDrain: true},
 		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{}},
 		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist},
 		{name: "ownership lookup fails", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: errors.New("lookup failed")},
@@ -225,6 +227,32 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 }
 
 func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd socket activation requires Linux")
+	}
+	if os.Getenv("ROBOREV_TEST_SOCKET_ACTIVATION") == "" {
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+		}{{"safe", 0o600}, {"unsafe", 0o666}} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "daemon.sock")
+				listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+				require.NoError(t, err)
+				defer listener.Close()
+				require.NoError(t, os.Chmod(path, tc.mode))
+				file, err := listener.File()
+				require.NoError(t, err)
+				defer file.Close()
+				child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDaemonRunSocketActivationSkipsConfiguredAddress$")
+				child.ExtraFiles = []*os.File{file}
+				child.Env = append(os.Environ(), "ROBOREV_TEST_SOCKET_ACTIVATION="+tc.name)
+				output, err := child.CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			})
+		}
+		return
+	}
 	stubServiceRecovery(t)
 	t.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid()))
 	t.Setenv("LISTEN_FDS", "1")
@@ -243,7 +271,12 @@ func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("server_addr = \"0.0.0.0:1234\"\n"), 0o600))
 	cmd := daemonRunCmd()
 	cmd.SetArgs([]string{"--config", path})
-	require.ErrorIs(t, cmd.ExecuteContext(t.Context()), drainErr)
+	err := cmd.ExecuteContext(t.Context())
+	if os.Getenv("ROBOREV_TEST_SOCKET_ACTIVATION") == "unsafe" {
+		require.ErrorContains(t, err, "unsafe permissions")
+	} else {
+		require.ErrorIs(t, err, drainErr)
+	}
 }
 
 func TestTakeOverExtendsServiceTimeoutDuringDrain(t *testing.T) {

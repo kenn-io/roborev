@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -364,16 +363,11 @@ func daemonRunCmd() *cobra.Command {
 			if workers > 0 {
 				cfg.MaxWorkers = workers
 			}
-			if err := config.ValidateRemote(cfg.Remote); err != nil {
+			startup, err := daemon.PrepareStartup(cfg)
+			if err != nil {
 				return err
 			}
-			listenPID, _ := strconv.Atoi(os.Getenv("LISTEN_PID"))
-			listenFDs, _ := strconv.Atoi(os.Getenv("LISTEN_FDS"))
-			if listenPID != os.Getpid() || listenFDs <= 0 {
-				if _, err := daemon.ParseEndpoint(cfg.ServerAddr); err != nil {
-					return err
-				}
-			}
+			defer startup.Close()
 			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
 				return err
 			}
@@ -461,7 +455,7 @@ func daemonRunCmd() *cobra.Command {
 			defer cancel()
 
 			// Create and start server
-			var serverOptions []daemon.ServerOption
+			serverOptions := []daemon.ServerOption{daemon.WithStartup(startup)}
 			if webDevOrigin != "" {
 				serverOptions = append(serverOptions, daemon.WithWebDevelopmentOrigin(webDevOrigin))
 			}
