@@ -240,12 +240,13 @@ func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
 			stubServiceRecovery(t)
 			root := t.TempDir()
 			path := filepath.Join(root, "db")
-			if kind == "parent file" {
+			switch kind {
+			case "parent file":
 				require.NoError(t, os.WriteFile(path, nil, 0o600))
 				path = filepath.Join(path, "db")
-			} else if kind == "database directory" {
+			case "database directory":
 				require.NoError(t, os.Mkdir(path, 0o700))
-			} else {
+			default:
 				require.NoError(t, os.WriteFile(path, []byte("invalid database contents"), 0o600))
 			}
 			drained := false
