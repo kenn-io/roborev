@@ -80,7 +80,6 @@ type Server struct {
 	searchStopped           bool
 	httpServer              *http.Server
 	remoteServer            *http.Server
-	remoteStartup           *RemoteStartup
 	remoteCancel            context.CancelFunc
 	browserMu               sync.Mutex
 	browserServer           *http.Server
@@ -172,13 +171,6 @@ func WithPinnedMaxWorkers(n int) ServerOption {
 func WithWebDevelopmentOrigin(origin string) ServerOption {
 	return func(server *Server) {
 		server.webDevOrigin = origin
-	}
-}
-
-// WithRemoteStartup supplies credentials prepared before any existing daemon is stopped.
-func WithRemoteStartup(startup *RemoteStartup) ServerOption {
-	return func(server *Server) {
-		server.remoteStartup = startup
 	}
 }
 
