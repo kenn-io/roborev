@@ -78,7 +78,7 @@ type customReviewTemplateData struct {
 }
 
 func (b *Builder) resolveSystemPromptWithRubric(
-	agentName, reviewType, promptType string,
+	agentName, reviewType, promptType string, result *BuildResult,
 ) (string, bool, []byte, error) {
 	if config.IsBuiltInReviewType(reviewType) {
 		return GetSystemPrompt(agentName, promptType), false, nil, nil
@@ -95,8 +95,18 @@ func (b *Builder) resolveSystemPromptWithRubric(
 			"custom review type %q is not configured", reviewType,
 		)
 	}
+	archiveAllowed := config.ResolveKataRubricsMode(repoCfg, b.globalCfg) == config.KataModeCurrent
 	read := func(filePath string) (string, error) {
-		data, readErr := b.readCustomReviewFile(filePath)
+		trimmedPath := strings.TrimSpace(filePath)
+		repoRelative := !isHomeRelativePath(trimmedPath) && !filepath.IsAbs(trimmedPath)
+		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
+		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
+		if checkContainment && !inside {
+			if result != nil {
+				result.RubricArchiveSkipReason = "rubric files resolved from the repository must remain inside the repository"
+			}
+			archiveAllowed = false
+		}
 		if readErr != nil {
 			return "", readErr
 		}
@@ -138,6 +148,9 @@ func (b *Builder) resolveSystemPromptWithRubric(
 			"review type %q render template: %w", reviewType, err,
 		)
 	}
+	if result != nil {
+		result.RubricArchiveEnabled = archiveAllowed
+	}
 	trimmed := strings.TrimSpace(rendered.String())
 	return trimmed + structuredReviewOutputInstruction, true, []byte(trimmed + "\n"), nil
 }
@@ -162,28 +175,65 @@ func (b *Builder) ReviewContextCount() (int, error) {
 	return config.ResolveReviewContextCount(repoCfg, b.globalCfg), nil
 }
 
+func isHomeRelativePath(filePath string) bool {
+	return filePath == "~" || strings.HasPrefix(filePath, "~/") || strings.HasPrefix(filePath, `~\`)
+}
+
 func (b *Builder) readCustomReviewFile(
-	filePath string,
-) ([]byte, error) {
+	filePath string, checkContainment bool,
+) ([]byte, bool, error) {
 	filePath = strings.TrimSpace(filePath)
 	resolvedPath := filePath
-	if filePath == "~" || strings.HasPrefix(filePath, "~/") ||
-		strings.HasPrefix(filePath, `~\`) {
+	if isHomeRelativePath(filePath) {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		resolvedPath = filepath.Join(home, strings.TrimLeft(filePath[1:], `/\`))
 	} else if !filepath.IsAbs(filePath) && b.repoCfgRef != "" {
 		clean := path.Clean(filepath.ToSlash(filePath))
 		if clean != "." && clean != ".." && !strings.HasPrefix(clean, "../") {
-			return b.readCustomReviewRefFile(clean)
+			data, err := b.readCustomReviewRefFile(clean)
+			return data, false, err
 		}
 		resolvedPath = filepath.Join(b.resolvedConfigRepoPath(), filePath)
 	} else if !filepath.IsAbs(filePath) {
 		resolvedPath = filepath.Join(b.resolvedConfigRepoPath(), filePath)
 	}
-	return os.ReadFile(resolvedPath)
+	if !checkContainment {
+		data, err := os.ReadFile(resolvedPath)
+		return data, false, err
+	}
+	root, rootErr := filepath.EvalSymlinks(b.resolvedConfigRepoPath())
+	if rootErr == nil {
+		root, rootErr = filepath.Abs(root)
+	}
+	var repoRoot *os.Root
+	if rootErr == nil {
+		repoRoot, rootErr = os.OpenRoot(root)
+		if rootErr == nil {
+			defer repoRoot.Close()
+		}
+	}
+	// Read the canonical path used for the containment decision, so a later
+	// change to the configured symlink cannot change the file we read.
+	canonical, canonErr := filepath.EvalSymlinks(resolvedPath)
+	if canonErr == nil {
+		canonical, canonErr = filepath.Abs(canonical)
+	}
+	if rootErr == nil && canonErr == nil {
+		rel, relErr := filepath.Rel(root, canonical)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// Root confines the actual open even if a directory is replaced after
+			// the containment check. External sources remain renderable below.
+			data, readErr := repoRoot.ReadFile(rel)
+			return data, true, readErr
+		}
+		data, err := os.ReadFile(canonical)
+		return data, false, err
+	}
+	data, err := os.ReadFile(resolvedPath)
+	return data, false, err
 }
 
 func (b *Builder) readCustomReviewRefFile(
