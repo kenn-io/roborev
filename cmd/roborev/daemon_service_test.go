@@ -228,17 +228,13 @@ func TestExtendServiceStartTimeout(t *testing.T) {
 		t.Cleanup(func() { notifyService, takeoverExtendEvery, takeoverExtendTimeout = oldNotify, oldEvery, oldTimeout })
 		takeoverExtendEvery = time.Second
 		takeoverExtendTimeout = 2 * time.Second
-		var notifications []string
-		notifyService = func(state string) { notifications = append(notifications, state) }
+		notifications := make(chan string, 3)
+		notifyService = func(state string) { notifications <- state }
 		stop := extendServiceStartTimeout()
-		synctest.Wait()
-		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000"}, notifications)
-		time.Sleep(time.Second)
-		synctest.Wait()
-		assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, notifications)
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", <-notifications)
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", <-notifications)
 		stop()
 		time.Sleep(time.Second)
-		synctest.Wait()
-		assert.Len(t, notifications, 2)
+		assert.Empty(t, notifications)
 	})
 }
