@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,20 @@ func TestStopDaemonWithRetryRepeatsPreparationFailures(t *testing.T) {
 }
 
 func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {
+	stubServiceRecovery(t)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+	var holderQueried bool
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid != os.Getpid() {
+			holderQueried = true
+			return nil, nil
+		}
+		return ownedDaemonService(t), nil
+	}
+	drained := false
+	drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
 	tmp := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", tmp)
 
@@ -56,6 +72,8 @@ trigger_paths = ["["]
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid [auto_design_review] config")
 	assert.Contains(t, err.Error(), "trigger_paths")
+	assert.False(t, drained)
+	assert.False(t, holderQueried)
 }
 
 func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
@@ -63,6 +81,45 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 	flag := cmd.Flags().Lookup("web-dev-origin")
 	require.NotNil(t, flag)
 	assert.True(t, flag.Hidden)
+}
+
+func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
+	stubServiceRecovery(t)
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/api/ping" {
+			fmt.Fprint(w, `{"ok":true,"service":"roborev","pid":0}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	oldList := listAllRuntimes
+	t.Cleanup(func() { listAllRuntimes = oldList })
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+		return []*daemon.RuntimeInfo{{Network: "tcp", Address: server.Listener.Addr().String()}}, nil
+	}
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return ownedDaemonService(t), nil
+		}
+		return nil, nil
+	}
+	configPath := filepath.Join(t.TempDir(), "custom.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("auth_key = \""+key+"\"\n"), 0o600))
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", configPath})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+	assert.Contains(t, paths, "/api/ping")
+	assert.Contains(t, paths, "/api/shutdown")
 }
 
 func TestDaemonStartShowsWebUIURL(t *testing.T) {

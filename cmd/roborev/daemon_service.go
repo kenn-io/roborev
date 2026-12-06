@@ -51,7 +51,7 @@ func extendServiceStartTimeout() (stop func()) {
 	}
 }
 
-func takeOverUnmanagedDaemons(ctx context.Context) error {
+func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
 	pid := os.Getpid()
 	owner, err := findDaemonService(ctx, pid)
 	if err != nil || owner == nil || owner.keepReason(pid) != "" {
@@ -64,6 +64,13 @@ func takeOverUnmanagedDaemons(ctx context.Context) error {
 	var holders []*daemon.RuntimeInfo
 	for _, info := range runtimes {
 		if info.PID != pid {
+			service, err := findDaemonService(ctx, info.PID)
+			if err != nil {
+				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
+			}
+			if service != nil {
+				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
+			}
 			holders = append(holders, info)
 		}
 	}
@@ -71,7 +78,7 @@ func takeOverUnmanagedDaemons(ctx context.Context) error {
 		return nil
 	}
 	defer extendServiceStartTimeout()()
-	return stopDaemonSnapshotWithMessage(holders, drainManagedDaemon, os.Stderr, daemonShutdownWaitMessage)
+	return stopDaemonSnapshotWithMessage(holders, drain, os.Stderr, daemonShutdownWaitMessage)
 }
 
 type daemonService struct {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,7 +169,12 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					takeoverExtendEvery, takeoverExtendTimeout = oldEvery, oldTimeout
 				})
 				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-				findDaemonService = func(context.Context, int) (*daemonService, error) { return tc.owner(t), nil }
+				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+					if pid == os.Getpid() {
+						return tc.owner(t), nil
+					}
+					return nil, nil
+				}
 				takeoverExtendEvery = time.Second
 				takeoverExtendTimeout = 2 * takeoverExtendEvery
 				extended := make(chan string, 2)
@@ -184,12 +190,45 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 					}
 					return nil
 				}
-				require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
+				require.NoError(t, takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon))
 				assert.Equal(t, tc.wantDrain, drained)
 				if tc.wantDrain {
 					assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, observed)
 				}
 			})
+		})
+	}
+}
+
+func TestTakeOverPreservesServiceOwnedHolders(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		owner     *daemonService
+		lookupErr error
+	}{
+		{name: "service", owner: &daemonService{unit: "other.service"}},
+		{name: "lookup error", lookupErr: errors.New("lookup failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				if pid == os.Getpid() {
+					return ownedDaemonService(t), nil
+				}
+				return tc.owner, tc.lookupErr
+			}
+			drained := false
+			drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
+			err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), fmt.Sprint(os.Getppid()))
+			if tc.owner != nil {
+				assert.Contains(t, err.Error(), tc.owner.unit)
+			}
+			assert.False(t, drained)
 		})
 	}
 }
