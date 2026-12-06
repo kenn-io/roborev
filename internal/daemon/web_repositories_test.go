@@ -114,6 +114,10 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	row, ok := listedWebRepository(out, repo.Path())
 	require.True(t, ok)
 	assert.False(row.Paused)
+	assert.True(row.PostCommitHook)
+	otherRow, ok := listedWebRepository(out, other.Path())
+	require.True(t, ok)
+	assert.False(otherRow.PostCommitHook)
 	hook, err := os.ReadFile(filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 	require.NoError(t, err)
 	assert.Contains(string(hook), "post-commit")
@@ -399,6 +403,72 @@ func runGitIn(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, "%s", output)
 }
 
+func TestWebRepositoriesExactRoot(t *testing.T) {
+	t.Run("installs hooks at checkout root", func(t *testing.T) {
+		server, ctx := repositoriesTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("a.txt", "a\n", "init")
+		_, err := server.db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+
+		input := &WebRepositoryAddInput{}
+		input.Body.Path = repo.Path()
+		input.Body.ExactRoot = true
+		out, err := server.humaAddWebRepository(ctx, input)
+		require.NoError(t, err)
+		row, ok := listedWebRepository(out, repo.Path())
+		require.True(t, ok)
+		assert.True(t, row.PostCommitHook)
+	})
+
+	t.Run("missing checkout returns not found", func(t *testing.T) {
+		server, ctx := repositoriesTestServer(t)
+		input := &WebRepositoryAddInput{}
+		input.Body.Path = t.TempDir()
+		input.Body.ExactRoot = true
+		_, err := server.humaAddWebRepository(ctx, input)
+		assert.Equal(t, http.StatusNotFound, errorStatus(err))
+	})
+
+	for _, parentState := range []string{"unregistered", storage.RepoReviewsPaused, storage.RepoReviewsRemoved} {
+		t.Run("rejects enclosing parent "+parentState, func(t *testing.T) {
+			server, ctx := repositoriesTestServer(t)
+			parent := testutil.NewGitRepo(t)
+			parent.CommitFile("a.txt", "a\n", "parent")
+			if parentState != "unregistered" {
+				_, err := server.db.GetOrCreateRepo(parent.Path())
+				require.NoError(t, err)
+				require.NoError(t, server.db.SetRepoReviewState(ctx, parent.Path(), parentState))
+			}
+
+			child := testutil.NewGitRepo(t)
+			child.CommitFile("b.txt", "b\n", "child")
+			nested := filepath.Join(parent.Path(), "nested")
+			require.NoError(t, os.Rename(child.Path(), nested))
+			_, err := server.db.GetOrCreateRepo(nested)
+			require.NoError(t, err)
+			require.NoError(t, os.Rename(filepath.Join(nested, ".git"), filepath.Join(t.TempDir(), "child-git")))
+
+			beforeHooks := checkoutFiles(t, parent.Path())
+			input := &WebRepositoryAddInput{}
+			input.Body.Path = nested
+			input.Body.ExactRoot = true
+			_, err = server.humaAddWebRepository(ctx, input)
+			assert.Equal(t, http.StatusNotFound, errorStatus(err))
+			assert.Equal(t, beforeHooks, checkoutFiles(t, parent.Path()))
+
+			if parentState == "unregistered" {
+				_, err = server.db.GetRepoByPath(parent.Path())
+				assert.Error(t, err, "parent repo must not be registered")
+			} else {
+				state, stateErr := server.db.RepoReviewState(ctx, parent.Path())
+				require.NoError(t, stateErr)
+				assert.Equal(t, parentState, state, "parent review state must not be cleared")
+			}
+		})
+	}
+}
+
 func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
 	for _, path := range []string{"", "relative/path", t.TempDir()} {
@@ -585,13 +655,75 @@ func TestWebRepositoryReview(t *testing.T) {
 	}
 }
 
+func TestWebRepositoriesPostCommitHook(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+
+	active := testutil.NewGitRepo(t)
+	active.CommitFile("a.txt", "a\n", "init")
+	_, err := addWebRepository(ctx, server, active.Path())
+	require.NoError(t, err)
+
+	removed := testutil.NewGitRepo(t)
+	removed.CommitFile("a.txt", "a\n", "init")
+	_, err = addWebRepository(ctx, server, removed.Path())
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(removed.Path(), ".git", "hooks", "post-commit")))
+
+	nonShell := testutil.NewGitRepo(t)
+	nonShell.CommitFile("a.txt", "a\n", "init")
+	nonShell.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nprint('hi')\n")
+	_, err = server.db.GetOrCreateRepo(nonShell.Path())
+	require.NoError(t, err)
+
+	staleNested := filepath.Join(active.Path(), "stale-nested")
+	require.NoError(t, os.Mkdir(staleNested, 0o755))
+	_, err = server.db.GetOrCreateRepo(staleNested)
+	require.NoError(t, err)
+
+	external := testutil.NewGitRepo(t)
+	external.CommitFile("a.txt", "a\n", "init")
+	hooksDir := t.TempDir()
+	external.Run("config", "core.hooksPath", hooksDir)
+	binary, err := server.hookBinary()
+	require.NoError(t, err)
+	require.NoError(t, githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{BinaryPath: binary}))
+	_, err = server.db.GetOrCreateRepo(external.Path())
+	require.NoError(t, err)
+
+	out, err := server.humaGetWebRepositories(ctx, nil)
+	require.NoError(t, err)
+	cases := []struct {
+		name string
+		root string
+		want bool
+	}{
+		{"active hook", active.Path(), true},
+		{"removed hook", removed.Path(), false},
+		{"non-shell hook without roborev", nonShell.Path(), false},
+		{"stale nested dir does not inherit parent hook", staleNested, false},
+		{"external hooksPath with roborev hook", external.Path(), true},
+	}
+	for _, tc := range cases {
+		row, found := listedWebRepository(out, tc.root)
+		require.True(t, found, tc.name)
+		assert.Equal(t, tc.want, row.PostCommitHook, tc.name)
+	}
+}
+
 func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
+	installHook := func(t *testing.T, server *Server, repo *testutil.TestRepo) {
+		t.Helper()
+		binary, err := server.hookBinary()
+		require.NoError(t, err)
+		require.NoError(t, githook.InstallAllWithOptions(filepath.Join(repo.Path(), ".git", "hooks"), githook.InstallOptions{BinaryPath: binary}))
+	}
 	cases := []struct {
 		name      string
-		available bool
+		manual    bool
+		automatic bool
 		setup     func(*testing.T, *Server)
 	}{
-		{"UsesRepositoryAgent", true, func(t *testing.T, server *Server) {
+		{"UsesRepositoryAgent", true, true, func(t *testing.T, server *Server) {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
@@ -599,7 +731,7 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
 		}},
-		{"RejectsStaleNestedCheckout", false, func(t *testing.T, server *Server) {
+		{"RejectsStaleNestedCheckout", false, false, func(t *testing.T, server *Server) {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("a.txt", "a", "change")
@@ -609,7 +741,7 @@ func TestWebReviewAgentStatusRepositoryConfig(t *testing.T) {
 			_, err := server.db.GetOrCreateRepo(stale)
 			require.NoError(t, err)
 		}},
-		{"UsesRepositoryACPPanel", true, func(t *testing.T, server *Server) {
+		{"UsesRepositoryACPPanel", true, false, func(t *testing.T, server *Server) {
 			server.configWatcher.Config().DefaultAgent = "unavailable-agent"
 			repo := testutil.NewGitRepo(t)
 			command, err := exec.LookPath("git")
@@ -628,7 +760,7 @@ members = ["one"]
 			_, err = server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
 		}},
-		{"UsesProjectReasoning", true, func(t *testing.T, server *Server) {
+		{"UsesProjectReasoning", true, true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "test"
 			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
@@ -644,7 +776,7 @@ members = ["one"]
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
 		}},
-		{"UsesStoredRepositoryIdentity", true, func(t *testing.T, server *Server) {
+		{"UsesStoredRepositoryIdentity", true, true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "unavailable-agent"
 			enabled, ratio := true, 0.5
@@ -665,7 +797,7 @@ members = ["one"]
 			require.NoError(t, err)
 			repo.Run("remote", "set-url", "origin", currentRemote)
 		}},
-		{"RejectsUnavailableRepositoryOverride", false, func(t *testing.T, server *Server) {
+		{"RejectsUnavailableRepositoryOverride", false, false, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "test"
 			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
@@ -675,7 +807,7 @@ members = ["one"]
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
 		}},
-		{"UsesDetachedHeadExperiment", true, func(t *testing.T, server *Server) {
+		{"UsesDetachedHeadExperiment", true, true, func(t *testing.T, server *Server) {
 			cfg := server.configWatcher.Config()
 			cfg.DefaultAgent = "unavailable-agent"
 			enabled, ratio := true, 1.0
@@ -693,6 +825,80 @@ members = ["one"]
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
 		}},
+		{"BrokenHookPanelAloneMarksAutomaticUnavailable", true, false, func(t *testing.T, server *Server) {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "test"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", `
+[review]
+hook_review_panel = "broken"
+[review.subagents.one]
+agent = "codex"
+[review.panels.broken]
+members = ["one"]
+`)
+			repo.CommitFile("a.txt", "a", "change")
+			installHook(t, server, repo)
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+		}},
+		{"WorkingHookPanelWithBrokenManualAgent", false, true, func(t *testing.T, server *Server) {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "codex"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", `
+[review]
+hook_review_panel = "ok"
+[review.subagents.one]
+agent = "test"
+[review.panels.ok]
+members = ["one"]
+`)
+			repo.CommitFile("a.txt", "a", "change")
+			installHook(t, server, repo)
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+		}},
+		{"PausedRepoWorkingAgentDoesNotMaskBrokenEligibleRepo", true, false, func(t *testing.T, server *Server) {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "test"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+
+			paused := testutil.NewGitRepo(t)
+			paused.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
+			paused.CommitFile("a.txt", "a", "change")
+			installHook(t, server, paused)
+			_, err := server.db.GetOrCreateRepo(paused.Path())
+			require.NoError(t, err)
+			require.NoError(t, server.db.SetRepoReviewState(t.Context(), paused.Path(), storage.RepoReviewsPaused))
+
+			eligible := testutil.NewGitRepo(t)
+			eligible.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+			eligible.CommitFile("a.txt", "a", "change")
+			installHook(t, server, eligible)
+			_, err = server.db.GetOrCreateRepo(eligible.Path())
+			require.NoError(t, err)
+		}},
+		{"NoHookRepoWorkingAgentDoesNotMaskBrokenEligibleRepo", true, false, func(t *testing.T, server *Server) {
+			cfg := server.configWatcher.Config()
+			cfg.DefaultAgent = "test"
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+
+			noHook := testutil.NewGitRepo(t)
+			noHook.WriteFile(".roborev.toml", "review_agent = \"test\"\n")
+			noHook.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(noHook.Path())
+			require.NoError(t, err)
+
+			eligible := testutil.NewGitRepo(t)
+			eligible.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
+			eligible.CommitFile("a.txt", "a", "change")
+			installHook(t, server, eligible)
+			_, err = server.db.GetOrCreateRepo(eligible.Path())
+			require.NoError(t, err)
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -704,7 +910,8 @@ members = ["one"]
 			server.agentHealth.wait()
 			status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 			require.NoError(t, err)
-			assert.Equal(t, tc.available, status.Body.ReviewAgentsAvailable)
+			assert.Equal(t, tc.manual, status.Body.ReviewAgentsAvailable)
+			assert.Equal(t, tc.automatic, status.Body.AutomaticReviewAgentsAvailable)
 		})
 	}
 }

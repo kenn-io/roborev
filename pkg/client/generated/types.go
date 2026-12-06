@@ -916,32 +916,33 @@ type CostEnvelope struct {
 
 type DaemonStatus struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                *string           `json:"$schema,omitempty"`
-	ActiveSnoozes         []AgentHookSnooze `json:"active_snoozes" validate:"required"`
-	ActiveWorkers         int64             `json:"active_workers"`
-	Address               *string           `json:"address,omitempty"`
-	AppliedJobs           int64             `json:"applied_jobs"`
-	AutoDesign            *AutoDesignStatus `json:"auto_design,omitempty"`
-	CanceledJobs          int64             `json:"canceled_jobs"`
-	CompletedJobs         int64             `json:"completed_jobs"`
-	ConfigReloadCounter   *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
-	ConfigReloadedAt      *string           `json:"config_reloaded_at,omitempty"`
-	FailedJobs            int64             `json:"failed_jobs"`
-	MachineID             *uuid.UUID        `json:"machine_id,omitempty"`
-	MaxWorkers            int64             `json:"max_workers"`
-	Network               *string           `json:"network,omitempty"`
-	Port                  *int64            `json:"port,omitempty"`
-	QueuePaused           bool              `json:"queue_paused"`
-	QueuedJobs            int64             `json:"queued_jobs"`
-	RebasedJobs           int64             `json:"rebased_jobs"`
-	ReviewAgentsAvailable bool              `json:"review_agents_available"`
-	RunningJobs           int64             `json:"running_jobs"`
-	SkippedJobs           int64             `json:"skipped_jobs"`
-	UpdateDrainExpiresAt  *string           `json:"update_drain_expires_at,omitempty"`
-	UpdateDrainPolicy     *string           `json:"update_drain_policy,omitempty"`
-	UpdateDraining        bool              `json:"update_draining"`
-	Version               string            `json:"version" validate:"required"`
-	WebCapabilities       []string          `json:"web_capabilities" validate:"required"`
+	Schema                         *string           `json:"$schema,omitempty"`
+	ActiveSnoozes                  []AgentHookSnooze `json:"active_snoozes" validate:"required"`
+	ActiveWorkers                  int64             `json:"active_workers"`
+	Address                        *string           `json:"address,omitempty"`
+	AppliedJobs                    int64             `json:"applied_jobs"`
+	AutoDesign                     *AutoDesignStatus `json:"auto_design,omitempty"`
+	AutomaticReviewAgentsAvailable bool              `json:"automatic_review_agents_available"`
+	CanceledJobs                   int64             `json:"canceled_jobs"`
+	CompletedJobs                  int64             `json:"completed_jobs"`
+	ConfigReloadCounter            *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
+	ConfigReloadedAt               *string           `json:"config_reloaded_at,omitempty"`
+	FailedJobs                     int64             `json:"failed_jobs"`
+	MachineID                      *uuid.UUID        `json:"machine_id,omitempty"`
+	MaxWorkers                     int64             `json:"max_workers"`
+	Network                        *string           `json:"network,omitempty"`
+	Port                           *int64            `json:"port,omitempty"`
+	QueuePaused                    bool              `json:"queue_paused"`
+	QueuedJobs                     int64             `json:"queued_jobs"`
+	RebasedJobs                    int64             `json:"rebased_jobs"`
+	ReviewAgentsAvailable          bool              `json:"review_agents_available"`
+	RunningJobs                    int64             `json:"running_jobs"`
+	SkippedJobs                    int64             `json:"skipped_jobs"`
+	UpdateDrainExpiresAt           *string           `json:"update_drain_expires_at,omitempty"`
+	UpdateDrainPolicy              *string           `json:"update_drain_policy,omitempty"`
+	UpdateDraining                 bool              `json:"update_draining"`
+	Version                        string            `json:"version" validate:"required"`
+	WebCapabilities                []string          `json:"web_capabilities" validate:"required"`
 }
 
 func (d DaemonStatus) Validate() error {
@@ -5428,11 +5429,12 @@ func (w WebRepositories) Validate() error {
 }
 
 type WebRepository struct {
-	HeadSha     *string `json:"head_sha,omitempty"`
-	HeadSubject *string `json:"head_subject,omitempty"`
-	Name        string  `json:"name" validate:"required"`
-	Paused      bool    `json:"paused"`
-	RootPath    string  `json:"root_path" validate:"required"`
+	HeadSha        *string `json:"head_sha,omitempty"`
+	HeadSubject    *string `json:"head_subject,omitempty"`
+	Name           string  `json:"name" validate:"required"`
+	Paused         bool    `json:"paused"`
+	PostCommitHook bool    `json:"post_commit_hook"`
+	RootPath       string  `json:"root_path" validate:"required"`
 }
 
 func (w WebRepository) Validate() error {
@@ -5441,8 +5443,9 @@ func (w WebRepository) Validate() error {
 
 type WebRepositoryAddInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	Path   string  `json:"path" validate:"required"`
+	Schema    *string `json:"$schema,omitempty"`
+	ExactRoot *bool   `json:"exact_root,omitempty"`
+	Path      string  `json:"path" validate:"required"`
 }
 
 func (w WebRepositoryAddInputBody) Validate() error {

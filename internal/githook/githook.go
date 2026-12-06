@@ -140,6 +140,24 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	)
 }
 
+// HookActive reports whether the named hook exists in repoPath's effective
+// hooks directory, is executable, and invokes roborev.
+func HookActive(ctx context.Context, repoPath, hookName string) bool {
+	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	hookPath := filepath.Join(hooksDir, hookName)
+	if !isExecutableFile(hookPath) {
+		return false
+	}
+	content, err := os.ReadFile(hookPath)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(string(content)), "roborev")
+}
+
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {
