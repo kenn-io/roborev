@@ -359,6 +359,7 @@ func TestKataRetryEscapePowerShellNativeArgumentRoundTrip(t *testing.T) {
 	require.NoError(t, os.WriteFile(receiverSource, []byte(`package main
 
 import (
+	"errors"
 	"encoding/json"
 	"os"
 )
@@ -382,7 +383,6 @@ func main() {
 		return args
 	}
 	for _, engine := range engines {
-		engine := engine
 		t.Run(engine.name+"/compatibility-prefix", func(t *testing.T) {
 			got := run(t, engine.binary, kataRetryPowerShellModePrefix(command, true))
 			assert.Equal(t, values, got)
@@ -394,7 +394,8 @@ func main() {
 		// older pwsh releases that accept the variable but do not implement it.
 		t.Run("modern-without-compatibility-prefix", func(t *testing.T) {
 			supported := exec.CommandContext(t.Context(), engine.binary, "-NoProfile", "-NonInteractive", "-Command", "if ($PSNativeCommandArgumentPassing -eq $null) { exit 42 }").Run()
-			if exitErr, ok := supported.(*exec.ExitError); ok && exitErr.ExitCode() == 42 {
+			var exitErr *exec.ExitError
+			if errors.As(supported, &exitErr) && exitErr.ExitCode() == 42 {
 				t.Skip("PowerShell does not support Standard native argument passing")
 			}
 			require.NoError(t, supported, "probe Standard native argument passing")
