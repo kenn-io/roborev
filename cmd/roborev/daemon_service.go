@@ -17,57 +17,17 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
-var errTakeoverHolderPending = errors.New("daemon lock holder has not published its runtime")
-
-func setupDaemonLoggingWithTakeover(ctx context.Context, setup func() (func() error, error)) (func() error, error) {
-	var pendingSince time.Time
-	var lastNotify time.Time
-	for {
-		closeLogs, lockErr := setup()
-		if lockErr == nil {
-			return closeLogs, nil
-		}
-		err := takeOverFromUnmanagedDaemon(ctx, lockErr)
-		if err == nil {
-			pendingSince = time.Time{}
-			continue
-		}
-		if !errors.Is(err, errTakeoverHolderPending) {
-			return nil, err
-		}
-		now := time.Now()
-		if pendingSince.IsZero() {
-			pendingSince = now
-		}
-		if now.Sub(pendingSince) >= daemonStartTimeout {
-			return nil, lockErr
-		}
-		if lastNotify.IsZero() || now.Sub(lastNotify) >= 30*time.Second {
-			_, _ = notifyService(false, "EXTEND_TIMEOUT_USEC=90000000")
-			lastNotify = now
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
-func takeOverFromUnmanagedDaemon(ctx context.Context, lockErr error) error {
-	if !errors.Is(lockErr, errDaemonLogsOwned) {
-		return lockErr
-	}
+func takeOverUnmanagedDaemons(ctx context.Context) error {
 	pid := os.Getpid()
 	owner, err := findDaemonService(ctx, pid)
 	if err != nil || owner == nil || owner.mainPID != pid {
-		return lockErr
+		return nil
 	}
 	runtimes, err := liveDaemonRuntimes()
 	if err != nil {
-		return lockErr
+		return nil
 	}
-	holders := make([]*daemon.RuntimeInfo, 0, len(runtimes))
+	var holders []*daemon.RuntimeInfo
 	for _, info := range runtimes {
 		if info.PID == pid {
 			continue
@@ -77,12 +37,12 @@ func takeOverFromUnmanagedDaemon(ctx context.Context, lockErr error) error {
 			continue
 		}
 		if err != nil || owner != nil {
-			return lockErr
+			return nil
 		}
 		holders = append(holders, info)
 	}
 	if len(holders) == 0 {
-		return errTakeoverHolderPending
+		return nil
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})

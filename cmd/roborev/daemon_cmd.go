@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -357,9 +358,26 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
-			closeLogs, err := setupDaemonLoggingWithTakeover(cmd.Context(), func() (func() error, error) {
-				return setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
-			})
+			if addr != "" {
+				cfg.ServerAddr = addr
+			}
+			if workers > 0 {
+				cfg.MaxWorkers = workers
+			}
+			if err := config.ValidateRemote(cfg.Remote); err != nil {
+				return err
+			}
+			listenPID, _ := strconv.Atoi(os.Getenv("LISTEN_PID"))
+			listenFDs, _ := strconv.Atoi(os.Getenv("LISTEN_FDS"))
+			if listenPID != os.Getpid() || listenFDs <= 0 {
+				if _, err := daemon.ParseEndpoint(cfg.ServerAddr); err != nil {
+					return err
+				}
+			}
+			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
+				return err
+			}
+			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
 			if err != nil {
 				return err
 			}
@@ -379,14 +397,6 @@ func daemonRunCmd() *cobra.Command {
 
 			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
 				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
-			}
-
-			// Apply flag overrides
-			if addr != "" {
-				cfg.ServerAddr = addr
-			}
-			if workers > 0 {
-				cfg.MaxWorkers = workers
 			}
 
 			// Establish database ownership before opening or migrating SQLite.
