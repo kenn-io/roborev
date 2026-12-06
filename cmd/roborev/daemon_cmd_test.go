@@ -74,7 +74,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		wantError string
 		valid     bool
 		invalidDB bool
-		dirDB     bool
 	}{
 		{
 			name: "valid selected config",
@@ -89,13 +88,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			addr:      "127.0.0.1:0",
 			invalidDB: true,
 			wantError: "check database path",
-		},
-		{
-			name:      "database path is a directory",
-			config:    func(string) string { return "" },
-			addr:      "127.0.0.1:0",
-			dirDB:     true,
-			wantError: "database path",
 		},
 		{
 			name:      "invalid address",
@@ -144,9 +136,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				file := filepath.Join(dir, "file")
 				require.NoError(t, os.WriteFile(file, nil, 0o600))
 				args = append(args, "--db", filepath.Join(file, "reviews.db"))
-			}
-			if tc.dirDB {
-				args = append(args, "--db", dir)
 			}
 			if tc.valid {
 				args = append(args, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"))

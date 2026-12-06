@@ -100,9 +100,6 @@ func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, erro
 }
 
 func (s *Server) newRemoteHandler(cfg config.RemoteConfig, prepared *preparedRemoteStartup) (*remoteHandler, error) {
-	if prepared == nil {
-		return nil, errors.New("remote startup credentials were not prepared")
-	}
 	h := &remoteHandler{server: s, cfg: cfg, external: prepared.external, keys: prepared.keys, grants: map[string]remoteGrant{}, nonces: requestsigning.NewNonceCache(time.Now()), slots: make(chan struct{}, cfg.MaxConcurrent), budget: prepared.budget}
 	for _, entry := range cfg.Keys {
 		g := remoteGrant{allRepos: entry.AllRepos, repoIDs: map[int64]bool{}}

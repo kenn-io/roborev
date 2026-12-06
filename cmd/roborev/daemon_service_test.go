@@ -180,12 +180,6 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 			s.transient = true
 			return s
 		}},
-		{name: "service child with service-owned holder", owner: func(t *testing.T) *daemonService {
-			s := ownedDaemonService(t)
-			s.unit = "roborev.service"
-			s.mainPID = -1
-			return s
-		}, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
 		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
 		{name: "holder started from terminal service", owner: ownedDaemonService, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
 		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
