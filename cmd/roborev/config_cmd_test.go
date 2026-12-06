@@ -1260,7 +1260,6 @@ func TestSetKataRubricsModeRoundTrip(t *testing.T) {
 	assert.Equal(t, "off", config.ResolveKataRubricsMode(repoCfg, globalCfg))
 }
 
-
 func TestKataIntegrationConfigCommandsMaskTheKeyAndStayGlobal(t *testing.T) {
 	assert := assert.New(t)
 	const secret = "synthetic-kata-secret-9f3a"

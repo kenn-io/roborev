@@ -1120,8 +1120,8 @@ func DefaultConfig() *Config {
 			FailedReviewThreshold: 4,
 			Instruction:           "",
 		},
-		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
-		KataRubrics: KataRubricsConfig{Mode: KataModeOff},
+		KataContext:  KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataRubrics:  KataRubricsConfig{Mode: KataModeOff},
 		Integrations: IntegrationsConfig{Kata: KataIntegrationConfig{Teammate: DefaultKataTeammate}},
 		Agent: AgentConfig{
 			Codex: CodexConfig{

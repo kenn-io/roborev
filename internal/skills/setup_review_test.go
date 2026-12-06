@@ -122,7 +122,6 @@ func setupReviewExampleRepo(t *testing.T, source fs.FS, dir, marker string) stri
 	return repo
 }
 
-
 func TestSetupReviewExperimentExampleValidates(t *testing.T) {
 	for _, spec := range []struct {
 		name   string
