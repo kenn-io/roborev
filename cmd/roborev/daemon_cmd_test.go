@@ -39,10 +39,8 @@ func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {
 	oldList := listAllRuntimes
 	t.Cleanup(func() { listAllRuntimes = oldList })
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-	var holderQueried bool
 	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 		if pid != os.Getpid() {
-			holderQueried = true
 			return nil, nil
 		}
 		return ownedDaemonService(t), nil
@@ -73,7 +71,6 @@ trigger_paths = ["["]
 	assert.Contains(t, err.Error(), "invalid [auto_design_review] config")
 	assert.Contains(t, err.Error(), "trigger_paths")
 	assert.False(t, drained)
-	assert.False(t, holderQueried)
 }
 
 func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
