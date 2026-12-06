@@ -192,6 +192,7 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 			return s
 		}},
 		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
+		{name: "roborev service child holder", owner: ownedDaemonService, holder: &daemonService{unit: "roborev.service", mainPID: -1}},
 		{name: "holder started from terminal service", owner: ownedDaemonService, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
 		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
 	} {
