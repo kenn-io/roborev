@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"uuid"
 
-	"encoding/json/v2"
 	"github.com/cenkalti/backoff/v7"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	gitworktree "go.kenn.io/kit/git/worktree"
-	"uuid"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/backfill"
