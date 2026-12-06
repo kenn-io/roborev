@@ -350,7 +350,22 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 
-			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
+			if addr != "" {
+				cfg.ServerAddr = addr
+			}
+			if workers > 0 {
+				cfg.MaxWorkers = workers
+			}
+			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
+				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
+				if err := globalHeuristics.Validate(); err != nil {
+					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
+				}
+			}
+			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
+			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
+				return daemon.KillDaemonWithAuth(info, clientAuth)
+			}); err != nil {
 				return err
 			}
 
@@ -373,28 +388,8 @@ func daemonRunCmd() *cobra.Command {
 
 			logGlobalConfigDiagnostics(configPath, cfg)
 
-			// Fail fast on invalid auto-design heuristic config. An
-			// unchecked typo in trigger_paths/skip_paths or in one of
-			// the message-pattern regexes would otherwise surface only
-			// at dispatch time as a "heuristic error" skipped row,
-			// silently suppressing every automatic design review.
-			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
-				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
-				if err := globalHeuristics.Validate(); err != nil {
-					return fmt.Errorf("invalid [auto_design_review] config in %s: %w", configPath, err)
-				}
-			}
-
 			if runtime.GOOS == "windows" && cfg.AgentMemoryMaxMB > 0 {
 				log.Printf("agent_memory_max_mb is set but has no effect on Windows")
-			}
-
-			// Apply flag overrides
-			if addr != "" {
-				cfg.ServerAddr = addr
-			}
-			if workers > 0 {
-				cfg.MaxWorkers = workers
 			}
 
 			// Establish database ownership before opening or migrating SQLite.
