@@ -308,49 +308,69 @@ func TestOmpReviewRefusesUntrustedCheckout(t *testing.T) {
 
 // writeOmpSession writes a session file the way omp does: a title line, then
 // the session header that records the directory the session runs in.
-func writeOmpSession(t *testing.T, root, id, cwd string) {
+func writeOmpSession(t *testing.T, root, id, cwd string) string {
 	t.Helper()
 	dir := filepath.Join(root, "sessions", "--encoded-cwd--")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	content := `{"type":"title","v":1,"title":"review","pad":"   "}` + "\n" +
-		`{"type":"session","version":3,"id":"` + id + `","cwd":` + strconv.Quote(cwd) + `}` + "\n" +
-		`{"type":"model_change","id":"abc"}` + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "2026-01-02T03-04-05-000Z_"+id+".jsonl"), []byte(content), 0o644))
+	header := `{"type":"session","version":3,"id":"` + id + `"`
+	if cwd != "" {
+		header += `,"cwd":` + strconv.Quote(cwd)
+	}
+	header += "}"
+	content := `{"type":"title","v":1,"title":"review","pad":"   "}` + "\n" + header + "\n" + `{"type":"model_change","id":"abc"}` + "\n"
+	path := filepath.Join(dir, "2026-01-02T03-04-05-000Z_"+id+".jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	return path
 }
 
 func TestOmpResumeArgs(t *testing.T) {
 	workDir := t.TempDir()
 	otherDir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	symlinkErr := os.Symlink(workDir, link)
 	tests := []struct {
 		name      string
 		sessionID string
-		cwd       string // recorded cwd of session "sess-1"; "" writes no session
-		want      []string
-		wantErr   string
+		cwd       *string // recorded cwd of session "sess-1"; nil writes no session file
+		run       string  // run directory; defaults to workDir
+		resume    bool
 	}{
-		{name: "no session id", sessionID: ""},
-		{name: "matching cwd", sessionID: "sess-1", cwd: workDir, want: []string{"--resume", "sess-1"}},
-		{name: "matching cwd needing clean", sessionID: "sess-1", cwd: workDir + "/.", want: []string{"--resume", "sess-1"}},
-		{name: "different cwd forks", sessionID: "sess-1", cwd: otherDir, want: []string{"--fork", "sess-1"}},
-		{name: "session not found", sessionID: "missing", cwd: workDir, wantErr: "omp session not found"},
+		{name: "no session id"},
+		{name: "matching cwd", sessionID: "sess-1", cwd: &workDir, resume: true},
+		{name: "matching cwd needing clean", sessionID: "sess-1", cwd: ptr(workDir + "/."), resume: true},
+		{name: "different cwd", sessionID: "sess-1", cwd: &otherDir},
+		{name: "session not found", sessionID: "missing", cwd: &workDir},
+		{name: "header without cwd", sessionID: "sess-1", cwd: ptr("")},
+		{name: "symlinked run directory", sessionID: "sess-1", cwd: &workDir, run: link, resume: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.run != "" {
+				if symlinkErr != nil {
+					t.Skipf("cannot create symlink: %v", symlinkErr)
+				}
+			}
 			root := t.TempDir()
 			t.Setenv("PI_CODING_AGENT_DIR", root)
-			if tt.cwd != "" {
-				writeOmpSession(t, root, "sess-1", tt.cwd)
+			var path string
+			if tt.cwd != nil {
+				path = writeOmpSession(t, root, "sess-1", *tt.cwd)
 			}
-			got, err := ompResumeArgs(tt.sessionID, workDir)
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				return
+			run := workDir
+			if tt.run != "" {
+				run = tt.run
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			got := ompResumeArgs(tt.sessionID, run)
+			if tt.resume {
+				assert.Equal(t, []string{"--resume", path}, got)
+			} else {
+				assert.Empty(t, got)
+			}
 		})
 	}
 }
+
+func ptr[T any](v T) *T { return &v }
 
 func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {
 	assert := assert.New(t)
@@ -373,7 +393,7 @@ func TestOmpReviewContinuesSession(t *testing.T) {
 		wantResume bool
 	}{
 		{name: "session in the run directory", sameCwd: true, wantResume: true},
-		{name: "session in another directory forks", sameCwd: false},
+		{name: "session in another directory starts fresh", sameCwd: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -384,7 +404,7 @@ func TestOmpReviewContinuesSession(t *testing.T) {
 			if tt.sameCwd {
 				recorded = workDir
 			}
-			writeOmpSession(t, root, "sess-1", recorded)
+			path := writeOmpSession(t, root, "sess-1", recorded)
 			mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
 
 			a := NewOmpAgent(mock.CmdPath).WithSessionID("sess-1")
@@ -393,12 +413,11 @@ func TestOmpReviewContinuesSession(t *testing.T) {
 
 			args := readMockArgs(t, mock.ArgsFile)
 			if tt.wantResume {
-				assert.Equal(t, "sess-1", argAfter(args, "--resume"))
-				assert.NotContains(t, args, "--fork")
+				assert.Equal(t, path, argAfter(args, "--resume"))
 			} else {
-				assert.Equal(t, "sess-1", argAfter(args, "--fork"))
 				assert.NotContains(t, args, "--resume")
 			}
+			assert.NotContains(t, args, "--fork")
 		})
 	}
 }
@@ -410,7 +429,7 @@ func TestOmpReadOnlyReviewKeepsSession(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", root)
 	workDir := t.TempDir()
-	writeOmpSession(t, root, "sess-1", workDir)
+	path := writeOmpSession(t, root, "sess-1", workDir)
 	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
 
 	a := NewOmpAgent(mock.CmdPath).WithAgentic(true).(*OmpAgent).WithSessionID("sess-1")
@@ -425,6 +444,6 @@ func TestOmpReadOnlyReviewKeepsSession(t *testing.T) {
 	assert.Contains(args, "--no-tools")
 	assert.Equal("read,grep,glob", argAfter(args, "--tools"))
 	assert.Equal("always-ask", argAfter(args, "--approval-mode"))
-	assert.Equal("sess-1", argAfter(args, "--resume"))
+	assert.Equal(path, argAfter(args, "--resume"))
 	assert.NotContains(args, "yolo")
 }

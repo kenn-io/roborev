@@ -115,26 +115,39 @@ func (a *OmpAgent) PlanningCommandLine() string {
 }
 
 // ompResumeArgs returns the flags that continue sessionID for a run in
-// workDir. It returns no flags for an empty id, and an error when no session
-// file carries the id. omp resumes in the directory recorded in the session
-// and ignores --cwd, so a session recorded in another checkout (a review of a
-// linked worktree, continued from the main checkout) would make omp work in
-// the wrong directory. For such a session --fork copies the earlier
-// conversation into a new session recorded in workDir and leaves the original
-// untouched. --fork is not listed in omp --help; omp's SessionManager.forkFrom
-// implements it.
-func ompResumeArgs(sessionID, workDir string) ([]string, error) {
+// workDir: --resume with the path of the session file, or no flags, which
+// starts a fresh session. omp resumes in the directory recorded in the
+// session and ignores --cwd, so the file's header cwd must be workDir (after
+// resolving symlinks); a session recorded in another checkout would make omp
+// work in the wrong directory. Such a session starts fresh rather than
+// forking into workDir, because a fork copies the earlier conversation, and
+// its cost, into the new session. An id with no file here also starts fresh:
+// the session may live in another omp store (a profile, PI_CONFIG_DIR or
+// XDG_DATA_HOME). The path, not the id, is passed so omp opens exactly the
+// file checked here; omp treats an argument containing a path separator as a
+// path.
+func ompResumeArgs(sessionID, workDir string) []string {
 	if sessionID == "" {
-		return nil, nil
+		return nil
 	}
 	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
 	if err != nil || len(matches) == 0 {
-		return nil, errors.New("omp session not found; cannot resume requested session")
+		return nil
 	}
-	if ompSessionCwd(matches[0]) != filepath.Clean(workDir) {
-		return []string{"--fork", sessionID}, nil
+	cwd := ompSessionCwd(matches[0])
+	if cwd == "" || resolveOmpDir(cwd) != resolveOmpDir(workDir) {
+		return nil
 	}
-	return []string{"--resume", sessionID}, nil
+	return []string{"--resume", matches[0]}
+}
+
+// resolveOmpDir returns dir with symlinks resolved, or cleaned when they
+// cannot be.
+func resolveOmpDir(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
 }
 
 // ompDataDir is the directory holding omp's sessions directory.
@@ -218,11 +231,7 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		return "", fmt.Errorf("resolve omp working directory: %w", err)
 	}
 	args := a.buildArgs(agentic)
-	resumeArgs, err := ompResumeArgs(a.SessionID, workDir)
-	if err != nil {
-		return "", err
-	}
-	args = append(args, resumeArgs...)
+	args = append(args, ompResumeArgs(a.SessionID, workDir)...)
 	args = append(args, "--cwd", workDir,
 		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 

@@ -18,7 +18,7 @@ All notable changes to roborev, grouped by minor release.
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. omp resumes sessions for branch session reuse,
-    `roborev fix` retries, and rebuttals. See [omp](/docs/agents/#omp).
+    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
 - Set up an optional Kata swarm with `/roborev-kata-swarm`
     (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
     independent evidence. See

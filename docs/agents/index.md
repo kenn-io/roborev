@@ -543,14 +543,18 @@ omp has no structured-output (schema) review or classification support in
 roborev.
 
 omp resumes sessions with `--resume`. roborev uses this for branch session
-reuse, `roborev fix` retries, and rebuttals.
+reuse, `roborev fix` (its commit retry and `--resume` across calls), and
+rebuttals.
 
-- omp resumes a session in the directory where it was recorded and ignores
-    `--cwd`. When a run uses another checkout, such as a review of a linked
-    worktree continued from the main checkout, roborev forks the session into
-    the run's directory with `--fork`. omp continues the earlier conversation
-    there and saves it as a new session, leaving the original unchanged.
-- If the session ID has no session file, the run fails.
+roborev starts a fresh omp session instead of resuming when either of these
+holds:
+
+- The session was recorded in another checkout. omp resumes a session in the
+    directory where it was recorded and ignores `--cwd`, so resuming would run
+    omp in that other directory.
+- The session file is not in omp's default session store, `~/.omp/agent` or
+    `PI_CODING_AGENT_DIR` when set. This happens when omp keeps its sessions
+    elsewhere, such as with an omp profile, `PI_CONFIG_DIR`, or `XDG_DATA_HOME`.
 
 ## Grok Build
 
