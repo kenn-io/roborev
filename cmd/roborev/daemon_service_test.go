@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,4 +171,38 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 			assert.Equal(t, tc.wantDrain, drained)
 		})
 	}
+}
+
+func TestTakeOverExtendsServiceStartTimeoutWhileDraining(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stubServiceRecovery(t)
+		oldList, oldNotify, oldEvery, oldTimeout := listAllRuntimes, notifyService, takeoverExtendEvery, takeoverExtendTimeout
+		t.Cleanup(func() {
+			listAllRuntimes, notifyService = oldList, oldNotify
+			takeoverExtendEvery, takeoverExtendTimeout = oldEvery, oldTimeout
+		})
+		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+		findDaemonService = func(context.Context, int) (*daemonService, error) { return ownedDaemonService(t), nil }
+		takeoverExtendEvery = time.Second
+		takeoverExtendTimeout = 2 * takeoverExtendEvery
+		type notification struct {
+			state string
+			at    time.Time
+		}
+		extended := make(chan notification, 2)
+		notifyService = func(state string) { extended <- notification{state, time.Now()} }
+		var observed []notification
+		// The drain waits for a tick after the initial notification.
+		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+			for range 2 {
+				observed = append(observed, <-extended)
+			}
+			return nil
+		}
+		require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
+		require.Len(t, observed, 2)
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", observed[0].state)
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", observed[1].state)
+		assert.Equal(t, takeoverExtendEvery, observed[1].at.Sub(observed[0].at))
+	})
 }
