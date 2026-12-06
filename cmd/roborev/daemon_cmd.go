@@ -372,14 +372,11 @@ func daemonRunCmd() *cobra.Command {
 			if err != nil && !errors.Is(err, errDaemonDatabaseOwned) {
 				return err
 			}
-			var db *storage.DB
 			if owner != nil {
 				defer owner.Close()
-				db, err = storage.Open(dbPath)
-				if err != nil {
-					return fmt.Errorf("failed to open database: %w", err)
+				if err := checkExistingDaemonDatabase(dbPath); err != nil {
+					return err
 				}
-				defer db.Close()
 			}
 			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
 				return err
@@ -390,17 +387,17 @@ func daemonRunCmd() *cobra.Command {
 					return err
 				}
 				defer owner.Close()
-				db, err = storage.Open(dbPath)
-				if err != nil {
-					return fmt.Errorf("failed to open database: %w", err)
-				}
-				defer db.Close()
 			}
 			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
 			if err != nil {
 				return err
 			}
 			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+			db, err := storage.Open(dbPath)
+			if err != nil {
+				return fmt.Errorf("failed to open database: %w", err)
+			}
+			defer db.Close()
 			log.Printf("Starting roborev daemon (version %s)...", version.Version)
 			extendDaemonPATH()
 			logGlobalConfigDiagnostics(configPath, cfg)

@@ -713,6 +713,37 @@ func TestPrepareStartupRetainsTLS(t *testing.T) {
 	stopTestServer(t, server, errCh)
 }
 
+func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
+	t.Run("invalid TCP port", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:abc"
+		_, err := PrepareStartup(cfg)
+		require.Error(t, err)
+	})
+	t.Run("missing client certificate", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.DaemonTLS = newTestPKI(t)
+		require.NoError(t, os.Remove(cfg.DaemonTLS.ClientCertFile))
+		_, err := PrepareStartup(cfg)
+		require.Error(t, err)
+	})
+	t.Run("socket path is a nonempty directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix sockets are not supported on Windows")
+		}
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o700))
+		path := filepath.Join(dir, "socket")
+		require.NoError(t, os.Mkdir(path, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path, "file"), nil, 0o600))
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "unix://" + path
+		_, err := PrepareStartup(cfg)
+		require.Error(t, err)
+	})
+}
+
 func TestPrepareStartupWithoutTCPEncryption(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))

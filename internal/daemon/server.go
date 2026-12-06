@@ -182,15 +182,13 @@ func PrepareStartup(cfg *config.Config) (*Startup, error) {
 		if err != nil {
 			return nil, err
 		}
-		if endpoint.IsUnix() {
-			if err := prepareUnixSocketDirectory(endpoint); err != nil {
-				return nil, err
-			}
+		if err := validateStartupEndpoint(endpoint); err != nil {
+			return nil, err
 		}
 	}
 	var tlsConfig *tls.Config
 	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
-		tlsConfig, err = serverTLSConfig(cfg.DaemonTLS)
+		tlsConfig, err = startupTLSConfig(cfg.DaemonTLS)
 		if err != nil {
 			if listener != nil {
 				_ = listener.Close()
@@ -199,6 +197,38 @@ func PrepareStartup(cfg *config.Config) (*Startup, error) {
 		}
 	}
 	return &Startup{listener: listener, endpoint: endpoint, tlsConfig: tlsConfig}, nil
+}
+
+func validateStartupEndpoint(endpoint DaemonEndpoint) error {
+	if !endpoint.IsUnix() {
+		_, _, err := parseDaemonBindAddr(endpoint.Address)
+		return err
+	}
+	if err := prepareUnixSocketDirectory(endpoint); err != nil {
+		return err
+	}
+	info, err := os.Lstat(endpoint.Address)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("socket path %s is not a socket", endpoint.Address)
+	}
+	return nil
+}
+
+func startupTLSConfig(cfg config.DaemonTLSConfig) (*tls.Config, error) {
+	server, err := serverTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := clientTLSConfig(cfg); err != nil {
+		return nil, err
+	}
+	return server, nil
 }
 
 // Close releases an inherited listener when startup does not complete.

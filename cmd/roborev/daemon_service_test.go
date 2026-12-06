@@ -303,7 +303,7 @@ func TestDaemonRunDatabaseTakeover(t *testing.T) {
 			err = cmd.ExecuteContext(t.Context())
 			if held {
 				require.ErrorContains(t, err, "daemon logs are already owned")
-				assert.FileExists(t, path)
+				assert.NoFileExists(t, path)
 			} else {
 				require.ErrorContains(t, err, "failed to open database")
 			}
