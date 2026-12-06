@@ -155,8 +155,9 @@ func decodeText(t *testing.T, result *mcp.CallToolResult, out any) {
 	require.NoError(t, json.Unmarshal([]byte(text.Text), out))
 }
 
-// Base catalog: 19,684 bytes, plus 10% rounded up to the next 1,000 bytes.
-const toolCatalogBudget = 22_000
+// The catalog includes the Kata context tool and stays below the next 1,000-byte
+// boundary above its measured 22,025-byte JSON representation.
+const toolCatalogBudget = 23_000
 
 func toolCatalogJSONSize(t *testing.T, value any) int {
 	t.Helper()
