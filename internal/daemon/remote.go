@@ -361,9 +361,13 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 	}
 }
 
-func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig, prepared *preparedRemoteStartup) error {
+func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig) error {
 	if !cfg.Enabled {
 		return nil
+	}
+	prepared, err := prepareRemoteStartup(cfg)
+	if err != nil {
+		return err
 	}
 	handler, err := s.newRemoteHandler(cfg, prepared)
 	if err != nil {

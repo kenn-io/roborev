@@ -7,13 +7,11 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-// PreparedStartup holds resources and credentials validated before replacing
+// PreparedStartup holds the listener and endpoint validated before replacing
 // another daemon that uses the same data directory.
 type PreparedStartup struct {
 	endpoint        DaemonEndpoint
 	listener        net.Listener
-	listenerTLS     *tls.Config
-	remote          *preparedRemoteStartup
 	socketActivated bool
 }
 
@@ -35,12 +33,12 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 			_ = listener.Close()
 		}
 	}
-	listenerTLS, err := prepareListenerTLS(endpoint, cfg.DaemonTLS)
+	_, err = prepareListenerTLS(endpoint, cfg.DaemonTLS)
 	if err != nil {
 		closeListenerOnError()
 		return nil, err
 	}
-	remote, err := prepareRemoteStartup(cfg.Remote)
+	_, err = prepareRemoteStartup(cfg.Remote)
 	if err != nil {
 		closeListenerOnError()
 		return nil, err
@@ -48,8 +46,6 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 	return &PreparedStartup{
 		endpoint:        endpoint,
 		listener:        listener,
-		listenerTLS:     listenerTLS,
-		remote:          remote,
 		socketActivated: socketActivated,
 	}, nil
 }

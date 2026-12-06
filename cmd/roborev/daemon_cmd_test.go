@@ -73,6 +73,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		addr      string
 		wantError string
 		valid     bool
+		invalidDB bool
 	}{
 		{
 			name: "valid selected config",
@@ -80,6 +81,13 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				return fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
 			},
 			valid: true,
+		},
+		{
+			name:      "invalid database directory",
+			config:    func(string) string { return "" },
+			addr:      "127.0.0.1:0",
+			invalidDB: true,
+			wantError: "create database directory",
 		},
 		{
 			name:      "invalid address",
@@ -124,6 +132,11 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			}
 
 			args := []string{"--config", configPath}
+			if tc.invalidDB {
+				file := filepath.Join(dir, "file")
+				require.NoError(t, os.WriteFile(file, nil, 0o600))
+				args = append(args, "--db", filepath.Join(file, "reviews.db"))
+			}
 			if tc.valid {
 				args = append(args, "--addr", "unix://"+filepath.Join(dir, "daemon.sock"))
 			} else if tc.addr != "" {

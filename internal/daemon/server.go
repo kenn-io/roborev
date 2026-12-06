@@ -308,7 +308,10 @@ func (s *Server) Start(ctx context.Context) error {
 	s.preparedStartup = nil
 	defer prepared.Close()
 	listener, ep := prepared.listener, prepared.endpoint
-	listenerTLS := prepared.listenerTLS
+	listenerTLS, err := prepareListenerTLS(ep, cfg.DaemonTLS)
+	if err != nil {
+		return err
+	}
 	s.socketActivated = prepared.socketActivated
 	if s.socketActivated {
 		log.Printf("Using systemd socket activation on %s", ep)
@@ -488,7 +491,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.alternateEndpoint = alternate
 	s.endpointMu.Unlock()
 
-	if err := s.startRemoteServer(ctx, cfg.Remote, prepared.remote); err != nil {
+	if err := s.startRemoteServer(ctx, cfg.Remote); err != nil {
 		_ = s.httpServer.Close()
 		s.configWatcher.Stop()
 		s.workerPool.Stop()
