@@ -462,7 +462,7 @@ func TestOmpReadOnlyReviewRequiresResumableSession(t *testing.T) {
 
 	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
 	require.ErrorContains(t, err, "omp session cannot be resumed")
-	// The mock CLI also runs for the version probe, so check for a review run.
+	// The mock CLI runs once at creation; a failing rebuttal starts no review run.
 	assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start without its session")
 
 	_, err = a.Review(t.Context(), workDir, "HEAD", "prompt", nil)

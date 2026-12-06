@@ -197,6 +197,18 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if untrustedCheckout(ctx) {
 		return "", errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
 	}
+	// --cwd is resolved against the launch directory, so it gets an absolute
+	// path.
+	workDir, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve omp working directory: %w", err)
+	}
+	resumeArgs := ompResumeArgs(a.SessionID, workDir)
+	// Only rebuttal assessments run read-only with a session id (planning
+	// clears it), and a fresh session would judge a finding it never produced.
+	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
+		return "", errors.New("omp session cannot be resumed in this directory or was not found in omp's default session store; a rebuttal needs the original review conversation")
+	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {
 		absCmd, err := filepath.Abs(command)
@@ -227,20 +239,7 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		return "", err
 	}
 	defer cleanup()
-	// --cwd is resolved against the launch directory, so it gets an absolute
-	// path.
-	workDir, err := filepath.Abs(repoPath)
-	if err != nil {
-		return "", fmt.Errorf("resolve omp working directory: %w", err)
-	}
-	args := a.buildArgs(agentic)
-	resumeArgs := ompResumeArgs(a.SessionID, workDir)
-	// Only rebuttal assessments run read-only with a session id (planning
-	// clears it), and a fresh session would judge a finding it never produced.
-	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
-		return "", errors.New("omp session cannot be resumed in this directory or was not found in omp's default session store; a rebuttal needs the original review conversation")
-	}
-	args = append(args, resumeArgs...)
+	args := append(a.buildArgs(agentic), resumeArgs...)
 	args = append(args, "--cwd", workDir,
 		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 

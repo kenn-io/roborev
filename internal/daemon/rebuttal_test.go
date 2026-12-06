@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -445,4 +446,38 @@ func TestRebuttalJobCarriesSessionCLI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "original-session", stored.SessionID)
 	assert.Equal(t, "omp", stored.SessionCLI)
+}
+
+// A rebuttal never starts a fresh session: one stored without the CLI that
+// created it (an omp review from before omp reported a session CLI) fails.
+func TestRebuttalFailsWhenSessionCLIDiffers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	testenv.SetDataDir(t)
+	argsLog := filepath.Join(t.TempDir(), "args")
+	t.Setenv("OMP_ARGS_LOG", argsLog)
+	script := "#!/bin/sh\n[ \"$1\" = --version ] && { echo omp/19.2.1; exit 0; }\nprintf '%s\\n' \"$@\" >> \"$OMP_ARGS_LOG\"\nexit 0\n"
+	t.Cleanup(testutil.MockBinaryInPath(t, "omp", script))
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli=NULL WHERE id=?`, parent.ID)
+	require.NoError(t, err)
+	body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+	rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	var queued storage.ReviewJob
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &queued))
+
+	claimed, err := db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	s.workerPool.processJob(testWorkerID, claimed)
+
+	stored, err := db.GetJobByID(queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusFailed, stored.Status)
+	assert.Contains(t, stored.Error, "rebuttal session was created by a different CLI")
+	assert.NoFileExists(t, argsLog, "omp must not run a review for the failed rebuttal")
 }
