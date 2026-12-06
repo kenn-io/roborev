@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,9 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		require.ErrorContains(t, err, "load daemon_tls server certificate")
 	})
 	t.Run("missing remote signing secret", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("remote signing files require POSIX permissions")
+		}
 		remote := config.RemoteConfig{
 			Enabled:           true,
 			ExternalURL:       "https://reviews.example.com",

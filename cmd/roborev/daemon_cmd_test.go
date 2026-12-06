@@ -82,8 +82,11 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		{
 			name: "valid selected config",
 			args: func(t *testing.T, dir string) []string {
+				socketDir, err := os.MkdirTemp("", "rr-")
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
-				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "unix://" + filepath.Join(dir, "daemon.sock")}
+				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "unix://" + filepath.Join(socketDir, "daemon.sock")}
 			},
 			takeover: true,
 		},
