@@ -127,10 +127,9 @@ func (a *OmpAgent) PlanningCommandLine() string {
 // work in the wrong directory. Such a session starts fresh rather than
 // forking into workDir, because a fork copies the earlier conversation, and
 // its cost, into the new session. An id with no file here also starts fresh:
-// the session may live in another omp store (a profile, PI_CONFIG_DIR or
-// XDG_DATA_HOME). The path, not the id, is passed so omp opens exactly the
-// file checked here; omp treats an argument containing a path separator as a
-// path.
+// the session may live in another omp store (a profile or PI_CONFIG_DIR). The
+// path, not the id, is passed so omp opens exactly the file checked here; omp
+// treats an argument containing a path separator as a path.
 func ompResumeArgs(sessionID, workDir string) []string {
 	if sessionID == "" {
 		return nil
