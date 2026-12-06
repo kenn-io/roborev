@@ -82,6 +82,7 @@ func TestDaemonDatabaseHasOneOwner(t *testing.T) {
 }
 
 func TestDaemonRunRejectsOtherOwnerBeforeMigration(t *testing.T) {
+	stubUnmanagedDaemon(t)
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	path := storage.DefaultDBPath()
 	db, err := storage.Open(path)

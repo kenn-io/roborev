@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -47,8 +46,6 @@ func TestDaemonRunValidatesHookEnabledAutoDesignHeuristics(t *testing.T) {
 		}
 		return ownedDaemonService(t), nil
 	}
-	drained := false
-	drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
 	tmp := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", tmp)
 
@@ -72,7 +69,6 @@ trigger_paths = ["["]
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid [auto_design_review] config")
 	assert.Contains(t, err.Error(), "trigger_paths")
-	assert.False(t, drained)
 	assert.False(t, holderQueried)
 }
 
@@ -86,24 +82,10 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
 	stubServiceRecovery(t)
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		paths = append(paths, r.URL.Path)
-		if r.URL.Path == "/api/ping" {
-			fmt.Fprint(w, `{"ok":true,"service":"roborev","pid":0}`)
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	t.Cleanup(server.Close)
 	oldList := listAllRuntimes
 	t.Cleanup(func() { listAllRuntimes = oldList })
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{Network: "tcp", Address: server.Listener.Addr().String()}}, nil
+		return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
 	}
 	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 		if pid == os.Getpid() {
@@ -111,15 +93,25 @@ func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
 		}
 		return nil, nil
 	}
-	configPath := filepath.Join(t.TempDir(), "custom.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte("auth_key = \""+key+"\"\n"), 0o600))
+	dir := t.TempDir()
+	wantTLS := config.DaemonTLSConfig{CAFile: filepath.Join(dir, "ca.pem"), ClientCertFile: filepath.Join(dir, "client.pem"), ClientKeyFile: filepath.Join(dir, "client-key.pem")}
+	configPath := filepath.Join(dir, "custom.toml")
+	contents := fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", key, wantTLS.CAFile, wantTLS.ClientCertFile, wantTLS.ClientKeyFile)
+	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
+	oldKill := killDaemonWithAuth
+	t.Cleanup(func() { killDaemonWithAuth = oldKill })
+	var gotAuth config.ClientAuth
+	stop := errors.New("stop at drain")
+	killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
+		assert.Equal(t, os.Getppid(), info.PID)
+		gotAuth = auth
+		return stop
+	}
 	cmd := daemonRunCmd()
 	cmd.SetArgs([]string{"--config", configPath})
 	err := cmd.Execute()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "403")
-	assert.Contains(t, paths, "/api/ping")
-	assert.Contains(t, paths, "/api/shutdown")
+	require.ErrorIs(t, err, stop)
+	assert.Equal(t, config.ClientAuth{Key: key, TLS: wantTLS}, gotAuth)
 }
 
 func TestDaemonStartShowsWebUIURL(t *testing.T) {

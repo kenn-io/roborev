@@ -308,6 +308,8 @@ func displayWebUI(status webUIStatus) string {
 	return "unavailable"
 }
 
+var killDaemonWithAuth = daemon.KillDaemonWithAuth
+
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
 	var (
@@ -359,7 +361,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
 			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
-				return daemon.KillDaemonWithAuth(info, clientAuth)
+				return killDaemonWithAuth(info, clientAuth)
 			}); err != nil {
 				return err
 			}

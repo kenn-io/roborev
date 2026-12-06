@@ -109,6 +109,7 @@ func TestDaemonLoggingBoundsExistingFiles(t *testing.T) {
 }
 
 func TestDaemonLoggingRejectsSecondOwnerBeforeTouchingFiles(t *testing.T) {
+	stubUnmanagedDaemon(t)
 	dir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dir)
 	closeLogs, err := setupDaemonLogging(dir, io.Discard, 256)
