@@ -1648,6 +1648,22 @@ func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:parallelt
 	}
 }
 
+func TestNewModelLoadsSplitListWidthFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
+	tmpDir := setupTuiTestEnv(t)
+
+	configPath := filepath.Join(tmpDir, "config.toml")
+	if err := os.WriteFile(configPath, []byte("[tui]\nsplit_list_width = 72\n"), 0o644); err != nil {
+		require.Condition(t, func() bool {
+			return false
+		}, "write config: %v", err)
+	}
+
+	m := newModel(testEndpoint)
+	t.Cleanup(func() { close(m.sseStop) })
+	assert.Equal(t, 72, m.splitListWidth,
+		"expected newModel to load tui.split_list_width from config")
+}
+
 func TestTUISelection(t *testing.T) {
 	t.Parallel()
 	t.Run("MaintainedOnInsert", func(t *testing.T) {

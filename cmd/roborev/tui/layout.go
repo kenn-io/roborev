@@ -32,6 +32,37 @@ var splitLayoutConfig = splitlayout.Config{
 	MinBodyHeight:       5,
 }
 
+// Drag-resize bounds. The stock policy caps the list at 90 columns; a
+// configured width may exceed that, but never at the cost of a detail pane
+// narrower than splitDetailMinWidth.
+const (
+	splitListMinWidth   = 40
+	splitDetailMinWidth = 60
+)
+
+func clampSplitListWidth(width, terminalWidth int) int {
+	maxWidth := max(terminalWidth-splitDetailMinWidth, splitListMinWidth)
+	return min(max(width, splitListMinWidth), maxWidth)
+}
+
+// splitConfig returns the splitlayout policy for the current width. With no
+// configured width it is the stock policy, byte-for-byte. Otherwise the list
+// bounds collapse to the configured width so ListWidth returns it exactly.
+func (m model) splitConfig(width int) splitlayout.Config {
+	cfg := splitLayoutConfig
+	if m.splitListWidth > 0 {
+		listWidth := clampSplitListWidth(m.splitListWidth, width)
+		cfg.ListMinWidth = listWidth
+		cfg.ListMaxWidth = listWidth
+		cfg.DetailReservedWidth = width - listWidth
+	}
+	return cfg
+}
+
+func (m model) splitGeometry(width, height, footerLines int) splitlayout.Geom {
+	return m.splitConfig(width).Geometry(width, height, footerLines)
+}
+
 func layoutString(layout splitlayout.Mode) string {
 	if layout == splitlayout.Split {
 		return "split"
@@ -585,7 +616,7 @@ func (m model) preserveOrClearReviewOnQueueReturn() model {
 // drift apart.
 func (m model) paneLogWidth() int {
 	footerRows := m.splitFooterRows()
-	g := splitLayoutConfig.Geometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
 	return g.DetailInnerW
 }
 

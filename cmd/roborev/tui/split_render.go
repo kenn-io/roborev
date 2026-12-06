@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 	"go.kenn.io/kit/tui/splitlayout"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 // splitFooterRows returns the help table for the focused pane.
@@ -61,7 +63,7 @@ func filterHelpItem(rows [][]helplayout.HelpItem, key string) [][]helplayout.Hel
 func (m model) renderSplit() string {
 	footerRows := m.splitFooterRows()
 	footerLines := len(convertAndReflowHelpRows(footerRows, m.width))
-	g := splitLayoutConfig.Geometry(m.width, m.height, footerLines)
+	g := m.splitGeometry(m.width, m.height, footerLines)
 
 	title := m.renderQueueTitle()
 
@@ -128,7 +130,21 @@ func (m model) splitInfoLine(g splitlayout.Geom) string {
 func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	mouse := msg.Mouse()
 	footerRows := m.splitFooterRows()
-	g := splitLayoutConfig.Geometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+
+	if m.splitDragging {
+		switch msg.(type) {
+		case tea.MouseMotionMsg:
+			if mouse.Button != tea.MouseLeft {
+				return m, nil
+			}
+			return m.resizeSplitTo(mouse.X), nil
+		case tea.MouseReleaseMsg:
+			return m.finishSplitDrag()
+		default:
+			return m, nil
+		}
+	}
 
 	switch msg.(type) {
 	case tea.MouseWheelMsg:
@@ -167,6 +183,9 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if mouse.Button != tea.MouseLeft {
 			return m, nil
 		}
+		if splitDividerHit(mouse.X, mouse.Y, g) {
+			return m.startSplitDrag(mouse.X, g), nil
+		}
 		if mouse.X < g.ListOuterW {
 			rows := m.visibleQueueRows()
 			idx := m.splitListRowAt(rows, mouse.Y, g)
@@ -198,6 +217,78 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// splitDividerHit reports whether (x, y) is on the vertical border between
+// the two panes. The body starts one row below the full-width title and is
+// g.BodyH tall, so clicks on the title, info line, or footer never start a
+// drag.
+func splitDividerHit(x, y int, g splitlayout.Geom) bool {
+	if y < 1 || y > g.BodyH {
+		return false
+	}
+	return x >= g.ListOuterW-2 && x <= g.ListOuterW
+}
+
+func (m model) startSplitDrag(x int, g splitlayout.Geom) model {
+	m.splitDragging = true
+	m.splitDragStartX = x
+	m.splitDragStartWidth = g.ListOuterW
+	m.splitDragPrevWidth = m.splitListWidth
+	m.splitDragTouched = false
+	return m
+}
+
+func (m model) resizeSplitTo(x int) model {
+	width := m.splitDragStartWidth + (x - m.splitDragStartX)
+	width = clampSplitListWidth(width, m.width)
+	if width == m.splitDragStartWidth {
+		// Returning to the starting divider position restores the previous
+		// override (possibly automatic) and saves nothing on release.
+		m.splitListWidth = m.splitDragPrevWidth
+		return m
+	}
+	m.splitListWidth = width
+	m.splitDragTouched = true
+	return m
+}
+
+func (m model) finishSplitDrag() (tea.Model, tea.Cmd) {
+	m.splitDragging = false
+	touched := m.splitDragTouched
+	m.splitDragTouched = false
+	if !touched {
+		return m, nil
+	}
+	saveWidth := m.splitListWidth != m.splitDragPrevWidth
+	// Reuse the resize path even when the drag ends back at its starting
+	// position: a job that started mid-drag may have built its live log
+	// formatter from the temporary width, and the list may need a refill.
+	res, resizeCmd := m.handleWindowSizeMsg(tea.WindowSizeMsg{
+		Width:  m.width,
+		Height: m.height,
+	})
+	m = res.(model)
+	var saveCmd tea.Cmd
+	if saveWidth {
+		saveCmd = m.saveSplitListWidth()
+	}
+	return m, tea.Batch(resizeCmd, saveCmd)
+}
+
+func (m model) saveSplitListWidth() tea.Cmd {
+	width := m.splitListWidth
+	return func() tea.Msg {
+		cfg, err := config.LoadGlobal()
+		if err != nil {
+			return configSaveErrMsg{err: fmt.Errorf("load config: %w", err)}
+		}
+		cfg.TUI.SplitListWidth = width
+		if err := config.SaveGlobal(cfg); err != nil {
+			return configSaveErrMsg{err: fmt.Errorf("save config: %w", err)}
+		}
+		return nil
+	}
+}
+
 // queuePaneRowCapacity returns the number of queue data rows the split list
 // pane can currently display. Mirrors renderQueuePaneBody's row BUDGET
 // exactly: `max(innerH-2, 1)`, passed to renderQueueTable unconditionally --
@@ -212,7 +303,7 @@ func (m model) handleSplitMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 // about the row budget.
 func (m model) queuePaneRowCapacity() int {
 	footerRows := m.splitFooterRows()
-	g := splitLayoutConfig.Geometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
+	g := m.splitGeometry(m.width, m.height, len(convertAndReflowHelpRows(footerRows, m.width)))
 	return max(g.ListInnerH-2, 1)
 }
 
