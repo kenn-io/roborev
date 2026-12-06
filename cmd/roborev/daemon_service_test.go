@@ -160,7 +160,8 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 	}{
 		{name: "service", owner: ownedDaemonService, wantDrain: true},
 		{name: "manual", owner: func(*testing.T) *daemonService { return nil }},
-		{name: "service child", owner: func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }},
+		{name: "service child", owner: func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }, wantDrain: true},
+		{name: "service child with service-owned holder", owner: func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }, holder: &daemonService{unit: "other.service"}},
 		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service"}},
 		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
 	} {

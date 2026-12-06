@@ -54,7 +54,7 @@ func extendServiceStartTimeout() (stop func()) {
 func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInfo) error) error {
 	pid := os.Getpid()
 	owner, err := findDaemonService(ctx, pid)
-	if err != nil || owner == nil || owner.keepReason(pid) != "" {
+	if err != nil || owner == nil {
 		return nil
 	}
 	runtimes, err := liveDaemonRuntimes()
