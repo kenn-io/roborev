@@ -129,7 +129,8 @@ func (a *OmpAgent) PlanningCommandLine() string {
 // its cost, into the new session. An id with no file here also starts fresh:
 // the session may live in another omp store (a profile or PI_CONFIG_DIR). The
 // path, not the id, is passed so omp opens exactly the file checked here; omp
-// treats an argument containing a path separator as a path.
+// treats an argument containing a path separator as a path. Review turns "no
+// flags" into an error for read-only (rebuttal) runs.
 func ompResumeArgs(sessionID, workDir string) []string {
 	if sessionID == "" {
 		return nil
@@ -233,7 +234,13 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		return "", fmt.Errorf("resolve omp working directory: %w", err)
 	}
 	args := a.buildArgs(agentic)
-	args = append(args, ompResumeArgs(a.SessionID, workDir)...)
+	resumeArgs := ompResumeArgs(a.SessionID, workDir)
+	// Only rebuttal assessments run read-only with a session id (planning
+	// clears it), and a fresh session would judge a finding it never produced.
+	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
+		return "", errors.New("omp session cannot be resumed in this directory or was not found in omp's default session store; a rebuttal needs the original review conversation")
+	}
+	args = append(args, resumeArgs...)
 	args = append(args, "--cwd", workDir,
 		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 

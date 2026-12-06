@@ -450,3 +450,24 @@ func TestOmpReadOnlyReviewKeepsSession(t *testing.T) {
 	assert.Equal(path, argAfter(args, "--resume"))
 	assert.NotContains(args, "yolo")
 }
+
+// A rebuttal must judge the finding in the conversation that produced it, so
+// a read-only run whose session cannot be resumed fails instead of starting
+// fresh; other flows start a fresh session.
+func TestOmpReadOnlyReviewRequiresResumableSession(t *testing.T) {
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	workDir := t.TempDir()
+	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
+	a := NewOmpAgent(mock.CmdPath).WithSessionID("missing")
+
+	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
+	require.ErrorContains(t, err, "omp session cannot be resumed")
+	// The mock CLI also runs for the version probe, so check for a review run.
+	assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start without its session")
+
+	_, err = a.Review(t.Context(), workDir, "HEAD", "prompt", nil)
+	require.NoError(t, err)
+	args := readMockArgs(t, mock.ArgsFile)
+	assert.Contains(t, args, "--mode")
+	assert.NotContains(t, args, "--resume")
+}
