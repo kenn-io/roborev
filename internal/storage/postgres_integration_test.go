@@ -107,6 +107,14 @@ func newIntegrationEnv(t testing.TB) *integrationEnv {
 	t.Cleanup(func() {
 		pool.Close()
 	})
+	t.Cleanup(func() {
+		// Drop the schema after test-specific cleanups (stopping workers,
+		// rolling back transactions) finish so injected triggers, functions,
+		// and seeded rows cannot leak into later tests that reuse the shared
+		// roborev schema via openTestPgPool.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
+	})
 	return env
 }
 
@@ -2612,4 +2620,46 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	assert.False(t, third.UploadsRemaining)
 	assert.Equal(t, syncBatchSize*maxPushBatches+20, second.PushedResponses+third.PushedResponses)
 	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
+}
+
+func TestIntegration_NewIntegrationEnvDropsSchemaOnCleanup(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	t.Run("seed state", func(t *testing.T) {
+		env := newIntegrationEnv(t)
+		_, err := env.Pool.GetOrCreateRepo(t.Context(), "leaked-repo")
+		require.NoError(t, err)
+		_, err = env.Pool.pool.Exec(t.Context(), `
+			CREATE FUNCTION roborev.leaked_review_blocker() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'leaked trigger' USING ERRCODE = '42501'; END $$;
+			CREATE TRIGGER leaked_review_blocker BEFORE INSERT ON roborev.reviews
+			FOR EACH ROW EXECUTE FUNCTION roborev.leaked_review_blocker()`)
+		require.NoError(t, err)
+	})
+
+	pool := openTestPgPool(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		// Drop the schema after verifying openTestPgPool recovery so this test
+		// leaves no rows behind either.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
+	})
+
+	var leakedRepos int
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM repos WHERE identity = 'leaked-repo'`).Scan(&leakedRepos))
+	assert.Zero(t, leakedRepos, "seeded rows must not survive newIntegrationEnv cleanup")
+
+	machineID := uuid.New()
+	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"))
+	repoID, err := pool.GetOrCreateRepo(ctx, "clean-repo-"+uuid.New().String())
+	require.NoError(t, err)
+	jobUUID := uuid.New()
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, enqueued_at, created_at, updated_at)
+		VALUES ($1, $2, 'a..b', 'test', 'done', $3, NOW(), NOW(), NOW())`, jobUUID, repoID, machineID)
+	require.NoError(t, err)
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id)
+		VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', 'prompt', '', $3, $4)`,
+		uuid.New(), jobUUID, string(reviewFixtureJSON("No issues found.")), machineID)
+	require.NoError(t, err, "review insert must not hit triggers left by a prior newIntegrationEnv test")
 }
