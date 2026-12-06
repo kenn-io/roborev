@@ -1435,8 +1435,57 @@ Insufficient subjects or required coverage yields `not enough data`. A detected
 increase in failure or off-plan rate gates other conclusions with
 `reliability worse`. Detection requires both two-sided p \<= 0.05 and a
 bootstrap interval excluding zero. Eligible metrics say `better`/`worse`, or
-descriptive `higher`/`lower`, and otherwise `no detectable difference`. The
-report declares no overall winner or success bar.
+descriptive `higher`/`lower`, and otherwise `no detectable difference`. The free
+comparisons declare no overall winner.
+
+When the enrolled definition includes a
+[success bar](/docs/configuration/#review-configuration-experiments), the report
+also prints `bar met`, `bar not met`, or `not enough data`, with a reason and
+per-guard results. The text heading reads
+`Success bar across enrolled repositories`. The report's `method` fields add
+`(exploratory, unadjusted look)` when both qualifiers apply. The optional JSON
+`success` object is omitted when no bar was configured. Evaluation always uses
+the stored definition; current config edits cannot move the bar. Success applies
+to the selected assignment cohort and can change as outcomes accrue.
+
+The primary needs a detected improvement in its declared direction, including
+when its minimum is zero. Its conservative endpoint from the 95% bootstrap
+interval (one-sided 97.5%) must meet the minimum effect. Guards bound
+experiment-minus-default changes using the upper interval endpoint for `<=` and
+the lower endpoint for `>=`. Percent conditions scale by `abs(default)` using
+the default arm's point estimate; a zero baseline makes them unavailable, so use
+an absolute tolerance such as `+0.05` when the default may be zero. Missing
+required metric observations, incomplete coverage in either arm, insufficient
+subjects, or incomplete integrity evidence yield `not enough data`.
+
+A requirement that fails on available evidence makes the bar `bar not met`, even
+when other requirements are `not enough data`. Failures are a detected
+job-failure or off-plan regression, a primary without a detected improvement or
+whose improvement bound misses the minimum, and a guard whose raw endpoint
+misses its bound. A primary without detected improvement fails even when a
+relative minimum is unavailable for a zero baseline; with detected improvement,
+and nothing else failing, the bar is `not enough data`. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard line shows its own state and reason. A detected
+reliability regression blocks success even when reliability itself is the
+primary objective.
+
+Explicit guards, and a primary with a positive minimum, account for uncertainty
+at the extremes. For `job_failure_rate`, `off_plan_rate`, or
+`fail_verdict_rate`, an all-zero or all-100% arm widens the endpoint by an exact
+one-sided bound when that extreme could hide an adverse change. When both arms
+widen, each uses half the confidence tail. An arm near an extreme clears no more
+easily than the same cohort with that arm exactly at the extreme; this orders
+results and is not a coverage guarantee. On any other metric, an all-zero
+endpoint-setting arm gives `not enough data`, because zero observations cannot
+bound it. A guard or primary that clears only before widening reports
+`not enough data`. A zero minimum asks only for detected improvement. The
+implicit reliability gate tests only for a detectable regression and still
+passes all-zero or all-100% cohorts.
+
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`: `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality.
 
 See
 [Review configuration experiments](/docs/configuration/#review-configuration-experiments)

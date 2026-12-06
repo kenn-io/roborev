@@ -975,9 +975,9 @@ runtime settings are rejected because workers resolve those after enqueue.
 Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
-An experiment ID is immutable. To change its ratio, workflows, or overlay,
-create a new versioned ID. A repository can enable or disable a definition from
-global config by overriding only `enabled`:
+An experiment ID is immutable. To change its ratio, workflows, overlay, or
+success bar, create a new versioned ID. A repository can enable or disable a
+definition from global config by overriding only `enabled`:
 
 ```toml
 # .roborev.toml
@@ -989,13 +989,97 @@ At most one enabled experiment may apply to a workflow. Disabled experiments do
 not record assignments.
 
 Read an enrolled experiment with
-`roborev report experiment review-session-resumption-v1`. Reporting adds no
-configuration and does not change enrollment. The
+`roborev report experiment review-session-resumption-v1`. Reporting does not
+change enrollment. The
 [experiment report contract](/docs/commands/#experiment-reports) explains UTC
 assignment cohorts, equally weighted branch subjects, full panel spend,
 latest-retained-attempt limits, metric coverage, and exploratory comparisons.
-Finding-level correctness labels remain out of scope; the report declares no
-overall winner or configured success bar.
+Finding-level correctness labels remain out of scope. Free comparisons declare
+no overall winner. An optional success bar evaluates a declared objective:
+
+```toml
+[experiments.review-session-resumption-v1.success]
+metric = "cost_per_review"
+direction = "lower"
+min_effect = "20%"
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
+```
+
+Declare the bar before enrollment. `metric` must be one of the report's exact
+metric names. `direction` is `higher` or `lower`, including for descriptive
+metrics such as finding counts. `min_effect` is a nonnegative absolute number in
+metric units, such as `0.2`, or a percent string, such as `"20%"`. Quoted
+absolute numbers also work. A zero minimum still requires detected improvement.
+Guards accept only `<metric> <= <signed number>` or
+`<metric> >= <signed number>`, with an optional `%` after the number. They bound
+experiment-minus-default changes; they do not execute expressions.
+
+Percentages use `abs(default)` (the default arm's point estimate, without
+propagating baseline uncertainty). A zero baseline makes a relative primary
+effect or guard unavailable, even when both arms are zero. When you expect a
+zero default, use an absolute tolerance: `job_failure_rate <= +0.05` can be
+evaluated against a zero default, but `job_failure_rate <= +5%` cannot. The
+report reads the stored definition, so editing current configuration cannot
+change an enrolled bar. Adding or changing a success bar requires a new
+experiment ID; definitions without a bar keep their existing hashes. Success
+settings belong beside `config`, not inside the review overlay.
+
+The primary must show improvement with both p \<= 0.05 and a 95% interval
+excluding zero in the declared direction. Its conservative improvement endpoint
+(one-sided 97.5%) must also meet `min_effect`; each guard's conservative
+interval endpoint must meet its bound. A `<=` guard uses the upper endpoint and
+a `>=` guard uses the lower endpoint. Integrity and allocation-ratio checks come
+first. Requested metrics with missing observations, incomplete coverage in
+either arm, or insufficient subjects yield `not enough data`. Otherwise the
+report prints `bar met` or `bar not met`.
+
+After the integrity and ratio checks, any requirement that fails on available
+evidence makes the bar `bar not met`, even when other requirements are
+`not enough data`:
+
+- A job-failure or off-plan regression is detectable.
+- The primary has no detected improvement, or its raw improvement bound misses
+    `min_effect`. This holds even when a relative `min_effect` is unavailable
+    for a zero baseline. A detected improvement then gives `not enough data`
+    unless another requirement fails.
+- A guard's raw endpoint misses its bound.
+
+The bar's reason names the first failure in that order. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard keeps its own state and reason, so every failure and
+every unknown stays visible.
+
+An explicit guard, and a primary with a positive `min_effect`, needs evidence
+that the change is bounded. The bootstrap cannot provide it when an arm's values
+are all at one extreme, because resampling identical values always yields the
+same value. For the bounded rates `job_failure_rate`, `off_plan_rate`, and
+`fail_verdict_rate`, an all-zero arm's true rate could be above zero, and an
+all-100% arm's true rate could be below 100%. The report widens the endpoint for
+each arm whose extreme could hide an adverse change (`<=` or `lower` widens an
+all-zero experiment arm or all-100% default arm; `>=` or `higher` widens an
+all-100% experiment arm or all-zero default arm). An arm near an extreme clears
+no more easily than the same cohort with that arm exactly at the extreme; this
+orders results and is not a coverage guarantee. For other metrics, an all-zero
+arm in the endpoint-setting position cannot bound the change, so the guard or
+positive-minimum primary reports `not enough data`.
+
+A guard or primary that meets its bound only before widening reports
+`not enough data`, with a reason naming the arm, subject count, one-sided level,
+and bound. A zero `min_effect` asks only for detected improvement, so the
+primary is not widened. With both arms at zero (or both at 100%), clearing a
+tolerance of `+0.20` needs 17 subjects in the widened arm, `+0.10` needs 36, and
+`+0.05` needs 72. A zero or negative tolerance (such as `job_failure_rate <= +0`)
+never clears when both arms sit at the same extreme; it clears only when the
+interval shows a favorable change larger than the widening.
+
+The implicit reliability gate is separate from explicit guards. It asks only
+whether a job-failure or off-plan regression is detectable, so an all-zero or
+all-100% cohort passes it. Use that gate, or a positive tolerance with enough
+subjects, when you expect few failures.
+
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`. `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality.
 
 Review, CI metrics, and CI cost exports include an `experiments` field. It is an
 array of assignments when an experiment applies and `null` otherwise. Each

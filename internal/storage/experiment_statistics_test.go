@@ -193,3 +193,32 @@ func TestExperimentAllocationExtremeRatio(t *testing.T) {
 	assert.Nil(t, got.ChiSquare)
 	assert.Nil(t, got.PValue)
 }
+
+// Arm bootstrap bounds come from the same resamples as the delta interval, so
+// an all-zero experiment arm mirrors the default arm's quantiles exactly and
+// raising experiment observations (or lowering default ones) can only move the
+// delta interval up. The tolerance covers separate float interpolation.
+func TestExperimentComparisonArmBoundsOrdering(t *testing.T) {
+	t.Parallel()
+	defaults := []float64{.1, .1, .1, .1, .1, .5, .5, .5, .5, .5}
+	zero := compareExperimentSubjectsForTest(t, defaults, cliffArm(10, 0))
+	assert.Equal(t, [2]float64{0, 0}, zero.ExperimentBounds)
+	assert.InDelta(t, -zero.DefaultBounds[0], zero.Interval[1], 1e-12)
+	assert.InDelta(t, -zero.DefaultBounds[1], zero.Interval[0], 1e-12)
+	assert.Less(t, zero.DefaultBounds[0], .3)
+	assert.Greater(t, zero.DefaultBounds[1], .3)
+	previous := zero
+	for _, experimental := range [][]float64{cliffArm(10, 0, .04), cliffArm(10, 0, .5), cliffArm(10, .1, .9)} {
+		got := compareExperimentSubjectsForTest(t, defaults, experimental)
+		assert.GreaterOrEqual(t, got.Interval[0], previous.Interval[0]-1e-12)
+		assert.GreaterOrEqual(t, got.Interval[1], previous.Interval[1]-1e-12)
+		assert.GreaterOrEqual(t, got.ExperimentBounds[0], previous.ExperimentBounds[0]-1e-12)
+		assert.GreaterOrEqual(t, got.ExperimentBounds[1], previous.ExperimentBounds[1]-1e-12)
+		previous = got
+	}
+	experimental := cliffArm(10, 0, .5)
+	base := compareExperimentSubjectsForTest(t, defaults, experimental)
+	lowered := compareExperimentSubjectsForTest(t, []float64{.05, .05, .05, .05, .05, .4, .4, .4, .4, .4}, experimental)
+	assert.GreaterOrEqual(t, lowered.Interval[0], base.Interval[0]-1e-12)
+	assert.GreaterOrEqual(t, lowered.Interval[1], base.Interval[1]-1e-12)
+}

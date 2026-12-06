@@ -122,6 +122,36 @@ func formatExperimentReport(report storage.ExperimentReport) string {
 		seenReasons[report.Allocation.Warning] = true
 		fmt.Fprintf(&out, "  %s\n", report.Allocation.Warning)
 	}
+	if report.Success != nil {
+		bar := report.Success
+		// Name the look's statistical standing in the heading, from the report method.
+		heading := "Success bar across enrolled repositories"
+		var qualifiers []string
+		if report.Method.Exploratory {
+			qualifiers = append(qualifiers, "exploratory")
+		}
+		if !report.Method.Adjusted {
+			qualifiers = append(qualifiers, "unadjusted")
+		}
+		if len(qualifiers) > 0 {
+			heading += " (" + strings.Join(qualifiers, ", ") + " look)"
+		}
+		fmt.Fprintf(&out, "%s: %s", heading, bar.State)
+		if bar.Metric != "" && bar.Direction != "" && bar.MinEffect != "" {
+			fmt.Fprintf(&out, " (%s %s by at least %s)", bar.Metric, bar.Direction, bar.MinEffect)
+		}
+		out.WriteByte('\n')
+		if bar.Reason != "" {
+			fmt.Fprintf(&out, "  %s\n", bar.Reason)
+		}
+		for _, guard := range bar.Guards {
+			fmt.Fprintf(&out, "  %s: %s", guard.Guard, guard.State)
+			if guard.Reason != "" && guard.Reason != storage.ExperimentSuccessGatedReason {
+				fmt.Fprintf(&out, "; %s", guard.Reason)
+			}
+			out.WriteByte('\n')
+		}
+	}
 	out.WriteString("\nMetrics (experiment minus default; costs in USD, durations in seconds, rates as fractions):\n")
 	for _, metric := range report.Metrics {
 		fmt.Fprintf(&out, "%s: %s\n", metric.Metric, metric.State)

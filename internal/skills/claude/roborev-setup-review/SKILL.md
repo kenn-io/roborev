@@ -318,6 +318,64 @@ review_type = "quotes"
 members = ["facts", "quotes"]
 ```
 
+## Compare review configurations
+
+When the user wants to compare a proposed review setup, offer a branch-scoped
+experiment with a success bar declared before enrollment. A review unit is one
+standalone review or an entire panel; the same source branch stays in one arm.
+The default arm uses normal settings and the experimental arm applies `config`.
+
+```toml
+# Experiment with an immutable success bar
+[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.session-v1.config]
+reuse_review_session = true
+
+[experiments.session-v1.success]
+metric = "cost_per_review"
+direction = "lower"
+min_effect = "20%"
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
+```
+
+Use `higher` or `lower` for the objective. `min_effect` is a nonnegative
+absolute number in metric units (for example `min_effect = 0.2`) or a percent
+string. Guards are change bounds: `<metric> <= <signed number>` or
+`<metric> >= <signed number>`, optionally followed by `%`. Changes are
+experiment minus default; percentages scale by `abs(default)` using the default
+arm's point estimate. Zero baselines make relative conditions unavailable, so
+prefer absolute tolerances such as `+0.05` when the default may be zero.
+
+The primary must show detected improvement (even with a zero minimum) and its
+conservative endpoint from the 95% bootstrap interval (one-sided 97.5%) must
+meet `min_effect`. Each guard's conservative interval endpoint must meet its
+bound. Rate guards and positive-minimum rate primaries widen all-zero or
+all-100% arms and hold near-extreme arms to the exact-extreme bound (`<= +0.05`
+needs 72 subjects in the widened arm when both arms are zero or 100%). On other
+metrics, an all-zero endpoint-setting arm gives `not enough data`. Any failing
+requirement yields `bar not met` even when other evidence is unavailable; the
+bar is `not enough data` only when nothing fails. The implicit reliability gate
+only checks for a detectable job-failure or off-plan regression.
+
+Accepted metrics are `cost_per_review`, `duration_p50_seconds`,
+`duration_p90_seconds`, `job_failure_rate`, `off_plan_rate`,
+`fail_verdict_rate`, `findings_critical_per_review`, `findings_high_per_review`,
+`findings_medium_per_review`, and `findings_low_per_review`. More findings or
+fail verdicts do not establish correctness; never use review closure as a
+finding label.
+
+The bar is optional. Read it with
+`roborev report experiment --from-skill session-v1`: it returns `bar met`,
+`bar not met`, or `not enough data`, plus per-guard results. Each report is an
+exploratory, unadjusted look at its `as_of` cohort, not a guarantee across
+repeated looks or evidence of causality. Changing the ratio, workflows, overlay,
+or bar after enrollment requires a new experiment ID; repository overrides of
+global definitions may change only `enabled`.
+
 ## Write the rubrics
 
 A rubric is a Go template, usually 20 to 60 lines. Write it from the user's own
