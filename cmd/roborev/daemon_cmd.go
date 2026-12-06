@@ -368,6 +368,9 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 			defer startup.Close()
+			if err := checkDaemonDatabasePath(dbPath); err != nil {
+				return err
+			}
 			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
 				return err
 			}

@@ -2206,6 +2206,11 @@ files, enable the user-level service:
 systemctl --user enable --now roborev
 ```
 
+When the service starts, it checks its configuration, activated socket, TLS
+files, and database path before stopping a manually started daemon using the
+same data directory. It waits for running reviews to finish. Daemons run as a
+wrapper's child or as another service's main process stay in use.
+
 Ordinary CLI commands replace a responsive outdated daemon through its owning
 user service after active reviews finish:
 

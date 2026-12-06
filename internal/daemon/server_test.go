@@ -660,7 +660,9 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	require.NoError(t, err)
 	endpoint := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
 	origSystemd := getSystemdListenerForServer
+	systemdCalls := 0
 	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
+		systemdCalls++
 		return listener, endpoint, nil
 	}
 	t.Cleanup(func() { getSystemdListenerForServer = origSystemd })
@@ -684,8 +686,78 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	assert.Equal(t, endpoint, info.Endpoint())
 	assert.Len(t, info.Endpoints(), 1)
 	assert.Zero(t, auxiliaryCalls)
+	assert.Equal(t, 1, systemdCalls)
 
 	stopTestServer(t, server, errCh)
+}
+
+func TestPrepareStartupRetainsTLS(t *testing.T) {
+	testenv.SetDataDir(t)
+	setShortRuntimeDir(t)
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "127.0.0.1:0"
+	cfg.DaemonTLS = newTestPKI(t)
+	writeMutualTLSClientConfig(t, "", cfg.DaemonTLS)
+	startup, err := PrepareStartup(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, startup.tlsConfig)
+	require.NoError(t, os.Remove(cfg.DaemonTLS.CertFile))
+	require.NoError(t, os.Remove(cfg.DaemonTLS.KeyFile))
+	db, _ := testutil.OpenTestDBWithDir(t)
+	server := NewServer(db, cfg, "", WithStartup(startup))
+	errCh, info := startServerAndWaitForRuntime(t, server)
+	ping, err := ProbeDaemon(info.Endpoints()[0], time.Second)
+	require.NoError(t, err)
+	assert.True(t, ping.OK)
+	stopTestServer(t, server, errCh)
+}
+
+func TestPrepareStartupWithoutTCPEncryption(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:0", "unix:///tmp/roborev-test.sock"} {
+		t.Run(addr, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.ServerAddr = addr
+			if strings.HasPrefix(addr, "unix:") {
+				cfg.DaemonTLS = newTestPKI(t)
+			}
+			startup, err := PrepareStartup(cfg)
+			require.NoError(t, err)
+			defer startup.Close()
+			assert.Nil(t, startup.tlsConfig)
+		})
+	}
+}
+
+func TestPrepareStartupClosesListenerOnTLSFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	orig := getSystemdListenerForServer
+	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
+		return listener, DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}, nil
+	}
+	t.Cleanup(func() { getSystemdListenerForServer = orig })
+	cfg := config.DefaultConfig()
+	cfg.DaemonTLS = newTestPKI(t)
+	require.NoError(t, os.Remove(cfg.DaemonTLS.CertFile))
+	_, err = PrepareStartup(cfg)
+	require.Error(t, err)
+	_, err = listener.Accept()
+	assert.ErrorIs(t, err, net.ErrClosed)
+}
+
+func TestPrepareStartupCloseReleasesListener(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	orig := getSystemdListenerForServer
+	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
+		return listener, DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}, nil
+	}
+	t.Cleanup(func() { getSystemdListenerForServer = orig })
+	startup, err := PrepareStartup(config.DefaultConfig())
+	require.NoError(t, err)
+	require.NoError(t, startup.Close())
+	_, err = listener.Accept()
+	assert.ErrorIs(t, err, net.ErrClosed)
 }
 
 func TestNewServerAllowUnsafeAgents(t *testing.T) {

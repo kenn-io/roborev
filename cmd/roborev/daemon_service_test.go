@@ -149,14 +149,21 @@ func TestTakeOverUnmanagedDaemons(t *testing.T) {
 		{name: "service takes over", selfOwner: &daemonService{mainPID: os.Getpid()}, wantDrain: true},
 		{name: "manual start"},
 		{name: "no holders", selfOwner: &daemonService{mainPID: os.Getpid()}, noHolders: true},
-		{name: "service child", selfOwner: &daemonService{mainPID: -1}, wantDrain: true},
-		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{}},
+		{name: "service child", selfOwner: &daemonService{mainPID: -1}},
+		{name: "transient service", selfOwner: &daemonService{mainPID: os.Getpid(), transient: true}},
+		{name: "managed holder", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{mainPID: os.Getppid()}},
+		{name: "holder under terminal service", selfOwner: &daemonService{mainPID: os.Getpid()}, holderOwner: &daemonService{mainPID: -1}, wantDrain: true},
 		{name: "holder vanished", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: os.ErrNotExist},
 		{name: "ownership lookup fails", selfOwner: &daemonService{mainPID: os.Getpid()}, holderErr: errors.New("lookup failed")},
 		{name: "drain fails", selfOwner: &daemonService{mainPID: os.Getpid()}, drainErr: drainErr, wantDrain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
+			if tc.selfOwner != nil {
+				valid := ownedDaemonService(t)
+				tc.selfOwner.executable = valid.executable
+				tc.selfOwner.serviceType = valid.serviceType
+			}
 			oldList := listAllRuntimes
 			t.Cleanup(func() { listAllRuntimes = oldList })
 			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
@@ -194,6 +201,10 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 		{name: "invalid address flag", args: []string{"--addr", "0.0.0.0:1234"}},
 		{name: "invalid configured address", config: "server_addr = \"0.0.0.0:1234\"\n"},
 		{name: "invalid remote", config: "[remote]\nenabled = true\n"},
+		{name: "invalid toml", config: "[bad\n"},
+		{name: "invalid quiet period", config: "post_commit_quiet_period = \"5x\"\n"},
+		{name: "invalid heuristic", config: "[auto_design_review]\nenabled = true\ntrigger_paths = [\"[\"]\n"},
+		{name: "missing TLS files", config: "server_addr = \"127.0.0.1:7373\"\n[daemon_tls]\nca_file = \"/missing/ca\"\ncert_file = \"/missing/cert\"\nkey_file = \"/missing/key\"\nclient_cert_file = \"/missing/client\"\nclient_key_file = \"/missing/client-key\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
@@ -206,7 +217,7 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 			drained := false
 			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 				if pid == os.Getpid() {
-					return &daemonService{mainPID: pid}, nil
+					return ownedDaemonService(t), nil
 				}
 				return nil, nil
 			}
@@ -226,6 +237,38 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 	}
 }
 
+func TestDaemonRunInvalidDatabasePathKeepsDaemon(t *testing.T) {
+	for _, kind := range []string{"parent file", "database directory"} {
+		t.Run(kind, func(t *testing.T) {
+			stubServiceRecovery(t)
+			root := t.TempDir()
+			path := filepath.Join(root, "db")
+			if kind == "parent file" {
+				require.NoError(t, os.WriteFile(path, nil, 0o600))
+				path = filepath.Join(path, "db")
+			} else {
+				require.NoError(t, os.Mkdir(path, 0o700))
+			}
+			drained := false
+			findDaemonService = func(context.Context, int) (*daemonService, error) { drained = true; return nil, nil }
+			cmd := daemonRunCmd()
+			cmd.SetArgs([]string{"--db", path})
+			require.Error(t, cmd.ExecuteContext(t.Context()))
+			assert.False(t, drained)
+			owned, err := daemonLogOwnerExists(os.Getenv("ROBOREV_DATA_DIR"))
+			require.NoError(t, err)
+			assert.False(t, owned)
+		})
+	}
+	t.Run("missing parent", func(t *testing.T) {
+		root := t.TempDir()
+		parent := filepath.Join(root, "missing")
+		require.NoError(t, checkDaemonDatabasePath(filepath.Join(parent, "db")))
+		_, err := os.Stat(parent)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
 func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("systemd socket activation requires Linux")
@@ -234,13 +277,18 @@ func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			mode os.FileMode
-		}{{"safe", 0o600}, {"unsafe", 0o666}} {
+		}{{"safe", 0o600}, {"unsafe", 0o666}, {"abstract", 0}} {
 			t.Run(tc.name, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "daemon.sock")
+				if tc.name == "abstract" {
+					path = "@roborev-test-" + strconv.Itoa(os.Getpid())
+				}
 				listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 				require.NoError(t, err)
 				defer listener.Close()
-				require.NoError(t, os.Chmod(path, tc.mode))
+				if tc.name != "abstract" {
+					require.NoError(t, os.Chmod(path, tc.mode))
+				}
 				file, err := listener.File()
 				require.NoError(t, err)
 				defer file.Close()
@@ -261,7 +309,7 @@ func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
 	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 		if pid == os.Getpid() {
-			return &daemonService{mainPID: pid}, nil
+			return ownedDaemonService(t), nil
 		}
 		return nil, nil
 	}
@@ -272,9 +320,12 @@ func TestDaemonRunSocketActivationSkipsConfiguredAddress(t *testing.T) {
 	cmd := daemonRunCmd()
 	cmd.SetArgs([]string{"--config", path})
 	err := cmd.ExecuteContext(t.Context())
-	if os.Getenv("ROBOREV_TEST_SOCKET_ACTIVATION") == "unsafe" {
+	switch os.Getenv("ROBOREV_TEST_SOCKET_ACTIVATION") {
+	case "unsafe":
 		require.ErrorContains(t, err, "unsafe permissions")
-	} else {
+	case "abstract":
+		require.ErrorContains(t, err, "abstract")
+	default:
 		require.ErrorIs(t, err, drainErr)
 	}
 }
@@ -286,7 +337,7 @@ func TestTakeOverExtendsServiceTimeoutDuringDrain(t *testing.T) {
 	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
 	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
 		if pid == os.Getpid() {
-			return &daemonService{mainPID: pid}, nil
+			return ownedDaemonService(t), nil
 		}
 		return nil, nil
 	}

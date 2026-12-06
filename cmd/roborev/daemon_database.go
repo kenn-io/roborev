@@ -17,6 +17,33 @@ type daemonDatabaseOwner struct {
 	path string
 }
 
+// checkDaemonDatabasePath detects invalid path shapes without opening the database.
+func checkDaemonDatabasePath(dbPath string) error {
+	path, err := filepath.Abs(dbPath)
+	if err != nil {
+		return fmt.Errorf("resolve database path: %w", err)
+	}
+	info, err := os.Stat(path)
+	if err == nil && info.IsDir() {
+		return fmt.Errorf("database path is a directory: %s", path)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect database path: %w", err)
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("database parent is not a directory: %s", dir)
+			}
+			return nil
+		}
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect database directory: %w", err)
+		}
+	}
+}
+
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
 func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {
