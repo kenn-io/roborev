@@ -36,6 +36,7 @@ var _ Client = failedClient{}
 func (c failedClient) ResolveArchiveIssue(context.Context, string, string) (ArchiveIssue, error) {
 	return ArchiveIssue{}, c.err
 }
+
 func (c failedClient) ArchiveRubric(context.Context, string, ArchiveIssue, string, []byte) error {
 	return c.err
 }
