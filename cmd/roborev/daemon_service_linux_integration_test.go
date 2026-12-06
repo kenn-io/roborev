@@ -39,6 +39,11 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	if err := exec.CommandContext(t.Context(), "systemctl", "--user", "show-environment").Run(); err != nil {
 		t.Skip("user manager unavailable")
 	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(runtimeDir) {
+		t.Skip("XDG_RUNTIME_DIR unavailable")
+	}
+	unitDir := filepath.Join(runtimeDir, "systemd", "user")
 	dataDir := t.TempDir()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
@@ -57,10 +62,6 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	active := enqueueUpdateJob(t, original.endpoint, repo.Path(), repo.CommitFile("first.txt", "first\n", "first"))
 	waitForUpdateJobStatus(t, original.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
 	unit := fmt.Sprintf("roborev-test-takeover-%d.service", os.Getpid())
-	unitDir := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "systemd", "user")
-	if !filepath.IsAbs(unitDir) {
-		t.Skip("XDG_RUNTIME_DIR unavailable")
-	}
 	require.NoError(t, os.MkdirAll(unitDir, 0o700))
 	unitPath := filepath.Join(unitDir, unit)
 	body := "[Service]\nType=notify\nRestart=on-failure\nRestartSec=1s\n"

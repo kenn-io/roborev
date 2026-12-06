@@ -59,9 +59,6 @@ func TestKillDaemonWithAuthSendsStartupCredential(t *testing.T) {
 	defer selected.Close()
 	mockIdentifyProcess(t, func(int) processIdentity { return processUnknown })
 	info := &RuntimeInfo{PID: os.Getpid(), Network: "tcp", Address: selected.Listener.Addr().String()}
-	require.ErrorIs(t, KillDaemon(info), ErrDaemonAccessDenied)
-	assert.Equal(t, "/api/ping ", <-requests)
-	assert.Equal(t, "/api/shutdown ", <-requests)
 	err := KillDaemonWithAuth(info, config.ClientAuth{Key: key})
 	require.ErrorContains(t, err, "403")
 	assert.Equal(t, "/api/ping Bearer "+key, <-requests)

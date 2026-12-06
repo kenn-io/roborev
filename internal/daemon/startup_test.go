@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,10 +13,9 @@ import (
 
 func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		config      func(string) string
-		wantError   string
-		skipWindows bool
+		name      string
+		config    func(string) string
+		wantError string
 	}{
 		{
 			name: "missing TLS files",
@@ -28,37 +26,9 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 			},
 			wantError: "load daemon_tls server certificate",
 		},
-		{
-			name: "missing remote signing secret",
-			config: func(string) string {
-				return `[remote]
-enabled = true
-listen = "127.0.0.1:0"
-external_url = "https://reviews.example.test"
-trusted_proxy = true
-max_header_bytes = 8192
-max_concurrent = 2
-read_header_timeout = "5s"
-read_timeout = "30s"
-request_timeout = "1m"
-
-[[remote.keys]]
-id = "reader"
-secret_env = "ROBOREV_TEST_MISSING_REMOTE_SECRET"
-grants = ["history:read"]
-all_repos = true
-`
-			},
-			wantError:   "signing secret",
-			skipWindows: true,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipWindows && runtime.GOOS == "windows" {
-				t.Skip("remote listener requires POSIX signing files")
-			}
 			dir := t.TempDir()
-			t.Setenv("ROBOREV_TEST_MISSING_REMOTE_SECRET", "")
 			path := filepath.Join(dir, "config.toml")
 			require.NoError(t, os.WriteFile(path, []byte(tc.config(dir)), 0600))
 			cfg, err := config.LoadGlobalFrom(path)
@@ -72,4 +42,17 @@ all_repos = true
 			assert.Contains(t, err.Error(), tc.wantError)
 		})
 	}
+	t.Run("missing remote signing secret", func(t *testing.T) {
+		_, remote, _ := remoteFixture(t)
+		remote.Keys[0].SecretFile = filepath.Join(t.TempDir(), "missing.key")
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.Remote = remote
+		prepared, err := PrepareStartup(cfg)
+		if prepared != nil {
+			t.Cleanup(func() { _ = prepared.Close() })
+		}
+		require.ErrorContains(t, err, "signing files must be regular owner-only files")
+	})
+
 }

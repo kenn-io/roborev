@@ -27,7 +27,6 @@ import (
 )
 
 func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
-	stubUnmanagedDaemon(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping daemon integration test on Windows due to file locking differences")
 	}
@@ -276,7 +275,6 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 }
 
 func TestDaemonSignalCleanup(t *testing.T) {
-	stubUnmanagedDaemon(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping daemon signal test on Windows due to file locking differences")
 	}

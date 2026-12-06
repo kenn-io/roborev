@@ -66,48 +66,21 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 	assert.True(t, flag.Hidden)
 }
 
-func TestDaemonRunTakeoverUsesSelectedConfigAuth(t *testing.T) {
-	stubServiceRecovery(t)
-	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	oldList := listAllRuntimes
-	t.Cleanup(func() { listAllRuntimes = oldList })
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
-	}
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-		if pid == os.Getpid() {
-			return ownedDaemonService(t), nil
-		}
-		return nil, nil
-	}
-	dir := t.TempDir()
-	wantTLS := config.DaemonTLSConfig{CAFile: filepath.Join(dir, "ca.pem"), ClientCertFile: filepath.Join(dir, "client.pem"), ClientKeyFile: filepath.Join(dir, "client-key.pem")}
-	configPath := filepath.Join(dir, "custom.toml")
-	contents := fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", key, wantTLS.CAFile, wantTLS.ClientCertFile, wantTLS.ClientKeyFile)
-	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
-	oldKill := killDaemonWithAuth
-	t.Cleanup(func() { killDaemonWithAuth = oldKill })
-	var gotAuth config.ClientAuth
-	stop := errors.New("stop at drain")
-	killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
-		assert.Equal(t, os.Getppid(), info.PID)
-		gotAuth = auth
-		return stop
-	}
-	cmd := daemonRunCmd()
-	cmd.SetArgs([]string{"--config", configPath, "--addr", "unix://" + filepath.Join(dir, "daemon.sock")})
-	err := cmd.Execute()
-	require.ErrorIs(t, err, stop)
-	assert.Equal(t, config.ClientAuth{Key: key, TLS: wantTLS}, gotAuth)
-}
-
 func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		config    func(string) string
 		addr      string
 		wantError string
+		valid     bool
 	}{
+		{
+			name: "valid selected config",
+			config: func(dir string) string {
+				return fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+			},
+			valid: true,
+		},
 		{
 			name:      "invalid address",
 			config:    func(string) string { return "" },
@@ -142,21 +115,31 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			oldKill := killDaemonWithAuth
 			t.Cleanup(func() { killDaemonWithAuth = oldKill })
 			stopped := false
-			killDaemonWithAuth = func(*daemon.RuntimeInfo, config.ClientAuth) error {
+			stop := errors.New("stop called")
+			killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
 				stopped = true
-				return errors.New("stop called")
+				assert.Equal(t, os.Getppid(), info.PID)
+				assert.Equal(t, config.ClientAuth{Key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", TLS: config.DaemonTLSConfig{CAFile: filepath.Join(dir, "ca.pem"), ClientCertFile: filepath.Join(dir, "client.pem"), ClientKeyFile: filepath.Join(dir, "client-key.pem")}}, auth)
+				return stop
 			}
 
 			args := []string{"--config", configPath}
-			if tc.addr != "" {
+			if tc.valid {
+				args = append(args, "--addr", "unix://"+filepath.Join(dir, "daemon.sock"))
+			} else if tc.addr != "" {
 				args = append(args, "--addr", tc.addr)
 			}
 			cmd := daemonRunCmd()
 			cmd.SetArgs(args)
 			err := cmd.Execute()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantError)
-			assert.False(t, stopped, "startup preparation must finish before takeover")
+			if tc.valid {
+				require.ErrorIs(t, err, stop)
+				assert.True(t, stopped)
+			} else {
+				assert.Contains(t, err.Error(), tc.wantError)
+				assert.False(t, stopped, "startup preparation must finish before takeover")
+			}
 		})
 	}
 }
