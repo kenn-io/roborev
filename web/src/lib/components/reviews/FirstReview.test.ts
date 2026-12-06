@@ -22,6 +22,7 @@ import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
   available: true,
+  statusKnown: true,
   local: true,
   repos: [] as {
     name: string;
@@ -39,6 +40,7 @@ vi.mock("../../stores/context", () => ({
     getCapabilities: () => ({ rerunJob: state.local }),
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.available,
+      getWasEverAvailable: () => state.statusKnown,
     },
     roborevJobs: jobs,
   }),
@@ -80,6 +82,7 @@ beforeEach(() => {
     } as never,
   });
   state.available = true;
+  state.statusKnown = true;
   state.local = true;
   state.repos = defaultRepos();
   state.load
@@ -190,6 +193,47 @@ describe("first review", () => {
     expect(
       screen.getByRole("button", { name: "Review latest commit" }),
     ).toBeEnabled();
+  });
+  it("keeps the added repository when the follow-up refresh fails", async () => {
+    state.repos = [];
+    state.add.mockResolvedValue({
+      repositories: [{ name: "project", root_path: "/project", paused: false }],
+    });
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    state.load.mockRejectedValue(new Error("network down"));
+    await fireEvent.input(input, { target: { value: "/project" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    expect(await screen.findByText("No reviews yet")).toBeTruthy();
+    await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("/project")).toBeTruthy();
+    expect(screen.queryByText("Could not load repositories.")).toBeNull();
+  });
+  it("waits for the daemon's first status before showing setup", async () => {
+    state.statusKnown = false;
+    state.repos = [];
+    render(FirstReview);
+    await waitFor(() => expect(state.load).toHaveBeenCalled());
+    await state.load.mock.results[0]?.value;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText("Set up automatic reviews")).toBeNull();
+    expect(screen.queryByText("Ready")).toBeNull();
+  });
+  it("tells remote sessions where to resume paused reviews", async () => {
+    state.local = false;
+    state.repos = [{ ...defaultRepos()[0], paused: true }];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(
+      step("Repository").getByText(/on the computer hosting this page/),
+    ).toBeTruthy();
+    expect(
+      step("Repository").queryByRole("link", { name: "Settings" }),
+    ).toBeNull();
   });
   it("shows the server's reason when adding fails", async () => {
     state.repos = [];

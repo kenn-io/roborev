@@ -56,6 +56,11 @@
   const noAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
+  // Agent availability defaults to true until the daemon first reports
+  // status, so wait for that report before showing a step as done.
+  const statusKnown = $derived(
+    stores.roborevDaemon?.getWasEverAvailable() ?? true,
+  );
   const reviewing = $derived(
     repositories?.filter((repo) => !repo.paused).length ?? 0,
   );
@@ -124,7 +129,9 @@
         operation: "load repositories",
         safeContext: {},
         onFailure: () => {
-          loadError = true;
+          // A failed refresh after adding a repository keeps the list the
+          // add returned; only a page with nothing to show reports the error.
+          if (repositories === null) loadError = true;
         },
       },
     );
@@ -167,7 +174,7 @@
   }
 
   async function copyPrompt(): Promise<void> {
-    if (!(await copyToClipboard(setupPrompt))) return;
+    if (!(await copyToClipboard(setupPrompt)) || destroyed) return;
     promptCopied = true;
     clearTimeout(promptCopiedTimer);
     promptCopiedTimer = setTimeout(() => (promptCopied = false), 1500);
@@ -194,7 +201,7 @@
       actionLabel="Retry"
       onaction={load}
     />
-  {:else if repositories !== null}
+  {:else if repositories !== null && statusKnown}
     {#if ready}
       <h2>No reviews yet</h2>
       <p class="description">
@@ -258,7 +265,7 @@
       </p>
       <ol class="steps">
         <li class="step" aria-label="Review agent">
-          <span class="marker" class:done={!noAgent}
+          <span class="marker" class:done={!noAgent} aria-hidden="true"
             >{#if noAgent}1{:else}<CheckIcon
                 size={14}
                 aria-hidden="true"
@@ -306,7 +313,7 @@
           </div>
         </li>
         <li class="step" aria-label="Repository">
-          <span class="marker" class:done={reviewing > 0}
+          <span class="marker" class:done={reviewing > 0} aria-hidden="true"
             >{#if reviewing > 0}<CheckIcon
                 size={14}
                 aria-hidden="true"
@@ -334,6 +341,7 @@
                     placeholder="/path/to/repo"
                     value={path}
                     disabled={adding}
+                    invalid={addError !== null}
                     block
                     oninput={(value) => (path = value)}
                   />
@@ -363,11 +371,18 @@
                 /></span
               >
             {:else if reviewing === 0}
-              <p class="hint">
-                Reviews are paused in every repository. Resume one in <a
-                  href={appPath("/settings")}>Settings</a
-                >, under Repositories.
-              </p>
+              {#if local}
+                <p class="hint">
+                  Reviews are paused in every repository. Resume one in <a
+                    href={appPath("/settings")}>Settings</a
+                  >, under Repositories.
+                </p>
+              {:else}
+                <p class="hint">
+                  Reviews are paused in every repository. Resume one in
+                  Roborev's settings on the computer hosting this page.
+                </p>
+              {/if}
             {/if}
           </div>
         </li>
