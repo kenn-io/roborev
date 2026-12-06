@@ -51,6 +51,12 @@ func rebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, err
 	if !ok || !readOnlyAgent.SupportsReadOnlyReview() {
 		return nil, fmt.Errorf("agent %s cannot enforce read-only review permissions for rebuttals", job.Agent)
 	}
+	if cli := sessionCLIForAgent(a); job.SessionCLI != cli {
+		if job.SessionCLI == "" {
+			return nil, fmt.Errorf("review session was saved without its %s session record; cannot re-evaluate in the original session", cli)
+		}
+		return nil, fmt.Errorf("review session was created by %q, but the agent reports %q; cannot re-evaluate in the original session", job.SessionCLI, cli)
+	}
 	if job.WorktreePath != "" && !gitpkg.ValidateWorktreeForRepo(job.WorktreePath, job.RepoPath) {
 		return nil, fmt.Errorf("original review worktree is no longer available")
 	}

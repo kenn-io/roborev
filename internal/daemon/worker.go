@@ -1629,13 +1629,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	// A queued session ID only works with the CLI that created it.
 	if job.SessionID != "" && job.SessionCLI != sessionCLIForAgent(a) {
-		// Rebuttals must never start fresh; fail instead of clearing.
-		if job.Source == storage.JobSourceRebuttal {
-			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf(
-				"rebuttal session was created by a different CLI (%q, agent reports %q); cannot re-evaluate in the original session",
-				job.SessionCLI, sessionCLIForAgent(a)))
-			return
-		}
 		if err := clearSession(); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("clear incompatible session: %v", err))
 			return

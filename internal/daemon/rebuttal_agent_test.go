@@ -214,7 +214,7 @@ func TestRebuttalAgentAcceptsOmpReview(t *testing.T) {
 	binDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	job := &storage.ReviewJob{Agent: "omp", SessionID: "omp-session", RepoPath: t.TempDir()}
+	job := &storage.ReviewJob{Agent: "omp", SessionID: "omp-session", SessionCLI: "omp", RepoPath: t.TempDir()}
 
 	a, err := rebuttalAgent(job, config.DefaultConfig())
 

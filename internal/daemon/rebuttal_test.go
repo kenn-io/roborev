@@ -449,8 +449,9 @@ func TestRebuttalJobCarriesSessionCLI(t *testing.T) {
 }
 
 // A rebuttal never starts a fresh session: one stored without the CLI that
-// created it (an omp review from before omp reported a session CLI) fails.
-func TestRebuttalFailsWhenSessionCLIDiffers(t *testing.T) {
+// created it (an omp review from before omp reported a session CLI) is
+// refused at enqueue, before the explanation is saved, and fails in the worker.
+func TestRebuttalRefusesSessionWithoutCLIRecord(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires shell fixture")
 	}
@@ -464,20 +465,33 @@ func TestRebuttalFailsWhenSessionCLIDiffers(t *testing.T) {
 	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli=NULL WHERE id=?`, parent.ID)
 	require.NoError(t, err)
-	body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
-	rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
-	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	var queued storage.ReviewJob
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &queued))
 
-	claimed, err := db.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	s.workerPool.processJob(testWorkerID, claimed)
+	t.Run("enqueue", func(t *testing.T) {
+		body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+		rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "session record")
+		comments, err := db.GetCommentsForJob(parent.ID)
+		require.NoError(t, err)
+		assert.Empty(t, comments)
+	})
 
-	stored, err := db.GetJobByID(queued.ID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, stored.Status)
-	assert.Contains(t, stored.Error, "rebuttal session was created by a different CLI")
-	assert.NoFileExists(t, argsLog, "omp must not run a review for the failed rebuttal")
+	t.Run("worker", func(t *testing.T) {
+		queued, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: parent.RepoID, GitRef: parent.GitRef, Agent: "omp",
+			SessionID: "original-session", Prompt: "assess", JobType: storage.JobTypeTask,
+			Source: storage.JobSourceRebuttal, ParentJobID: parent.ID,
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		s.workerPool.processJob(testWorkerID, claimed)
+
+		stored, err := db.GetJobByID(queued.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusFailed, stored.Status)
+		assert.Contains(t, stored.Error, "session record")
+		assert.NoFileExists(t, argsLog, "omp must not run a review for the failed rebuttal")
+	})
 }
