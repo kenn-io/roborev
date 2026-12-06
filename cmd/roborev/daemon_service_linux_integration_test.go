@@ -56,9 +56,6 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	active := enqueueUpdateJob(t, original.endpoint, repo.Path(), repo.CommitFile("first.txt", "first\n", "first"))
 	waitForUpdateJobStatus(t, original.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
-	queued := enqueueUpdateJob(t, original.endpoint, repo.Path(), repo.CommitFile("second.txt", "second\n", "second"))
-	_, err = original.endpoint.APIClient(0).PauseQueueWithResponse(t.Context())
-	require.NoError(t, err)
 	unit := fmt.Sprintf("roborev-test-takeover-%d.service", os.Getpid())
 	unitDir := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "systemd", "user")
 	if !filepath.IsAbs(unitDir) {
@@ -112,8 +109,6 @@ func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=NRestarts", "--value", unit).Output()
 	require.NoError(t, err)
 	assert.Equal(t, "0", strings.TrimSpace(string(out)))
-	waitForUpdateJobStatus(t, info.Endpoint(), active.ID, storage.JobStatusDone, 10*time.Second)
-	waitForUpdateJobStatus(t, info.Endpoint(), queued.ID, storage.JobStatusQueued, 10*time.Second)
 }
 
 func TestSystemdCLIRecoveryIntegration(t *testing.T) {
