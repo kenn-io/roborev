@@ -22,6 +22,39 @@ import (
 
 type remoteScopeKey struct{}
 
+// RemoteStartup holds remote listener credentials loaded before daemon takeover.
+type RemoteStartup struct {
+	keys        map[string]requestsigning.Key
+	certificate *tls.Certificate
+}
+
+// PrepareRemoteStartup validates and loads remote listener credentials before
+// startup takes over an existing daemon.
+func PrepareRemoteStartup(cfg config.RemoteConfig) (*RemoteStartup, error) {
+	if err := config.ValidateRemote(cfg); err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	startup := &RemoteStartup{keys: make(map[string]requestsigning.Key, len(cfg.Keys))}
+	for _, entry := range cfg.Keys {
+		key, err := requestsigning.ReadKey(entry.ID, entry.SecretFile, entry.SecretEnv)
+		if err != nil {
+			return nil, err
+		}
+		startup.keys[entry.ID] = key
+	}
+	if !cfg.TrustedProxy {
+		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return nil, errors.New("cannot load remote TLS identity")
+		}
+		startup.certificate = &certificate
+	}
+	return startup, nil
+}
+
 func remoteScoped(ctx context.Context) bool {
 	_, ok := ctx.Value(remoteScopeKey{}).(remoteGrant)
 	return ok
@@ -60,6 +93,18 @@ type remoteHandler struct {
 }
 
 func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, error) {
+	startup := s.remoteStartup
+	if startup == nil {
+		var err error
+		startup, err = PrepareRemoteStartup(cfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.newRemoteHandlerWithStartup(cfg, startup)
+}
+
+func (s *Server) newRemoteHandlerWithStartup(cfg config.RemoteConfig, startup *RemoteStartup) (*remoteHandler, error) {
 	if err := config.ValidateRemote(cfg); err != nil {
 		return nil, err
 	}
@@ -67,14 +112,9 @@ func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, erro
 	if err != nil {
 		return nil, err
 	}
-	h := &remoteHandler{server: s, cfg: cfg, external: external, keys: map[string]requestsigning.Key{}, grants: map[string]remoteGrant{}, nonces: requestsigning.NewNonceCache(time.Now()), slots: make(chan struct{}, cfg.MaxConcurrent)}
+	h := &remoteHandler{server: s, cfg: cfg, external: external, keys: startup.keys, grants: map[string]remoteGrant{}, nonces: requestsigning.NewNonceCache(time.Now()), slots: make(chan struct{}, cfg.MaxConcurrent)}
 	h.budget, _ = time.ParseDuration(cfg.RequestTimeout)
 	for _, entry := range cfg.Keys {
-		key, err := requestsigning.ReadKey(entry.ID, entry.SecretFile, entry.SecretEnv)
-		if err != nil {
-			return nil, err
-		}
-		h.keys[entry.ID] = key
 		g := remoteGrant{allRepos: entry.AllRepos, repoIDs: map[int64]bool{}}
 		for _, grant := range entry.Grants {
 			g.read = g.read || grant == "history:read"
@@ -335,7 +375,15 @@ func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig)
 	if !cfg.Enabled {
 		return nil
 	}
-	handler, err := s.newRemoteHandler(cfg)
+	startup := s.remoteStartup
+	if startup == nil {
+		var err error
+		startup, err = PrepareRemoteStartup(cfg)
+		if err != nil {
+			return err
+		}
+	}
+	handler, err := s.newRemoteHandlerWithStartup(cfg, startup)
 	if err != nil {
 		return err
 	}
@@ -353,13 +401,12 @@ func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: headerBudget, ReadTimeout: readBudget, MaxHeaderBytes: cfg.MaxHeaderBytes, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, BaseContext: func(net.Listener) context.Context { return requestContext }}
 	srv.RegisterOnShutdown(cancelRequests)
 	if !cfg.TrustedProxy {
-		cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.TLSKeyFile)
-		if err != nil {
+		if startup.certificate == nil {
 			cancelRequests()
 			_ = listener.Close()
 			return errors.New("cannot load remote TLS identity")
 		}
-		srv.TLSConfig.Certificates = []tls.Certificate{cert}
+		srv.TLSConfig.Certificates = []tls.Certificate{*startup.certificate}
 		listener = tls.NewListener(listener, srv.TLSConfig)
 	}
 	s.browserMu.Lock()
