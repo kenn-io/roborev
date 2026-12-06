@@ -30,6 +30,7 @@ func TestAuthDaemonRunRejectsBrokenConfig(t *testing.T) {
 		{"missing", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			stubUnmanagedDaemon(t)
 			dir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dir)
 			path := filepath.Join(dir, "daemon.toml")

@@ -66,6 +66,12 @@ func stubServiceRecovery(t *testing.T) {
 	})
 }
 
+func stubUnmanagedDaemon(t *testing.T) {
+	t.Helper()
+	stubServiceRecovery(t)
+	findDaemonService = func(context.Context, int) (*daemonService, error) { return nil, nil }
+}
+
 func TestUnmanagedRecoveryDrainsDiscoveredRuntimes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
