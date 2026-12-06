@@ -165,8 +165,11 @@ Roborev archives after the review completes, subject to these rules:
 - Before Kata's federated evidence support ships, a relayed project uploads to
     the serving daemon's vault, which other hubs may not be able to read.
 
-Run `roborev doctor` in the repository to check the mode, Kata CLI and project
-binding. When Kata exposes its Docbank credential state, doctor reports whether
-its key resolves. This does not verify connectivity. If Kata omits that state,
-including for older daemons or restricted diagnostics, doctor reports it as
-unknown. Check `kata docbank setup` and the daemon configuration if needed.
+Run `roborev doctor` in the repository to check the mode, project binding, and
+Kata CLI. Repositories without a `.kata.toml` binding report `info` and do not
+archive rubrics. When Kata exposes its Docbank credential state, doctor reports
+whether its key resolves. This does not verify connectivity. If Kata omits that
+state or its health cannot be read—including for an unconfigured Docbank, a
+local Docbank, a stopped Kata daemon, older daemons, or restricted
+diagnostics—doctor reports it as unknown. Run `kata doctor` in the repository on
+the daemon host to check Docbank configuration without starting the daemon.

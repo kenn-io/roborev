@@ -210,8 +210,10 @@ Rules that matter:
     Kata issue attachments are named `roborev-rubric.<type>.<sha16>.md`;
     `roborev show` identifies the rubric as `<type>@<sha16>`. Use
     `roborev doctor --from-skill --json` to check or recheck the setup. An
-    unknown Docbank state leaves archiving and connectivity unverified; Kata
-    did not expose enough information to verify them.
+    unknown Docbank state covers an unconfigured Docbank, a local Docbank, a
+    stopped Kata daemon, older daemons, or restricted diagnostics, and leaves
+    archiving and connectivity unverified; run `kata doctor` in the repository
+    on the daemon host to check Docbank without starting the daemon.
 - Custom types need an agent with JSON Schema output: `codex`, `claude-code`,
     `pi`, `grok`, or `gemini` running `agy` 1.1.8 or later. ACP agents and the
     legacy `gemini` CLI cannot run them, and validation rejects a custom type

@@ -25,18 +25,21 @@ func checkDoctorKataRubrics(env *doctorEnv) []doctorCheck {
 	case "off":
 		result.Status, result.Summary = doctorInfo, prefix
 		result.Details = nil
+	case "binding_missing":
+		result.Status, result.Summary = doctorInfo, prefix+", not bound to a Kata project; rubrics are not archived here"
+		result.Details = nil
 	case "kata_missing":
 		result.Status, result.Summary, result.Fix = doctorFail, prefix+", kata CLI unavailable on daemon PATH", "install kata on the daemon's PATH and restart the daemon"
-	case "binding_missing":
-		result.Status, result.Summary, result.Fix = doctorFail, prefix+", project binding missing", "bind this repository to a Kata project"
 	case "binding_error":
 		result.Status, result.Summary, result.Fix = doctorFail, prefix+", project binding invalid", "repair the Kata binding configuration"
 	case "missing":
 		result.Status, result.Summary, result.Fix = doctorFail, prefix+", Docbank credential missing", "check kata docbank setup and the daemon's credential"
 	case "ok":
 		result.Status, result.Summary = doctorOK, prefix+", Docbank key resolves on the selected Kata daemon; vault rubrics are readable by all issue readers and metadata writers"
+		result.Details = nil
 	default:
 		result.Status, result.Summary = doctorInfo, prefix+", Docbank state unknown"
+		result.Fix = "run kata doctor in this repository on the daemon host to check Docbank"
 	}
 	if probe.Project != "" && probe.State != "ok" {
 		result.Details = append(result.Details, "Kata project: "+probe.Project)

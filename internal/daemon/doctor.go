@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,6 +17,13 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
+
+// doctorKataHealthTimeout bounds the optional `kata health --json` subprocess
+// inside humaDoctorAgents so an unreachable remote Kata daemon cannot stall
+// the rest of the doctor response (liveDoctorDaemon.Agents sets no total HTTP
+// timeout). 10s matches ResolveDoctorUsageProvider's ProbeAgentsView budget
+// in the same handler.
+const doctorKataHealthTimeout = 10 * time.Second
 
 // hookTools maps a [[hooks]] type to the CLI the daemon runs for it.
 var hookTools = map[string]string{
@@ -78,37 +86,44 @@ func (s *Server) humaDoctorAgents(
 			addTool(tool)
 		}
 	}
-	if repo != "" && mode == "current" {
-		addTool("kata")
-	}
 	if repo != "" {
 		result := &DoctorRubricSetup{Mode: mode, State: "off"}
 		resp.Body.RubricSetup = result
 		if result.Mode == "current" {
-			result.State = "kata_missing"
-			for _, d := range resp.Body.HookTools {
-				if d.Name == "kata" && d.Available {
-					result.State = "unknown"
-					c := kata.NewCLIClient(repo)
-					probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-					binding, err := c.Binding(probeCtx)
-					switch {
-					case errors.Is(err, kata.ErrNoBinding):
-						result.State = "binding_missing"
-					case err != nil:
-						result.State, result.Error = "binding_error", err.Error()
-					default:
-						result.Project = binding.Project
-						health, err := c.DocbankHealth(probeCtx)
-						if err == nil && (health.Credential == "ok" || health.Credential == "missing") {
+			c := kata.NewCLIClient(repo)
+			binding, err := c.Binding(ctx)
+			switch {
+			case errors.Is(err, kata.ErrNoBinding):
+				result.State = "binding_missing"
+			case err != nil:
+				result.State, result.Error = "binding_error", err.Error()
+			default:
+				result.Project = binding.Project
+				addTool("kata")
+				result.State = "kata_missing"
+				for _, d := range resp.Body.HookTools {
+					if d.Name == "kata" && d.Available {
+						result.State = "unknown"
+						probeCtx, cancel := context.WithTimeout(ctx, doctorKataHealthTimeout)
+						readHealth := c.DocbankHealth
+						if s.doctorKataHealth != nil {
+							readHealth = func(probeCtx context.Context) (kata.DocbankHealth, error) {
+								return s.doctorKataHealth(probeCtx, repo)
+							}
+						}
+						health, err := readHealth(probeCtx)
+						cancel()
+						switch {
+						case err == nil && (health.Credential == "ok" || health.Credential == "missing"):
 							result.State = health.Credential
-						} else if err != nil {
+						case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+							result.Error = fmt.Sprintf("Kata health timed out after %s", doctorKataHealthTimeout)
+						case err != nil:
 							// Kata stderr may contain credentials; do not return it.
 							result.Error = "Kata health could not be read"
 						}
+						break
 					}
-					cancel()
-					break
 				}
 			}
 		}
