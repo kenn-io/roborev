@@ -488,7 +488,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.alternateEndpoint = alternate
 	s.endpointMu.Unlock()
 
-	if err := s.startRemoteServerPrepared(ctx, cfg.Remote, prepared.remote); err != nil {
+	if err := s.startRemoteServer(ctx, cfg.Remote, prepared.remote); err != nil {
 		_ = s.httpServer.Close()
 		s.configWatcher.Stop()
 		s.workerPool.Stop()

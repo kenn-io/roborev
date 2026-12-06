@@ -99,15 +99,7 @@ func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, erro
 	return prepared, nil
 }
 
-func (s *Server) newRemoteHandler(cfg config.RemoteConfig) (*remoteHandler, error) {
-	prepared, err := prepareRemoteStartup(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return s.newRemoteHandlerPrepared(cfg, prepared)
-}
-
-func (s *Server) newRemoteHandlerPrepared(cfg config.RemoteConfig, prepared *preparedRemoteStartup) (*remoteHandler, error) {
+func (s *Server) newRemoteHandler(cfg config.RemoteConfig, prepared *preparedRemoteStartup) (*remoteHandler, error) {
 	if prepared == nil {
 		return nil, errors.New("remote startup credentials were not prepared")
 	}
@@ -369,19 +361,11 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 	}
 }
 
-func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig) error {
-	prepared, err := prepareRemoteStartup(cfg)
-	if err != nil {
-		return err
-	}
-	return s.startRemoteServerPrepared(ctx, cfg, prepared)
-}
-
-func (s *Server) startRemoteServerPrepared(ctx context.Context, cfg config.RemoteConfig, prepared *preparedRemoteStartup) error {
+func (s *Server) startRemoteServer(ctx context.Context, cfg config.RemoteConfig, prepared *preparedRemoteStartup) error {
 	if !cfg.Enabled {
 		return nil
 	}
-	handler, err := s.newRemoteHandlerPrepared(cfg, prepared)
+	handler, err := s.newRemoteHandler(cfg, prepared)
 	if err != nil {
 		return err
 	}

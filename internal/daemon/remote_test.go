@@ -55,7 +55,7 @@ func TestPreparedRemoteStartupRetainsSigningKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(cfg.Keys[0].SecretFile, []byte("rotated after preparation"), 0o600))
 
-	handler, err := s.newRemoteHandlerPrepared(cfg, prepared)
+	handler, err := s.newRemoteHandler(cfg, prepared)
 	require.NoError(t, err)
 	assert.Equal(t, key.Secret, handler.keys[key.ID].Secret)
 }
@@ -135,7 +135,9 @@ func TestRemoteScopesIDListAndReplay(t *testing.T) {
 		}
 		// A verifier restarted in the same second rejects signatures the previous
 		// process could have admitted, then accepts ones signed after the cutoff.
-		remote, err = s.newRemoteHandler(cfg)
+		prepared, err := prepareRemoteStartup(cfg)
+		require.NoError(t, err)
+		remote, err = s.newRemoteHandler(cfg, prepared)
 		require.NoError(t, err)
 		out = httptest.NewRecorder()
 		remote.ServeHTTP(out, replay)
@@ -392,7 +394,9 @@ func TestRemoteKeyRevocationAndNewIDRotation(t *testing.T) {
 func TestRemoteListenerShutdownCancelsRequests(t *testing.T) {
 	s, cfg, _ := remoteFixture(t)
 	cfg.Listen = "127.0.0.1:0"
-	require.NoError(t, s.startRemoteServer(t.Context(), cfg))
+	prepared, err := prepareRemoteStartup(cfg)
+	require.NoError(t, err)
+	require.NoError(t, s.startRemoteServer(t.Context(), cfg, prepared))
 	defer s.abortRemoteServer()
 	require.NotNil(t, s.remoteServer.BaseContext)
 	ctx := s.remoteServer.BaseContext(nil)
@@ -597,7 +601,9 @@ func TestRemoteRechecksJobScopeAfterBody(t *testing.T) {
 // already passed, so tests can sign requests immediately.
 func startedRemoteHandler(t *testing.T, s *Server, cfg config.RemoteConfig) *remoteHandler {
 	t.Helper()
-	h, err := s.newRemoteHandler(cfg)
+	prepared, err := prepareRemoteStartup(cfg)
+	require.NoError(t, err)
+	h, err := s.newRemoteHandler(cfg, prepared)
 	require.NoError(t, err)
 	h.nonces = requestsigning.NewNonceCache(time.Now().Add(-time.Minute))
 	return h
