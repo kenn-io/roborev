@@ -37,8 +37,32 @@ func TestExperimentSuccessValidation(t *testing.T) {
 		require.NoError(t, err)
 		encoded, _, err := canonicalizeExperimentDefinition(cfg.Experiments["cost-v1"])
 		require.NoError(t, err)
-		assert.Contains(t, string(encoded), `"success":{"metric":"cost_per_review","direction":"lower","min_effect":"10%","guards":["job_failure_rate <= +0.01"]}`)
+		assert.Contains(t, string(encoded), `"success":{"metric":"cost_per_review","direction":"lower","min_effect":"10%","guards":["job_failure_rate <= 0.01"]}`)
 	})
+	t.Run("reliability higher direction rejected", func(t *testing.T) {
+		for _, metric := range []string{"job_failure_rate", "off_plan_rate"} {
+			err := ValidateExperimentSuccess(&ExperimentSuccess{Metric: metric, Direction: "higher", MinEffect: "0"})
+			require.ErrorContains(t, err, "cannot require higher direction")
+		}
+	})
+}
+
+func TestExperimentSuccessCanonicalNormalization(t *testing.T) {
+	t.Parallel()
+	base := ExperimentDefinition{
+		Ratio: new(0.5), Workflows: []ExperimentWorkflow{ExperimentWorkflowReview}, Config: map[string]any{"reuse_review_session": true},
+		Success: &ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "20%", Guards: []string{"job_failure_rate <= +0.05", "off_plan_rate <= +0.05"}},
+	}
+	cosmetic := ExperimentDefinition{
+		Ratio: new(0.5), Workflows: []ExperimentWorkflow{ExperimentWorkflowReview}, Config: map[string]any{"reuse_review_session": true},
+		Success: &ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: " 20.0% ", Guards: []string{"off_plan_rate<=0.050", "job_failure_rate <= 0.05", "off_plan_rate <= +0.05"}},
+	}
+	encA, hashA, err := canonicalizeExperimentDefinition(base)
+	require.NoError(t, err)
+	encB, hashB, err := canonicalizeExperimentDefinition(cosmetic)
+	require.NoError(t, err)
+	assert.Equal(t, string(encA), string(encB))
+	assert.Equal(t, hashA, hashB)
 }
 
 func TestExperimentSuccessNumericTOML(t *testing.T) {
@@ -68,7 +92,7 @@ func TestExperimentSuccessImmutable(t *testing.T) {
 }
 
 func TestExperimentSuccessMalformedEffects(t *testing.T) {
-	for _, text := range []string{"", "-1", "-0.1%", "NaN", "+Inf", "-Inf%", "1e309", "1%%", "0x1p2", "1_000", "1 %", "1+2"} {
+	for _, text := range []string{"", "-0", "-0%", "-1", "-0.1%", "NaN", "+Inf", "-Inf%", "1e309", "1%%", "0x1p2", "1_000", "1 %", "1+2"} {
 		t.Run(text, func(t *testing.T) { _, err := ParseExperimentMinEffect(text); require.Error(t, err) })
 	}
 	for _, text := range []string{"unknown <= 1", "cost_per_review < 1", "cost_per_review => 1", "cost_per_review <= NaN", "cost_per_review <= 1 extra", "cost_per_review <= 1% + 2", "cost_per_review == 1"} {
@@ -163,22 +187,28 @@ func TestStoredExperimentSuccessCanonicalRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	got, err := StoredExperimentSuccess(string(encoded))
 	require.NoError(t, err)
-	assert.Equal(t, bar, got)
+	assert.Equal(t, &ExperimentSuccess{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", Guards: []string{"job_failure_rate <= 0.05"}}, got)
 	for _, tc := range []struct {
 		name, definition string
 		wantError        bool
+		wantNil          bool
 	}{
-		{"unknown success field", `{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","future_success_field":true}}`, true},
-		{"unknown definition field", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0"}}`, true},
-		{"no success", `{"future_definition_field":true}`, false},
+		{"unknown success field", `{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0","future_success_field":true}}`, true, false},
+		{"unknown definition field ignored", `{"future_definition_field":true,"success":{"metric":"cost_per_review","direction":"lower","min_effect":"0"}}`, false, false},
+		{"no success", `{"future_definition_field":true}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := StoredExperimentSuccess(tc.definition)
 			if tc.wantError {
 				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if tc.wantNil {
 				assert.Nil(t, got)
+			} else {
+				require.NotNil(t, got)
+				assert.Equal(t, "cost_per_review", got.Metric)
 			}
 		})
 	}

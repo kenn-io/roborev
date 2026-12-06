@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/json/v2"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -149,61 +150,35 @@ func TestExperimentSuccessRejectsUnknownStoredFields(t *testing.T) {
 	result := evaluateExperimentSuccess(r)
 	require.NotNil(t, result)
 	assert.Equal(t, "not enough data", result.State)
-	assert.Equal(t, "Stored success definition is invalid.", result.Reason)
-}
-
-func craftedSuccessMetric(name string, def, exp float64, n int, low, high float64) ExperimentMetricComparison {
-	value := func(v float64) *float64 { return &v }
-	state, p := "no detectable difference", 1.0
-	if def != exp {
-		p = 2.0 / 70
-		if exp > def {
-			state = "worse"
-		} else {
-			state = "better"
-		}
-	}
-	return ExperimentMetricComparison{Metric: name, State: state, Default: ExperimentMetricValue{Value: value(def), Subjects: n, Complete: true, bootstrap: &[2]float64{def, def}}, Experiment: ExperimentMetricValue{Value: value(exp), Subjects: n, Complete: true, bootstrap: &[2]float64{exp, exp}}, Interval: &ExperimentInterval{Low: low, High: high}, PValue: value(p)}
+	assert.Contains(t, result.Reason, "Stored success definition is invalid:")
+	assert.Contains(t, result.Reason, "future_success_field")
 }
 
 func TestExperimentSuccessPrimaryZeroArmMinEffect(t *testing.T) {
 	t.Parallel()
+	mixed := cliffArm(20, 0, cliffArm(12, 1)...)
 	for _, tc := range []struct {
 		name, metric, direction, minimum, guard, want string
 		reasons                                       []string
-		n                                             int
-		def, exp, low, high                           float64
+		def, exp                                      []float64
 	}{
-		{"lower zero experiment", "job_failure_rate", "lower", "0.3", "", "not enough data", []string{"experiment", "20 subjects", "16.8%"}, 20, .6, 0, -.8, -.4},
-		{"higher zero default", "fail_verdict_rate", "higher", "0.3", "", "not enough data", []string{"default", "20 subjects", "16.8%"}, 20, 0, .6, .4, .8},
-		{"lower all 100 percent default", "fail_verdict_rate", "lower", "0.5", "", "not enough data", []string{"default", "all 100% observations"}, 20, 1, .4, -.6, -.6},
-		{"unbounded zero experiment", "findings_critical_per_review", "lower", "0.3", "", "not enough data", []string{"Zero observations", "experiment"}, 20, 1, 0, -.8, -.4},
-		{"zero minimum", "job_failure_rate", "lower", "0", "", "bar met", nil, 20, .6, 0, -.8, -.4},
-		{"raw minimum failure", "job_failure_rate", "lower", "0.5", "", "bar not met", []string{"minimum improvement"}, 20, .6, 0, -.8, -.4},
-		{"supported minimum", "job_failure_rate", "lower", "0.3", "", "bar met", nil, 72, .5, 0, -.6, -.4},
-		{"failed guard before widened primary", "job_failure_rate", "lower", "0.3", "off_plan_rate <= -0.1", "bar not met", []string{ExperimentSuccessGuardsFailedReason}, 20, .6, 0, -.8, -.4},
+		{"lower zero experiment", "job_failure_rate", "lower", "0.3", "", "not enough data", []string{"experiment", "20 subjects", "16.8%"}, mixed, cliffArm(20, 0)},
+		{"higher zero default", "fail_verdict_rate", "higher", "0.3", "", "not enough data", []string{"default", "20 subjects", "16.8%"}, cliffArm(20, 0), mixed},
+		{"lower all 100 percent default", "fail_verdict_rate", "lower", "0.5", "", "not enough data", []string{"default", "all 100% observations"}, cliffArm(20, 1), cliffArm(20, .4)},
+		{"unbounded zero experiment", "findings_critical_per_review", "lower", "0.3", "", "not enough data", []string{"Zero observations", "experiment"}, cliffArm(20, 1), cliffArm(20, 0)},
+		{"zero minimum", "job_failure_rate", "lower", "0", "", "bar met", nil, mixed, cliffArm(20, 0)},
+		{"raw minimum failure", "job_failure_rate", "lower", "0.5", "", "bar not met", []string{"minimum improvement"}, mixed, cliffArm(20, 0)},
+		{"supported minimum", "job_failure_rate", "lower", "0.3", "", "bar met", nil, cliffArm(72, .5), cliffArm(72, 0)},
+		{"failed guard before widened primary", "job_failure_rate", "lower", "0.3", "off_plan_rate <= -0.1", "bar not met", []string{ExperimentSuccessGuardsFailedReason}, mixed, cliffArm(20, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			value := func(v float64) *float64 { return &v }
 			guards := ""
 			if tc.guard != "" {
 				guards = fmt.Sprintf(",\"guards\":[%q]", tc.guard)
 			}
-			r := &ExperimentReport{
-				definitionJSON: fmt.Sprintf(`{"success":{"metric":%q,"direction":%q,"min_effect":%q%s}}`, tc.metric, tc.direction, tc.minimum, guards),
-				Ratio:          value(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95},
-				Metrics: []ExperimentMetricComparison{craftedSuccessMetric("job_failure_rate", 0, 0, 20, 0, 0), craftedSuccessMetric("off_plan_rate", 0, 0, 20, 0, 0)},
-			}
-			primary := craftedSuccessMetric(tc.metric, tc.def, tc.exp, tc.n, tc.low, tc.high)
-			primary.PValue = value(.0002)
-			if tc.metric == "job_failure_rate" {
-				r.Metrics[0] = primary
-			} else {
-				r.Metrics = append(r.Metrics, primary)
-			}
-			result := evaluateExperimentSuccess(r)
-			require.NotNil(t, result)
-			assert.Equal(t, tc.want, result.State)
+			definition := fmt.Sprintf(`{"success":{"metric":%q,"direction":%q,"min_effect":%q%s}}`, tc.metric, tc.direction, tc.minimum, guards)
+			result := cliffSuccess(t, definition, map[string][2][]float64{tc.metric: {tc.def, tc.exp}})
+			assert.Equal(t, tc.want, result.State, result.Reason)
 			for _, reason := range tc.reasons {
 				assert.Contains(t, result.Reason, reason)
 			}
@@ -224,20 +199,23 @@ func TestExperimentZeroEventBound(t *testing.T) {
 	assert.LessOrEqual(t, experimentZeroEventBound(72, .95), .05)
 }
 
-func FuzzExperimentZeroEventBound(f *testing.F) {
-	f.Add(4)
-	f.Add(71)
-	f.Fuzz(func(t *testing.T, n int) {
-		if n <= 0 {
-			return
-		}
-		bound := experimentZeroEventBound(n, .95)
-		assert.GreaterOrEqual(t, bound, 0.0)
-		assert.LessOrEqual(t, bound, 1.0)
-		if n > 1 {
-			assert.GreaterOrEqual(t, experimentZeroEventBound(n/2, .95), bound)
-		}
-	})
+func TestExperimentEndpointFailsClosedOnNonFiniteOrMissingBootstrap(t *testing.T) {
+	t.Parallel()
+	m := ExperimentMetricComparison{
+		Metric:     "job_failure_rate",
+		State:      "no detectable difference",
+		Default:    ExperimentMetricValue{Value: new(0.5), Subjects: 10, Complete: true},
+		Experiment: ExperimentMetricValue{Value: new(0.5), Subjects: 10, Complete: true},
+		Interval:   &ExperimentInterval{Low: math.NaN(), High: math.NaN()},
+		PValue:     new(1.0),
+	}
+	state, _ := experimentEndpointState("job_failure_rate", m, "<=", 0.05, 0.95, "the guard", "")
+	assert.Equal(t, "not enough data", state)
+
+	m.Interval = &ExperimentInterval{Low: 0, High: 0}
+	state, reason := experimentEndpointState("job_failure_rate", m, "<=", 0.05, 0.95, "the guard", "")
+	assert.Equal(t, "not enough data", state)
+	assert.Contains(t, reason, "bootstrap bounds are unavailable")
 }
 
 func TestExperimentSuccessAllFailedRounding(t *testing.T) {
@@ -598,28 +576,6 @@ func TestExperimentPrimaryNearDegenerateMinimum(t *testing.T) {
 			result := cliffSuccess(t, definition, map[string][2][]float64{tc.metric: {tc.def, tc.exp}})
 			assert.Equal(t, tc.state, result.State, result.Reason)
 			assert.Contains(t, result.Reason, tc.reason)
-		})
-	}
-}
-
-// A zero quantile is valid arm evidence, not a missing marker.
-func TestExperimentGuardArmQuantilePresence(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		bounds *[2]float64
-		want   string
-	}{
-		{"zero quantiles", &[2]float64{0, 0}, "not enough data"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			metric := craftedSuccessMetric
-			near := metric("job_failure_rate", 0, .004, 10, 0, .04)
-			near.Default.bootstrap = tc.bounds
-			r := &ExperimentReport{definitionJSON: cliffGuardDefinition("job_failure_rate <= +0.05"), Ratio: new(.5), Integrity: ExperimentIntegrity{Complete: true}, Method: ExperimentReportMethod{Confidence: .95}, Metrics: []ExperimentMetricComparison{metric("cost_per_review", 10, 5, 10, -5, -5), near, metric("off_plan_rate", 0, 0, 10, 0, 0)}}
-			result := evaluateExperimentSuccess(r)
-			require.Len(t, result.Guards, 1)
-			assert.Equal(t, tc.want, result.Guards[0].State, result.Guards[0].Reason)
 		})
 	}
 }

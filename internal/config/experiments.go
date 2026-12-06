@@ -575,8 +575,12 @@ func validateExperimentOverlay(overlay map[string]any) error {
 func canonicalizeExperimentDefinition(definition ExperimentDefinition) ([]byte, string, error) {
 	workflows := slices.Clone(definition.Workflows)
 	slices.Sort(workflows)
+	success, err := canonicalizeExperimentSuccess(definition.Success)
+	if err != nil {
+		return nil, "", err
+	}
 	encoded, err := json.Marshal(canonicalExperimentDefinition{
-		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config, Success: definition.Success,
+		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config, Success: success,
 	}, json.Deterministic(true))
 	if err != nil {
 		return nil, "", err

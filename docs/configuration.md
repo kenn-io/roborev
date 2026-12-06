@@ -1068,9 +1068,10 @@ A guard or primary that meets its bound only before widening reports
 and bound. A zero `min_effect` asks only for detected improvement, so the
 primary is not widened. With both arms at zero (or both at 100%), clearing a
 tolerance of `+0.20` needs 17 subjects in the widened arm, `+0.10` needs 36, and
-`+0.05` needs 72. A zero or negative tolerance (such as `job_failure_rate <= +0`)
-never clears when both arms sit at the same extreme; it clears only when the
-interval shows a favorable change larger than the widening.
+`+0.05` needs 72. A zero or negative tolerance (such as
+`job_failure_rate <= +0`) never clears when both arms sit at the same extreme;
+it clears only when the interval shows a favorable change larger than the
+widening.
 
 The implicit reliability gate is separate from explicit guards. It asks only
 whether a job-failure or off-plan regression is detectable, so an all-zero or

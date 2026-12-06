@@ -66,13 +66,54 @@ func parseExperimentEffect(raw string) (ExperimentEffect, error) {
 	return effect, nil
 }
 
-// ParseExperimentMinEffect rejects signed negative and nonfinite minimums.
+// ParseExperimentMinEffect rejects signed negative (including -0) and nonfinite minimums.
 func ParseExperimentMinEffect(raw string) (ExperimentEffect, error) {
 	effect, err := parseExperimentEffect(raw)
-	if err == nil && effect.Value < 0 {
+	if err == nil && (effect.Value < 0 || math.Signbit(effect.Value)) {
 		err = fmt.Errorf("minimum effect must be nonnegative")
 	}
 	return effect, err
+}
+
+func formatExperimentEffect(effect ExperimentEffect) string {
+	value := effect.Value
+	if value == 0 {
+		value = 0
+	}
+	text := strconv.FormatFloat(value, 'g', -1, 64)
+	if effect.Relative {
+		text += "%"
+	}
+	return text
+}
+
+func canonicalizeExperimentSuccess(success *ExperimentSuccess) (*ExperimentSuccess, error) {
+	if success == nil {
+		return nil, nil
+	}
+	minimum, err := ParseExperimentMinEffect(success.MinEffect)
+	if err != nil {
+		return nil, fmt.Errorf("success min_effect: %w", err)
+	}
+	var guards []string
+	if len(success.Guards) > 0 {
+		guards = make([]string, 0, len(success.Guards))
+		for _, raw := range success.Guards {
+			guard, err := ParseExperimentGuard(raw)
+			if err != nil {
+				return nil, fmt.Errorf("success guards: %w", err)
+			}
+			guards = append(guards, fmt.Sprintf("%s %s %s", guard.Metric, guard.Operator, formatExperimentEffect(guard.Effect)))
+		}
+		slices.Sort(guards)
+		guards = slices.Compact(guards)
+	}
+	return &ExperimentSuccess{
+		Metric:    success.Metric,
+		Direction: success.Direction,
+		MinEffect: formatExperimentEffect(minimum),
+		Guards:    guards,
+	}, nil
 }
 
 // ParseExperimentGuard parses one bound; it never evaluates expressions.
@@ -98,6 +139,9 @@ func ValidateExperimentSuccess(success *ExperimentSuccess) error {
 	}
 	if success.Direction != "higher" && success.Direction != "lower" {
 		return fmt.Errorf("success direction must be higher or lower")
+	}
+	if (success.Metric == "job_failure_rate" || success.Metric == "off_plan_rate") && success.Direction == "higher" {
+		return fmt.Errorf("success metric %q cannot require higher direction", success.Metric)
 	}
 	if _, err := ParseExperimentMinEffect(success.MinEffect); err != nil {
 		return fmt.Errorf("success min_effect: %w", err)
@@ -161,8 +205,9 @@ func (s *ExperimentSuccess) UnmarshalTOML(value any) error {
 	return nil
 }
 
-// StoredExperimentSuccess decodes a stored bar using the producer's schema.
-// Bar-less definitions ignore unknown members for compatibility.
+// StoredExperimentSuccess decodes a stored bar from a canonical experiment
+// definition. Unrelated top-level members are ignored for forward
+// compatibility, while unknown fields inside success are rejected.
 func StoredExperimentSuccess(definitionJSON string) (*ExperimentSuccess, error) {
 	var probe struct {
 		Success jsontext.Value `json:"success"`
@@ -173,12 +218,12 @@ func StoredExperimentSuccess(definitionJSON string) (*ExperimentSuccess, error) 
 	if len(probe.Success) == 0 || string(probe.Success) == "null" {
 		return nil, nil
 	}
-	var definition canonicalExperimentDefinition
-	if err := json.Unmarshal([]byte(definitionJSON), &definition, json.RejectUnknownMembers(true)); err != nil {
+	var success ExperimentSuccess
+	if err := json.Unmarshal(probe.Success, &success, json.RejectUnknownMembers(true)); err != nil {
 		return nil, err
 	}
-	if err := ValidateExperimentSuccess(definition.Success); err != nil {
+	if err := ValidateExperimentSuccess(&success); err != nil {
 		return nil, err
 	}
-	return definition.Success, nil
+	return &success, nil
 }

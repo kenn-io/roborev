@@ -35,7 +35,7 @@ type ExperimentGuardResult struct {
 func evaluateExperimentSuccess(r *ExperimentReport) *ExperimentSuccessResult {
 	bar, err := config.StoredExperimentSuccess(r.definitionJSON)
 	if err != nil {
-		return &ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
+		return &ExperimentSuccessResult{State: "not enough data", Reason: fmt.Sprintf("Stored success definition is invalid: %v.", err)}
 	}
 	if bar == nil {
 		return nil
@@ -162,7 +162,7 @@ func experimentSuccessDataReason(m ExperimentMetricComparison) string {
 }
 
 func experimentSuccessDataAvailable(m ExperimentMetricComparison) bool {
-	return m.State != "not enough data" && m.Default.Complete && m.Experiment.Complete && m.Default.Value != nil && m.Experiment.Value != nil && m.Interval != nil && m.PValue != nil
+	return m.State != "not enough data" && m.Default.Complete && m.Experiment.Complete && m.Default.Subjects > 0 && m.Experiment.Subjects > 0 && m.Default.Value != nil && m.Experiment.Value != nil && m.Interval != nil && m.PValue != nil
 }
 
 func experimentSuccessThreshold(effect config.ExperimentEffect, baseline *float64) (float64, bool) {
@@ -201,6 +201,9 @@ func experimentEndpointState(metric string, m ExperimentMetricComparison, op str
 	if op == ">=" {
 		sign, raw, zero, one = -1, m.Interval.Low, one, zero
 	}
+	if !experimentFinite(raw, bound, confidence) || confidence <= 0 || confidence >= 1 {
+		return "not enough data", "Non-finite metric bounds cannot establish " + what + "."
+	}
 	if sign*raw > sign*bound {
 		return "bar not met", "Conservative confidence bound does not meet " + what + "."
 	}
@@ -210,7 +213,11 @@ func experimentEndpointState(metric string, m ExperimentMetricComparison, op str
 		}
 		return "bar met", "Conservative confidence bound meets " + what + "."
 	}
-	if floor := experimentWorstFloor(sign*raw, confidence, zero, one); floor.value > sign*bound {
+	if zero.bootstrap == nil || one.bootstrap == nil {
+		return "not enough data", "Arm bootstrap bounds are unavailable to establish " + what + "."
+	}
+	floor := experimentWorstFloor(confidence, zero, one)
+	if !experimentFinite(floor.value) || floor.value > sign*bound {
 		return "not enough data", floor.description + "; this does not establish " + what + "." + advice
 	}
 	return "bar met", "Conservative confidence bound meets " + what + "."
@@ -231,38 +238,25 @@ type experimentFloor struct {
 // same cohort would get with an arm replaced by an all-zero or all-100% arm,
 // plus the exact zero-event bound for that replacement, so an arm one
 // observation away from degenerate is never held to less than the degenerate
-// arm. Replacing one arm keeps the other arm's own bootstrap noise; replacing
-// both is the constant -1 plus both split bounds. Each floor is nondecreasing
-// as the zero arm's observations rise or the one arm's fall, because the
-// bootstrap streams are value-independent, so the result is an ordering rule,
-// not a coverage guarantee. An arm that is already degenerate reuses the raw
-// endpoint, which also serves reports without arm quantiles. A non-degenerate
-// arm without quantiles skips that floor. The 1e-9 all-100% tolerance, which
-// absorbs float error in an all-one mean, applies only without quantiles:
-// producer reports use the arm's real quantiles, so a mean just inside the
-// tolerance is a near-degenerate arm, not an exact one. confidence is the report's
+// arm. Replacing one arm keeps the other arm's own bootstrap quantiles;
+// replacing both is the constant -1 plus both split bounds. Each floor is
+// nondecreasing as the zero arm's observations rise or the one arm's fall,
+// because the bootstrap streams are value-independent, so the result is an
+// ordering rule, not a coverage guarantee. confidence is the report's
 // two-sided level, so experimentZeroEventBound yields one-sided 97.5% for one
 // replaced arm and 98.75% each for both.
-func experimentWorstFloor(raw, confidence float64, zero, one experimentEdgeArm) experimentFloor {
+func experimentWorstFloor(confidence float64, zero, one experimentEdgeArm) experimentFloor {
 	split := 1 - (1-confidence)/2
 	zeroBound, oneBound := experimentZeroEventBound(zero.Subjects, confidence), experimentZeroEventBound(one.Subjects, confidence)
 	splitZero, splitOne := experimentZeroEventBound(zero.Subjects, split), experimentZeroEventBound(one.Subjects, split)
-	floors := []experimentFloor{{-1 + splitZero + splitOne, zero.describe(false, split, splitZero) + "; " + one.describe(true, split, splitOne)}}
-	switch {
-	case *zero.Value == 0:
-		floors = append(floors, experimentFloor{raw + zeroBound, zero.describe(false, confidence, zeroBound)})
-	case one.bootstrap != nil:
-		floors = append(floors, experimentFloor{-one.bootstrap[0] + zeroBound, zero.describe(false, confidence, zeroBound)})
-	}
-	switch {
-	case zero.bootstrap != nil:
-		floors = append(floors, experimentFloor{zero.bootstrap[1] - 1 + oneBound, one.describe(true, confidence, oneBound)})
-	case *one.Value >= 1-1e-9:
-		floors = append(floors, experimentFloor{raw + oneBound, one.describe(true, confidence, oneBound)})
+	floors := [3]experimentFloor{
+		{-1 + splitZero + splitOne, zero.describe(false, split, splitZero) + "; " + one.describe(true, split, splitOne)},
+		{-one.bootstrap[0] + zeroBound, zero.describe(false, confidence, zeroBound)},
+		{zero.bootstrap[1] - 1 + oneBound, one.describe(true, confidence, oneBound)},
 	}
 	worst := floors[0]
 	for _, f := range floors[1:] {
-		if f.value > worst.value {
+		if !experimentFinite(f.value) || f.value > worst.value {
 			worst = f
 		}
 	}
@@ -282,7 +276,7 @@ func (a experimentEdgeArm) describe(hundred bool, confidence, bound float64) str
 		return fmt.Sprintf("the %s arm has %d subjects with zero events, so its one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, a.Subjects, level, 100*bound)
 	case !hundred:
 		return fmt.Sprintf("the %s arm's observed mean of %.2g%% is judged no more favorably than an all-zero arm of %d subjects, whose one-sided %.1f%% upper bound on the rate is %.1f%%", a.name, 100**a.Value, a.Subjects, level, 100*bound)
-	case *a.Value >= 1-1e-9:
+	case *a.Value >= 1:
 		return fmt.Sprintf("the %s arm has %d subjects with all 100%% observations, so its one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, a.Subjects, level, 100*bound)
 	}
 	return fmt.Sprintf("the %s arm's observed mean, %.2g%% below 100%%, is judged no more favorably than an all-100%% arm of %d subjects, whose one-sided %.1f%% lower bound on the rate is %.1f%% below 100%%", a.name, 100*(1-*a.Value), a.Subjects, level, 100*bound)
