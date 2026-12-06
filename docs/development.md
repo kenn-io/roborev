@@ -274,6 +274,123 @@ before printing its marker, so redirected or indirect execution remains
 detectable without contacting the roborev daemon. The evaluation never reads or
 writes the normal daemon database or review state.
 
+### Paired review quality evaluation
+
+The opt-in Go harness in `internal/review/quality_eval*_test.go` exercises
+`prompt.Builder`, `RunAgentReview`, and `RunSynthesisAgent`. It uses two
+synthetic Go mechanisms: cross-tenant invoice access and an exclusive cursor
+that repeats its boundary record. Each has vulnerable, fixed, and safe
+implementations. Offline behavior checks execute those exact fixture bytes.
+Compact controls are measured separately; a missing finding is not proof of a
+compact disposition.
+
+Ordinary tests make no model calls. Run the offline fixture, scoring, and
+transport checks with `make test-review-quality-offline`. It runs the tagged
+`^TestQuality` tests and clears live and adjudication inputs:
+
+```bash
+GOMAXPROCS=2 GOFLAGS=-p=2 make test-review-quality-offline
+```
+
+Model-visible checkout paths use opaque identifiers and the review prompts do
+not include case labels. Pi's read-only tools are not filesystem-sandboxed: the
+harness and the output directory remain readable, and the latter contains
+case-labelled prompts and streams. Run only in an environment appropriate for
+the selected agent and provider.
+
+Freeze a harness commit and its rubric before observing output. Each arm builds
+from a Git export of its recorded product head, with harness files and fixture
+bytes from the frozen harness head. Uncommitted changes are ignored. The export
+uses the product's `go.mod` and `go.sum` and the local module cache; the harness
+does not defend against a modified cache. The manifest records both heads,
+harness, module-file, fixture and rubric hashes, Go build settings, model
+settings, and limitations. `run.json` also records each invocation's effective
+prompt and fixture hashes, results, timing and available usage. Raw streams,
+complete prompts and settled documents are saved alongside it.
+
+A live arm runs six reviews and two synthesis controls per repeat. Consolidation
+is measured through `RunSynthesisAgent`, not the `compact` job. Three repeats
+plan 24 invocations per arm. This incurs model usage. The initial adapter is Pi
+with `zai/glm-5.3-flash` and `max` reasoning. Select a schema extension and Pi
+authentication file explicitly. Only its `zai` entry is copied into a disposable
+home; inherited agent account overrides and unrelated credentials are excluded.
+Live runs require direct network access and default trust: proxy, CA override,
+and locale environment variables are not forwarded.
+
+Run from the committed harness checkout. Set `ROBOREV_QUALITY_HARNESS_DIR` and
+`ROBOREV_QUALITY_PRODUCT_DIR` to absolute checkout paths, and set their
+respective `ROBOREV_QUALITY_HARNESS_HEAD` and `ROBOREV_QUALITY_PRODUCT_HEAD` to
+full commit IDs. Select an absolute, new `ROBOREV_QUALITY_OUT` directory and
+explicit `ROBOREV_QUALITY_PI_AUTH` and `ROBOREV_QUALITY_PI_EXTENSION` paths.
+Then run `make test-review-quality-eval`. For a baseline/candidate comparison,
+repeat with a different product directory and head, keeping the harness head,
+model, reasoning and repeat count fixed. Both product heads must remain
+API-compatible with the selected harness commit's `internal/review` imports.
+Compare fixture and prompt hashes and declare the candidate change. The harness
+records failures rather than omitting them.
+
+Every run requires a new output directory. Interrupted runs retain planned and
+failed rows, cannot resume, and a new run spends its calls again. There are no
+harness retries. Missing provider usage or cost remains unknown.
+
+The frozen rubric defines scoring. Location alone never earns credit. Each
+externally adjudicated finding can match at most one mechanism; repeated reports
+of a known fixture mechanism count as duplicates. Unrelated legitimate extras
+and false positives are counted per finding, without grouping. Unmatched or
+ambiguous findings remain unjudged. Record the adjudicator and method honestly.
+The harness never starts a semantic judge.
+
+Adjudication is offline. Supply JSON with `Actor`, `Method`, and `Entries` keyed
+by invocation ID. Each entry needs the exact saved `OutputHash` and `Judgments`
+referring to 1-based settled finding positions:
+
+```json
+{
+  "Actor": "independent-reviewer",
+  "Method": "external source adjudication under the frozen rubric",
+  "Entries": {
+    "invoice-vulnerable-1": {
+      "OutputHash": "copy the hash from run.json",
+      "Judgments": [
+        {
+          "Finding": 1,
+          "Mechanisms": ["invoice"],
+          "Reason": "The finding identifies the unchecked cross-tenant read."
+        }
+      ]
+    }
+  }
+}
+```
+
+Alternatively use `Category` with `legitimate_extra`, `other_false_positive`, or
+`unjudged` and a source-grounded `Reason`. `Mechanisms` and `Category` are
+mutually exclusive. More than one proposed mechanism remains ambiguous and earns
+no credit. An invalid judgment rejects the entire file with a row-specific
+error; correct it before scoring. Optional `Clarity` notes can record trigger,
+actual, expected, preservation, and unsupported execution claims. They are
+retained verbatim in the adjudication file, not validated or aggregated, and
+never affect correctness.
+
+```bash
+ROBOREV_QUALITY_RESULTS=/tmp/quality-live/run.json \
+  ROBOREV_QUALITY_JUDGMENTS=/tmp/quality-judgments.json \
+  GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=qualityeval ./internal/review \
+  -run '^TestReviewQualityAdjudication$' -count=1 -v
+```
+
+`run.json` must match the plan named by its manifest. The saved
+`adjudicated-v4-<judgment-hash>.json` records the hash of that run and binds
+judgments to the saved document bytes. Repeating an identical adjudication
+reuses the result; a different result for the same judgment file is rejected.
+The summary reports review misses, fixed and safe mechanism false positives
+separately, review duplicates, synthesis duplicates, synthesis loss, legitimate
+extras, other false positives, and unjudged counts. Failed and pending runs stay
+in planned denominators. Unknowns widen point bounds and 95% Wilson intervals.
+These intervals describe variability conditional on two synthetic mechanisms;
+repeats may be correlated. This small suite does not establish universal review
+precision or prove an unexecuted reproduction.
+
 ## Building
 
 ```bash

@@ -42,6 +42,7 @@ jobs:
             go:
               - '*.go'
               - '**/*.go'
+              - 'internal/review/testdata/quality/**'
               - 'go.mod'
               - 'go.sum'
               - 'go.work'
@@ -306,6 +307,10 @@ jobs:
             --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
             --packages "$packages" \
             -- -timeout 15m -race -shuffle=on -tags integration
+
+      - name: Review quality offline checks (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: make test-review-quality-offline
 
       - name: Search mirror growth (Linux)
         if: matrix.os == 'ubuntu-latest'
