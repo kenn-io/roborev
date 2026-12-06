@@ -17,6 +17,31 @@ type daemonDatabaseOwner struct {
 	path string
 }
 
+func checkDaemonDatabasePath(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("database path %s is a directory", path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("database parent %s is not a directory", dir)
+			}
+			return nil
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+	}
+}
+
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
 func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {

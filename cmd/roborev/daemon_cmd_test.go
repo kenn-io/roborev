@@ -74,6 +74,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 		wantError string
 		valid     bool
 		invalidDB bool
+		dirDB     bool
 	}{
 		{
 			name: "valid selected config",
@@ -87,7 +88,14 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			config:    func(string) string { return "" },
 			addr:      "127.0.0.1:0",
 			invalidDB: true,
-			wantError: "create database directory",
+			wantError: "check database path",
+		},
+		{
+			name:      "database path is a directory",
+			config:    func(string) string { return "" },
+			addr:      "127.0.0.1:0",
+			dirDB:     true,
+			wantError: "database path",
 		},
 		{
 			name:      "invalid address",
@@ -137,7 +145,11 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				require.NoError(t, os.WriteFile(file, nil, 0o600))
 				args = append(args, "--db", filepath.Join(file, "reviews.db"))
 			}
+			if tc.dirDB {
+				args = append(args, "--db", dir)
+			}
 			if tc.valid {
+				args = append(args, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"))
 				args = append(args, "--addr", "unix://"+filepath.Join(dir, "daemon.sock"))
 			} else if tc.addr != "" {
 				args = append(args, "--addr", tc.addr)
@@ -149,6 +161,8 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			if tc.valid {
 				require.ErrorIs(t, err, stop)
 				assert.True(t, stopped)
+				_, statErr := os.Stat(filepath.Join(dir, "missing"))
+				assert.True(t, os.IsNotExist(statErr))
 			} else {
 				assert.Contains(t, err.Error(), tc.wantError)
 				assert.False(t, stopped, "startup preparation must finish before takeover")

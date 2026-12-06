@@ -364,8 +364,8 @@ func daemonRunCmd() *cobra.Command {
 				return fmt.Errorf("prepare daemon startup: %w", err)
 			}
 			defer func() { runErr = errors.Join(runErr, preparedStartup.Close()) }()
-			if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-				return fmt.Errorf("create database directory: %w", err)
+			if err := checkDaemonDatabasePath(dbPath); err != nil {
+				return fmt.Errorf("check database path: %w", err)
 			}
 			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
 			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {

@@ -22,6 +22,34 @@ import (
 	"go.kenn.io/roborev/internal/version"
 )
 
+func TestCheckDaemonDatabasePath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "file", path: file},
+		{name: "missing nested path", path: filepath.Join(dir, "missing", "nested", "reviews.db")},
+		{name: "file parent", path: filepath.Join(file, "reviews.db"), wantErr: true},
+		{name: "directory", path: dir, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkDaemonDatabasePath(tc.path)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+	_, err := os.Stat(filepath.Join(dir, "missing"))
+	assert.True(t, os.IsNotExist(err))
+}
+
 func TestDaemonTelemetryScreenViewedUsesDatabaseClaimsPath(t *testing.T) {
 	// Process-wide telemetry opt-out requires a separate test process.
 	if os.Getenv("ROBOREV_TEST_DAEMON_TELEMETRY") != "1" {
