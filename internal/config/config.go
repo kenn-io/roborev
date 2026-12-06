@@ -481,6 +481,9 @@ type Config struct {
 	// Agent session context for review prompts. Repos may only set "off".
 	SessionContext SessionContextConfig `toml:"session_context"`
 	KataRubrics    KataRubricsConfig    `toml:"kata_rubrics"`
+	// Optional connections to other services. Global-only: credentials and
+	// endpoints are the daemon owner's choice, never a repository's.
+	Integrations IntegrationsConfig `toml:"integrations"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -762,6 +765,9 @@ func (c *Config) Validate() (err error) {
 	}
 	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
+	}
+	if err := c.Integrations.Kata.Validate(); err != nil {
+		return fmt.Errorf("integrations.kata: %w", err)
 	}
 	if err := c.Budget.Validate(); err != nil {
 		return err
@@ -1104,8 +1110,9 @@ func DefaultConfig() *Config {
 			FailedReviewThreshold: 4,
 			Instruction:           "",
 		},
-		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
-		KataRubrics: KataRubricsConfig{Mode: KataModeOff},
+		KataContext:  KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataRubrics:  KataRubricsConfig{Mode: KataModeOff},
+		Integrations: IntegrationsConfig{Kata: KataIntegrationConfig{Teammate: DefaultKataTeammate}},
 		Agent: AgentConfig{
 			Codex: CodexConfig{
 				DisableReviewSkills:    true,
@@ -1264,6 +1271,7 @@ func applyDaemonSections(c *Config) []error {
 	}{
 		{"agentsview", func() error { return c.AgentsView.Validate(c.Cost) }},
 		{"session_context", c.SessionContext.Validate},
+		{"integrations.kata", c.Integrations.Kata.Validate},
 		{"budget", c.Budget.Validate},
 		{"ci", func() error {
 			return errors.Join(
@@ -1670,6 +1678,12 @@ func validateRepoConfigScope(md toml.MetaData) error {
 		return fmt.Errorf(
 			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
 			"fix_guidelines",
+		)
+	}
+	if md.IsDefined("integrations", "kata") {
+		return fmt.Errorf(
+			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
+			"integrations.kata",
 		)
 	}
 	if md.IsDefined("goal_review", "kata_gate") {

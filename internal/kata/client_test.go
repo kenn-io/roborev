@@ -219,3 +219,23 @@ func TestCreateZeroPriorityEmitted(t *testing.T) {
 	assert.Contains(t, *args, "--priority")
 	assert.Contains(t, *args, "0")
 }
+
+// An explicit environment replaces the caller's routing and identity; nil
+// alone preserves legacy process-environment inheritance.
+func TestBuildKataCmdEnvironmentSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []string
+	}{
+		{"explicit nil", nil},
+		{"explicit empty", []string{}},
+		{"explicit entries", []string{"KATA_HOME=/disposable", "PATH=/bin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workdir := t.TempDir()
+			c := NewCLIClientWithEnv(workdir, tc.env)
+			cmd := buildKataCmd(t.Context(), c, []string{"list"}, nil)
+			assert.Equal(t, tc.env, cmd.Env)
+		})
+	}
+}

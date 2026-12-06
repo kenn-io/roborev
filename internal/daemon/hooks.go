@@ -68,8 +68,8 @@ func NewHookRunner(cfgGetter ConfigGetter, broadcaster Broadcaster, logger *log.
 		shellCtx:      shellCtx,
 		cancelShell:   cancelShell,
 		shutdownGrace: 5 * time.Second,
-		newKataClient: func(workdir string) kata.Client { return kata.NewCLIClient(workdir) },
 	}
+	hr.newKataClient = hr.defaultKataClient
 
 	go hr.listen(queue)
 
@@ -735,6 +735,15 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
+// defaultKataClient builds the Kata client from the current configuration.
+func (hr *HookRunner) defaultKataClient(workdir string) kata.Client {
+	var cfg *config.Config
+	if hr.cfgGetter != nil {
+		cfg = hr.cfgGetter.Config()
+	}
+	return kata.NewFromConfig(workdir, cfg)
+}
+
 // runKataHook files a kata issue for the event. Every failure is logged
 // visibly because the hook is explicitly configured.
 func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir string) {
@@ -743,11 +752,7 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 
-	factory := hr.newKataClient
-	if factory == nil {
-		factory = func(wd string) kata.Client { return kata.NewCLIClient(wd) }
-	}
-	client := factory(workdir)
+	client := hr.newKataClient(workdir)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -757,7 +762,7 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 
-	if req.Project == "" {
+	if _, api := client.(*kata.APIClient); req.Project == "" && !api {
 		if _, err := client.Binding(ctx); err != nil {
 			hr.logger.Printf("kata hook (job %d): %v", event.JobID, err)
 			return
@@ -769,9 +774,13 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		hr.logger.Printf("kata hook error (job %d): %v", event.JobID, err)
 		return
 	}
+	action := "created"
 	if res.Reused {
-		hr.logger.Printf("kata hook: reused issue %s (job %d)", res.ShortID, event.JobID)
+		action = "reused"
+	}
+	if res.Attribution.Author != "" {
+		hr.logger.Printf("kata hook: %s issue %s (job %d, author %s)", action, res.ShortID, event.JobID, res.Attribution.Author)
 		return
 	}
-	hr.logger.Printf("kata hook: created issue %s (job %d)", res.ShortID, event.JobID)
+	hr.logger.Printf("kata hook: %s issue %s (job %d)", action, res.ShortID, event.JobID)
 }
