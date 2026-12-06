@@ -143,6 +143,8 @@
           Effect.sync(() => {
             repositories = result.repositories;
             path = "";
+            // Only the repository list reports each one's latest commit.
+            load();
           }),
         ),
         Effect.ensuring(

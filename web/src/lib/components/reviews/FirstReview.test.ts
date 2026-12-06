@@ -134,7 +134,10 @@ describe("first review", () => {
       .spyOn(navigator.clipboard, "writeText")
       .mockResolvedValue();
     state.repos = [];
-    state.add.mockResolvedValue({ repositories: defaultRepos() });
+    state.add.mockImplementation(async () => {
+      state.repos = defaultRepos();
+      return { repositories: state.repos };
+    });
     render(FirstReview);
     await fireEvent.click(
       await screen.findByRole("button", { name: "Copy prompt" }),
@@ -165,7 +168,14 @@ describe("first review", () => {
   });
   it("adds a repository and offers its first review", async () => {
     state.repos = [];
-    state.add.mockResolvedValue({ repositories: defaultRepos() });
+    state.add.mockImplementation(async () => {
+      state.repos = defaultRepos();
+      return {
+        repositories: [
+          { name: "project", root_path: "/project", paused: false },
+        ],
+      };
+    });
     render(FirstReview);
     const input = await screen.findByRole("textbox", {
       name: "Repository path",
@@ -176,6 +186,7 @@ describe("first review", () => {
     );
     expect(state.add.mock.calls[0]?.[0]).toEqual({ path: "/project" });
     expect(await screen.findByText("No reviews yet")).toBeTruthy();
+    expect(await screen.findByText("abc1234 latest change")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Review latest commit" }),
     ).toBeEnabled();
