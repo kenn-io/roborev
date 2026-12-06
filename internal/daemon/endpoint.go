@@ -23,12 +23,13 @@ var MaxUnixPathLen = kitdaemon.MaxUnixPathLen
 
 // DaemonEndpoint encapsulates the transport type and address for the daemon.
 type DaemonEndpoint struct {
+	Network   string // "tcp" or "unix"
+	remoteURL string // Explicit HTTPS URL; never used for local discovery.
+	accessErr error  // A terminal discovery error; never persisted.
+	guessed   bool   // A default address no running daemon published.
+	Address   string // "127.0.0.1:7373" or "/tmp/roborev-1000/daemon.sock"
+
 	startupAuth *config.ClientAuth
-	Network     string // "tcp" or "unix"
-	remoteURL   string // Explicit HTTPS URL; never used for local discovery.
-	accessErr   error  // A terminal discovery error; never persisted.
-	guessed     bool   // A default address no running daemon published.
-	Address     string // "127.0.0.1:7373" or "/tmp/roborev-1000/daemon.sock"
 }
 
 func (e DaemonEndpoint) kitEndpoint() kitdaemon.Endpoint {
