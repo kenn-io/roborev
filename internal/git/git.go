@@ -1358,8 +1358,13 @@ func linkedWorktreeRoot(path string) (string, bool, error) {
 // if the path doesn't exist, isn't a git repo, or belongs to a
 // different repository.
 func ValidateWorktreeForRepo(worktreePath, repoRoot string) bool {
+	return ValidateWorktreeForRepoContext(context.Background(), worktreePath, repoRoot)
+}
+
+// ValidateWorktreeForRepoContext is ValidateWorktreeForRepo with a cancellable context.
+func ValidateWorktreeForRepoContext(ctx context.Context, worktreePath, repoRoot string) bool {
 	// Verify the path is itself a checkout root (not a subdirectory).
-	toplevel, err := GetRepoRoot(worktreePath)
+	toplevel, err := GetRepoRootCtx(ctx, worktreePath)
 	if err != nil {
 		return false
 	}
@@ -1367,7 +1372,7 @@ func ValidateWorktreeForRepo(worktreePath, repoRoot string) bool {
 		return false
 	}
 	// Verify the checkout belongs to the same main repository.
-	mainRoot, err := GetMainRepoRoot(worktreePath)
+	mainRoot, err := GetMainRepoRootCtx(ctx, worktreePath)
 	if err != nil {
 		return false
 	}

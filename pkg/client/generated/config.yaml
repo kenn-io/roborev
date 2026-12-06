@@ -13,3 +13,6 @@ overlay:
     - raw_json_overlay.yaml
 user-templates:
   client-with-response-types.tmpl: raw_responses.tmpl
+
+error-mapping:
+  ErrorModel: detail
