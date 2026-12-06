@@ -554,7 +554,7 @@ holds:
     omp in that other directory.
 - The session file is not in omp's default session store, `~/.omp/agent` or
     `PI_CODING_AGENT_DIR` when set. This happens when omp keeps its sessions
-    elsewhere, such as with an omp profile, `PI_CONFIG_DIR`, or `XDG_DATA_HOME`.
+    elsewhere, such as with an omp profile or `PI_CONFIG_DIR`.
 
 ## Grok Build
 

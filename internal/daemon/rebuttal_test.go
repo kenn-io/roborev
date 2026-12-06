@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"uuid"
@@ -418,4 +419,26 @@ func TestRebuttalCannotRerunWithoutSession(t *testing.T) {
 	require.NoError(t, err)
 	rr := serveHuma(t, s, http.MethodPost, "/api/job/rerun", fmt.Appendf(nil, `{"job_id":%d}`, j.ID))
 	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+}
+
+func TestRebuttalJobCarriesSessionCLI(t *testing.T) {
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli='omp' WHERE id=?`, parent.ID)
+	require.NoError(t, err)
+	body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+
+	rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	var out storage.ReviewJob
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+	stored, err := db.GetJobByID(out.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "original-session", stored.SessionID)
+	assert.Equal(t, "omp", stored.SessionCLI)
 }

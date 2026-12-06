@@ -64,6 +64,11 @@ func (a *OmpAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// SessionCLI lets the worker replace the queued session id with the one omp
+// reports when it starts a fresh session (see ompResumeArgs), and keeps
+// sessions apart by CLI as for Gemini.
+func (a *OmpAgent) SessionCLI() string { return "omp" }
+
 func (a *OmpAgent) Name() string        { return "omp" }
 func (a *OmpAgent) CommandName() string { return a.Command }
 
@@ -134,8 +139,8 @@ func ompResumeArgs(sessionID, workDir string) []string {
 	if err != nil || len(matches) == 0 {
 		return nil
 	}
-	cwd := ompSessionCwd(matches[0])
-	if cwd == "" || resolveOmpDir(cwd) != resolveOmpDir(workDir) {
+	id, cwd := ompSessionHeader(matches[0])
+	if id != sessionID || cwd == "" || resolveOmpDir(cwd) != resolveOmpDir(workDir) {
 		return nil
 	}
 	return []string{"--resume", matches[0]}
@@ -159,13 +164,13 @@ func ompDataDir() string {
 	return filepath.Join(home, ".omp", "agent")
 }
 
-// ompSessionCwd returns the directory recorded in the session header of an
-// omp session file, or "" when the file has none. The header is the first
-// line of type "session"; a title line may precede it.
-func ompSessionCwd(path string) string {
+// ompSessionHeader returns the id and directory recorded in the session
+// header of an omp session file, or empty strings when the file has none. The
+// header is the first line of type "session"; a title line may precede it.
+func ompSessionHeader(path string) (id, cwd string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer f.Close()
 	r := bufio.NewReader(f)
@@ -173,16 +178,14 @@ func ompSessionCwd(path string) string {
 		line, readErr := r.ReadBytes('\n')
 		var header struct {
 			Type string `json:"type"`
+			ID   string `json:"id"`
 			Cwd  string `json:"cwd"`
 		}
 		if json.Unmarshal(line, &header) == nil && header.Type == "session" {
-			if header.Cwd == "" {
-				return ""
-			}
-			return filepath.Clean(header.Cwd)
+			return header.ID, header.Cwd
 		}
 		if readErr != nil {
-			return ""
+			return "", ""
 		}
 	}
 }

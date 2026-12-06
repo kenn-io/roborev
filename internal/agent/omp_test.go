@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -326,13 +327,12 @@ func writeOmpSession(t *testing.T, root, id, cwd string) string {
 func TestOmpResumeArgs(t *testing.T) {
 	workDir := t.TempDir()
 	otherDir := t.TempDir()
-	link := filepath.Join(t.TempDir(), "link")
-	symlinkErr := os.Symlink(workDir, link)
 	tests := []struct {
 		name      string
 		sessionID string
 		cwd       *string // recorded cwd of session "sess-1"; nil writes no session file
-		run       string  // run directory; defaults to workDir
+		symlink   bool    // run from a symlink to workDir
+		wrongID   bool    // header id differs from the file name
 		resume    bool
 	}{
 		{name: "no session id"},
@@ -341,24 +341,29 @@ func TestOmpResumeArgs(t *testing.T) {
 		{name: "different cwd", sessionID: "sess-1", cwd: &otherDir},
 		{name: "session not found", sessionID: "missing", cwd: &workDir},
 		{name: "header without cwd", sessionID: "sess-1", cwd: new("")},
-		{name: "symlinked run directory", sessionID: "sess-1", cwd: &workDir, run: link, resume: true},
+		{name: "header id differs", sessionID: "sess-1", cwd: &workDir, wrongID: true},
+		{name: "symlinked run directory", sessionID: "sess-1", cwd: &workDir, symlink: true, resume: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.run != "" {
-				if symlinkErr != nil {
-					t.Skipf("cannot create symlink: %v", symlinkErr)
-				}
+			if tt.symlink && runtime.GOOS == "windows" {
+				t.Skip("creating symlinks needs privileges on Windows")
 			}
 			root := t.TempDir()
 			t.Setenv("PI_CODING_AGENT_DIR", root)
 			var path string
 			if tt.cwd != nil {
 				path = writeOmpSession(t, root, "sess-1", *tt.cwd)
+				if tt.wrongID {
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), `"id":"sess-1"`, `"id":"other"`, 1)), 0o644))
+				}
 			}
 			run := workDir
-			if tt.run != "" {
-				run = tt.run
+			if tt.symlink {
+				run = filepath.Join(t.TempDir(), "link")
+				require.NoError(t, os.Symlink(workDir, run))
 			}
 			got := ompResumeArgs(tt.sessionID, run)
 			if tt.resume {
