@@ -337,10 +337,10 @@ func TestOmpResumeArgs(t *testing.T) {
 	}{
 		{name: "no session id"},
 		{name: "matching cwd", sessionID: "sess-1", cwd: &workDir, resume: true},
-		{name: "matching cwd needing clean", sessionID: "sess-1", cwd: ptr(workDir + "/."), resume: true},
+		{name: "matching cwd needing clean", sessionID: "sess-1", cwd: new(workDir + "/."), resume: true},
 		{name: "different cwd", sessionID: "sess-1", cwd: &otherDir},
 		{name: "session not found", sessionID: "missing", cwd: &workDir},
-		{name: "header without cwd", sessionID: "sess-1", cwd: ptr("")},
+		{name: "header without cwd", sessionID: "sess-1", cwd: new("")},
 		{name: "symlinked run directory", sessionID: "sess-1", cwd: &workDir, run: link, resume: true},
 	}
 	for _, tt := range tests {
@@ -369,8 +369,6 @@ func TestOmpResumeArgs(t *testing.T) {
 		})
 	}
 }
-
-func ptr[T any](v T) *T { return &v }
 
 func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {
 	assert := assert.New(t)
