@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -48,6 +49,22 @@ func TestCheckDaemonDatabasePath(t *testing.T) {
 	}
 	_, err := os.Stat(filepath.Join(dir, "missing"))
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestCheckDaemonDatabasePathChecksWritableAncestorWithoutLeavingProbe(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permission check requires a non-root POSIX user")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	path := filepath.Join(dir, "missing", "nested", "reviews.db")
+	require.ErrorContains(t, checkDaemonDatabasePath(path), "not writable")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the permission check must remove its temporary probe")
+	assert.NoDirExists(t, filepath.Join(dir, "missing"))
 }
 
 func TestDaemonTelemetryScreenViewedUsesDatabaseClaimsPath(t *testing.T) {

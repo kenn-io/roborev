@@ -84,6 +84,7 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			args: func(t *testing.T, dir string) []string {
 				socketDir, err := os.MkdirTemp("", "rr-")
 				require.NoError(t, err)
+				require.NoError(t, os.Chmod(socketDir, 0o700))
 				t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
 				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "unix://" + filepath.Join(socketDir, "daemon.sock")}
@@ -115,6 +116,47 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
 			},
 			wantError: "trigger_paths",
+		},
+		{
+			name: "invalid post-commit quiet period",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "post_commit_quiet_period = \"-1s\"\n")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "post_commit_quiet_period",
+		},
+		{
+			name: "missing TCP client certificate",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, fmt.Sprintf("[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
+					filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "load daemon_tls client certificate",
+		},
+		{
+			name: "unsafe Unix socket directory",
+			args: func(t *testing.T, dir string) []string {
+				socketDir := filepath.Join(dir, "shared")
+				require.NoError(t, os.Mkdir(socketDir, 0o755))
+				configPath := writeConfig(t, dir, "")
+				return []string{"--config", configPath, "--addr", "unix://" + filepath.Join(socketDir, "daemon.sock")}
+			},
+			wantError: "unsafe permissions",
+		},
+		{
+			name: "unwritable database parent",
+			args: func(t *testing.T, dir string) []string {
+				if os.Geteuid() == 0 {
+					t.Skip("root can write to mode-restricted directories")
+				}
+				parent := filepath.Join(dir, "readonly")
+				require.NoError(t, os.Mkdir(parent, 0o500))
+				t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+				configPath := writeConfig(t, dir, "")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0", "--db", filepath.Join(parent, "missing", "reviews.db")}
+			},
+			wantError: "not writable",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

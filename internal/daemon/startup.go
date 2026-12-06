@@ -33,6 +33,17 @@ func PrepareStartup(cfg *config.Config) (*PreparedStartup, error) {
 			_ = listener.Close()
 		}
 	}
+	if endpoint.IsUnix() && !socketActivated {
+		if err := checkUnixSocketDirectory(endpoint); err != nil {
+			return nil, err
+		}
+	}
+	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
+		if _, err := clientTLSConfig(cfg.DaemonTLS); err != nil {
+			closeListenerOnError()
+			return nil, err
+		}
+	}
 	_, err = prepareListenerTLS(endpoint, cfg.DaemonTLS)
 	if err != nil {
 		closeListenerOnError()

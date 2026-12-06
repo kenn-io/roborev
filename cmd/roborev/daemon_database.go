@@ -34,12 +34,27 @@ func checkDaemonDatabasePath(path string) error {
 			if !info.IsDir() {
 				return fmt.Errorf("database parent %s is not a directory", dir)
 			}
-			return nil
+			return checkDatabaseDirectoryWritable(dir)
 		}
 		if !os.IsNotExist(err) {
 			return err
 		}
 	}
+}
+
+func checkDatabaseDirectoryWritable(dir string) error {
+	// Probe effective write access without opening the database or creating its directories.
+	probe, err := os.CreateTemp(dir, ".roborev-db-write-check-*")
+	if err != nil {
+		return fmt.Errorf("database parent %s is not writable: %w", dir, err)
+	}
+	probePath := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probePath)
+	if err := errors.Join(closeErr, removeErr); err != nil {
+		return fmt.Errorf("check database parent %s: %w", dir, err)
+	}
+	return nil
 }
 
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened

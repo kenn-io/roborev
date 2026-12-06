@@ -353,6 +353,9 @@ func daemonRunCmd() *cobra.Command {
 			if workers > 0 {
 				cfg.MaxWorkers = workers
 			}
+			if err := cfg.Validate(); err != nil {
+				return fmt.Errorf("validate daemon config: %w", err)
+			}
 			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
 				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
 				if err := globalHeuristics.Validate(); err != nil {

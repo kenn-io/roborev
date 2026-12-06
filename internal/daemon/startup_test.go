@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
@@ -15,10 +17,11 @@ import (
 func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 	t.Run("missing TLS files", func(t *testing.T) {
 		dir := t.TempDir()
+		clientPKI := newTestPKI(t)
 		path := filepath.Join(dir, "config.toml")
 		body := fmt.Sprintf("[daemon_tls]\nca_file = %q\ncert_file = %q\nkey_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
-			filepath.Join(dir, "ca.pem"), filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),
-			filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+			clientPKI.CAFile, filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"),
+			clientPKI.ClientCertFile, clientPKI.ClientKeyFile)
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 		cfg, err := config.LoadGlobalFrom(path)
 		require.NoError(t, err)
@@ -58,4 +61,63 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		}
 		require.ErrorContains(t, err, "signing files must be regular owner-only files")
 	})
+}
+
+func TestPrepareStartupValidatesClientTLSOnlyForTCP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets are not supported on Windows")
+	}
+	t.Run("TCP rejects missing client certificate", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "127.0.0.1:0"
+		cfg.DaemonTLS = config.DaemonTLSConfig{
+			CAFile:         filepath.Join(t.TempDir(), "ca.pem"),
+			ClientCertFile: filepath.Join(t.TempDir(), "client.pem"),
+			ClientKeyFile:  filepath.Join(t.TempDir(), "client-key.pem"),
+		}
+		_, err := PrepareStartup(cfg)
+		require.ErrorContains(t, err, "load daemon_tls client certificate")
+	})
+	t.Run("Unix permits unused client TLS files and missing private directory", func(t *testing.T) {
+		dir := t.TempDir()
+		socketDir := filepath.Join(dir, "private")
+		cfg := config.DefaultConfig()
+		cfg.ServerAddr = "unix://" + filepath.Join(socketDir, "daemon.sock")
+		cfg.DaemonTLS = config.DaemonTLSConfig{
+			CAFile:         filepath.Join(dir, "ca.pem"),
+			ClientCertFile: filepath.Join(dir, "client.pem"),
+			ClientKeyFile:  filepath.Join(dir, "client-key.pem"),
+		}
+		prepared, err := PrepareStartup(cfg)
+		require.NoError(t, err)
+		require.NoError(t, prepared.Close())
+		assert.NoDirExists(t, socketDir)
+		assert.NoFileExists(t, filepath.Join(socketDir, "daemon.sock"))
+	})
+}
+
+func TestPrepareStartupRejectsUnsafeExistingSocketDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets are not supported on Windows")
+	}
+	dir := t.TempDir()
+	socketDir := filepath.Join(dir, "shared")
+	require.NoError(t, os.Mkdir(socketDir, 0o755))
+	require.NoError(t, os.Chmod(socketDir, 0o755))
+	t.Cleanup(func() { _ = os.Chmod(socketDir, 0o700) })
+	socketPath := filepath.Join(socketDir, "daemon.sock")
+	listener, err := net.Listen("unix", socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close(); _ = os.Remove(socketPath) })
+	cfg := config.DefaultConfig()
+	cfg.ServerAddr = "unix://" + socketPath
+	_, err = PrepareStartup(cfg)
+	require.ErrorContains(t, err, "unsafe permissions")
+	entries, err := os.ReadDir(socketDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "daemon.sock", entries[0].Name())
+	info, err := os.Lstat(socketPath)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&os.ModeSocket)
 }
