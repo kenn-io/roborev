@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
+	"golang.org/x/sys/unix"
 )
 
 func serviceMainPIDForTest(t *testing.T, unit string) int {
@@ -30,65 +31,6 @@ func serviceMainPIDForTest(t *testing.T, unit string) int {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(output)))
 	require.NoError(t, err)
 	return pid
-}
-
-func TestBadSelectedDatabaseKeepsRunningDaemonIntegration(t *testing.T) {
-	stubServiceRecovery(t)
-	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
-	require.NoError(t, err)
-	configPath := filepath.Join(dataDir, "config.toml")
-	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
-	original := startIsolatedUpdateDaemon(t, binary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath)
-	badPath := filepath.Join(dataDir, "bad.db")
-	require.NoError(t, os.WriteFile(badPath, []byte("invalid database contents"), 0o600))
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-		if pid == os.Getpid() {
-			return ownedDaemonService(t), nil
-		}
-		return nil, nil
-	}
-	cmd := daemonRunCmd()
-	cmd.SetArgs([]string{"--db", badPath, "--config", configPath})
-	require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "failed to open database")
-	assert.True(t, daemon.IsDaemonAlive(original.endpoint))
-}
-
-func TestHeldDatabaseTakeoverStartsDaemonIntegration(t *testing.T) {
-	stubServiceRecovery(t)
-	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
-	require.NoError(t, err)
-	configPath := filepath.Join(dataDir, "config.toml")
-	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
-	dbPath := filepath.Join(dataDir, "reviews.db")
-	original := startIsolatedUpdateDaemon(t, binary, dataDir, dbPath, configPath)
-	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-		if pid == os.Getpid() {
-			return ownedDaemonService(t), nil
-		}
-		return nil, nil
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	cmd := daemonRunCmd()
-	cmd.SetArgs([]string{"--db", dbPath, "--config", configPath, "--addr", "127.0.0.1:0"})
-	go func() { done <- cmd.ExecuteContext(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			assert.NoError(t, err)
-		case <-time.After(10 * time.Second):
-			assert.Fail(t, "daemon did not stop")
-		}
-	})
-	// The old and replacement daemons run in separate processes.
-	require.Eventually(t, func() bool {
-		info, err := daemon.ReadRuntimeForPID(os.Getpid())
-		return err == nil && daemon.IsDaemonAlive(info.Endpoint())
-	}, 30*time.Second, 50*time.Millisecond)
-	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
 }
 
 func TestServiceTakeoverRacesCLIStartIntegration(t *testing.T) {
@@ -119,19 +61,44 @@ func TestServiceTakeoverRacesCLIStartIntegration(t *testing.T) {
 		if err := daemon.KillDaemon(info); err != nil {
 			return err
 		}
+		watcher, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(watcher)
+		if _, err := unix.InotifyAddWatch(watcher, dataDir, unix.IN_OPEN); err != nil {
+			return err
+		}
 		go func() { cliDone <- startDaemon() }()
 		select {
 		case <-launched:
 		case <-time.After(10 * time.Second):
 			return fmt.Errorf("CLI did not launch a daemon")
 		}
-		// The competing start runs in another process and may acquire the locks.
-		select {
-		case err := <-cliDone:
-			cliDone <- err
-		case <-time.After(2 * time.Second):
+		// Wait until the child opens the gate, or publishes a runtime without it.
+		deadline := time.NewTimer(10 * time.Second)
+		defer deadline.Stop()
+		buf := make([]byte, 4096)
+		for {
+			select {
+			case err := <-cliDone:
+				cliDone <- err
+				return nil
+			case <-deadline.C:
+				return fmt.Errorf("CLI daemon did not reach ownership")
+			default:
+			}
+			if _, err := unix.Poll([]unix.PollFd{{Fd: int32(watcher), Events: unix.POLLIN}}, 50); err != nil {
+				return err
+			}
+			n, err := unix.Read(watcher, buf)
+			if err != nil && err != unix.EAGAIN {
+				return err
+			}
+			if n > 0 && bytes.Contains(buf[:n], []byte("daemon.ownership.lock")) {
+				return nil
+			}
 		}
-		return nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

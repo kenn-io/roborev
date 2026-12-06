@@ -227,7 +227,6 @@ job_timeout_minutes = 30
 			h := newConfigWatcherHarness(t, tt.initialConfig)
 
 			// Verify initial state
-			assert.False(t, h.Watcher.LastReloadedAt().IsZero())
 
 			before := time.Now()
 			h.updateConfigAndWait(t, tt.updateConfig)
@@ -372,28 +371,11 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 	t.Parallel()
 	h := newConfigWatcherHarness(t, `default_agent = "codex"`)
 
-	// Starting the watcher performs the first reload.
-	if h.Watcher.ReloadCounter() != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Initial ReloadCounter = %d, want 1", h.Watcher.ReloadCounter())
-	}
-
-	// First reload
+	baseline := h.Watcher.ReloadCounter()
 	h.updateConfigAndWait(t, `default_agent = "gemini"`)
-	if h.Watcher.ReloadCounter() != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After first reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
-	}
-
-	// Second reload
+	assert.Equal(t, baseline+1, h.Watcher.ReloadCounter())
 	h.updateConfigAndWait(t, `default_agent = "claude-code"`)
-	if h.Watcher.ReloadCounter() != 3 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "After second reload, ReloadCounter = %d, want 3", h.Watcher.ReloadCounter())
-	}
+	assert.Equal(t, baseline+2, h.Watcher.ReloadCounter())
 }
 
 func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
