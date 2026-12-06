@@ -364,28 +364,12 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 			defer startup.Close()
-			owner, err := preflightDaemonDatabase(dbPath)
+			owner, closeLogs, err := acquireDaemonOwnership(cmd.Context(), dbPath)
 			if err != nil {
 				return err
 			}
-			if owner != nil {
-				defer owner.Close()
-			}
-			if err := takeOverUnmanagedDaemons(cmd.Context()); err != nil {
-				return err
-			}
-			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
-			if err != nil {
-				return err
-			}
+			defer owner.Close()
 			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
-			if owner == nil {
-				owner, err = lockDaemonDatabase(dbPath)
-				if err != nil {
-					return err
-				}
-				defer owner.Close()
-			}
 			db, err := storage.Open(dbPath)
 			if err != nil {
 				return fmt.Errorf("failed to open database: %w", err)

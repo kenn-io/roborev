@@ -91,6 +91,73 @@ func TestHeldDatabaseTakeoverStartsDaemonIntegration(t *testing.T) {
 	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
 }
 
+func TestServiceTakeoverRacesCLIStartIntegration(t *testing.T) {
+	stubServiceRecovery(t)
+	dataDir := os.Getenv("ROBOREV_DATA_DIR")
+	binary, err := buildVersionedUpdateDaemon(t.Context(), dataDir, "roborev", "test")
+	require.NoError(t, err)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("server_addr = \"127.0.0.1:0\"\n"), 0o600))
+	dbPath := filepath.Join(dataDir, "reviews.db")
+	original := startIsolatedUpdateDaemon(t, binary, dataDir, dbPath, configPath)
+	findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+		if pid == os.Getpid() {
+			return ownedDaemonService(t), nil
+		}
+		return nil, nil
+	}
+	launched := make(chan struct{})
+	startDaemonDetached = func(ctx context.Context, opts detachedDaemonOptions) error {
+		opts.Executable = binary
+		opts.RefuseEphemeral = false
+		err := startDetachedDaemon(ctx, opts)
+		close(launched)
+		return err
+	}
+	cliDone := make(chan error, 1)
+	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+		if err := daemon.KillDaemon(info); err != nil {
+			return err
+		}
+		go func() { cliDone <- startDaemon() }()
+		select {
+		case <-launched:
+		case <-time.After(10 * time.Second):
+			return fmt.Errorf("CLI did not launch a daemon")
+		}
+		// The competing start runs in another process and may acquire the locks.
+		select {
+		case err := <-cliDone:
+			cliDone <- err
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--db", dbPath, "--config", configPath, "--addr", "127.0.0.1:0"})
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			assert.Fail(t, "service daemon did not stop")
+		}
+		if info, err := daemon.GetAnyRunningDaemon(); err == nil && info.PID != os.Getpid() {
+			_ = daemon.KillDaemon(info)
+		}
+	})
+	// The service publishes a runtime only after taking the database and log locks.
+	require.Eventually(t, func() bool {
+		info, err := daemon.ReadRuntimeForPID(os.Getpid())
+		return err == nil && daemon.IsDaemonAlive(info.Endpoint())
+	}, 15*time.Second, 50*time.Millisecond)
+	require.NoError(t, <-cliDone)
+	waitForIsolatedUpdateDaemonExit(t, original, 10*time.Second)
+}
+
 func TestSystemdTakeOverUnmanagedDaemonIntegration(t *testing.T) {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		t.Skip("systemctl unavailable")

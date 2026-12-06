@@ -6,16 +6,57 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
 	systemd "github.com/coreos/go-systemd/v22/daemon"
+	"github.com/gofrs/flock"
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
+
+// acquireDaemonOwnership serializes daemon processes through takeover and lock
+// acquisition. The CLI start lock cannot do this because its holder waits for
+// a service-started daemon to become ready.
+func acquireDaemonOwnership(ctx context.Context, dbPath string) (_ *daemonDatabaseOwner, _ func() error, resultErr error) {
+	dir := config.DataDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	gate := flock.New(filepath.Join(dir, "daemon.ownership.lock"))
+	defer gate.Close()
+	if _, err := gate.TryLockContext(ctx, 50*time.Millisecond); err != nil {
+		return nil, nil, err
+	}
+	owner, err := preflightDaemonDatabase(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if resultErr != nil && owner != nil {
+			resultErr = errors.Join(resultErr, owner.Close())
+		}
+	}()
+	if err := takeOverUnmanagedDaemons(ctx); err != nil {
+		return nil, nil, err
+	}
+	closeLogs, err := setupDaemonLogging(dir, os.Stderr, maxDaemonLogBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	if owner == nil {
+		owner, err = lockDaemonDatabase(dbPath)
+		if err != nil {
+			return nil, nil, errors.Join(err, closeLogs())
+		}
+	}
+	return owner, closeLogs, nil
+}
 
 func takeOverUnmanagedDaemons(ctx context.Context) error {
 	pid := os.Getpid()
