@@ -202,6 +202,7 @@ func TestDaemonRunInvalidConfigKeepsLogOwner(t *testing.T) {
 		{name: "unsafe socket directory", args: []string{"--addr", "unix:///tmp/roborev-test.sock"}},
 		{name: "invalid configured address", config: "server_addr = \"0.0.0.0:1234\"\n"},
 		{name: "invalid remote", config: "[remote]\nenabled = true\n"},
+		{name: "partial search config", config: "[search.embeddings]\nbase_url = 'https://embeddings.example'\n"},
 		{name: "invalid toml", config: "[bad\n"},
 		{name: "invalid quiet period", config: "post_commit_quiet_period = \"5x\"\n"},
 		{name: "invalid heuristic", config: "[auto_design_review]\nenabled = true\ntrigger_paths = [\"[\"]\n"},

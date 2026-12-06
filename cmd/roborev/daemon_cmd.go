@@ -65,10 +65,6 @@ func newDaemonSearch(
 		}
 	}()
 
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("validate daemon config: %w", err)
-	}
-
 	var embedder searchindex.Embedder
 	reconcilerConfig := searchindex.ReconcilerConfig{}
 	if embeddings := cfg.Search.Embeddings; embeddings != nil && embeddings.Enabled() {
