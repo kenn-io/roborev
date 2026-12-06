@@ -6,18 +6,15 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 // The report contract specifies 4,096 resamples: Monte Carlo standard error
 // near p=.05 is about .0034. This is an approximation budget, not an input cap.
 const experimentResamples = 4096
 
-var experimentReportMetrics = []string{
-	"cost_per_review", "duration_p50_seconds", "duration_p90_seconds",
-	"fail_verdict_rate", "findings_critical_per_review", "findings_high_per_review",
-	"findings_medium_per_review", "findings_low_per_review", "job_failure_rate",
-	"off_plan_rate",
-}
+var experimentReportMetrics = config.ExperimentReportMetrics()
 
 type experimentInference struct {
 	Delta        float64
@@ -26,6 +23,9 @@ type experimentInference struct {
 	Threshold    float64
 	Approximate  bool
 	Permutations int
+	// DefaultBounds and ExperimentBounds are each arm's own bootstrap
+	// resample-mean quantiles (2.5% and 97.5%), from the same resamples.
+	DefaultBounds, ExperimentBounds [2]float64
 }
 
 func experimentMean(values []float64) float64 {
@@ -192,10 +192,11 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 	result.Threshold = percentileSorted(differences, .95)
 	// Independent fixed streams preserve within-arm sampling variation; neither
 	// stream depends on database row order. Finite bootstrap draws need not
-	// produce exactly mirrored endpoints when arms are swapped.
+	// produce exactly mirrored endpoints when arms are swapped. Each arm's
+	// resample-mean quantiles come from the same resamples as the interval.
 	defaultRNG := rand.New(rand.NewPCG(0x626f6f74, 0x7374726170))
 	experimentRNG := rand.New(rand.NewPCG(0x7375626a, 0x65637473))
-	bootstrap := make([]float64, experimentResamples)
+	deltas, defaultMeans, experimentMeans := make([]float64, experimentResamples), make([]float64, experimentResamples), make([]float64, experimentResamples)
 	defaultShiftSafe := !math.IsInf((defaults[len(defaults)-1]-defaults[0])*float64(len(defaults)), 0)
 	experimentShiftSafe := !math.IsInf((experimental[len(experimental)-1]-experimental[0])*float64(len(experimental)), 0)
 	resampleMean := func(values []float64, shiftSafe bool, rng *rand.Rand) float64 {
@@ -213,14 +214,19 @@ func compareExperimentSubjects(ctx context.Context, defaults, experimental []flo
 		}
 		return mean
 	}
-	for i := range bootstrap {
+	for i := range deltas {
 		if err := ctx.Err(); err != nil {
 			return experimentInference{}, err
 		}
-		bootstrap[i] = resampleMean(experimental, experimentShiftSafe, experimentRNG) - resampleMean(defaults, defaultShiftSafe, defaultRNG)
+		experimentMeans[i] = resampleMean(experimental, experimentShiftSafe, experimentRNG)
+		defaultMeans[i] = resampleMean(defaults, defaultShiftSafe, defaultRNG)
+		deltas[i] = experimentMeans[i] - defaultMeans[i]
 	}
-	slices.Sort(bootstrap)
-	result.Interval = [2]float64{percentileSorted(bootstrap, .025), percentileSorted(bootstrap, .975)}
+	quantiles := func(values []float64) [2]float64 {
+		slices.Sort(values)
+		return [2]float64{percentileSorted(values, .025), percentileSorted(values, .975)}
+	}
+	result.Interval, result.DefaultBounds, result.ExperimentBounds = quantiles(deltas), quantiles(defaultMeans), quantiles(experimentMeans)
 	return result, ctx.Err()
 }
 
@@ -276,7 +282,7 @@ func experimentDataReason(m ExperimentMetricComparison, minSubjects int, integri
 	case !integrity:
 		return integrityReason
 	case !experimentDescriptiveMetric(m.Metric) && (!m.Default.Complete || !m.Experiment.Complete):
-		return "Required metric coverage is incomplete."
+		return ExperimentMetricCoverageIncompleteReason
 	case m.Default.Subjects < minSubjects || m.Experiment.Subjects < minSubjects:
 		return "Too few contributing subjects in one or both arms."
 	case m.Default.Value == nil || m.Experiment.Value == nil:
@@ -337,7 +343,7 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 			if err != nil {
 				return nil, err
 			}
-			if !experimentFinite(result.Delta, result.Interval[0], result.Interval[1], result.PValue, result.Threshold) {
+			if !experimentFinite(result.Delta, result.Interval[0], result.Interval[1], result.PValue, result.Threshold, result.DefaultBounds[0], result.DefaultBounds[1], result.ExperimentBounds[0], result.ExperimentBounds[1]) {
 				m.State, m.Reason = "not enough data", "Metric observations overflow finite comparison."
 			} else {
 				m.Delta = new(result.Delta)
@@ -347,6 +353,7 @@ func buildExperimentComparisons(ctx context.Context, units []experimentReportUni
 				m.Approximate = result.Approximate
 				m.Permutations = result.Permutations
 				m.State, m.Reason = experimentDirection(name, result), "Exploratory, unadjusted comparison."
+				m.Default.bootstrap, m.Experiment.bootstrap = &result.DefaultBounds, &result.ExperimentBounds
 			}
 		}
 		metrics = append(metrics, m)

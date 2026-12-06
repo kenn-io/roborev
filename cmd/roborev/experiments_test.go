@@ -228,3 +228,71 @@ func TestReportExperimentGrammarPath(t *testing.T) {
 	cmd := grammarCommand(t, root, "report experiment")
 	assert.False(t, cmd.Hidden)
 }
+
+func TestFormatExperimentReportSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"heading and gated reasons", func(t *testing.T) {
+			report := experimentReportFixture()
+			require.NoError(t, json.Unmarshal([]byte(`{"success":{"metric":"cost_per_review","direction":"lower","min_effect":"20%","state":"bar not met","reason":"Minimum improvement was not established.","guards":[{"guard":"job_failure_rate <= +0","state":"bar met","reason":"Bound met."}]}}`), &report))
+			out := formatExperimentReport(report)
+			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): bar not met")
+			assert.Contains(t, out, "cost_per_review lower by at least 20%")
+			assert.Contains(t, out, "Minimum improvement was not established.")
+			assert.Contains(t, out, "job_failure_rate <= +0: bar met")
+
+			incomplete := storage.ExperimentMetricCoverageIncompleteReason
+			report.Success.Reason = incomplete
+			report.Success.Guards = []storage.ExperimentGuardResult{
+				{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + incomplete},
+				{Guard: "job_failure_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
+				{Guard: "off_plan_rate <= 0", State: "not enough data", Reason: storage.ExperimentSuccessGatedReason},
+			}
+			out = formatExperimentReport(report)
+			assert.Contains(t, out, "\n  "+incomplete+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+incomplete+"\n")
+			assert.NotContains(t, out, storage.ExperimentSuccessGatedReason)
+			assert.Contains(t, out, "  job_failure_rate <= 0: not enough data\n  off_plan_rate <= 0: not enough data\n")
+
+			report.Method.Exploratory, report.Method.Adjusted = false, true
+			assert.Contains(t, formatExperimentReport(report), "Success bar across enrolled repositories: bar not met")
+		}},
+		{"TestFormatExperimentReportSuccessUnavailableDetails", func(t *testing.T) {
+			report := experimentReportFixture()
+			report.Success = &storage.ExperimentSuccessResult{State: "not enough data", Reason: "Stored success definition is invalid."}
+			out := formatExperimentReport(report)
+			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): not enough data\n  Stored success definition is invalid.")
+			assert.NotContains(t, out, "not enough data (  by at least )")
+			report.Success = &storage.ExperimentSuccessResult{Metric: "cost_per_review", Direction: "lower", MinEffect: "10%", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason, Guards: []storage.ExperimentGuardResult{{Guard: "cost_per_review <= 0", State: "not enough data", Reason: "cost_per_review: " + storage.ExperimentMetricCoverageIncompleteReason}}}
+			out = formatExperimentReport(report)
+			assert.Contains(t, out, "  cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n  cost_per_review <= 0: not enough data; cost_per_review: "+storage.ExperimentMetricCoverageIncompleteReason+"\n")
+			report.Success.Reason = storage.ExperimentSuccessGuardUnavailableReason
+			report.Success.Guards[0].Guard = "cost_per_review <= +0%"
+			report.Success.Guards[0].Reason = "Relative guard is unavailable for a zero or undefined default baseline."
+			out = formatExperimentReport(report)
+			assert.Contains(t, out, "  "+report.Success.Reason+"\n  cost_per_review <= +0%: not enough data; "+report.Success.Guards[0].Reason+"\n")
+		}},
+		{"TestFormatExperimentReportSuccessSeparatedGuardReasons", func(t *testing.T) {
+			report := experimentReportFixture()
+			shared := "Raw endpoint 0.2 exceeds bound 0.05."
+			report.Success = &storage.ExperimentSuccessResult{
+				Metric: "cost_per_review", Direction: "lower", MinEffect: "10%",
+				State: "bar not met", Reason: storage.ExperimentSuccessGuardsFailedReason,
+				Guards: []storage.ExperimentGuardResult{
+					{Guard: "job_failure_rate <= +0.05", State: "bar not met", Reason: shared},
+					{Guard: "off_plan_rate <= +0.05", State: "bar met", Reason: "Bound met."},
+					{Guard: "fail_verdict_rate <= +0.05", State: "bar not met", Reason: shared},
+				},
+			}
+			out := formatExperimentReport(report)
+			assert.Contains(t, out, "Success bar across enrolled repositories (exploratory, unadjusted look): bar not met (cost_per_review lower by at least 10%)\n"+
+				"  "+storage.ExperimentSuccessGuardsFailedReason+"\n"+
+				"  job_failure_rate <= +0.05: bar not met; "+shared+"\n"+
+				"  off_plan_rate <= +0.05: bar met; Bound met.\n"+
+				"  fail_verdict_rate <= +0.05: bar not met; "+shared+"\n")
+		}},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
