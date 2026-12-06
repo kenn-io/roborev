@@ -160,12 +160,16 @@ type ServerOption func(*Server)
 
 // Startup holds the validated endpoint and any inherited listener until startup.
 type Startup struct {
-	listener net.Listener
-	endpoint DaemonEndpoint
+	listener  net.Listener
+	endpoint  DaemonEndpoint
+	tlsConfig *tls.Config
 }
 
 // PrepareStartup validates settings and takes ownership of an activated listener.
 func PrepareStartup(cfg *config.Config) (*Startup, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate daemon config: %w", err)
+	}
 	if err := config.ValidateRemote(cfg.Remote); err != nil {
 		return nil, err
 	}
@@ -179,7 +183,17 @@ func PrepareStartup(cfg *config.Config) (*Startup, error) {
 			return nil, err
 		}
 	}
-	return &Startup{listener: listener, endpoint: endpoint}, nil
+	var tlsConfig *tls.Config
+	if !endpoint.IsUnix() && cfg.DaemonTLS.Enabled() {
+		tlsConfig, err = serverTLSConfig(cfg.DaemonTLS)
+		if err != nil {
+			if listener != nil {
+				_ = listener.Close()
+			}
+			return nil, err
+		}
+	}
+	return &Startup{listener: listener, endpoint: endpoint, tlsConfig: tlsConfig}, nil
 }
 
 // Close releases an inherited listener when startup does not complete.
@@ -348,13 +362,7 @@ func (s *Server) Start(ctx context.Context) error {
 		log.Printf("Using systemd socket activation on %s", ep)
 	}
 
-	listenerTLS, err := s.listenerTLSConfig(ep)
-	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
-		return err
-	}
+	listenerTLS := startup.tlsConfig
 
 	// Clean up any zombie daemons first (there can be only one)
 	if cleaned := CleanupZombieDaemons(ep); cleaned > 0 {
@@ -4502,15 +4510,6 @@ func mcpURLForEndpoint(enabled bool, ep DaemonEndpoint, mutualTLS bool) string {
 // startupAuth is the credential and TLS settings this daemon started with.
 func (s *Server) startupAuth() config.ClientAuth {
 	return config.ClientAuth{Key: s.authKey, TLS: s.daemonTLS}
-}
-
-// listenerTLSConfig returns mutual TLS settings for a TCP API listener, or
-// nil when the listener serves plain HTTP.
-func (s *Server) listenerTLSConfig(ep DaemonEndpoint) (*tls.Config, error) {
-	if ep.IsUnix() || !s.daemonTLS.Enabled() {
-		return nil, nil
-	}
-	return serverTLSConfig(s.daemonTLS)
 }
 
 // humaShutdown requests a graceful daemon shutdown. This is the only
