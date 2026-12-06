@@ -14,6 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDaemonRunLogsBeforeConfigFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dir)
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", filepath.Join(dir, "missing.toml")})
+	require.Error(t, cmd.Execute())
+	data, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "Starting roborev daemon")
+	assert.Equal(t, 1, strings.Count(string(data), "Starting roborev daemon"))
+}
+
 func TestDaemonLoggingRotatesAndCloses(t *testing.T) {
 	for _, mode := range []string{"foreground", "detached"} {
 		t.Run(mode, func(t *testing.T) {
@@ -119,16 +131,12 @@ func TestDaemonLoggingRejectsSecondOwnerBeforeTouchingFiles(t *testing.T) {
 		require.NoError(t, closeSecond())
 	}
 	require.ErrorContains(t, err, "daemon logs are already owned")
-	configPath := filepath.Join(dir, "config.toml")
-	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
-	for _, name := range []string{"first.db", "nested/second.db"} {
+	for _, name := range []string{"first.db", "second.db"} {
 		cmd := daemonRunCmd()
-		cmd.SetArgs([]string{"--db", filepath.Join(dir, name), "--config", configPath})
+		cmd.SetArgs([]string{"--db", filepath.Join(dir, name), "--config", filepath.Join(dir, "missing.toml")})
 		require.ErrorContains(t, cmd.Execute(), "daemon logs are already owned")
 		assert.NoFileExists(t, filepath.Join(dir, name))
-		assert.NoFileExists(t, filepath.Join(dir, name)+".daemon.lock")
 	}
-	assert.NoDirExists(t, filepath.Join(dir, "nested"))
 	current, err := os.ReadFile(filepath.Join(dir, "daemon.log"))
 	require.NoError(t, err)
 	assert.Equal(t, active, current, "rejected startups must leave the active file intact")

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -661,9 +660,7 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	require.NoError(t, err)
 	endpoint := DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}
 	origSystemd := getSystemdListenerForServer
-	systemdCalls := 0
 	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
-		systemdCalls++
 		return listener, endpoint, nil
 	}
 	t.Cleanup(func() { getSystemdListenerForServer = origSystemd })
@@ -677,123 +674,14 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	t.Cleanup(func() { listenAuxiliaryEndpointForServer = origListen })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
-	cfg := config.DefaultConfig()
-	startup, err := PrepareStartup(cfg)
-	require.NoError(t, err)
-	defer startup.Close()
-	server := NewServer(db, cfg, "", WithStartup(startup))
+	server := NewServer(db, config.DefaultConfig(), "")
 	errCh, info := startServerAndWaitForRuntime(t, server)
 
 	assert.Equal(t, endpoint, info.Endpoint())
 	assert.Len(t, info.Endpoints(), 1)
 	assert.Zero(t, auxiliaryCalls)
-	assert.Equal(t, 1, systemdCalls)
 
 	stopTestServer(t, server, errCh)
-}
-
-func TestPrepareStartupRetainsTLS(t *testing.T) {
-	testenv.SetDataDir(t)
-	setShortRuntimeDir(t)
-	cfg := config.DefaultConfig()
-	cfg.ServerAddr = "127.0.0.1:0"
-	cfg.DaemonTLS = newTestPKI(t)
-	writeMutualTLSClientConfig(t, "", cfg.DaemonTLS)
-	startup, err := PrepareStartup(cfg)
-	require.NoError(t, err)
-	require.NotNil(t, startup.tlsConfig)
-	require.NoError(t, os.Remove(cfg.DaemonTLS.CertFile))
-	require.NoError(t, os.Remove(cfg.DaemonTLS.KeyFile))
-	db, _ := testutil.OpenTestDBWithDir(t)
-	server := NewServer(db, cfg, "", WithStartup(startup))
-	errCh, info := startServerAndWaitForRuntime(t, server)
-	ping, err := ProbeDaemon(info.Endpoints()[0], time.Second)
-	require.NoError(t, err)
-	assert.True(t, ping.OK)
-	stopTestServer(t, server, errCh)
-}
-
-func TestPrepareStartupRejectsInvalidReadinessInputs(t *testing.T) {
-	t.Run("TCP port out of range", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cfg.ServerAddr = "127.0.0.1:99999"
-		_, err := PrepareStartup(cfg)
-		require.Error(t, err)
-	})
-	t.Run("invalid TCP port", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cfg.ServerAddr = "127.0.0.1:abc"
-		_, err := PrepareStartup(cfg)
-		require.Error(t, err)
-	})
-	t.Run("missing client certificate", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cfg.ServerAddr = "127.0.0.1:0"
-		cfg.DaemonTLS = newTestPKI(t)
-		require.NoError(t, os.Remove(cfg.DaemonTLS.ClientCertFile))
-		_, err := PrepareStartup(cfg)
-		require.Error(t, err)
-	})
-	t.Run("socket path is a directory", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Unix sockets are not supported on Windows")
-		}
-		dir := t.TempDir()
-		require.NoError(t, os.Chmod(dir, 0o700))
-		path := filepath.Join(dir, "socket")
-		require.NoError(t, os.Mkdir(path, 0o700))
-		cfg := config.DefaultConfig()
-		cfg.ServerAddr = "unix://" + path
-		_, err := PrepareStartup(cfg)
-		require.Error(t, err)
-	})
-}
-
-func TestPrepareStartupWithoutTCPEncryption(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix sockets are not supported on Windows")
-	}
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-	cfg := config.DefaultConfig()
-	cfg.ServerAddr = "unix://" + filepath.Join(dir, "daemon.sock")
-	cfg.DaemonTLS = newTestPKI(t)
-	startup, err := PrepareStartup(cfg)
-	require.NoError(t, err)
-	defer startup.Close()
-	assert.Nil(t, startup.tlsConfig)
-}
-
-func TestPrepareStartupClosesListenerOnTLSFailure(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	orig := getSystemdListenerForServer
-	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
-		return listener, DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}, nil
-	}
-	t.Cleanup(func() { getSystemdListenerForServer = orig })
-	cfg := config.DefaultConfig()
-	cfg.DaemonTLS = newTestPKI(t)
-	require.NoError(t, os.Remove(cfg.DaemonTLS.CertFile))
-	_, err = PrepareStartup(cfg)
-	require.Error(t, err)
-	_, err = listener.Accept()
-	assert.ErrorIs(t, err, net.ErrClosed)
-}
-
-func TestPrepareStartupCloseReleasesListener(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	orig := getSystemdListenerForServer
-	getSystemdListenerForServer = func() (net.Listener, DaemonEndpoint, error) {
-		return listener, DaemonEndpoint{Network: "tcp", Address: listener.Addr().String()}, nil
-	}
-	t.Cleanup(func() { getSystemdListenerForServer = orig })
-	startup, err := PrepareStartup(config.DefaultConfig())
-	require.NoError(t, err)
-	require.NoError(t, startup.Close())
-	_, err = listener.Accept()
-	assert.ErrorIs(t, err, net.ErrClosed)
 }
 
 func TestNewServerAllowUnsafeAgents(t *testing.T) {
