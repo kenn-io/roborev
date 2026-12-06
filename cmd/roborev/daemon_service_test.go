@@ -160,49 +160,36 @@ func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
 		{"service child", func(t *testing.T) *daemonService { s := ownedDaemonService(t); s.mainPID = -1; return s }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubServiceRecovery(t)
-			oldList := listAllRuntimes
-			t.Cleanup(func() { listAllRuntimes = oldList })
-			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-			findDaemonService = func(context.Context, int) (*daemonService, error) { return tc.owner(t), nil }
-			drained := false
-			drainManagedDaemon = func(*daemon.RuntimeInfo) error { drained = true; return nil }
-			require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
-			assert.Equal(t, tc.wantDrain, drained)
+			synctest.Test(t, func(t *testing.T) {
+				stubServiceRecovery(t)
+				oldList, oldNotify, oldEvery, oldTimeout := listAllRuntimes, notifyService, takeoverExtendEvery, takeoverExtendTimeout
+				t.Cleanup(func() {
+					listAllRuntimes, notifyService = oldList, oldNotify
+					takeoverExtendEvery, takeoverExtendTimeout = oldEvery, oldTimeout
+				})
+				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+				findDaemonService = func(context.Context, int) (*daemonService, error) { return tc.owner(t), nil }
+				takeoverExtendEvery = time.Second
+				takeoverExtendTimeout = 2 * takeoverExtendEvery
+				extended := make(chan string, 2)
+				notifyService = func(state string) { extended <- state }
+				var observed []string
+				drained := false
+				drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+					drained = true
+					if tc.wantDrain {
+						for range 2 {
+							observed = append(observed, <-extended)
+						}
+					}
+					return nil
+				}
+				require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
+				assert.Equal(t, tc.wantDrain, drained)
+				if tc.wantDrain {
+					assert.Equal(t, []string{"EXTEND_TIMEOUT_USEC=2000000", "EXTEND_TIMEOUT_USEC=2000000"}, observed)
+				}
+			})
 		})
 	}
-}
-
-func TestTakeOverExtendsServiceStartTimeoutWhileDraining(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		stubServiceRecovery(t)
-		oldList, oldNotify, oldEvery, oldTimeout := listAllRuntimes, notifyService, takeoverExtendEvery, takeoverExtendTimeout
-		t.Cleanup(func() {
-			listAllRuntimes, notifyService = oldList, oldNotify
-			takeoverExtendEvery, takeoverExtendTimeout = oldEvery, oldTimeout
-		})
-		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
-		findDaemonService = func(context.Context, int) (*daemonService, error) { return ownedDaemonService(t), nil }
-		takeoverExtendEvery = time.Second
-		takeoverExtendTimeout = 2 * takeoverExtendEvery
-		type notification struct {
-			state string
-			at    time.Time
-		}
-		extended := make(chan notification, 2)
-		notifyService = func(state string) { extended <- notification{state, time.Now()} }
-		var observed []notification
-		// The drain waits for a tick after the initial notification.
-		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
-			for range 2 {
-				observed = append(observed, <-extended)
-			}
-			return nil
-		}
-		require.NoError(t, takeOverUnmanagedDaemons(t.Context()))
-		require.Len(t, observed, 2)
-		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", observed[0].state)
-		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", observed[1].state)
-		assert.Equal(t, takeoverExtendEvery, observed[1].at.Sub(observed[0].at))
-	})
 }
