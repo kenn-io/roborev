@@ -790,12 +790,17 @@ func FoldLabel(nits, unlikely int) string {
 // Markdown renders the summary and every finding. When minSeverity is set and
 // no finding reaches it, the rendering says so before listing the findings so
 // a reader can see why the review passed without losing the content.
-func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false) }
+func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false, 1) }
 
 // FoldedMarkdown hides nits and unlikely findings while preserving their numbers.
-func (r Document) FoldedMarkdown(minSeverity string) string { return r.markdown(minSeverity, true) }
+func (r Document) FoldedMarkdown(minSeverity string) string { return r.markdown(minSeverity, true, 1) }
 
-func (r Document) markdown(minSeverity string, fold bool) string {
+// MarkdownFrom renders a document with the given first finding number.
+func (r Document) MarkdownFrom(minSeverity string, firstFinding int) string {
+	return r.markdown(minSeverity, false, firstFinding)
+}
+
+func (r Document) markdown(minSeverity string, fold bool, firstFinding int) string {
 	if r.Legacy != nil {
 		return "**Unstructured historical review.** Finding counts are unavailable.\n\n" + r.Legacy.Markdown
 	}
