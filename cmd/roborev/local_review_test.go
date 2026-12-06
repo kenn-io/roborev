@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -17,6 +22,55 @@ import (
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestLocalReviewSessionContextHonorsRepositoryOptOut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			SHAs []string `json:"shas"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.SHAs) != 1 {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"commits":[{"sha":%q,"links":[{"sha":%q,"session_id":"codex:local"}]}]}`, request.SHAs[0], request.SHAs[0])
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name, repoConfig string
+		wantContext      bool
+	}{
+		{name: "enabled", wantContext: true},
+		{name: "repository opt out", repoConfig: "[session_context]\nmode = \"off\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewTestRepoWithCommit(t)
+			sha := repo.CommitFile("feature.txt", "new\n", "feature\n\nAgent-Session: codex:local")
+			if tc.repoConfig != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte(tc.repoConfig), 0o644))
+			}
+			dataDir := testenv.SetDataDir(t)
+			agentName := "acp.test-local-session-" + strings.ReplaceAll(tc.name, " ", "-")
+			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("default_agent = \"test\"\n[session_context]\nmode = \"on\"\n[agentsview]\nurl = \""+server.URL+"\"\n"), 0o600))
+			var captured string
+			a := &agent.FakeAgent{NameStr: agentName, ReviewFn: func(_ context.Context, _, _ string, prompt string, _ io.Writer) (string, error) {
+				captured = prompt
+				return `{"schema_version":4,"verdict":"pass","summary":"No findings.","findings":[]}`, nil
+			}}
+			agent.RegisterForTest(t, a)
+			cmd := reviewCmd()
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", agentName, sha})
+			require.NoError(t, cmd.Execute())
+			if tc.wantContext {
+				assert.Contains(t, captured, "Agent Session Context")
+			} else {
+				assert.NotContains(t, captured, "Agent Session Context")
+			}
+		})
+	}
+}
 
 // reviewHarness encapsulates a test git repo, cobra command, and output buffer.
 type reviewHarness struct {
