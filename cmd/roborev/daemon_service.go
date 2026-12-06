@@ -10,11 +10,61 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	systemd "github.com/coreos/go-systemd/v22/daemon"
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func takeOverFromUnmanagedDaemon(ctx context.Context, lockErr error) error {
+	if !errors.Is(lockErr, errDaemonLogsOwned) {
+		return lockErr
+	}
+	pid := os.Getpid()
+	owner, err := findDaemonService(ctx, pid)
+	if err != nil || owner == nil || owner.mainPID != pid {
+		return lockErr
+	}
+	runtimes, err := liveDaemonRuntimes()
+	if err != nil {
+		return lockErr
+	}
+	holders := make([]*daemon.RuntimeInfo, 0, len(runtimes))
+	for _, info := range runtimes {
+		if info.PID == pid {
+			continue
+		}
+		owner, err := findDaemonService(ctx, info.PID)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || owner != nil {
+			return lockErr
+		}
+		holders = append(holders, info)
+	}
+	if len(holders) == 0 {
+		return lockErr
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			_, _ = notifyService(false, "EXTEND_TIMEOUT_USEC=90000000")
+			select {
+			case <-ticker.C:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	return stopDaemonSnapshotWithMessage(holders, drainManagedDaemon, os.Stderr, daemonShutdownWaitMessage)
+}
 
 type daemonService struct {
 	unit, executable string
@@ -48,6 +98,7 @@ var (
 	serviceMainPID     = userServiceMainPID
 	startDaemonService = startUserService
 	drainManagedDaemon = daemon.KillDaemon
+	notifyService      = systemd.SdNotify
 )
 
 // supported reports unit settings that a service start cannot replace safely.

@@ -336,7 +336,13 @@ func daemonRunCmd() *cobra.Command {
 
 			closeLogs, err := setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
 			if err != nil {
-				return err
+				if err := takeOverFromUnmanagedDaemon(cmd.Context(), err); err != nil {
+					return err
+				}
+				closeLogs, err = setupDaemonLogging(config.DataDir(), os.Stderr, maxDaemonLogBytes)
+				if err != nil {
+					return err
+				}
 			}
 			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
 			log.Printf("Starting roborev daemon (version %s)...", version.Version)

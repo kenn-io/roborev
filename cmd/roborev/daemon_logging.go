@@ -15,6 +15,8 @@ import (
 
 const maxDaemonLogBytes = 10 * 1024 * 1024
 
+var errDaemonLogsOwned = errors.New("daemon logs are already owned by a daemon")
+
 // daemonLogFile is owned by the standard logger, which serializes writes.
 // setupDaemonLogging restores the logger before closing its file.
 type daemonLogFile struct {
@@ -74,7 +76,7 @@ func setupDaemonLogging(dir string, stderr io.Writer, maxBytes int64) (_ func() 
 		return nil, errors.Join(fmt.Errorf("lock daemon logs: %w", err), owner.Close())
 	}
 	if !locked {
-		return nil, errors.Join(fmt.Errorf("daemon logs are already owned by a daemon: %s", dir), owner.Close())
+		return nil, errors.Join(fmt.Errorf("%w: %s", errDaemonLogsOwned, dir), owner.Close())
 	}
 	defer func() {
 		if setupErr != nil {
