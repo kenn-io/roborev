@@ -674,7 +674,11 @@ func TestServerSocketActivationSkipsAuxiliaryListener(t *testing.T) {
 	t.Cleanup(func() { listenAuxiliaryEndpointForServer = origListen })
 
 	db, _ := testutil.OpenTestDBWithDir(t)
-	server := NewServer(db, config.DefaultConfig(), "")
+	cfg := config.DefaultConfig()
+	startup, err := PrepareStartup(cfg)
+	require.NoError(t, err)
+	defer startup.Close()
+	server := NewServer(db, cfg, "", WithStartup(startup))
 	errCh, info := startServerAndWaitForRuntime(t, server)
 
 	assert.Equal(t, endpoint, info.Endpoint())
