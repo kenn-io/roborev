@@ -1061,11 +1061,6 @@ const (
 	DefaultReviewContextCount    = 3
 	DefaultPiJSONSchemaExtension = "npm:@nqbao/pi-json-schema@0.1.1"
 	DefaultAgentQuotaCooldown    = 30 * time.Minute
-	DefaultAgentHookInstruction  = `Triage the review job IDs named in this reminder with the roborev-fix skill,
-and only those IDs. Fix reachable defects with the smallest change that stays
-inside the user's current task, decline or disprove the rest with a recorded
-reason, and ask the user about anything that would grow the task. Then return
-to the work this reminder interrupted.`
 
 	// DefaultHookTimeout bounds how long the post-commit hook waits for the
 	// daemon's enqueue handler before giving up so a stalled daemon never
@@ -1107,13 +1102,13 @@ func DefaultConfig() *Config {
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
 		DroidHook: DroidHookConfig{
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
 		KataContext:  KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
 		KataRubrics:  KataRubricsConfig{Mode: KataModeOff},
