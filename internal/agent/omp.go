@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -43,6 +44,7 @@ type OmpAgent struct {
 	Model     string // bare name (fuzzy match) or provider/model (exact)
 	Reasoning ReasoningLevel
 	Agentic   bool
+	SessionID string // Existing session ID to resume
 }
 
 func NewOmpAgent(command string) *OmpAgent {
@@ -53,8 +55,13 @@ func NewOmpAgent(command string) *OmpAgent {
 }
 
 func (a *OmpAgent) clone(opts ...agentCloneOption) *OmpAgent {
-	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, "", opts...)
-	return &OmpAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic}
+	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, a.SessionID, opts...)
+	return &OmpAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic, SessionID: cfg.SessionID}
+}
+
+// WithSessionID returns a copy of the agent configured to resume a prior session.
+func (a *OmpAgent) WithSessionID(sessionID string) Agent {
+	return a.clone(withClonedSessionID(sessionID))
 }
 
 func (a *OmpAgent) Name() string        { return "omp" }
@@ -107,6 +114,66 @@ func (a *OmpAgent) PlanningCommandLine() string {
 	return a.Command + " " + strings.Join(a.buildArgs(false), " ")
 }
 
+// ompResumeArgs returns the flags that continue sessionID for a run in
+// workDir. It returns no flags for an empty id, and an error when no session
+// file carries the id. omp resumes in the directory recorded in the session
+// and ignores --cwd, so a session recorded in another checkout (a review of a
+// linked worktree, continued from the main checkout) would make omp work in
+// the wrong directory. For such a session --fork copies the earlier
+// conversation into a new session recorded in workDir and leaves the original
+// untouched. --fork is not listed in omp --help; omp's SessionManager.forkFrom
+// implements it.
+func ompResumeArgs(sessionID, workDir string) ([]string, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
+	if err != nil || len(matches) == 0 {
+		return nil, errors.New("omp session not found; cannot resume requested session")
+	}
+	if ompSessionCwd(matches[0]) != filepath.Clean(workDir) {
+		return []string{"--fork", sessionID}, nil
+	}
+	return []string{"--resume", sessionID}, nil
+}
+
+// ompDataDir is the directory holding omp's sessions directory.
+func ompDataDir() string {
+	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".omp", "agent")
+}
+
+// ompSessionCwd returns the directory recorded in the session header of an
+// omp session file, or "" when the file has none. The header is the first
+// line of type "session"; a title line may precede it.
+func ompSessionCwd(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		line, readErr := r.ReadBytes('\n')
+		var header struct {
+			Type string `json:"type"`
+			Cwd  string `json:"cwd"`
+		}
+		if json.Unmarshal(line, &header) == nil && header.Type == "session" {
+			if header.Cwd == "" {
+				return ""
+			}
+			return filepath.Clean(header.Cwd)
+		}
+		if readErr != nil {
+			return ""
+		}
+	}
+}
+
 func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
 	// omp has no mode that ignores project configuration: it reads the
 	// checkout's SYSTEM.md, which replaces its system prompt, and merges its
@@ -150,7 +217,13 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if err != nil {
 		return "", fmt.Errorf("resolve omp working directory: %w", err)
 	}
-	args := append(a.buildArgs(agentic), "--cwd", workDir,
+	args := a.buildArgs(agentic)
+	resumeArgs, err := ompResumeArgs(a.SessionID, workDir)
+	if err != nil {
+		return "", err
+	}
+	args = append(args, resumeArgs...)
+	args = append(args, "--cwd", workDir,
 		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
 	var stream ompStream

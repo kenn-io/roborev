@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -303,4 +304,127 @@ func TestOmpReviewRefusesUntrustedCheckout(t *testing.T) {
 	require.ErrorContains(t, err, "untrusted checkout")
 	// The mock CLI also runs once at creation, so check for a review run.
 	assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start in an untrusted checkout")
+}
+
+// writeOmpSession writes a session file the way omp does: a title line, then
+// the session header that records the directory the session runs in.
+func writeOmpSession(t *testing.T, root, id, cwd string) {
+	t.Helper()
+	dir := filepath.Join(root, "sessions", "--encoded-cwd--")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	content := `{"type":"title","v":1,"title":"review","pad":"   "}` + "\n" +
+		`{"type":"session","version":3,"id":"` + id + `","cwd":` + strconv.Quote(cwd) + `}` + "\n" +
+		`{"type":"model_change","id":"abc"}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "2026-01-02T03-04-05-000Z_"+id+".jsonl"), []byte(content), 0o644))
+}
+
+func TestOmpResumeArgs(t *testing.T) {
+	workDir := t.TempDir()
+	otherDir := t.TempDir()
+	tests := []struct {
+		name      string
+		sessionID string
+		cwd       string // recorded cwd of session "sess-1"; "" writes no session
+		want      []string
+		wantErr   string
+	}{
+		{name: "no session id", sessionID: ""},
+		{name: "matching cwd", sessionID: "sess-1", cwd: workDir, want: []string{"--resume", "sess-1"}},
+		{name: "matching cwd needing clean", sessionID: "sess-1", cwd: workDir + "/.", want: []string{"--resume", "sess-1"}},
+		{name: "different cwd forks", sessionID: "sess-1", cwd: otherDir, want: []string{"--fork", "sess-1"}},
+		{name: "session not found", sessionID: "missing", cwd: workDir, wantErr: "omp session not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			if tt.cwd != "" {
+				writeOmpSession(t, root, "sess-1", tt.cwd)
+			}
+			got, err := ompResumeArgs(tt.sessionID, workDir)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {
+	assert := assert.New(t)
+	orig := NewOmpAgent("omp-cmd").WithModel("anthropic/claude-sonnet-4-5").WithReasoning(ReasoningThorough).WithAgentic(true).(*OmpAgent)
+	resumed, ok := orig.WithSessionID("sess-1").(*OmpAgent)
+	require.True(t, ok)
+	assert.Equal("sess-1", resumed.SessionID)
+	assert.Equal("omp-cmd", resumed.Command)
+	assert.Equal("anthropic/claude-sonnet-4-5", resumed.Model)
+	assert.Equal(ReasoningThorough, resumed.Reasoning)
+	assert.True(resumed.Agentic)
+	assert.Empty(orig.SessionID)
+	assert.Equal("sess-1", resumed.WithModel("other").(*OmpAgent).SessionID)
+}
+
+func TestOmpReviewContinuesSession(t *testing.T) {
+	tests := []struct {
+		name       string
+		sameCwd    bool
+		wantResume bool
+	}{
+		{name: "session in the run directory", sameCwd: true, wantResume: true},
+		{name: "session in another directory forks", sameCwd: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			workDir := t.TempDir()
+			recorded := t.TempDir()
+			if tt.sameCwd {
+				recorded = workDir
+			}
+			writeOmpSession(t, root, "sess-1", recorded)
+			mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
+
+			a := NewOmpAgent(mock.CmdPath).WithSessionID("sess-1")
+			_, err := a.Review(t.Context(), workDir, "HEAD", "prompt", nil)
+			require.NoError(t, err)
+
+			args := readMockArgs(t, mock.ArgsFile)
+			if tt.wantResume {
+				assert.Equal(t, "sess-1", argAfter(args, "--resume"))
+				assert.NotContains(t, args, "--fork")
+			} else {
+				assert.Equal(t, "sess-1", argAfter(args, "--fork"))
+				assert.NotContains(t, args, "--resume")
+			}
+		})
+	}
+}
+
+// A read-only review (a rebuttal assessment) must keep the session while
+// dropping write tools, even for an agentic agent with unsafe agents enabled.
+func TestOmpReadOnlyReviewKeepsSession(t *testing.T) {
+	withUnsafeAgents(t, true)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	workDir := t.TempDir()
+	writeOmpSession(t, root, "sess-1", workDir)
+	mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, Version: ompVersionOutput, StdoutLines: strings.Split(ompReviewStream, "\n")})
+
+	a := NewOmpAgent(mock.CmdPath).WithAgentic(true).(*OmpAgent).WithSessionID("sess-1")
+	ro, ok := a.(ReadOnlyReviewAgent)
+	require.True(t, ok)
+	require.True(t, ro.SupportsReadOnlyReview())
+	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
+	require.NoError(t, err)
+
+	args := readMockArgs(t, mock.ArgsFile)
+	assert := assert.New(t)
+	assert.Contains(args, "--no-tools")
+	assert.Equal("read,grep,glob", argAfter(args, "--tools"))
+	assert.Equal("always-ask", argAfter(args, "--approval-mode"))
+	assert.Equal("sess-1", argAfter(args, "--resume"))
+	assert.NotContains(args, "yolo")
 }

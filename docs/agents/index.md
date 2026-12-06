@@ -539,8 +539,18 @@ that reaches omp's cost cap goes to the backup agent, or fails, without retries.
 
 roborev refuses to run omp on untrusted checkouts; see
 [Agent configuration in the pull request](/docs/integrations/github/#agent-configuration-in-the-pull-request).
-omp has no session resume, rebuttal, or structured-output (schema) review or
-classification support in roborev.
+omp has no structured-output (schema) review or classification support in
+roborev.
+
+omp resumes sessions with `--resume`. roborev uses this for branch session
+reuse, `roborev fix` retries, and rebuttals.
+
+- omp resumes a session in the directory where it was recorded and ignores
+    `--cwd`. When a run uses another checkout, such as a review of a linked
+    worktree continued from the main checkout, roborev forks the session into
+    the run's directory with `--fork`. omp continues the earlier conversation
+    there and saves it as a new session, leaving the original unchanged.
+- If the session ID has no session file, the run fails.
 
 ## Grok Build
 
