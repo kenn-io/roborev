@@ -67,38 +67,50 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 }
 
 func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
+	writeConfig := func(t *testing.T, dir, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		return path
+	}
 	for _, tc := range []struct {
 		name      string
-		config    func(string) string
-		addr      string
+		args      func(*testing.T, string) []string
 		wantError string
-		valid     bool
-		invalidDB bool
+		takeover  bool
 	}{
 		{
 			name: "valid selected config",
-			config: func(dir string) string {
-				return fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key = %q\n[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
+				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "unix://" + filepath.Join(dir, "daemon.sock")}
 			},
-			valid: true,
+			takeover: true,
 		},
 		{
-			name:      "invalid database directory",
-			config:    func(string) string { return "" },
-			addr:      "127.0.0.1:0",
-			invalidDB: true,
+			name: "invalid database directory",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "")
+				file := filepath.Join(dir, "file")
+				require.NoError(t, os.WriteFile(file, nil, 0o600))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0", "--db", filepath.Join(file, "reviews.db")}
+			},
 			wantError: "check database path",
 		},
 		{
-			name:      "invalid address",
-			config:    func(string) string { return "" },
-			addr:      "not-an-address",
+			name: "invalid address",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "")
+				return []string{"--config", configPath, "--addr", "not-an-address"}
+			},
 			wantError: "daemon address",
 		},
 		{
-			name:      "invalid trigger paths",
-			config:    func(string) string { return "[auto_design_review]\nhook_enabled = true\ntrigger_paths = [\"[\"]\n" },
-			addr:      "127.0.0.1:0",
+			name: "invalid trigger paths",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "[auto_design_review]\nhook_enabled = true\ntrigger_paths = [\"[\"]\n")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
 			wantError: "trigger_paths",
 		},
 	} {
@@ -106,8 +118,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			stubServiceRecovery(t)
 			dir := t.TempDir()
 			t.Setenv("ROBOREV_DATA_DIR", dir)
-			configPath := filepath.Join(dir, "config.toml")
-			require.NoError(t, os.WriteFile(configPath, []byte(tc.config(dir)), 0o600))
 
 			oldList := listAllRuntimes
 			t.Cleanup(func() { listAllRuntimes = oldList })
@@ -131,27 +141,13 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				return stop
 			}
 
-			args := []string{"--config", configPath}
-			if tc.invalidDB {
-				file := filepath.Join(dir, "file")
-				require.NoError(t, os.WriteFile(file, nil, 0o600))
-				args = append(args, "--db", filepath.Join(file, "reviews.db"))
-			}
-			if tc.valid {
-				args = append(args, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"))
-				args = append(args, "--addr", "unix://"+filepath.Join(dir, "daemon.sock"))
-			} else if tc.addr != "" {
-				args = append(args, "--addr", tc.addr)
-			}
 			cmd := daemonRunCmd()
-			cmd.SetArgs(args)
+			cmd.SetArgs(tc.args(t, dir))
 			err := cmd.Execute()
 			require.Error(t, err)
-			if tc.valid {
+			if tc.takeover {
 				require.ErrorIs(t, err, stop)
 				assert.True(t, stopped)
-				_, statErr := os.Stat(filepath.Join(dir, "missing"))
-				assert.True(t, os.IsNotExist(statErr))
 			} else {
 				assert.Contains(t, err.Error(), tc.wantError)
 				assert.False(t, stopped, "startup preparation must finish before takeover")

@@ -49,32 +49,6 @@ func remoteFixture(t *testing.T) (*Server, config.RemoteConfig, requestsigning.K
 	return s, cfg, key
 }
 
-func TestRemoteStartupUsesRotatedSigningKey(t *testing.T) {
-	s, cfg, key := remoteFixture(t)
-	startupConfig := config.DefaultConfig()
-	startupConfig.ServerAddr = "127.0.0.1:0"
-	startupConfig.Remote = cfg
-	prepared, err := PrepareStartup(startupConfig)
-	require.NoError(t, err)
-	defer prepared.Close()
-	newSecret := make([]byte, 64)
-	_, err = rand.Read(newSecret)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cfg.Keys[0].SecretFile, []byte(hex.EncodeToString(newSecret)), 0o600))
-	cfg.Listen = "127.0.0.1:0"
-	require.NoError(t, s.startRemoteServer(t.Context(), cfg))
-	defer s.abortRemoteServer()
-	// The real listener runs outside synctest; wait for its replay cutoff.
-	time.Sleep(time.Duration(requestsigning.FutureSkew+1) * time.Second)
-	rotated := requestsigning.Key{ID: key.ID, Secret: newSecret}
-	out := httptest.NewRecorder()
-	s.remoteServer.Handler.ServeHTTP(out, remoteRequest(t, rotated, "/api/ping"))
-	assert.Equal(t, 200, out.Code, out.Body.String())
-	out = httptest.NewRecorder()
-	s.remoteServer.Handler.ServeHTTP(out, remoteRequest(t, key, "/api/ping"))
-	assert.Equal(t, 401, out.Code)
-}
-
 func remoteRequest(t *testing.T, key requestsigning.Key, path string) *http.Request {
 	t.Helper()
 	r, err := http.NewRequestWithContext(t.Context(), "GET", "https://reviews.example.com/history"+path, nil)

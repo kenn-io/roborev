@@ -29,8 +29,22 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		require.ErrorContains(t, err, "load daemon_tls server certificate")
 	})
 	t.Run("missing remote signing secret", func(t *testing.T) {
-		_, remote, _ := remoteFixture(t)
-		remote.Keys[0].SecretFile = filepath.Join(t.TempDir(), "missing.key")
+		remote := config.RemoteConfig{
+			Enabled:           true,
+			ExternalURL:       "https://reviews.example.com",
+			TrustedProxy:      true,
+			MaxHeaderBytes:    8192,
+			MaxConcurrent:     1,
+			ReadHeaderTimeout: "5s",
+			ReadTimeout:       "30s",
+			RequestTimeout:    "1m",
+			Keys: []config.RemoteSigningKey{{
+				ID:         "reader",
+				SecretFile: filepath.Join(t.TempDir(), "missing.key"),
+				Grants:     []string{"history:read"},
+				AllRepos:   true,
+			}},
+		}
 		cfg := config.DefaultConfig()
 		cfg.ServerAddr = "127.0.0.1:0"
 		cfg.Remote = remote
