@@ -27,6 +27,13 @@ All notable changes to roborev, grouped by minor release.
     version. When the user paused or asked to see findings first, the flow ends
     waiting for their decision instead of returning to other work.
 
+**Bug fixes**
+
+- On Linux, `roborev daemon restart` and `roborev update` restart a daemon owned
+    by a systemd user service through its unit, as macOS does with LaunchAgents.
+    Before, they started a separate daemon outside the unit that stopped when
+    the terminal or agent session that ran the command ended.
+
 ## 0.77.0
 
 <small>2026-12-01</small>

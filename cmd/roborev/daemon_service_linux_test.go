@@ -531,32 +531,35 @@ func TestUserServiceCommandsNeverRestart(t *testing.T) {
 	assert.Equal(t, [][]string{{"start", "--", "fixture.service"}, {"show", "--property=MainPID", "--", "fixture.service"}}, *calls)
 }
 
-func TestSystemdRestartKeepsDetachedWorkflow(t *testing.T) {
+func TestSystemdRestartThroughUnit(t *testing.T) {
 	stubServiceRecovery(t)
+	info := &daemon.RuntimeInfo{PID: os.Getpid()}
 	oldList := listAllRuntimes
 	t.Cleanup(func() { listAllRuntimes = oldList })
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return []*daemon.RuntimeInfo{{PID: os.Getpid()}}, nil
-	}
-	lookups, starts := 0, 0
-	findDaemonService = func(context.Context, int) (*daemonService, error) {
-		lookups++
-		return &daemonService{unit: "fixture.service", serviceType: "exec", mainPID: os.Getpid()}, nil
-	}
-	startDaemonService = func(context.Context, string) error {
-		starts++
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+	owner := ownedDaemonService(t)
+	owner.unit = "fixture.service"
+	findDaemonService = func(context.Context, int) (*daemonService, error) { return owner, nil }
+	var calls []string
+	drainManagedDaemon = func(got *daemon.RuntimeInfo) error {
+		assert.Same(t, info, got)
+		calls = append(calls, "drain")
 		return nil
 	}
-	var calls []string
+	startDaemonService = func(_ context.Context, unit string) error {
+		assert.Equal(t, owner.unit, unit)
+		calls = append(calls, "start")
+		return nil
+	}
+	serviceMainPID = func(context.Context, string) (int, error) { return 200, nil }
+	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 200}, nil }
 	withDaemonCommandDependencies(t,
 		func() error { calls = append(calls, "ensure"); return nil },
-		func() error { calls = append(calls, "stop"); return nil },
+		func() error { calls = append(calls, "detached stop"); return nil },
 		func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
 	)
 	cmd := daemonCmd()
 	cmd.SetArgs([]string{"restart"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
-	assert.Equal(t, []string{"stop", "ensure"}, calls)
-	assert.Zero(t, lookups)
-	assert.Zero(t, starts)
+	assert.Equal(t, []string{"drain", "start"}, calls)
 }
