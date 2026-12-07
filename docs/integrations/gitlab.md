@@ -392,6 +392,7 @@ Subgroup paths are supported: `--gl-repo group/subgroup/project`.
 | `--reasoning <level>` | Legacy or exact reasoning level; see [Reasoning Levels](/docs/configuration/#reasoning-levels) |
 | `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--synthesis-agent <name>` | Agent for combining multi-job results |
+| `--synthesis-model <model>` | Model for combining multi-job results (overrides project and `[ci]` config) |
 
 Forge detection precedence, highest first:
 

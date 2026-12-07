@@ -359,7 +359,7 @@ func ResolveCISynthesis(
 	panel := PanelSpec{}
 	if globalCfg != nil {
 		panel.SynthesisAgent = globalCfg.CI.SynthesisAgent
-		panel.SynthesisModel = ResolveCISynthesisModel(globalCfg)
+		panel.SynthesisModel = ResolveCISynthesisModel("", globalCfg)
 		panel.SynthesisBackupAgent = globalCfg.CI.SynthesisBackupAgent
 	}
 	synth, err := resolveSynthesisFromConfig(panel, repoCfg, globalCfg)
