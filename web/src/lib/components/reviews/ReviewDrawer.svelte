@@ -249,9 +249,7 @@
       {#if selectedJob?.command_line}
         <div class="command-line">
           <span>Command</span>
-          <div class="command-box">
-            <CopyCommand command={selectedJob.command_line} width="fill" />
-          </div>
+          <CopyCommand command={selectedJob.command_line} width="fill" />
         </div>
       {/if}
 
@@ -489,28 +487,16 @@
 
   .command-line {
     display: flex;
-    align-items: flex-start;
+    align-items: baseline;
     gap: 8px;
     margin-top: 4px;
     font-size: var(--font-size-xs);
     color: var(--text-secondary);
   }
 
-  .command-box {
-    flex: 1;
-    min-width: 0;
+  .command-line :global(.kit-copy-command__text) {
     max-height: 6rem;
     overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--text-muted) transparent;
-  }
-
-  :global(.review-drawer .kit-bottom-dock__header > .kit-icon-button) {
-    align-self: flex-start;
-  }
-
-  .command-line > span {
-    padding-top: calc(var(--space-3) + 1px);
   }
 
   .panel-line {
