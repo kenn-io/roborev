@@ -916,32 +916,33 @@ type CostEnvelope struct {
 
 type DaemonStatus struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                *string           `json:"$schema,omitempty"`
-	ActiveSnoozes         []AgentHookSnooze `json:"active_snoozes" validate:"required"`
-	ActiveWorkers         int64             `json:"active_workers"`
-	Address               *string           `json:"address,omitempty"`
-	AppliedJobs           int64             `json:"applied_jobs"`
-	AutoDesign            *AutoDesignStatus `json:"auto_design,omitempty"`
-	CanceledJobs          int64             `json:"canceled_jobs"`
-	CompletedJobs         int64             `json:"completed_jobs"`
-	ConfigReloadCounter   *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
-	ConfigReloadedAt      *string           `json:"config_reloaded_at,omitempty"`
-	FailedJobs            int64             `json:"failed_jobs"`
-	MachineID             *uuid.UUID        `json:"machine_id,omitempty"`
-	MaxWorkers            int64             `json:"max_workers"`
-	Network               *string           `json:"network,omitempty"`
-	Port                  *int64            `json:"port,omitempty"`
-	QueuePaused           bool              `json:"queue_paused"`
-	QueuedJobs            int64             `json:"queued_jobs"`
-	RebasedJobs           int64             `json:"rebased_jobs"`
-	ReviewAgentsAvailable bool              `json:"review_agents_available"`
-	RunningJobs           int64             `json:"running_jobs"`
-	SkippedJobs           int64             `json:"skipped_jobs"`
-	UpdateDrainExpiresAt  *string           `json:"update_drain_expires_at,omitempty"`
-	UpdateDrainPolicy     *string           `json:"update_drain_policy,omitempty"`
-	UpdateDraining        bool              `json:"update_draining"`
-	Version               string            `json:"version" validate:"required"`
-	WebCapabilities       []string          `json:"web_capabilities" validate:"required"`
+	Schema                         *string           `json:"$schema,omitempty"`
+	ActiveSnoozes                  []AgentHookSnooze `json:"active_snoozes" validate:"required"`
+	ActiveWorkers                  int64             `json:"active_workers"`
+	Address                        *string           `json:"address,omitempty"`
+	AppliedJobs                    int64             `json:"applied_jobs"`
+	AutoDesign                     *AutoDesignStatus `json:"auto_design,omitempty"`
+	AutomaticReviewAgentsAvailable bool              `json:"automatic_review_agents_available"`
+	CanceledJobs                   int64             `json:"canceled_jobs"`
+	CompletedJobs                  int64             `json:"completed_jobs"`
+	ConfigReloadCounter            *int64            `json:"config_reload_counter,omitempty" validate:"omitempty,gte=0"`
+	ConfigReloadedAt               *string           `json:"config_reloaded_at,omitempty"`
+	FailedJobs                     int64             `json:"failed_jobs"`
+	MachineID                      *uuid.UUID        `json:"machine_id,omitempty"`
+	MaxWorkers                     int64             `json:"max_workers"`
+	Network                        *string           `json:"network,omitempty"`
+	Port                           *int64            `json:"port,omitempty"`
+	QueuePaused                    bool              `json:"queue_paused"`
+	QueuedJobs                     int64             `json:"queued_jobs"`
+	RebasedJobs                    int64             `json:"rebased_jobs"`
+	ReviewAgentsAvailable          bool              `json:"review_agents_available"`
+	RunningJobs                    int64             `json:"running_jobs"`
+	SkippedJobs                    int64             `json:"skipped_jobs"`
+	UpdateDrainExpiresAt           *string           `json:"update_drain_expires_at,omitempty"`
+	UpdateDrainPolicy              *string           `json:"update_drain_policy,omitempty"`
+	UpdateDraining                 bool              `json:"update_draining"`
+	Version                        string            `json:"version" validate:"required"`
+	WebCapabilities                []string          `json:"web_capabilities" validate:"required"`
 }
 
 func (d DaemonStatus) Validate() error {
@@ -1018,7 +1019,7 @@ type DoctorAgentsOutputBody struct {
 	// Agents Every agent the daemon knows
 	Agents []Diagnosis `json:"agents" validate:"required"`
 
-	// HookTools CLI tools that configured kata and beads hooks run, resolved on the daemon PATH
+	// HookTools CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH
 	HookTools []Diagnosis `json:"hook_tools" validate:"required"`
 
 	// Panels Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review
@@ -1035,6 +1036,7 @@ type DoctorAgentsOutputBody struct {
 
 	// Requested The requested agent names, resolved by the daemon; unknown names report an error
 	Requested     []Diagnosis          `json:"requested" validate:"required"`
+	RubricSetup   *DoctorRubricSetup   `json:"rubric_setup,omitempty"`
 	UsageProvider *DoctorUsageProvider `json:"usage_provider,omitempty"`
 }
 
@@ -1080,6 +1082,13 @@ func (d DoctorAgentsOutputBody) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Requested[%d]", i), err)
+			}
+		}
+	}
+	if d.RubricSetup != nil {
+		if v, ok := any(d.RubricSetup).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RubricSetup", err)
 			}
 		}
 	}
@@ -1145,6 +1154,24 @@ type DoctorPanelMember struct {
 }
 
 func (d DoctorPanelMember) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
+type DoctorRubricSetup struct {
+	// ErrorData Safe binding or health error
+	ErrorData *string `json:"error,omitempty"`
+
+	// Mode Resolved rubric archiving mode
+	Mode string `json:"mode" validate:"required"`
+
+	// Project Bound Kata project
+	Project *string `json:"project,omitempty"`
+
+	// State Diagnostic state
+	State string `json:"state" validate:"required"`
+}
+
+func (d DoctorRubricSetup) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(d))
 }
 
@@ -3559,6 +3586,7 @@ type PanelSummary struct {
 	FirstStartedAt      *time.Time `json:"first_started_at,omitempty"`
 	MembersCanceled     int64      `json:"members_canceled"`
 	MembersCostComplete *bool      `json:"members_cost_complete,omitempty"`
+	MembersCostKnown    *bool      `json:"members_cost_known,omitempty"`
 	MembersCostUsd      *float64   `json:"members_cost_usd,omitempty"`
 	MembersFailed       int64      `json:"members_failed"`
 	MembersSkipped      int64      `json:"members_skipped"`
@@ -5402,11 +5430,12 @@ func (w WebRepositories) Validate() error {
 }
 
 type WebRepository struct {
-	HeadSha     *string `json:"head_sha,omitempty"`
-	HeadSubject *string `json:"head_subject,omitempty"`
-	Name        string  `json:"name" validate:"required"`
-	Paused      bool    `json:"paused"`
-	RootPath    string  `json:"root_path" validate:"required"`
+	HeadSha        *string `json:"head_sha,omitempty"`
+	HeadSubject    *string `json:"head_subject,omitempty"`
+	Name           string  `json:"name" validate:"required"`
+	Paused         bool    `json:"paused"`
+	PostCommitHook bool    `json:"post_commit_hook"`
+	RootPath       string  `json:"root_path" validate:"required"`
 }
 
 func (w WebRepository) Validate() error {
@@ -5415,8 +5444,9 @@ func (w WebRepository) Validate() error {
 
 type WebRepositoryAddInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	Path   string  `json:"path" validate:"required"`
+	Schema    *string `json:"$schema,omitempty"`
+	ExactRoot *bool   `json:"exact_root,omitempty"`
+	Path      string  `json:"path" validate:"required"`
 }
 
 func (w WebRepositoryAddInputBody) Validate() error {

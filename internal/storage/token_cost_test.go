@@ -908,3 +908,32 @@ func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM token_cost_lookups`).Scan(&count))
 	assert.Equal(t, 0, count)
 }
+
+func TestBackfillCostListener(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	_, jobs := seedJobs(t, db, "/tmp/cost-listener", 1)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	var events []int64
+	db.SetUsageStoredListener(func(jobID int64) {
+		_, err := db.GetJobMetadataContext(t.Context(), jobID)
+		require.NoError(t, err)
+		events = append(events, jobID)
+	})
+	price := `{"total_output_tokens":10,"has_cost":true,"cost_usd":0.25}`
+	write := TokenUsageWrite{JobID: jobs[0].ID, TokenUsageJSON: price}
+	updated, err := db.BackfillJobTokenUsageIfCurrent(write)
+	require.NoError(t, err)
+	require.True(t, updated)
+	assert.Equal(t, []int64{jobs[0].ID}, events)
+	updated, err = db.BackfillJobTokenUsageIfCurrent(write)
+	require.NoError(t, err)
+	assert.False(t, updated)
+	write.ExpectedTokenUsage = price
+	updated, err = db.BackfillJobTokenUsageIfCurrent(write)
+	require.NoError(t, err)
+	assert.True(t, updated)
+	assert.Len(t, events, 1)
+}

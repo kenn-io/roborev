@@ -674,6 +674,44 @@ To file failed reviews and review findings back into Kata, configure a
 `type = "kata"` review hook. See
 [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration).
 
+#### Explicit Kata Connection
+
+The global `[integrations.kata]` settings configure an explicit API endpoint and
+credential. These settings are accepted only in `~/.roborev/config.toml`; a
+repository cannot choose where the credential is sent. The API client is
+available, but existing review, hook, and goal workflows still use the Kata CLI.
+Enabling these settings does not redirect those workflows yet.
+
+```toml
+# ~/.roborev/config.toml
+[integrations.kata]
+enabled = true
+endpoint = "https://kata.example.com"
+api_key_file = "~/.config/roborev/kata-token"
+default_project = "reviews"
+teammate = "review-bot"
+```
+
+| Global key | Type | Default | Meaning |
+|------------|------|---------|---------|
+| `integrations.kata.enabled` | bool | `false` | Enable the explicit API connection settings |
+| `integrations.kata.endpoint` | string | empty | HTTPS URL, loopback HTTP URL, or absolute `unix:///path/to/socket` URL |
+| `integrations.kata.api_key` | string | empty | Inline bearer credential; masked in config output and omitted from JSON |
+| `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
+| `integrations.kata.default_project` | string | empty | Exact project name used when the workspace has no binding |
+| `integrations.kata.teammate` | string | `roborev` | Configured teammate handle; does not set issue-write attribution |
+
+Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
+plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
+authenticates the connection another way. Endpoint URLs cannot contain userinfo,
+a query, or a fragment.
+
+The teammate value is stored with the connection settings. Issue creation
+records the authenticated principal, or the requested actor `roborev`, under
+Kata's attribution rules. See the
+[Kata integration overview](/docs/integrations/kata/#explicit-api-connection)
+for project selection and compatibility behavior.
+
 ### Workflow-Specific Agent and Model
 
 Use different agents or models depending on the workflow and reasoning level:
@@ -1176,6 +1214,7 @@ opencode_cmd = "/usr/local/bin/opencode-wrapper"
 pi_cmd = "~/bin/pi"
 grok_cmd = "/opt/bin/grok"
 muse_cmd = "/opt/bin/muse"
+omp_cmd = "/opt/bin/omp"
 droid_cmd = "/opt/bin/droid-wrapper"
 ```
 
@@ -1189,6 +1228,7 @@ droid_cmd = "/opt/bin/droid-wrapper"
 | `pi_cmd` | `pi` |
 | `grok_cmd` | `grok` |
 | `muse_cmd` | `muse` |
+| `omp_cmd` | `omp` |
 | `droid_cmd` | `droid` |
 
 These overrides affect both agent execution and availability detection. Without
@@ -1544,6 +1584,7 @@ filter_branch = false             # Show all branches on startup (default: curre
 | `kata_rubrics.mode` | string | `off` | Archive rubrics to referenced Kata issues; repository may only opt out | Yes (off only) |
 | `kata_context.mode` | string | `off` | Kata task context in review prompts: `off`, `current`, or `open` | Yes |
 | `kata_context.max_chars` | int | `50000` | Maximum bytes of Kata issue context to include | Yes |
+| `integrations.kata.*` | table | disabled | Global-only explicit connection settings; see [Explicit Kata Connection](#explicit-kata-connection) | N/A |
 | `goal_review.kata_gate.default` | string | `block` | Global candidate-gate policy: `block`, `warn`, or `off`; see [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) | Yes |
 | `review_min_severity` | string | - | Default lowest severity that fails a review: `critical`, `high`, `medium`, or `low`. Lower findings are still reported | Yes |
 | `fix_min_severity` | string | - | Default minimum severity for `fix`: `critical`, `high`, `medium`, or `low` | Yes |
@@ -1565,6 +1606,7 @@ filter_branch = false             # Show all branches on startup (default: curre
 | `pi_cmd` | string | `pi` | Custom path or name for the Pi binary | Yes |
 | `grok_cmd` | string | `grok` | Custom path or name for the Grok Build binary | Yes |
 | `muse_cmd` | string | `muse` | Custom path or name for the Muse Code binary | Yes |
+| `omp_cmd` | string | `omp` | Custom path or name for the omp binary | Yes |
 | `droid_cmd` | string | `droid` | Custom path or name for the Factory Droid binary | Yes |
 | `exclude_patterns` | array | `[]` | Filenames or glob patterns to exclude from review diffs globally | Yes |
 | `default_max_prompt_size` | int | 204800 | Default inline prompt budget in bytes before file handoff | Yes |
@@ -2137,7 +2179,7 @@ retrying.
 
     If you manage the daemon with systemd or launchd, use `roborev init --no-daemon`
     when registering repos. Otherwise, `roborev init` auto-starts a background
-    daemon that conflicts with the service-managed one.
+    daemon that the service must stop before it can start.
 
 **macOS (launchd):**
 
@@ -3032,16 +3074,16 @@ agent-specific behavior.
 
 The legacy values keep their established per-agent behavior:
 
-| Legacy value | Codex | Claude | Grok | Muse | Droid | Kilo | Pi |
-|--------------|-------|--------|------|------|-------|------|----|
-| `fast` | `low` | `low` | `low` | `low` | `low` | `minimal` | `low` |
-| `standard` | default | default | default | default | default | default | `medium` |
-| `thorough` | `high` | `high` | `high` | `high` | `high` | `high` | `high` |
-| `maximum` | GPT-5.6 `sol`/`terra`/`luna`: `max`; otherwise `xhigh` | `max` | `max` | `max` | `high` | `high` | `high` |
+| Legacy value | Codex | Claude | Grok | Muse | Droid | Kilo | Pi | omp |
+|--------------|-------|--------|------|------|-------|------|----|-----|
+| `fast` | `low` | `low` | `low` | `low` | `low` | `minimal` | `low` | `low` |
+| `standard` | default | default | default | default | default | default | `medium` | default |
+| `thorough` | `high` | `high` | `high` | `high` | `high` | `high` | `high` | `high` |
+| `maximum` | GPT-5.6 `sol`/`terra`/`luna`: `max`; otherwise `xhigh` | `max` | `max` | `max` | `high` | `high` | `high` | `max` |
 
-Native support is agent-specific. Codex, Claude, Grok, Muse, and Pi accept all
-five exact values. Droid accepts `low`, `medium`, and `high`. Kilo passes exact
-values through as model variants, so availability depends on the selected
+Native support is agent-specific. Codex, Claude, Grok, Muse, Pi, and omp accept
+all five exact values. Droid accepts `low`, `medium`, and `high`. Kilo passes
+exact values through as model variants, so availability depends on the selected
 provider and model. Agents without a reasoning flag ignore the level while
 workflow-specific agent and model routing still uses its exact name.
 

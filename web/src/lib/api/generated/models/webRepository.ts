@@ -7,5 +7,6 @@ export interface WebRepository {
   head_subject?: string;
   name: string;
   paused: boolean;
+  post_commit_hook: boolean;
   root_path: string;
 }

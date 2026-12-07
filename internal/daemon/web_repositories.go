@@ -19,11 +19,12 @@ import (
 )
 
 type WebRepository struct {
-	Name        string `json:"name"`
-	RootPath    string `json:"root_path"`
-	Paused      bool   `json:"paused"`
-	HeadSHA     string `json:"head_sha,omitempty"`
-	HeadSubject string `json:"head_subject,omitempty"`
+	Name           string `json:"name"`
+	RootPath       string `json:"root_path"`
+	Paused         bool   `json:"paused"`
+	PostCommitHook bool   `json:"post_commit_hook"`
+	HeadSHA        string `json:"head_sha,omitempty"`
+	HeadSubject    string `json:"head_subject,omitempty"`
 }
 
 type WebRepositories struct {
@@ -36,7 +37,8 @@ type WebRepositoriesOutput struct {
 
 type WebRepositoryAddInput struct {
 	Body struct {
-		Path string `json:"path"`
+		Path      string `json:"path"`
+		ExactRoot bool   `json:"exact_root,omitempty"`
 	}
 }
 
@@ -98,28 +100,33 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 			continue
 		}
 		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
-			Name:     repo.Name,
-			RootPath: repo.RootPath,
-			Paused:   state == storage.RepoReviewsPaused,
+			Name:           repo.Name,
+			RootPath:       repo.RootPath,
+			Paused:         state == storage.RepoReviewsPaused,
+			PostCommitHook: postCommitHookActive(ctx, repo.RootPath),
 		})
 	}
 	return out, nil
 }
 
-// watchedRepos lists the checkouts the web UI shows, with the identity stored
-// for each.
-func (s *Server) watchedRepos() []storage.Repo {
-	out, err := s.webRepositories(context.Background())
+// watchedRepos lists the checkouts the web UI shows, with the stored identity
+// and automatic-review state for each.
+func (s *Server) watchedRepos(ctx context.Context) []watchedRepo {
+	out, err := s.webRepositories(ctx)
 	if err != nil {
 		return nil
 	}
-	repos := make([]storage.Repo, 0, len(out.Body.Repositories))
+	repos := make([]watchedRepo, 0, len(out.Body.Repositories))
 	for _, shown := range out.Body.Repositories {
 		repo, err := s.db.GetRepoByPath(shown.RootPath)
 		if err != nil {
 			continue
 		}
-		repos = append(repos, *repo)
+		repos = append(repos, watchedRepo{
+			Repo:           *repo,
+			Paused:         shown.Paused,
+			PostCommitHook: shown.PostCommitHook,
+		})
 	}
 	return repos
 }
@@ -142,7 +149,13 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	}
 	checkoutRoot, err := gitrepo.Root(ctx, path)
 	if err != nil {
+		if input.Body.ExactRoot {
+			return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
+		}
 		return nil, huma.Error400BadRequest(fmt.Sprintf("%s is not inside a Git checkout.", path))
+	}
+	if input.Body.ExactRoot && !samePath(checkoutRoot, path) {
+		return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
 	}
 	mainRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
 	if err != nil {
@@ -157,6 +170,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press Add repository again to finish setup.", err))
 	}
+	s.agentHealth.refresh(s.configWatcher.Config())
 	return s.webRepositories(ctx)
 }
 
@@ -242,6 +256,7 @@ func (s *Server) setWebRepositoryState(ctx context.Context, rootPath, state stri
 	if err := s.db.SetRepoReviewState(ctx, repo.RootPath, state); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
+	s.agentHealth.refresh(s.configWatcher.Config())
 	return s.webRepositories(ctx)
 }
 
@@ -266,7 +281,7 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	}
 	// A nested checkout that lost its .git resolves to its parent, which
 	// enqueue would then review in its place.
-	if root, err := gitrepo.Root(ctx, repo.RootPath); err != nil || !samePath(root, repo.RootPath) {
+	if !isCheckoutRoot(ctx, repo.RootPath) {
 		return nil, huma.Error404NotFound("checkout not found")
 	}
 	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
@@ -290,6 +305,15 @@ type WebReviewOutput struct {
 		Queued bool   `json:"queued"`
 		Reason string `json:"reason"`
 	}
+}
+
+func isCheckoutRoot(ctx context.Context, path string) bool {
+	root, err := gitrepo.Root(ctx, path)
+	return err == nil && samePath(root, path)
+}
+
+func postCommitHookActive(ctx context.Context, rootPath string) bool {
+	return isCheckoutRoot(ctx, rootPath) && githook.HookActive(ctx, rootPath, "post-commit")
 }
 
 func samePath(a, b string) bool {

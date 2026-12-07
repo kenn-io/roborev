@@ -123,7 +123,8 @@ successfully and found issues) and `review.failed` (the review job itself
 errored out). For terminal notifications only, configure separate
 `review.completed` and `review.failed` hooks. `review.*` also matches started,
 canceled, closed, reopened, and commented events, which is useful for webhooks
-and built-ins that ignore irrelevant event types internally.
+and built-ins that ignore irrelevant event types internally. The stream-only
+`review.updated` event does not invoke hooks.
 
 When panel members produce no usable output, the synthesis parent fails without
 running an agent. Its terminal event still updates CI and stream subscribers,

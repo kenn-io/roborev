@@ -65,7 +65,7 @@ type WorkerPool struct {
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
-	archiveClient func(string) kata.Client
+	archiveClient func(string) kata.RubricArchiver
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.
@@ -184,6 +184,20 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenCostMaxCandidateAge:     tokenCostMaxCandidateAge,
 		tokenUsageLogScanInterval:    tokenUsageLogScanInterval,
 		tokenUsageLogPageSize:        tokenUsageLogPageSize,
+	}
+	if db != nil && broadcaster != nil {
+		db.SetUsageStoredListener(func(jobID int64) {
+			// The write has committed and has no caller context to retain.
+			job, err := db.GetJobMetadataContext(context.Background(), jobID)
+			if err != nil {
+				log.Printf("read job metadata after usage update: %v", err)
+				return
+			}
+			event := eventForJob("review.updated", job, jobID)
+			event.SuppressHooks = true
+			event.StreamOnly = true
+			broadcaster.Broadcast(event)
+		})
 	}
 	pool.budgetRouter = NewBudgetRouter(db, pool.isAgentCoolingDown)
 	return pool
@@ -2139,7 +2153,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	if completed && archiveEligible {
 		archiveJob := *job
 		archivePath := checkout.resolvedConfigRepoPath()
-		client := kata.Client(kata.NewCLIClient(archivePath))
+		client := kata.RubricArchiver(kata.NewCLIClient(archivePath))
 		if wp.archiveClient != nil {
 			client = wp.archiveClient(archivePath)
 		}

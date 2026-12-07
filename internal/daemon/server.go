@@ -39,6 +39,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -57,6 +58,7 @@ type Server struct {
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
+	preparedStartup         *PreparedStartup       // Resources prepared before takeover.
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
@@ -95,6 +97,7 @@ type Server struct {
 	activityLog             *ActivityLog
 	releaseNotesClient      *github.Client
 	releaseNotesNow         func() time.Time
+	doctorKataHealth        func(ctx context.Context, repo string) (kata.DocbankHealth, error)
 	telemetry               telemetry.Client
 	telemetryOnce           sync.Once
 	telemetryStop           chan struct{}
@@ -294,31 +297,24 @@ func newServerWithLogs(
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
 	cfg := s.configWatcher.Config()
-	if err := config.ValidateRemote(cfg.Remote); err != nil {
-		return err
-	}
-
-	// Check for socket activation before falling back to the config
-	listener, ep, err := getSystemdListenerForServer()
-	if err != nil {
-		return err
-	}
-	if listener != nil {
-		s.socketActivated = true
-		log.Printf("Using systemd socket activation on %s", ep)
-	} else {
-		ep, err = ParseEndpoint(cfg.ServerAddr)
+	prepared := s.preparedStartup
+	if prepared == nil {
+		var err error
+		prepared, err = PrepareStartup(cfg)
 		if err != nil {
 			return err
 		}
 	}
-
-	listenerTLS, err := s.listenerTLSConfig(ep)
+	s.preparedStartup = nil
+	defer prepared.Close()
+	listener, ep := prepared.listener, prepared.endpoint
+	listenerTLS, err := prepareListenerTLS(ep, cfg.DaemonTLS)
 	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
 		return err
+	}
+	s.socketActivated = prepared.socketActivated
+	if s.socketActivated {
+		log.Printf("Using systemd socket activation on %s", ep)
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
@@ -2656,7 +2652,9 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
-	resp.Body.ReviewAgentsAvailable = s.agentHealth.observeManual(s.configWatcher.Config())
+	availability := s.agentHealth.observeAvailability(s.configWatcher.Config())
+	resp.Body.ReviewAgentsAvailable = availability.manual
+	resp.Body.AutomaticReviewAgentsAvailable = availability.automatic
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -4469,15 +4467,6 @@ func (s *Server) startupAuth() config.ClientAuth {
 	return config.ClientAuth{Key: s.authKey, TLS: s.daemonTLS}
 }
 
-// listenerTLSConfig returns mutual TLS settings for a TCP API listener, or
-// nil when the listener serves plain HTTP.
-func (s *Server) listenerTLSConfig(ep DaemonEndpoint) (*tls.Config, error) {
-	if ep.IsUnix() || !s.daemonTLS.Enabled() {
-		return nil, nil
-	}
-	return serverTLSConfig(s.daemonTLS)
-}
-
 // humaShutdown requests a graceful daemon shutdown. This is the only
 // graceful stop path on Windows, where the daemon cannot receive SIGTERM;
 // without it every stop is a hard TerminateProcess that can interrupt
@@ -5028,7 +5017,7 @@ func (s *Server) humaStreamEvents(
 			return
 		}
 
-		subID, eventCh := s.broadcaster.Subscribe(input.Repo)
+		subID, eventCh := s.broadcaster.SubscribeStream(input.Repo)
 		defer s.broadcaster.Unsubscribe(subID)
 		flusher.Flush()
 

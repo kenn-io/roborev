@@ -200,11 +200,6 @@ test:
 test-agent-setup:
 	go test ./cmd/roborev ./internal/agenthook ./internal/mcpconfig -run '^(TestAgentSetupMCPReruns|TestAgentSetupPreservesMCPSettings|TestAgentSetupKeepsResolvableHookExecutable|TestAgentReadinessRequiresMatchingHookAndSkillMode|TestAgentSetupReportsUnsupportedAgentUnknown|TestAgentSetupDoesNotInstallHooksWhenMCPFails|TestDoctorReportsDaemonStartedDuringMCPCheck|TestAgentReadinessShowsNextStepOnce|TestQuickstartCodexTrust|TestClaudeKitInstallOptionsKeepExecutableAndArguments|TestInstallMergesAndSwitchesTransports|TestInstallDryRunAndInvalidInputPreserveConfig|TestInstallWhitespaceOnlyConfig|TestInstallPreservesConfigSymlinkAndMode)$$'
 
-.PHONY: test-search-mirror-growth
-# The growth tag keeps full builds and feed paging out of ordinary/race tests.
-test-search-mirror-growth:
-	CGO_ENABLED=0 go test -p 1 -tags=growth ./internal/searchindex ./internal/storage -run '^Test(ReconcilerInitialMirrorGrowth|SearchFeedPagingGrowth)$$' -timeout=10m -count=1 -v
-
 test-agentsview-cleanup:
 	go test ./internal/testenv -run '^Test(RunIsolatedMainStopsAgentsView|StopAgentsview)$$' -count=1
 
@@ -339,7 +334,7 @@ test-postgres-growth:
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 		--jsonfile gotestsum/postgres-growth.json \
 		--packages "./internal/storage/..." \
-		-- -tags=postgres -v -run '^TestIntegration_(FirstPullGrowth|FirstPullQueryGrowth|PullCursorPlans|PullCachedPlansAfterPeerArrives)$$'
+		-- -tags=postgres -v -run '^TestIntegration_(FirstPullQueryGrowth|PullCursorPlans|PullCachedPlansAfterPeerArrives)$$'
 
 # Run all tests (unit + integration + postgres)
 test-all: test-integration test-postgres

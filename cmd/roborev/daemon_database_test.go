@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,6 +22,52 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func TestCheckDaemonDatabasePath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "file", path: file},
+		{name: "missing nested path", path: filepath.Join(dir, "missing", "nested", "reviews.db")},
+		{name: "file parent", path: filepath.Join(file, "reviews.db"), wantErr: true},
+		{name: "directory", path: dir, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkDaemonDatabasePath(tc.path)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.name == "missing nested path" {
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				assert.Len(t, entries, 1, "the permission check must remove its temporary probe")
+			}
+		})
+	}
+	_, err := os.Stat(filepath.Join(dir, "missing"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestCheckDaemonDatabasePathRejectsUnwritableAncestor(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permission check requires a non-root POSIX user")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	path := filepath.Join(dir, "missing", "nested", "reviews.db")
+	require.ErrorContains(t, checkDaemonDatabasePath(path), "not writable")
+	assert.NoDirExists(t, filepath.Join(dir, "missing"))
+}
 
 func TestDaemonTelemetryScreenViewedUsesDatabaseClaimsPath(t *testing.T) {
 	// Process-wide telemetry opt-out requires a separate test process.

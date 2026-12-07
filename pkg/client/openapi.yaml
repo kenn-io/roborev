@@ -1094,6 +1094,8 @@ components:
           type: integer
         auto_design:
           $ref: "#/components/schemas/AutoDesignStatus"
+        automatic_review_agents_available:
+          type: boolean
         canceled_jobs:
           format: int64
           type: integer
@@ -1165,6 +1167,7 @@ components:
         - update_draining
         - web_capabilities
         - review_agents_available
+        - automatic_review_agents_available
       type: object
     DeleteRepoInputBody:
       additionalProperties: false
@@ -1221,7 +1224,7 @@ components:
             $ref: "#/components/schemas/Diagnosis"
           type: array
         hook_tools:
-          description: CLI tools that configured kata and beads hooks run, resolved on the daemon PATH
+          description: CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH
           items:
             $ref: "#/components/schemas/Diagnosis"
           type: array
@@ -1244,6 +1247,9 @@ components:
           items:
             $ref: "#/components/schemas/Diagnosis"
           type: array
+        rubric_setup:
+          $ref: "#/components/schemas/DoctorRubricSetup"
+          description: Rubric archiving diagnosis from the daemon process
         usage_provider:
           $ref: "#/components/schemas/DoctorUsageProvider"
           description: Usage provider and authenticated probe result from the daemon process
@@ -1293,6 +1299,25 @@ components:
       required:
         - name
         - agent
+      type: object
+    DoctorRubricSetup:
+      additionalProperties: false
+      properties:
+        error:
+          description: Safe binding or health error
+          type: string
+        mode:
+          description: Resolved rubric archiving mode
+          type: string
+        project:
+          description: Bound Kata project
+          type: string
+        state:
+          description: Diagnostic state
+          type: string
+      required:
+        - mode
+        - state
       type: object
     DoctorUsageProvider:
       additionalProperties: false
@@ -3810,6 +3835,8 @@ components:
           type: integer
         members_cost_complete:
           type: boolean
+        members_cost_known:
+          type: boolean
         members_cost_usd:
           format: double
           type: number
@@ -6030,12 +6057,15 @@ components:
           type: string
         paused:
           type: boolean
+        post_commit_hook:
+          type: boolean
         root_path:
           type: string
       required:
         - name
         - root_path
         - paused
+        - post_commit_hook
       type: object
     WebRepositoryAddInputBody:
       additionalProperties: false
@@ -6047,6 +6077,8 @@ components:
           format: uri
           readOnly: true
           type: string
+        exact_root:
+          type: boolean
         path:
           type: string
       required:

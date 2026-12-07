@@ -30,20 +30,10 @@ func getIntegrationPostgresURL() string {
 
 // integrationEnv manages Postgres connection, schema, and temp directory for integration tests.
 type integrationEnv struct {
-	T      *testing.T
+	T      testing.TB
 	Pool   *PgPool
 	TmpDir string
 	pgURL  string
-}
-
-func (e *integrationEnv) stallRepoWrites() {
-	e.T.Helper()
-	_, err := e.Pool.pool.Exec(e.T.Context(), `
-		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
-		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
-	require.NoError(e.T, err)
 }
 
 func (e *integrationEnv) rejectWrites(table, condition, errorCode, message string, count bool) {
@@ -78,7 +68,7 @@ func (e *integrationEnv) rejectWrites(table, condition, errorCode, message strin
 
 // newIntegrationEnv creates a test environment: connects to Postgres, wipes and recreates the schema,
 // and provides a temp directory for SQLite databases.
-func newIntegrationEnv(t *testing.T) *integrationEnv {
+func newIntegrationEnv(t testing.TB) *integrationEnv {
 	t.Helper()
 	url := getIntegrationPostgresURL()
 	ctx := t.Context()
@@ -106,6 +96,14 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 	}
 	t.Cleanup(func() {
 		pool.Close()
+	})
+	t.Cleanup(func() {
+		// Drop the schema after test-specific cleanups (stopping workers,
+		// rolling back transactions) finish so injected triggers, functions,
+		// and seeded rows cannot leak into later tests that reuse the shared
+		// roborev schema via openTestPgPool.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
 	})
 	return env
 }
@@ -278,7 +276,7 @@ func createCompletedReview(t *testing.T, db *DB, repoID int64, sha, author, subj
 
 // startSyncWorker creates a SyncWorker with the given config, starts it, waits for connection,
 // and registers cleanup. Returns the worker.
-func startSyncWorker(t *testing.T, db *DB, pgURL, machineName, interval string) *SyncWorker {
+func startSyncWorker(t testing.TB, db *DB, pgURL, machineName, interval string) *SyncWorker {
 	t.Helper()
 	if interval == "" {
 		interval = "100ms"
@@ -329,7 +327,7 @@ func waitForSyncWorkerConnection(worker *SyncWorker, timeout time.Duration) erro
 // until the first ticker tick. Use this when testing
 // ticker-driven sync behavior.
 func startSyncWorkerNoSync(
-	t *testing.T,
+	t testing.TB,
 	db *DB,
 	pgURL, machineName, interval string,
 ) *SyncWorker {
@@ -601,17 +599,32 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
 	cur := pushCursor{}
-	env.stallRepoWrites()
+	tx, err := env.Pool.pool.Begin(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+	_, err = tx.Exec(t.Context(), `LOCK TABLE roborev.repos IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
 	attempts := 0
+	unlocked := false
 	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		}
+		return worker.syncPass(timeout, &cur)
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
 		}
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
-		return err
+		if unlocked {
+			return nil
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			return err
+		}
+		unlocked = true
+		return nil
 	})
 	require.True(t, connected)
 	require.Equal(t, 2, attempts)
@@ -645,9 +658,13 @@ func TestIntegration_InitialSyncReplaysCommentsAfterDeadline(t *testing.T) { //n
 	attempts := 0
 	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return node.Worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+		}
+		return node.Worker.syncPass(timeout, &cur)
 	}, func() error {
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_comment ON roborev.responses`)
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER IF EXISTS slow_comment ON roborev.responses`)
 		return err
 	})
 	require.True(t, connected)
@@ -691,10 +708,11 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 			require.NoError(t, err)
 			good, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "good"), "https://example.com/good.git")
 			require.NoError(t, err)
+			badCount := syncBatchSize + 1
 			for _, repo := range []*Repo{bad, good} {
 				count := 2
 				if repo.ID == bad.ID {
-					count = syncBatchSize
+					count = badCount
 				}
 				for range count {
 					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -703,35 +721,24 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 				}
 			}
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `
-     CREATE FUNCTION roborev.reject_slow_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-     BEGIN
-      IF NEW.identity = 'https://example.com/bad.git' THEN
-       PERFORM pg_sleep(0.08);
-       RAISE EXCEPTION 'repository rejected' USING ERRCODE = '23514';
-      END IF;
-      RETURN NEW;
-     END $$;
-     CREATE TRIGGER reject_slow_repo BEFORE INSERT ON roborev.repos
-     FOR EACH ROW EXECUTE FUNCTION roborev.reject_slow_repo()`)
+				env.rejectWrites("repos", "NEW.identity = 'https://example.com/bad.git'", "23514", "repository rejected", true)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = '' WHERE id = ?`, bad.ID)
+				require.NoError(t, err)
 			}
-			require.NoError(t, err)
 			worker := NewSyncWorker(db, config.SyncConfig{})
 			worker.pgPool = env.Pool
-			if rejected {
-				require.NoError(t, worker.syncPass(300*time.Millisecond, &pushCursor{})) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
-			} else {
-				require.NoError(t, worker.doSync())
-			}
+			require.NoError(t, worker.doSync())
 			var remote, pending int
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
 			assert.Equal(t, 2, remote)
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ? AND synced_at IS NULL`, bad.ID).Scan(&pending))
-			assert.Equal(t, syncBatchSize, pending)
+			assert.Equal(t, badCount, pending)
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_slow_repo ON roborev.repos`)
+				var attempts int
+				require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM roborev.rejected_job_writes`).Scan(&attempts))
+				assert.Equal(t, 1, attempts)
+				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_job_write ON roborev.repos`)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = 'https://example.com/bad.git' WHERE id = ?`, bad.ID)
 			}
@@ -2622,4 +2629,46 @@ func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:para
 	assert.False(t, third.UploadsRemaining)
 	assert.Equal(t, syncBatchSize*maxPushBatches+20, second.PushedResponses+third.PushedResponses)
 	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
+}
+
+func TestIntegration_NewIntegrationEnvDropsSchemaOnCleanup(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	t.Run("seed state", func(t *testing.T) {
+		env := newIntegrationEnv(t)
+		_, err := env.Pool.GetOrCreateRepo(t.Context(), "leaked-repo")
+		require.NoError(t, err)
+		_, err = env.Pool.pool.Exec(t.Context(), `
+			CREATE FUNCTION roborev.leaked_review_blocker() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'leaked trigger' USING ERRCODE = '42501'; END $$;
+			CREATE TRIGGER leaked_review_blocker BEFORE INSERT ON roborev.reviews
+			FOR EACH ROW EXECUTE FUNCTION roborev.leaked_review_blocker()`)
+		require.NoError(t, err)
+	})
+
+	pool := openTestPgPool(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		// Drop the schema after verifying openTestPgPool recovery so this test
+		// leaves no rows behind either.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
+	})
+
+	var leakedRepos int
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM repos WHERE identity = 'leaked-repo'`).Scan(&leakedRepos))
+	assert.Zero(t, leakedRepos, "seeded rows must not survive newIntegrationEnv cleanup")
+
+	machineID := uuid.New()
+	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"))
+	repoID, err := pool.GetOrCreateRepo(ctx, "clean-repo-"+uuid.New().String())
+	require.NoError(t, err)
+	jobUUID := uuid.New()
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, enqueued_at, created_at, updated_at)
+		VALUES ($1, $2, 'a..b', 'test', 'done', $3, NOW(), NOW(), NOW())`, jobUUID, repoID, machineID)
+	require.NoError(t, err)
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id)
+		VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', 'prompt', '', $3, $4)`,
+		uuid.New(), jobUUID, string(reviewFixtureJSON("No issues found.")), machineID)
+	require.NoError(t, err, "review insert must not hit triggers left by a prior newIntegrationEnv test")
 }

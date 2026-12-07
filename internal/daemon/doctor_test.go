@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/kata"
 )
 
 func TestDoctorAgentsReportsDaemonView(t *testing.T) {
@@ -306,4 +309,96 @@ synthesis_instructions = %q
 			}
 		})
 	}
+}
+
+func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell script")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kata"), []byte("#!/bin/sh\nprintf '%s' '{\"docbank\":{\"credential\":\"ok\"}}'\n"), 0o755))
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".kata.toml"), []byte("[project]\nname = \"example\"\n"), 0o600))
+	server, _, _ := newTestServer(t)
+	cfg := config.DefaultConfig()
+	cfg.KataRubrics.Mode = "current"
+	cfg.Hooks = []config.HookConfig{{Event: "review.*", Type: "kata"}}
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = cfg
+	server.configWatcher.cfgMu.Unlock()
+	get := func() DoctorAgentsOutput {
+		w := httptest.NewRecorder()
+		query := url.Values{"repo": {repo}}
+		server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+query.Encode(), nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var out DoctorAgentsOutput
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
+		return out
+	}
+	out := get()
+	require.NotNil(t, out.Body.RubricSetup)
+	assert.Equal(t, "ok", out.Body.RubricSetup.State)
+	assert.Equal(t, "example", out.Body.RubricSetup.Project)
+	require.Len(t, out.Body.HookTools, 1, "kata hook plus rubric archiving should not duplicate kata in hook_tools")
+	assert.Equal(t, "kata", out.Body.HookTools[0].Name)
+	assert.True(t, out.Body.HookTools[0].Available)
+
+	for _, tc := range []struct {
+		name, script, state, detail string
+	}{
+		{name: "missing", script: `printf '%s' '{"docbank":{"credential":"missing"}}'`, state: "missing"},
+		{name: "omitted", script: `printf '%s' '{}'`, state: "unknown"},
+		{name: "unavailable", script: `echo secret >&2; exit 1`, state: "unknown", detail: "Kata health could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "kata"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
+			out := get()
+			require.NotNil(t, out.Body.RubricSetup)
+			assert.Equal(t, tc.state, out.Body.RubricSetup.State)
+			assert.Equal(t, "example", out.Body.RubricSetup.Project)
+			assert.Equal(t, tc.detail, out.Body.RubricSetup.Error)
+			assert.NotEmpty(t, out.Body.Agents)
+			assert.NotNil(t, out.Body.UsageProvider)
+		})
+	}
+	t.Run("timeout", func(t *testing.T) {
+		server.doctorKataHealth = func(ctx context.Context, _ string) (kata.DocbankHealth, error) {
+			<-ctx.Done()
+			return kata.DocbankHealth{}, ctx.Err()
+		}
+		t.Cleanup(func() { server.doctorKataHealth = nil })
+		synctest.Test(t, func(t *testing.T) {
+			out := get()
+			require.NotNil(t, out.Body.RubricSetup)
+			assert.Equal(t, "unknown", out.Body.RubricSetup.State)
+			assert.Equal(t, "example", out.Body.RubricSetup.Project)
+			assert.Equal(t, "Kata health timed out after 10s", out.Body.RubricSetup.Error)
+			assert.NotEmpty(t, out.Body.Agents)
+			assert.NotNil(t, out.Body.UsageProvider)
+		})
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte("[kata_rubrics]\nmode = \"off\"\n"), 0o600))
+	out = get()
+	require.NotNil(t, out.Body.RubricSetup)
+	assert.Equal(t, "off", out.Body.RubricSetup.State)
+	require.NoError(t, os.Remove(filepath.Join(repo, ".roborev.toml")))
+
+	require.NoError(t, os.Remove(filepath.Join(bin, "kata")))
+	out = get()
+	require.NotNil(t, out.Body.RubricSetup)
+	assert.Equal(t, "kata_missing", out.Body.RubricSetup.State)
+	assert.Equal(t, "example", out.Body.RubricSetup.Project)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".kata.toml"), []byte("[project\n"), 0o600))
+	out = get()
+	require.NotNil(t, out.Body.RubricSetup)
+	assert.Equal(t, "binding_error", out.Body.RubricSetup.State)
+	assert.Contains(t, out.Body.RubricSetup.Error, "parse")
+
+	// Unbound repos report binding_missing even when kata is absent from PATH.
+	require.NoError(t, os.Remove(filepath.Join(repo, ".kata.toml")))
+	out = get()
+	require.NotNil(t, out.Body.RubricSetup)
+	assert.Equal(t, "binding_missing", out.Body.RubricSetup.State)
 }

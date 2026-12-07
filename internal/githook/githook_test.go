@@ -1451,6 +1451,56 @@ func assertFileHasPrefix(t *testing.T, path string, prefix string) {
 	}
 }
 
+func TestHookActive(t *testing.T) {
+	t.Run("missing hook", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("active roborev shell hook", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-shell hook without roborev", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, "#!/usr/bin/env python3\nprint('hi')\n")
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-shell hook invoking roborev", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-executable hook", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not use Unix execute bits")
+		}
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		require.NoError(t, os.Chmod(filepath.Join(repo.Path(), ".git", "hooks", hookPostCommit), 0o644))
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("external hooksPath overrides default hooks", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.WriteNamedHook(hookPostCommit, GeneratePostCommit())
+		external := t.TempDir()
+		repo.Run("config", "core.hooksPath", external)
+		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+
+		require.NoError(t, os.WriteFile(filepath.Join(external, hookPostCommit), []byte(GeneratePostCommit()), 0o755))
+		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+	})
+
+	t.Run("non-git directory", func(t *testing.T) {
+		assert.False(t, HookActive(t.Context(), t.TempDir(), hookPostCommit))
+	})
+}
+
 func assertSubstringsInOrder(t *testing.T, s string, substrings ...string) {
 	t.Helper()
 	searchFrom := 0
