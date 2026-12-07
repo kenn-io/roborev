@@ -629,17 +629,28 @@ test.describe.serial("native review workspace", () => {
       });
       const commandText = commandRow.locator(".kit-copy-command__text");
       await expect(commandRow).toBeVisible();
-      const size = await commandText.evaluate((element) => ({
+      await commandRow.focus();
+      await page.keyboard.press("Tab");
+      await expect(commandText).not.toBeFocused();
+      await expect(
+        drawer.getByRole("button", { name: "Review", exact: true }),
+      ).toBeFocused();
+      await commandRow.focus();
+      await page.keyboard.press("ArrowDown");
+      await expect
+        .poll(() => commandRow.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(0);
+      const size = await commandRow.evaluate((element) => ({
         height: element.clientHeight,
         scrollHeight: element.scrollHeight,
       }));
       expect(size.height).toBeLessThanOrEqual(96);
       expect(size.scrollHeight).toBeGreaterThan(size.height);
-      await commandText.evaluate((element) => {
+      await commandRow.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
       expect(
-        await commandText.evaluate((element) => element.scrollTop),
+        await commandRow.evaluate((element) => element.scrollTop),
       ).toBeGreaterThan(0);
       const body = drawer.locator(".kit-bottom-dock__body");
       await expect(body).toBeVisible();
@@ -656,20 +667,10 @@ test.describe.serial("native review workspace", () => {
       await expect(
         drawer.getByRole("button", { name: "Close Review", exact: true }),
       ).toBeVisible();
-      const bounds = await commandText.boundingBox();
-      if (!bounds) throw new Error("Command text has no bounds");
-      await page.mouse.click(bounds.x + 10, bounds.y + 10);
+      await page.keyboard.press("Enter");
       const feedback = commandRow.locator(".kit-copy-command__status-content");
       await expect(feedback).toHaveText("Copied");
       await expect(feedback).toBeInViewport();
-      await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe(command);
-      await commandRow.focus();
-      await page.keyboard.press("Tab");
-      await expect(commandText).toBeFocused();
-      await page.evaluate(() => navigator.clipboard.writeText(""));
-      await page.keyboard.press("Enter");
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe(command);

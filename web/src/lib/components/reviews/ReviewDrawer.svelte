@@ -494,9 +494,15 @@
     color: var(--text-secondary);
   }
 
-  .command-line :global(.kit-copy-command__text) {
+  .command-line :global(.kit-copy-command__row) {
+    box-sizing: border-box;
     max-height: 6rem;
     overflow-y: auto;
+  }
+
+  .command-line :global(.kit-copy-command__status) {
+    position: sticky;
+    top: 0;
   }
 
   .panel-line {
