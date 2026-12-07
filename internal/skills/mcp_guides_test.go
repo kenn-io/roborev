@@ -109,6 +109,8 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 		"roborev-kata-swarm": {
 			"only after the user approves",
 			"reply never closes a Kata issue or roborev review",
+			"`outcome: <confirmed|refuted|contested|unchecked>`",
+			"flow never waits for a swarm",
 		},
 	} {
 		for _, phrase := range phrases {
