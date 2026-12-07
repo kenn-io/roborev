@@ -70,7 +70,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 	if err != nil {
 		return err
 	}
-	snapshot, err := goalreview.Capture(cmd.Context(), root, selection, kata.NewCLIClient(root))
+	snapshot, err := goalreview.Capture(cmd.Context(), root, selection, kata.NewFromConfig(root, cfg))
 	if err != nil {
 		return err
 	}

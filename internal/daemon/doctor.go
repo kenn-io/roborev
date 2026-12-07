@@ -54,6 +54,7 @@ func (s *Server) humaDoctorAgents(
 		}
 	}
 	resp.Body.PathEnv = os.Getenv("PATH")
+	resp.Body.KataConnection = s.doctorKataConnection(ctx, repo)
 	resp.Body.Agents = agent.DiagnoseAll(repoCfg, cfg)
 	for _, name := range input.Agent {
 		if name = strings.TrimSpace(name); name != "" {
@@ -67,8 +68,12 @@ func (s *Server) humaDoctorAgents(
 	}
 	mode := config.ResolveKataRubricsMode(repoCfg, cfg)
 	seen := map[string]bool{}
-	addTool := func(tool string) {
+	addTool := func(tool string, apiHook bool) {
 		if seen[tool] {
+			return
+		}
+		if apiHook && tool == "kata" && cfg.Integrations.Kata.Enabled {
+			// The daemon files through the Kata API, so the kata CLI is not needed.
 			return
 		}
 		seen[tool] = true
@@ -83,7 +88,7 @@ func (s *Server) humaDoctorAgents(
 	}
 	for _, h := range hooks {
 		if tool, ok := hookTools[h.Type]; ok {
-			addTool(tool)
+			addTool(tool, true)
 		}
 	}
 	if repo != "" {
@@ -99,7 +104,7 @@ func (s *Server) humaDoctorAgents(
 				result.State, result.Error = "binding_error", err.Error()
 			default:
 				result.Project = binding.Project
-				addTool("kata")
+				addTool("kata", false)
 				result.State = "kata_missing"
 				for _, d := range resp.Body.HookTools {
 					if d.Name == "kata" && d.Available {
@@ -134,6 +139,22 @@ func (s *Server) humaDoctorAgents(
 	}
 	resp.Body.Panels = panels
 	return resp, nil
+}
+
+// doctorKataConnection evaluates the daemon's Kata API connection for repo
+// without writing to Kata. The daemon holds the credential and runs the hooks,
+// so only its answer says whether they can file.
+func (s *Server) doctorKataConnection(ctx context.Context, repo string) *DoctorKataConnection {
+	cfg := s.configWatcher.Config().Integrations.Kata
+	probeCtx, cancel := context.WithTimeout(ctx, doctorKataHealthTimeout)
+	defer cancel()
+	status := kata.EvaluateWith(probeCtx, repo, cfg, "")
+	return &DoctorKataConnection{
+		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
+		State: string(status.State), Project: status.Project,
+		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
+		Message: status.Message, SecurityNote: status.SecurityNote,
+	}
 }
 
 // doctorPanelSources maps each kind of review to the job source that selects

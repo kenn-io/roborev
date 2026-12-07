@@ -609,7 +609,7 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 		WithContext(ctx).
 		ForRepo(repoPath, 0).
 		WithRepoConfig(repoCfg, "").
-		WithKataClient(kata.NewCLIClient(repoPath)).
+		WithKataClient(kata.NewFromConfig(repoPath, cfg)).
 		WithSessionContext().
 		WithBinaryEvidence(settings.BinaryEvidence).
 		WithStructuredOutput(true)

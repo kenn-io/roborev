@@ -416,11 +416,13 @@ limits it to reviews on matching branches; unset fires on all branches. The
 matched branch is the commit's branch for local reviews and the PR base
 (target) branch for CI pull-request reviews — so `branches = ["main"]` means
 commits on `main` locally but PRs *targeting* `main` in CI, and a fork's head
-branch name cannot satisfy a protected-branch filter. The `kata` CLI must be
-on `PATH`; when it is absent or the repo is unbound, prompt context is
-silently skipped. Any other failure — a broken `.kata.toml`, a failing `kata`
-invocation — is logged by both the prompt builder and the configured `kata`
-hook, so a configured integration never goes dark unnoticed.
+branch name cannot satisfy a protected-branch filter. By default the `kata`
+CLI must be on `PATH`; it is not needed for hooks and context when
+`[integrations.kata]` connects roborev to Kata's API. When the CLI is absent or
+the repo is unbound, prompt context is silently skipped. Other failures are
+logged by the prompt builder and the configured hook. See the
+[Kata integration guide](docs/integrations/kata.md#explicit-api-connection)
+for the API connection.
 
 ### Environment Variables
 

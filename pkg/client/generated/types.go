@@ -1020,7 +1020,8 @@ type DoctorAgentsOutputBody struct {
 	Agents []Diagnosis `json:"agents" validate:"required"`
 
 	// HookTools CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH
-	HookTools []Diagnosis `json:"hook_tools" validate:"required"`
+	HookTools      []Diagnosis           `json:"hook_tools" validate:"required"`
+	KataConnection *DoctorKataConnection `json:"kata_connection,omitempty"`
 
 	// Panels Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review
 	Panels []DoctorPanel `json:"panels" validate:"required"`
@@ -1059,6 +1060,13 @@ func (d DoctorAgentsOutputBody) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("HookTools[%d]", i), err)
+			}
+		}
+	}
+	if d.KataConnection != nil {
+		if v, ok := any(d.KataConnection).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("KataConnection", err)
 			}
 		}
 	}
@@ -1103,6 +1111,36 @@ func (d DoctorAgentsOutputBody) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type DoctorKataConnection struct {
+	// APISchemaVersion Kata API schema version
+	APISchemaVersion *string `json:"api_schema_version,omitempty"`
+
+	// DefaultProject The configured default project
+	DefaultProject *string `json:"default_project,omitempty"`
+
+	// Enabled Whether [integrations.kata] is enabled on the daemon
+	Enabled bool `json:"enabled"`
+
+	// Message Plain description of the state
+	Message string `json:"message" validate:"required"`
+
+	// Project Project a review hook files into for this repository: its binding, else the default project
+	Project *string `json:"project,omitempty"`
+
+	// SecurityNote Reduced security guarantee on this platform, if any
+	SecurityNote *string `json:"security_note,omitempty"`
+
+	// ServerVersion Kata server version
+	ServerVersion *string `json:"server_version,omitempty"`
+
+	// State Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready
+	State string `json:"state" validate:"required"`
+}
+
+func (d DoctorKataConnection) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
 }
 
 type DoctorPanel struct {

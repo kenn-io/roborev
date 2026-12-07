@@ -632,10 +632,10 @@ session context, so a repository opt-out is never skipped.
 
 ### Kata Integration
 
-If your repo is bound to a [Kata](https://github.com/kenn-io/kata) project with
-a committed `.kata.toml`, roborev can include Kata task context in review
-prompts. For an overview of both directions of the integration, see
-[Kata](/docs/integrations/kata/).
+Roborev can include [Kata](https://github.com/kenn-io/kata) task context in
+review prompts. The API connection selects a repository through a version-1
+`.kata.toml`; the legacy CLI also supports `.kata.local.toml`. For an overview
+of both directions of the integration, see [Kata](/docs/integrations/kata/).
 
 ```toml
 # .roborev.toml or ~/.roborev/config.toml
@@ -661,10 +661,12 @@ and dirty reviews). Daemon CI pull-request reviews never include Kata context,
 since PR head content is untrusted and backlog details could leak into public PR
 comments. Fix and task jobs do not receive Kata context either.
 
-The `kata` CLI must be on `PATH`. If the CLI is missing or the repo is not bound
-to Kata, roborev skips the context without failing the review. If a binding
-exists but is broken, or a referenced issue cannot be loaded, the daemon logs
-the error and includes a note in the prompt when useful.
+By default the `kata` CLI must be on `PATH`; see
+[Explicit Kata Connection](#explicit-kata-connection) to use Kata's API instead.
+If the CLI is missing or the repo is not bound to Kata, roborev skips the
+context without failing the review. If a binding exists but is broken, or a
+referenced issue cannot be loaded, the daemon logs the error and includes a note
+in the prompt when useful.
 
 Kata context is optional prompt context. If the prompt exceeds
 `max_prompt_size`, roborev trims other optional context first and drops Kata
@@ -676,11 +678,13 @@ To file failed reviews and review findings back into Kata, configure a
 
 #### Explicit Kata Connection
 
-The global `[integrations.kata]` settings configure an explicit API endpoint and
-credential. These settings are accepted only in `~/.roborev/config.toml`; a
-repository cannot choose where the credential is sent. The API client is
-available, but existing review, hook, and goal workflows still use the Kata CLI.
-Enabling these settings does not redirect those workflows yet.
+The global `[integrations.kata]` settings connect roborev to a Kata server
+through Kata's API with a credential that belongs to roborev, instead of running
+the `kata` CLI. They apply to review hooks, Kata context in review prompts, and
+goal reviews.
+[Rubric archiving](/docs/integrations/kata/#archiving-custom-rubrics) still runs
+the `kata` CLI. These settings are accepted only in `~/.roborev/config.toml`; a
+repository cannot choose where the credential is sent.
 
 ```toml
 # ~/.roborev/config.toml
@@ -694,11 +698,11 @@ teammate = "review-bot"
 
 | Global key | Type | Default | Meaning |
 |------------|------|---------|---------|
-| `integrations.kata.enabled` | bool | `false` | Enable the explicit API connection settings |
+| `integrations.kata.enabled` | bool | `false` | Use the API connection. When `false`, roborev runs the `kata` CLI |
 | `integrations.kata.endpoint` | string | empty | HTTPS URL, loopback HTTP URL, or absolute `unix:///path/to/socket` URL |
 | `integrations.kata.api_key` | string | empty | Inline bearer credential; masked in config output and omitted from JSON |
 | `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
-| `integrations.kata.default_project` | string | empty | Exact project name used when the workspace has no binding |
+| `integrations.kata.default_project` | string | empty | Exact project name that receives hook issues from a repo with no binding. It is not used for review context or goal reviews |
 | `integrations.kata.teammate` | string | `roborev` | Configured teammate handle; does not set issue-write attribution |
 
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
@@ -706,9 +710,16 @@ plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
 authenticates the connection another way. Endpoint URLs cannot contain userinfo,
 a query, or a fragment.
 
+The project for a hook is its `project`, then the repo's binding, then
+`default_project`, and it must exist on the server. Review context and goal
+reviews use only the repo's binding, so a repo with no binding gets no issues
+from another project. An enabled connection that cannot be built fails Kata
+calls for bound repos and hooks with the reason and never falls back to the CLI.
+`roborev doctor` reports its state.
+
 The teammate value is stored with the connection settings. Issue creation
 records the authenticated principal, or the requested actor `roborev`, under
-Kata's attribution rules. See the
+Kata's attribution rules, so give roborev its own credential. See the
 [Kata integration overview](/docs/integrations/kata/#explicit-api-connection)
 for project selection and compatibility behavior.
 

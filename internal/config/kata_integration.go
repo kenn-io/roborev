@@ -27,11 +27,11 @@ type IntegrationsConfig struct {
 // KataIntegrationConfig holds settings for an optional Kata API connection.
 // It is global-only: a repository cannot choose where credentials are sent.
 type KataIntegrationConfig struct {
-	Enabled        bool   `toml:"enabled" comment:"Enable validation of the explicit Kata API connection settings. Requires endpoint."`
+	Enabled        bool   `toml:"enabled" comment:"Connect to Kata through its API instead of running the kata CLI. Requires endpoint."`
 	Endpoint       string `toml:"endpoint" comment:"Kata API endpoint: https://host, loopback http://localhost:port, or unix:///path/to/socket."`
 	APIKey         string `toml:"api_key" json:"-" sensitive:"true" comment:"Bearer credential for Kata. Prefer api_key_file; masked in config output."`
-	APIKeyFile     string `toml:"api_key_file" comment:"File holding the Kata credential, read by the daemon. A leading ~/ is the home directory."`
-	DefaultProject string `toml:"default_project" comment:"Kata project used when a repository has no .kata.toml binding."`
+	APIKeyFile     string `toml:"api_key_file" comment:"File holding the Kata credential. A leading ~/ is the home directory."`
+	DefaultProject string `toml:"default_project" comment:"Kata project that receives hook issues from a repository with no .kata.toml binding."`
 	Teammate       string `toml:"teammate" comment:"Configured teammate handle reserved for Kata replies (default roborev)."`
 }
 

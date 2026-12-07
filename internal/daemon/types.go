@@ -903,15 +903,16 @@ type DoctorAgentsInput struct {
 // differ from a user's shell when the daemon started with a different PATH.
 type DoctorAgentsOutput struct {
 	Body struct {
-		PathEnv         string               `json:"path_env" doc:"PATH environment variable of the daemon process"`
-		Agents          []agent.Diagnosis    `json:"agents" doc:"Every agent the daemon knows"`
-		Requested       []agent.Diagnosis    `json:"requested" doc:"The requested agent names, resolved by the daemon; unknown names report an error"`
-		HookTools       []agent.Diagnosis    `json:"hook_tools" doc:"CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH"`
-		Panels          []DoctorPanel        `json:"panels" doc:"Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review"`
-		RubricSetup     *DoctorRubricSetup   `json:"rubric_setup,omitempty" doc:"Rubric archiving diagnosis from the daemon process"`
-		UsageProvider   *DoctorUsageProvider `json:"usage_provider,omitempty" doc:"Usage provider and authenticated probe result from the daemon process"`
-		PanelsError     string               `json:"panels_error,omitempty" doc:"Why the review experiment configuration could not be applied; panels were not checked"`
-		RepoConfigError string               `json:"repo_config_error,omitempty" doc:"Why the repository config could not be loaded; results use global config only"`
+		PathEnv         string                `json:"path_env" doc:"PATH environment variable of the daemon process"`
+		Agents          []agent.Diagnosis     `json:"agents" doc:"Every agent the daemon knows"`
+		Requested       []agent.Diagnosis     `json:"requested" doc:"The requested agent names, resolved by the daemon; unknown names report an error"`
+		HookTools       []agent.Diagnosis     `json:"hook_tools" doc:"CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH"`
+		Panels          []DoctorPanel         `json:"panels" doc:"Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review"`
+		RubricSetup     *DoctorRubricSetup    `json:"rubric_setup,omitempty" doc:"Rubric archiving diagnosis from the daemon process"`
+		KataConnection  *DoctorKataConnection `json:"kata_connection,omitempty" doc:"The daemon's Kata API connection, evaluated for the repository"`
+		UsageProvider   *DoctorUsageProvider  `json:"usage_provider,omitempty" doc:"Usage provider and authenticated probe result from the daemon process"`
+		PanelsError     string                `json:"panels_error,omitempty" doc:"Why the review experiment configuration could not be applied; panels were not checked"`
+		RepoConfigError string                `json:"repo_config_error,omitempty" doc:"Why the repository config could not be loaded; results use global config only"`
 	}
 }
 
@@ -921,6 +922,19 @@ type DoctorRubricSetup struct {
 	State   string `json:"state" doc:"Diagnostic state"`
 	Project string `json:"project,omitempty" doc:"Bound Kata project"`
 	Error   string `json:"error,omitempty" doc:"Safe binding or health error"`
+}
+
+// DoctorKataConnection is the daemon's view of its [integrations.kata]
+// connection. It carries no credential and no endpoint.
+type DoctorKataConnection struct {
+	Enabled          bool   `json:"enabled" doc:"Whether [integrations.kata] is enabled on the daemon"`
+	State            string `json:"state" doc:"Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"`
+	Project          string `json:"project,omitempty" doc:"Project a review hook files into for this repository: its binding, else the default project"`
+	DefaultProject   string `json:"default_project,omitempty" doc:"The configured default project"`
+	ServerVersion    string `json:"server_version,omitempty" doc:"Kata server version"`
+	APISchemaVersion string `json:"api_schema_version,omitempty" doc:"Kata API schema version"`
+	Message          string `json:"message" doc:"Plain description of the state"`
+	SecurityNote     string `json:"security_note,omitempty" doc:"Reduced security guarantee on this platform, if any"`
 }
 
 // DoctorUsageProvider is the daemon's secret-free usage provider diagnosis.

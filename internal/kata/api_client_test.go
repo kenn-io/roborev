@@ -44,6 +44,15 @@ func apiClientFor(t *testing.T, f *katafake.Server, workdir string, mutate ...fu
 	return c
 }
 
+// boundWorkspace is a workspace committed to project "reviews" whose alias is
+// registered on f, as `kata init` leaves it.
+func boundWorkspace(t *testing.T, f *katafake.Server) string {
+	t.Helper()
+	dir := namedWorkspace(t, "reviews")
+	f.RegisterAlias("local://"+dir, 7)
+	return dir
+}
+
 func TestNewAPIClientFailsExplicitlyOnABadConfiguration(t *testing.T) {
 	_, err := NewAPIClient(t.TempDir(), config.KataIntegrationConfig{Enabled: true, Endpoint: "ftp://x"})
 	require.ErrorIs(t, err, ErrInsecureEndpoint)
@@ -69,6 +78,30 @@ func TestAPIClientBinding(t *testing.T) {
 	})
 }
 
+// default_project receives issues a review hook files from a repository with
+// no binding. It must not give that repository another project's issues as
+// review context or goal-review requirements.
+func TestAPIClientDefaultProjectOnlyReceivesHookIssues(t *testing.T) {
+	f := katafake.New(t)
+	f.AddIssue(7, "abc4", "A task in the default project", "")
+	c := apiClientFor(t, f, t.TempDir())
+	ctx := t.Context()
+
+	_, err := c.Binding(ctx)
+	require.ErrorIs(t, err, ErrNoBinding)
+	_, err = c.List(ctx, ListOpts{})
+	require.ErrorIs(t, err, ErrNoBinding)
+	_, err = c.Show(ctx, "abc4")
+	require.ErrorIs(t, err, ErrNoBinding)
+	assert.Empty(t, f.AllRequests(), "an unbound workspace reads nothing from Kata")
+
+	_, err = c.Create(ctx, CreateReq{Title: "Review failed", IdempotencyKey: "review:1"})
+	require.NoError(t, err)
+	assert.Equal(t, "/api/v1/projects/7/issues", lastPost(t, f).Path)
+}
+
+// The connection needs a minimum API schema and accepts every newer one. Kata
+// v0.25.0 reports 0.101.0, and the version rises with each additive change.
 func TestAPIClientSchemaGate(t *testing.T) {
 	for _, tc := range []struct {
 		schema  string
@@ -77,24 +110,27 @@ func TestAPIClientSchemaGate(t *testing.T) {
 		{"0.21.0", false},
 		{"0.21.0-rc.1", true},
 		{"0.27.0", false},
-		{"0.28.0", false},
 		{"v0.28.0", false},
 		{"0.28.0+build.1", false},
-		{"0.28.1", false},
-		{"v0.30.1", false},
-		{"0.43.0", false},
-		{"0.43.1", false},
 		{"0.71.0", false},
-		{"0.71.1", false},
+		{"0.101.0", false},
 		{"1.0.0", false},
-		{"99.0.0", false},
 		{"0.20.9", true},
 		{"0.9.0", true},
 		{"", true},
 		{"banana", true},
 		{"0.21", true},
 	} {
-		assert.Equal(t, !tc.wantErr, compatibleAPISchema(tc.schema), "schema %q", tc.schema)
+		t.Run(tc.schema, func(t *testing.T) {
+			f := katafake.New(t)
+			f.APISchema = tc.schema
+			_, err := apiClientFor(t, f, boundWorkspace(t, f)).Binding(t.Context())
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrIncompatible)
+				return
+			}
+			require.NoError(t, err)
+		})
 	}
 }
 
@@ -111,11 +147,11 @@ func TestAPIClientProjectLookupSkipsInactive(t *testing.T) {
 	deleted := time.Unix(1, 0).UTC()
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: 10, Name: "gone", Active: true, DeletedAt: &deleted, UID: "P10"})
 	c := apiClientFor(t, f, t.TempDir(), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "retired" })
-	_, err := c.List(t.Context(), ListOpts{})
+	_, err := c.Create(t.Context(), CreateReq{Title: "t"})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 
 	c = apiClientFor(t, f, t.TempDir(), func(cfg *config.KataIntegrationConfig) { cfg.DefaultProject = "gone" })
-	_, err = c.List(t.Context(), ListOpts{})
+	_, err = c.Create(t.Context(), CreateReq{Title: "t"})
 	require.ErrorIs(t, err, ErrProjectNotFound)
 }
 
@@ -128,7 +164,7 @@ func TestAPIClientListMapsIssuesAndSendsFilters(t *testing.T) {
 	issue.Out.Related = []gen.LinkPeer{{ShortID: "r1", Project: "reviews", QualifiedID: "reviews#r1", Status: "open"}}
 	closed := f.AddIssue(7, "def5", "Done", "", "x")
 	closed.Out.Status = "closed"
-	c := apiClientFor(t, f, t.TempDir())
+	c := apiClientFor(t, f, boundWorkspace(t, f))
 
 	issues, err := c.List(t.Context(), ListOpts{})
 	require.NoError(t, err)
@@ -159,7 +195,7 @@ func TestAPIClientListUnlimitedFollowsCursors(t *testing.T) {
 		"c1": {Issues: []gen.IssueOut{{ShortID: "a2", QualifiedID: "reviews#a2", Status: "open"}}, NextCursor: new("c2"), Truncated: true},
 		"c2": {Issues: []gen.IssueOut{{ShortID: "a3", QualifiedID: "reviews#a3", Status: "open"}}, Complete: true},
 	}
-	c := apiClientFor(t, f, t.TempDir())
+	c := apiClientFor(t, f, boundWorkspace(t, f))
 	issues, err := c.List(t.Context(), ListOpts{Unlimited: true})
 	require.NoError(t, err)
 	var ids []string
@@ -168,7 +204,7 @@ func TestAPIClientListUnlimitedFollowsCursors(t *testing.T) {
 	}
 	assert.Equal(t, []string{"a1", "a2", "a3"}, ids)
 	reqs := f.Requests()
-	require.Len(t, reqs, 4) // project lookup + three pages
+	require.Len(t, reqs, 4) // project resolve + three pages
 	for _, r := range reqs[1:] {
 		assert.Equal(t, "oldest", r.Query.Get("sort"), "cursors need a stable order")
 		assert.Equal(t, "200", r.Query.Get("limit"), "without a limit Kata returns no cursor")
@@ -182,7 +218,7 @@ func TestAPIClientListUnlimitedStopsOnARepeatedCursor(t *testing.T) {
 		"":     {Issues: []gen.IssueOut{{ShortID: "a1", Status: "open"}}, NextCursor: new("same"), Truncated: true},
 		"same": {Issues: []gen.IssueOut{{ShortID: "a2", Status: "open"}}, NextCursor: new("same"), Truncated: true},
 	}
-	c := apiClientFor(t, f, t.TempDir())
+	c := apiClientFor(t, f, boundWorkspace(t, f))
 	_, err := c.List(t.Context(), ListOpts{Unlimited: true})
 	require.ErrorIs(t, err, ErrInvalidResponse)
 }
@@ -207,7 +243,7 @@ func TestAPIClientListUnlimitedOnAServerWithoutCursorPagination(t *testing.T) {
 			}})
 			return true
 		}
-		c := apiClientFor(t, f, t.TempDir())
+		c := apiClientFor(t, f, boundWorkspace(t, f))
 		issues, err := c.List(t.Context(), ListOpts{Unlimited: true})
 		require.NoError(t, err, schema)
 		require.Len(t, issues, 3, schema)
@@ -247,7 +283,7 @@ func TestAPIClientListRejectsInvalidPages(t *testing.T) {
 				jsonHandler(tc.body)(w, r)
 				return true
 			}
-			c := apiClientFor(t, f, t.TempDir())
+			c := apiClientFor(t, f, boundWorkspace(t, f))
 			_, err := c.List(t.Context(), ListOpts{Unlimited: tc.unlimited})
 			require.ErrorIs(t, err, ErrInvalidResponse)
 		})
@@ -263,7 +299,7 @@ func TestAPIClientShow(t *testing.T) {
 		{Type: "related", From: gen.LinkPeer{ShortID: "abc4", Project: "reviews", QualifiedID: "reviews#abc4", Status: "open"}, To: gen.LinkPeer{ShortID: "r1", Project: "reviews", QualifiedID: "reviews#r1", Status: "closed"}},
 	}
 	f.AddIssue(8, "zzz9", "Elsewhere", "")
-	c := apiClientFor(t, f, t.TempDir())
+	c := apiClientFor(t, f, boundWorkspace(t, f))
 
 	got, err := c.Show(t.Context(), "abc4")
 	require.NoError(t, err)
@@ -332,7 +368,7 @@ func TestAPIClientShowRejectsIncompleteIdentity(t *testing.T) {
 		f.Reply(w, gen.ShowIssueResponseBody{Issue: gen.ShowIssueOut{ShortID: "zzzz", UID: "U1", Status: "open"}, Labels: []gen.IssueLabel{}, Links: []gen.LinkOut{}, Comments: []gen.CommentOut{}})
 		return true
 	}
-	c := apiClientFor(t, f, t.TempDir())
+	c := apiClientFor(t, f, boundWorkspace(t, f))
 	_, err := c.Show(t.Context(), "abc4")
 	require.ErrorIs(t, err, ErrInvalidResponse)
 }
@@ -376,7 +412,7 @@ func TestAPIClientTimesOut(t *testing.T) {
 			return nil, r.Context().Err()
 		})}
 		cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKey: testAPIKey, DefaultProject: "reviews"}
-		c, err := NewAPIClient(t.TempDir(), cfg, WithHTTPClient(hung), WithTimeout(2*time.Second))
+		c, err := NewAPIClient(namedWorkspace(t, "reviews"), cfg, WithHTTPClient(hung), WithTimeout(2*time.Second))
 		require.NoError(t, err)
 		errc := make(chan error, 1)
 		go func() { _, err := c.List(t.Context(), ListOpts{}); errc <- err }()
@@ -408,7 +444,7 @@ func newStatusServer(t *testing.T, status int) *httptest.Server {
 func apiClientFromURL(t *testing.T, rawURL string) *APIClient {
 	t.Helper()
 	cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: rawURL, APIKey: testAPIKey, DefaultProject: "reviews"}
-	c, err := NewAPIClient(t.TempDir(), cfg)
+	c, err := NewAPIClient(namedWorkspace(t, "reviews"), cfg)
 	require.NoError(t, err)
 	return c
 }
@@ -416,45 +452,53 @@ func apiClientFromURL(t *testing.T, rawURL string) *APIClient {
 // A reused client must not turn an earlier successful lookup into authority
 // for a later request after the server or destination has changed.
 func TestAPIClientRechecksCompatibilityAndProject(t *testing.T) {
-	for _, operation := range []struct {
-		name string
-		run  func(*APIClient) error
+	list := func(c *APIClient) error { _, err := c.List(t.Context(), ListOpts{}); return err }
+	create := func(c *APIClient) error {
+		_, err := c.Create(t.Context(), CreateReq{Title: "review findings", IdempotencyKey: "retry"})
+		return err
+	}
+	for _, tc := range []struct {
+		name    string
+		bound   bool
+		run     func(*APIClient) error
+		apply   func(*katafake.Server)
+		restore func(*katafake.Server)
+		want    error
 	}{
-		{"list", func(c *APIClient) error { _, err := c.List(t.Context(), ListOpts{}); return err }},
-		{"create", func(c *APIClient) error {
-			_, err := c.Create(t.Context(), CreateReq{Title: "review findings", IdempotencyKey: "retry"})
-			return err
-		}},
+		{
+			name: "list/incompatible health", bound: true, run: list,
+			apply: func(f *katafake.Server) { f.APISchema = "0.20.0" }, want: ErrIncompatible,
+		},
+		{
+			name: "create/incompatible health", run: create,
+			apply: func(f *katafake.Server) { f.APISchema = "0.20.0" }, want: ErrIncompatible,
+		},
+		{
+			name: "create/renamed default project", run: create,
+			apply:   func(f *katafake.Server) { f.Projects[0].Name = "renamed" },
+			restore: func(f *katafake.Server) { f.Projects[0].Name = "reviews" }, want: ErrProjectNotFound,
+		},
 	} {
-		for _, change := range []struct {
-			name  string
-			apply func(*katafake.Server)
-			want  error
-		}{
-			{"renamed project", func(f *katafake.Server) { f.Projects[0].Name = "renamed" }, ErrProjectNotFound},
-			{"incompatible health", func(f *katafake.Server) { f.APISchema = "0.20.0" }, ErrIncompatible},
-		} {
-			t.Run(operation.name+"/"+change.name, func(t *testing.T) {
-				f := katafake.New(t)
-				f.AddIssue(7, "abc4", "Task", "")
-				c := apiClientFor(t, f, t.TempDir())
-				_, err := c.List(t.Context(), ListOpts{})
-				require.NoError(t, err)
-				before := len(f.AllRequests())
-				change.apply(f)
-				check := func(want error) {
-					require.ErrorIs(t, operation.run(c), want)
-				}
-				check(change.want)
-				for _, r := range f.AllRequests()[before:] {
-					assert.NotContains(t, r.Path, "/issues", "no issue operation can reuse stale authorization")
-				}
-				if errors.Is(change.want, ErrProjectNotFound) {
-					f.Projects[0].Name = "reviews"
-					check(nil)
-				}
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			f := katafake.New(t)
+			f.AddIssue(7, "abc4", "Task", "")
+			workdir := t.TempDir()
+			if tc.bound {
+				workdir = boundWorkspace(t, f)
+			}
+			c := apiClientFor(t, f, workdir)
+			require.NoError(t, tc.run(c))
+			before := len(f.AllRequests())
+			tc.apply(f)
+			require.ErrorIs(t, tc.run(c), tc.want)
+			for _, r := range f.AllRequests()[before:] {
+				assert.NotContains(t, r.Path, "/issues", "no issue operation can reuse stale authorization")
+			}
+			if tc.restore != nil {
+				tc.restore(f)
+				require.NoError(t, tc.run(c))
+			}
+		})
 	}
 }
 
@@ -564,8 +608,8 @@ func TestAPIClientIgnoresNestedLocalBinding(t *testing.T) {
 }
 
 // Implicit workspace selection follows a registered alias, while explicit
-// selection keeps its name. A resolver refusal must never trigger attachment
-// or a fallback request, even when the old project name still exists.
+// selection keeps its name. A resolver refusal other than "not registered"
+// must never trigger attachment or a fallback request.
 func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 	const project = "version = 1\n[project]\n"
 	const reviews = project + "name = \"reviews\"\n"
@@ -580,7 +624,6 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 		{name: "implicit canonical", binding: reviews, project: "other", schema: "0.21.0", alias: true},
 		{name: "default", project: "other"},
 		{name: "named override", binding: other, override: "reviews", project: "reviews"},
-		{name: "unknown alias", binding: reviews, status: 404, code: "project_not_initialized", wantErr: ErrProjectNotFound, alias: true},
 		{name: "issue-scoped credential", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
@@ -650,6 +693,42 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 	}
 }
 
+// A fork's remote is not the alias Kata registered, but its .kata.toml still
+// names the project. The kata CLI selects that project and registers the new
+// alias; roborev selects it and registers nothing.
+func TestAPIClientUsesTheBindingNameForAnUnregisteredAlias(t *testing.T) {
+	f := katafake.New(t)
+	f.AddIssue(8, "abc4", "Task in other", "")
+	repo := testutil.NewTestRepo(t)
+	repo.RunGit("remote", "add", "origin", "https://code.example/fork/repo.git")
+	repo.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"other\"\n")
+	c := apiClientFor(t, f, repo.Root)
+	ctx := t.Context()
+
+	b, err := c.Binding(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "other", b.Project)
+	issues, err := c.List(ctx, ListOpts{})
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Equal(t, "abc4", issues[0].ShortID)
+	_, registered := f.AliasProject("code.example/fork/repo")
+	assert.False(t, registered, "reading through the connection must not register the workspace")
+
+	// Once Kata knows the alias, it wins over the name in the file, so a
+	// renamed project keeps resolving.
+	f.RegisterAlias("code.example/fork/repo", 7)
+	b, err = c.Binding(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "reviews", b.Project)
+
+	// A name Kata does not know is still an error.
+	stale := testutil.NewTestRepo(t)
+	stale.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"ghost\"\n")
+	_, err = apiClientFor(t, f, stale.Root).Binding(ctx)
+	require.ErrorIs(t, err, ErrProjectNotFound)
+}
+
 // Git identity follows the producer's origin preference and normalization.
 // Selecting by the stale file name, another remote, or an unnormalized URL
 // must not direct a request at the old project.
@@ -677,4 +756,16 @@ func TestAPIClientRegisteredGitAlias(t *testing.T) {
 	reqs := f.Requests()
 	require.Len(t, reqs, 1)
 	assert.Equal(t, "/api/v1/projects/resolve", reqs[0].Path)
+}
+
+// A client built without a working directory has no workspace. It must not
+// read a binding from the directory the process happens to run in.
+func TestAPIClientWithoutWorkdirHasNoWorkspace(t *testing.T) {
+	f := katafake.New(t)
+	t.Chdir(boundWorkspace(t, f))
+	c, err := NewAPIClient("", kataConfigFor(f.URL()))
+	require.NoError(t, err)
+	_, err = c.Binding(t.Context())
+	require.ErrorIs(t, err, ErrNoBinding)
+	assert.Empty(t, f.AllRequests())
 }

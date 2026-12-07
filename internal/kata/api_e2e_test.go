@@ -4,7 +4,9 @@ package kata_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -104,4 +106,16 @@ func TestAPIClientE2E(t *testing.T) {
 
 	_, err = c.Show(ctx, "e2etest#zzzz")
 	require.ErrorIs(t, err, kata.ErrNotFound)
+
+	// A second checkout that Kata has not seen carries the same committed
+	// binding. Its alias is unregistered, so the project comes from the name.
+	fork := t.TempDir()
+	binding, err := os.ReadFile(filepath.Join(k.Repo, ".kata.toml"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(fork, ".kata.toml"), binding, 0o600))
+	forked, err := kata.NewAPIClient(fork, cfg)
+	require.NoError(t, err)
+	fb, err := forked.Binding(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "e2etest", fb.Project)
 }

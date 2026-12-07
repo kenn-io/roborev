@@ -1228,6 +1228,9 @@ components:
           items:
             $ref: "#/components/schemas/Diagnosis"
           type: array
+        kata_connection:
+          $ref: "#/components/schemas/DoctorKataConnection"
+          description: The daemon's Kata API connection, evaluated for the repository
         panels:
           description: Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review
           items:
@@ -1259,6 +1262,38 @@ components:
         - requested
         - hook_tools
         - panels
+      type: object
+    DoctorKataConnection:
+      additionalProperties: false
+      properties:
+        api_schema_version:
+          description: Kata API schema version
+          type: string
+        default_project:
+          description: The configured default project
+          type: string
+        enabled:
+          description: Whether [integrations.kata] is enabled on the daemon
+          type: boolean
+        message:
+          description: Plain description of the state
+          type: string
+        project:
+          description: "Project a review hook files into for this repository: its binding, else the default project"
+          type: string
+        security_note:
+          description: Reduced security guarantee on this platform, if any
+          type: string
+        server_version:
+          description: Kata server version
+          type: string
+        state:
+          description: "Connection state: disabled, unreachable, authentication_required, incompatible, project_not_found, or ready"
+          type: string
+      required:
+        - enabled
+        - state
+        - message
       type: object
     DoctorPanel:
       additionalProperties: false

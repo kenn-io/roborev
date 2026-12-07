@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -19,6 +20,10 @@ var doctorHookTools = map[string]string{"kata": "kata", "beads": "bd"}
 // it can. The daemon runs hooks, so its answer wins; the shell is only a
 // fallback when the daemon cannot be asked.
 func (env *doctorEnv) hookToolProblem(tool string) string {
+	if conn := env.kataConnection(); tool == "kata" && conn != nil && conn.Enabled {
+		// The daemon files through the Kata API, so it does not run the CLI.
+		return ""
+	}
 	if env.daemonAgents != nil {
 		for _, d := range env.daemonAgents.HookTools {
 			if d.Name == tool {
@@ -78,6 +83,8 @@ func checkDoctorIntegrations(env *doctorEnv) []doctorCheck {
 			Fix: "fix the [[hooks]] entries in your config",
 		})
 	}
+
+	out = append(out, checkDoctorKata(env)...)
 
 	if warnings := env.global.Sync.Validate(); len(warnings) > 0 {
 		out = append(out, doctorCheck{
@@ -209,4 +216,88 @@ func checkDoctorUsageProvider(env *doctorEnv) doctorCheck {
 		check.Details = append(check.Details, result.Error)
 	}
 	return check
+}
+
+// kataFixes says what to do about each way the connection can be unusable.
+var kataFixes = map[string]string{
+	"unreachable":             "check that Kata is running and that integrations.kata.endpoint in the daemon's config is right",
+	"authentication_required": "give roborev its own Kata credential in integrations.kata.api_key_file so its writes are not attributed to a person",
+	"incompatible":            "use a Kata with API schema " + kata.MinAPISchemaVersion + " or newer and an allowed endpoint: https, loopback http, or unix://",
+	"project_not_found":       "create the Kata project, bind the repository with a version-1 .kata.toml, or set integrations.kata.default_project",
+}
+
+// kataConnection is the daemon's Kata connection as it evaluated it for this
+// repository, or nil when the daemon could not say.
+func (env *doctorEnv) kataConnection() *daemon.DoctorKataConnection {
+	if env.daemonAgents == nil {
+		return nil
+	}
+	return env.daemonAgents.KataConnection
+}
+
+// checkDoctorKata reports the daemon's Kata connection: its state, the project
+// a review hook files into for this repository (its binding, else the
+// daemon's default), and the server version. The daemon runs the hooks, so its
+// answer wins; the shell's config is only used to notice that the two disagree.
+func checkDoctorKata(env *doctorEnv) []doctorCheck {
+	localEnabled := env.global != nil && env.global.Integrations.Kata.Enabled
+	const id = "integrations.kata"
+	conn := env.kataConnection()
+	if conn == nil {
+		if !localEnabled {
+			return nil
+		}
+		if !env.daemonUp() {
+			return []doctorCheck{{
+				ID: id, Category: "integrations", Status: doctorInfo,
+				Summary: "the Kata connection is enabled in config; it is checked when the daemon is running",
+			}}
+		}
+		check := doctorCheck{
+			ID: id, Category: "integrations", Status: doctorInfo,
+			Summary: "the daemon's Kata connection status could not be read",
+			Fix:     "restart the daemon so it runs this version of roborev",
+		}
+		if env.daemonAgentsErr != nil {
+			check.Details = []string{env.daemonAgentsErr.Error()}
+		}
+		return []doctorCheck{check}
+	}
+	status := *conn
+	switch {
+	case !status.Enabled && !localEnabled:
+		return nil
+	case !status.Enabled:
+		return []doctorCheck{{
+			ID: id, Category: "integrations", Status: doctorWarn,
+			Summary: "[integrations.kata] is enabled in this config, but the daemon has it disabled",
+			Details: []string{"the daemon may read a different config file, or may have rejected this one; its log says which"},
+			Fix:     "enable [integrations.kata] in the config the daemon reads, then run roborev doctor again",
+		}}
+	}
+	project := ""
+	if status.Project != "" {
+		project = fmt.Sprintf("project %q, ", status.Project)
+	}
+	if status.State != "ready" {
+		var details []string
+		if status.Project != "" {
+			details = append(details, fmt.Sprintf("project: %q", status.Project))
+		}
+		if status.ServerVersion != "" {
+			details = append(details, "server: "+status.ServerVersion+", API schema "+status.APISchemaVersion)
+		}
+		if status.SecurityNote != "" {
+			details = append(details, status.SecurityNote)
+		}
+		return []doctorCheck{{
+			ID: id, Category: "integrations", Status: doctorWarn,
+			Summary: status.Message,
+			Details: details, Fix: kataFixes[status.State],
+		}}
+	}
+	return []doctorCheck{{
+		ID: id, Category: "integrations", Status: doctorOK,
+		Summary: fmt.Sprintf("the Kata connection is ready (%sserver %s)", project, status.ServerVersion),
+	}}
 }

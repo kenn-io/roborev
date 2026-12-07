@@ -53,7 +53,7 @@ func EvaluateWith(ctx context.Context, workdir string, cfg config.KataIntegratio
 // workspace's project when it is empty.
 func (c *APIClient) EvaluateProject(ctx context.Context, project string) Status {
 	result := Status{SecurityNote: c.SecurityNote()}
-	_, project, info, err := c.selectProject(ctx, project)
+	_, project, info, err := c.selectProject(ctx, project, true)
 	if errors.Is(err, ErrNoBinding) {
 		// Diagnostics still check the connection when no project is selected.
 		var serverErr error
