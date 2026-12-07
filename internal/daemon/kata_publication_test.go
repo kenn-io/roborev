@@ -187,6 +187,53 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 	}
 }
 
+func TestKataPublicationIssueNamesRepositoryAndRevision(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "sourced-review", "worker")
+	cfg := kataConnectionConfig(fake)
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, review.Job.RepoName)
+	var issue *katafake.Issue
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		if issue == nil {
+			var req gen.CreateIssueRequestBody
+			if err := json.UnmarshalRead(r.Body, &req); err != nil {
+				fake.Fail(w, 400, "bad_request", "bad issue")
+				return true
+			}
+			issue = fake.AddIssue(7, "sourced", req.Title, *req.Body, req.Labels...)
+			issue.Out.Metadata = req.Metadata
+			fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID, "project_id": 7, "metadata": req.Metadata}})
+			return true
+		}
+		var req gen.CommentRequestBody
+		if err := json.UnmarshalRead(r.Body, &req); err != nil {
+			fake.Fail(w, 400, "bad_request", "bad comment")
+			return true
+		}
+		uid := fmt.Sprintf("root-%d", len(issue.Comments)+1)
+		issue.Comments = append(issue.Comments, gen.CommentOut{UID: uid, Handle: &uid, Body: req.Body, Author: "service"})
+		fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": uid, "body": req.Body}})
+		return true
+	}
+	status, err := newKataPublisher(tc.DB, NewStaticConfig(cfg)).Publish(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", status.State)
+	require.NotNil(t, issue)
+	assert.True(t, strings.HasSuffix(issue.Out.Body, "\n\nRepository: "+review.Job.RepoName+"\nRevision: sourced-review"), "issue body %q must name the job's repository and revision", issue.Out.Body)
+}
+
 func TestKataPublicationExpiredNeverCreatesIssue(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)

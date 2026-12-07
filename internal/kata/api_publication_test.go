@@ -318,6 +318,34 @@ func TestPublicationOptionsFingerprint(t *testing.T) {
 	assert.NotEqual(t, first.Fingerprint, prepare(PublicationOptions{Labels: []string{"a"}, Priority: new(1)}).Fingerprint)
 }
 
+func TestPublicationIssueNamesRepositoryAndRevision(t *testing.T) {
+	t.Parallel()
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	id := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	prepare := func(policy string, opts PublicationOptions) *Publication {
+		p, err := PreparePublicationWithOptions(id, strings.Repeat("a", 64), at, doc, policy, "reviewer", opts)
+		require.NoError(t, err)
+		return p
+	}
+	source := PublicationOptions{Repository: "team/\nsynthetic", Revision: "abc123\n  def456"}
+	plain, sourced := prepare("comments", PublicationOptions{}), prepare("comments", source)
+	assert.Equal(t, *plain.issue.Body+"\n\nRepository: team/ synthetic\nRevision: abc123 def456", *sourced.issue.Body)
+	assert.NotEqual(t, plain.Fingerprint, sourced.Fingerprint)
+	assert.Equal(t, plain.roots, sourced.roots)
+	assert.Equal(t, plain.digests, sourced.digests)
+	plainKey, err := plain.RootKey(0)
+	require.NoError(t, err)
+	sourcedKey, err := sourced.RootKey(0)
+	require.NoError(t, err)
+	assert.Equal(t, plainKey, sourcedKey)
+	assert.Equal(t, *prepare("summary", PublicationOptions{}).issue.Body, *prepare("summary", source).issue.Body)
+	comment := gen.CommentOut{UID: "comment-uid", Handle: new("c:one"), Body: sourced.roots[0].Body, Author: "actual-author"}
+	roots := sourced.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})
+	require.Len(t, roots, 1)
+	assert.Equal(t, "complete", roots[0].State)
+}
+
 func TestReadRemotePublicationEnvelopeAndRoots(t *testing.T) {
 	p := publicationFixture(t, "comments")
 	envelope, err := ReadPublicationEnvelope(p.issue.Metadata)
