@@ -222,26 +222,24 @@ roborev kata comment ISSUE_UID --project PROJECT --destination-id DESTINATION_ID
 Choose one of `--reply`, `--confirm`, `--refute`, or `--supersede`. Confirm and
 refute need at least 40 Unicode characters after whitespace is normalized;
 supersede is an explanatory assertion. The original message is sent unchanged.
-Use the displayed project and destination ID on the initial reply. Without
-`--project`, an unqualified issue reference uses the daemon's `default_project`,
-which may differ from the project a hook selected. The destination ID checks
-that the reply still goes to the destination shown. Roborev prints the
-destination, full target UID, teammate, key, and a retry command before sending.
-Keep that command if the outcome is uncertain. It retries the same body,
-destination, target, kind, teammate, and key; a changed teammate stops the
-retry. Automatic daemon selection is repeated on retry; an explicit `--server`
-stays pinned. On Unix, retry commands containing control characters use portable
-shell quoting. Kata checks the authenticated actor as part of the keyed request,
-so a changed actor can cause an idempotency mismatch. Inspect the thread before
-using a new key after Kata's seven-day deduplication window.
+Without `--project`, an unqualified issue reference uses the daemon's
+`default_project`, which may differ from the project a hook selected. The
+destination ID checks that the reply still goes to the destination shown.
+Roborev prints the destination, full target UID, teammate, key, and a retry
+command before sending. Keep that command if the outcome is uncertain. It
+retries the same body, destination, target, kind, teammate, and key; a changed
+teammate stops the retry. Automatic daemon selection is repeated on retry; an
+explicit `--server` stays pinned. On Unix, retry commands containing control
+characters use portable shell quoting. Kata checks the authenticated actor as
+part of the keyed request, so a changed actor can cause an idempotency mismatch.
+Inspect the thread before using a new key after Kata's seven-day deduplication
+window.
 
 Kata returns the actual author and the configured teammate. Use native Kata to
-write under your own identity. Summary publication only limits automatic finding
-disclosure; an explicit reply sends the text you supply. Duplicate, idempotency
-mismatch, closed issue, missing or ambiguous target, unsupported server, and
-connection failures are errors. An exact replay can return `Changed: false`. If
-the reply was edited after it was created, the replay reports its current edited
-body.
+write under your own identity. Duplicate, idempotency mismatch, closed issue,
+missing or ambiguous target, unsupported server, and connection failures are
+errors. An exact replay can return `Changed: false`. If the reply was edited
+after it was created, the replay reports its current edited body.
 
 ## Confirm or refute findings with a swarm
 
