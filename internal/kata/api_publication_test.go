@@ -506,27 +506,6 @@ func TestResolvePublicationTarget(t *testing.T) {
 	selected, err = ResolvePublicationTarget(project, issue, root.UID)
 	require.NoError(t, err)
 	assert.Equal(t, root.UID, selected)
-	for _, tc := range []struct {
-		uids         []string
-		target, want string
-		wantErr      error
-	}{
-		{[]string{root.UID, reply.UID}, strings.ToLower(reply.UID), reply.UID, nil},
-		{[]string{root.UID, reply.UID}, "C:dEf456", reply.UID, nil},
-		{[]string{root.UID, reply.UID}, "c:ef456", "", ErrNotFound},
-		{[]string{root.UID, reply.UID}, "missing", "", ErrNotFound},
-		{[]string{root.UID, ""}, root.UID, "", ErrInvalidResponse},
-		{[]string{root.UID, strings.ToLower(root.UID)}, root.UID, "", ErrInvalidResponse},
-		{[]string{reply.UID, "01CCCCCCCCCCCCCCCCCCDEF456"}, "c:def456", "", ErrConflict},
-	} {
-		got, selectErr := SelectPublicationTarget(tc.uids, tc.target)
-		assert.Equal(t, tc.want, got)
-		if tc.wantErr != nil {
-			require.ErrorIs(t, selectErr, tc.wantErr)
-		} else {
-			require.NoError(t, selectErr)
-		}
-	}
 	cases := []struct {
 		name   string
 		mutate func(*PublicationIssue)
@@ -555,6 +534,32 @@ func TestResolvePublicationTarget(t *testing.T) {
 	}
 }
 
+func TestSelectPublicationTarget(t *testing.T) {
+	const rootUID = "01AAAAAAAAAAAAAAAAAAABC123"
+	const replyUID = "01BBBBBBBBBBBBBBBBBBDEF456"
+	for _, tc := range []struct {
+		uids         []string
+		target, want string
+		wantErr      error
+	}{
+		{[]string{rootUID, replyUID}, strings.ToLower(replyUID), replyUID, nil},
+		{[]string{rootUID, replyUID}, "C:dEf456", replyUID, nil},
+		{[]string{rootUID, replyUID}, "c:ef456", "", ErrNotFound},
+		{[]string{rootUID, replyUID}, "missing", "", ErrNotFound},
+		{[]string{rootUID, ""}, rootUID, "", ErrInvalidResponse},
+		{[]string{rootUID, strings.ToLower(rootUID)}, rootUID, "", ErrInvalidResponse},
+		{[]string{replyUID, "01CCCCCCCCCCCCCCCCCCDEF456"}, "c:def456", "", ErrConflict},
+	} {
+		got, selectErr := SelectPublicationTarget(tc.uids, tc.target)
+		assert.Equal(t, tc.want, got)
+		if tc.wantErr != nil {
+			require.ErrorIs(t, selectErr, tc.wantErr)
+		} else {
+			require.NoError(t, selectErr)
+		}
+	}
+}
+
 func TestValidateReplyKey(t *testing.T) {
 	for _, key := range []string{"", "bad\nkey", "bad\x00key", " key", "key "} {
 		require.Error(t, ValidateReplyKey(key))
@@ -564,42 +569,39 @@ func TestValidateReplyKey(t *testing.T) {
 	}
 }
 
-func TestTypedCommentKindsAndReceipts(t *testing.T) {
+func TestCommentReceipts(t *testing.T) {
 	const issueUID = "01AAAAAAAAAAAAAAAAAAABC123"
 	const targetUID = "01BBBBBBBBBBBBBBBBBBDEF456"
 	const commentUID = "01CCCCCCCCCCCCCCCCCC789012"
-	{
-		kind := "reply"
-		f := katafake.New(t)
-		c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
-		project, err := c.ResolvePublicationProject(t.Context(), "reviews")
-		require.NoError(t, err)
-		body := strings.Repeat("界", 40) + "\n original"
-		var sent gen.CommentRequestBody
-		var decodeErr error
-		f.Override = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method != http.MethodPost {
-				return false
-			}
-			decodeErr = json.UnmarshalRead(r.Body, &sent)
-			f.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID}, "comment": map[string]any{"uid": commentUID, "issue_id": 11, "body": body, "author": "author", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": kind}})
-			return true
+	f := katafake.New(t)
+	c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
+	project, err := c.ResolvePublicationProject(t.Context(), "reviews")
+	require.NoError(t, err)
+	body := strings.Repeat("界", 40) + "\n original"
+	var sent gen.CommentRequestBody
+	var decodeErr error
+	f.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
 		}
-		receipt, err := c.Comment(t.Context(), project, issueUID, targetUID, kind, body, "key", "reviewer")
-		require.NoError(t, err)
-		assert.Equal(t, "author", receipt.Comment.Author)
-		assert.True(t, receipt.Changed)
-		requests := f.Requests()
-		require.NotEmpty(t, requests)
-		assert.Equal(t, "key", requests[len(requests)-1].Header.Get("Idempotency-Key"))
-		require.NoError(t, decodeErr)
-		require.NotNil(t, sent.Kind)
-		assert.Equal(t, kind, string(*sent.Kind))
-		assert.Equal(t, body, sent.Body)
-		require.NotNil(t, sent.ReplyTo)
-		assert.Equal(t, targetUID, *sent.ReplyTo)
-		assert.Nil(t, sent.Force)
+		decodeErr = json.UnmarshalRead(r.Body, &sent)
+		f.Reply(w, map[string]any{"changed": true, "issue": map[string]any{"uid": issueUID, "id": 11, "project_id": project.ID}, "comment": map[string]any{"uid": commentUID, "issue_id": 11, "body": body, "author": "author", "teammate": "reviewer", "reply_to_uid": targetUID, "reply_kind": "reply"}})
+		return true
 	}
+	receipt, err := c.Comment(t.Context(), project, issueUID, targetUID, "reply", body, "key", "reviewer")
+	require.NoError(t, err)
+	assert.Equal(t, "author", receipt.Comment.Author)
+	assert.True(t, receipt.Changed)
+	requests := f.Requests()
+	require.NotEmpty(t, requests)
+	assert.Equal(t, "key", requests[len(requests)-1].Header.Get("Idempotency-Key"))
+	require.NoError(t, decodeErr)
+	require.NotNil(t, sent.Kind)
+	assert.Equal(t, gen.Reply, *sent.Kind)
+	assert.Equal(t, body, sent.Body)
+	require.NotNil(t, sent.ReplyTo)
+	assert.Equal(t, targetUID, *sent.ReplyTo)
+	assert.Nil(t, sent.Force)
 	// Reject inconsistent receipts even when the server responds successfully.
 	cases := []struct {
 		name    string
@@ -626,7 +628,12 @@ func TestTypedCommentKindsAndReceipts(t *testing.T) {
 			c := apiClientFor(t, f, namedWorkspace(t, "reviews"))
 			project, err := c.ResolvePublicationProject(t.Context(), "reviews")
 			require.NoError(t, err)
-			for _, changed := range []bool{true, false} {
+			changedValues := []bool{true}
+			if tc.name == "body" {
+				// Only the body check depends on whether Kata reports a change.
+				changedValues = append(changedValues, false)
+			}
+			for _, changed := range changedValues {
 				f.Override = func(w http.ResponseWriter, r *http.Request) bool {
 					if r.Method != http.MethodPost {
 						return false
