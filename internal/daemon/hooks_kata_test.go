@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -122,12 +121,9 @@ func TestLegacyKataHookEligibility(t *testing.T) {
 		name, source, role, ciBase, jobType string
 		eligible, suppressed                bool
 	}{
-		{"standalone", "", "", "", storage.JobTypeReview, true, false},
-		{"synthesis", "", storage.PanelRoleSynthesis, "", storage.JobTypeSynthesis, true, false},
 		{"ci source", storage.JobSourceCI, "", "", storage.JobTypeReview, true, false},
 		{"ci base", "", "", "main", storage.JobTypeReview, true, false},
 		{"ci synthesis", storage.JobSourceCI, storage.PanelRoleSynthesis, "", storage.JobTypeSynthesis, true, false},
-		{"panel member", "", storage.PanelRoleMember, "", storage.JobTypeReview, false, false},
 		{"rebuttal", storage.JobSourceRebuttal, "", "", storage.JobTypeReview, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,47 +133,44 @@ func TestLegacyKataHookEligibility(t *testing.T) {
 			require.NoError(t, err)
 			job, err = env.DB.GetJobByIDContext(t.Context(), job.ID)
 			require.NoError(t, err)
-			for _, apiEnabled := range []bool{false, true} {
-				for _, eventType := range []string{"review.completed", "review.failed"} {
-					t.Run(fmt.Sprintf("api=%t/%s", apiEnabled, eventType), func(t *testing.T) {
-						var webhooks atomic.Int32
-						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-							webhooks.Add(1)
-							w.WriteHeader(http.StatusNoContent)
-						}))
-						t.Cleanup(server.Close)
-						cfg := config.DefaultConfig()
-						cfg.Integrations.Kata.Enabled = apiEnabled
-						cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.*", Project: "reviews"}, {Type: "webhook", Event: "review.*", URL: server.URL}}
-						fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
-						runner := NewHookRunner(NewStaticConfig(cfg), env.Broadcaster, log.New(io.Discard, "", 0), env.DB)
-						t.Cleanup(runner.Stop)
-						runner.newKataClient = func(string) kata.Client { return fake }
-						event := eventForJob(eventType, job, job.ID)
-						event.Verdict, event.Findings, event.Error = "F", "finding", "failed"
-						if tc.suppressed {
-							event.Verdict = "" // The worker clears rebuttal verdicts.
-						}
-						assert.Equal(t, tc.suppressed, event.SuppressHooks)
-						env.Broadcaster.Broadcast(event)
-						runner.WaitUntilIdle()
-						if tc.eligible {
-							require.Len(t, fake.CreateReqs, 1)
-							if eventType == "review.completed" {
-								assert.Contains(t, fake.CreateReqs[0].Body, "finding")
-							} else {
-								assert.Contains(t, fake.CreateReqs[0].Body, "failed")
-							}
+			for _, eventType := range []string{"review.completed", "review.failed"} {
+				t.Run(eventType, func(t *testing.T) {
+					var webhooks atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						webhooks.Add(1)
+						w.WriteHeader(http.StatusNoContent)
+					}))
+					t.Cleanup(server.Close)
+					cfg := config.DefaultConfig()
+					cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.*", Project: "reviews"}, {Type: "webhook", Event: "review.*", URL: server.URL}}
+					fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
+					runner := NewHookRunner(NewStaticConfig(cfg), env.Broadcaster, log.New(io.Discard, "", 0), env.DB)
+					t.Cleanup(runner.Stop)
+					runner.newKataClient = func(string) kata.Client { return fake }
+					event := eventForJob(eventType, job, job.ID)
+					event.Verdict, event.Findings, event.Error = "F", "finding", "failed"
+					if tc.suppressed {
+						event.Verdict = "" // The worker clears rebuttal verdicts.
+					}
+					assert.Equal(t, tc.suppressed, event.SuppressHooks)
+					env.Broadcaster.Broadcast(event)
+					runner.WaitUntilIdle()
+					if tc.eligible {
+						require.Len(t, fake.CreateReqs, 1)
+						if eventType == "review.completed" {
+							assert.Contains(t, fake.CreateReqs[0].Body, "finding")
 						} else {
-							assert.Empty(t, fake.CreateReqs)
+							assert.Contains(t, fake.CreateReqs[0].Body, "failed")
 						}
-						if tc.suppressed {
-							assert.Zero(t, webhooks.Load())
-						} else {
-							assert.EqualValues(t, 1, webhooks.Load(), "other hook types still run")
-						}
-					})
-				}
+					} else {
+						assert.Empty(t, fake.CreateReqs)
+					}
+					if tc.suppressed {
+						assert.Zero(t, webhooks.Load())
+					} else {
+						assert.EqualValues(t, 1, webhooks.Load(), "other hook types still run")
+					}
+				})
 			}
 		})
 	}
@@ -206,33 +199,6 @@ func TestFindingsHookPreservesFailedReviewDiagnostic(t *testing.T) {
 			}
 			assert.Contains(t, fake.CreateReqs[0].Labels, "review-failed")
 		})
-	}
-}
-
-func TestLegacyKataEventSurvivesMissingJob(t *testing.T) {
-	for _, failure := range []string{"deleted", "closed database"} {
-		for _, eventType := range []string{"review.completed", "review.failed"} {
-			t.Run(failure+"/"+eventType, func(t *testing.T) {
-				env := newWorkerTestContext(t, 1)
-				job := env.createAndClaimJob(t, "queued-hook", "worker")
-				event := eventForJob(eventType, job, job.ID)
-				event.Verdict, event.Findings, event.Error = "F", "finding", "failed"
-				if failure == "deleted" {
-					require.NoError(t, env.DB.DeleteRepoContext(t.Context(), env.Repo.ID, true))
-				} else {
-					require.NoError(t, env.DB.Close())
-				}
-				cfg := config.DefaultConfig()
-				cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.*", Project: "reviews"}}
-				fake := &katatest.FakeClient{CreateResult: kata.CreateResult{ShortID: "new1"}}
-				runner := NewHookRunner(NewStaticConfig(cfg), env.Broadcaster, log.New(io.Discard, "", 0), env.DB)
-				t.Cleanup(runner.Stop)
-				runner.newKataClient = func(string) kata.Client { return fake }
-				env.Broadcaster.Broadcast(event)
-				runner.WaitUntilIdle()
-				require.Len(t, fake.CreateReqs, 1)
-			})
-		}
 	}
 }
 

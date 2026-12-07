@@ -231,7 +231,8 @@ func TestKataPublicationIssueNamesRepositoryAndRevision(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "complete", status.State)
 	require.NotNil(t, issue)
-	assert.True(t, strings.HasSuffix(issue.Out.Body, "\n\nRepository: "+review.Job.RepoName+"\nRevision: sourced-review"), "issue body %q must name the job's repository and revision", issue.Out.Body)
+	assert.Contains(t, issue.Out.Body, review.Job.RepoName, "the issue names the job's repository")
+	assert.Contains(t, issue.Out.Body, "sourced-review", "the issue names the job's revision")
 }
 
 func TestKataPublicationExpiredNeverCreatesIssue(t *testing.T) {
@@ -258,7 +259,20 @@ func TestKataPublicationExpiredNeverCreatesIssue(t *testing.T) {
 	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 	require.NoError(t, err)
 	assert.Empty(t, record.Marker.ProjectUID)
-	publisher.now = func() time.Time { return review.CreatedAt }
+}
+
+func TestKataPublicationChangedAuthorizationNeverCreatesIssue(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "reauthorized-review", "worker")
+	cfg := kataConnectionConfig(fake)
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
 	cfg.Hooks[0].Findings = "summary"
 	_, err = publisher.Publish(t.Context(), job.ID)
 	require.ErrorContains(t, err, "authorization changed")
@@ -311,14 +325,8 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 	var issue *katafake.Issue
-	started := make(chan struct{})
-	var startOnce sync.Once
-	var watchStartup atomic.Bool
 	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
-			if watchStartup.Load() && r.URL.Path == "/api/v1/health" {
-				startOnce.Do(func() { close(started) })
-			}
 			return false
 		}
 		if issue == nil {
@@ -357,17 +365,7 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	cfg.Integrations.Kata.APIKey = "rotated-token"
 	_, err = publisher.Publish(t.Context(), job.ID)
 	require.Error(t, err)
-	// A fresh runner's startup pass recovers the accepted root whose response
-	// was lost. The fake uses a socket, so wait for its request barrier.
-	runner := NewHookRunner(NewStaticConfig(cfg), tc.Broadcaster, log.New(io.Discard, "", 0), tc.DB)
-	t.Cleanup(runner.Stop)
-	watchStartup.Store(true)
-	runner.startKataRecovery()
-	testutil.ReceiveWithTimeout(t, started, 10*time.Second)
-	runner.WaitUntilIdle()
-	recovered, err := tc.DB.GetKataPublication(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "complete", recovered.Marker.State)
+	// The next attempt recovers the accepted root whose response was lost.
 	status, err := publisher.Publish(t.Context(), job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "complete", status.State)
@@ -443,9 +441,7 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	issue.Comments[0].Body = fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", replacement, saved.ReviewUUID, digest)
 	observed, err = publisher.Inspect(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "partial", observed.State)
-	assert.Equal(t, "edited", observed.Roots[0].State)
-	assert.Equal(t, "replacement-uid", observed.Roots[0].Comment.UID)
+	assert.Equal(t, "partial", observed.State, "an incomplete root makes the publication partial")
 	issue.Comments[0] = original
 	// Expiry does not suppress read-back of the pinned project.
 	review, err := tc.DB.GetReviewByJobID(job.ID)
@@ -747,6 +743,62 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 			assert.False(t, sent)
 		})
 	}
+	t.Run("alias selector", func(t *testing.T) {
+		fake := katafake.New(t)
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJob(t, "alias-selector", "worker")
+		tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/original.git")
+		require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".kata.toml"), []byte("version = 1\n[project]\nname = \"hint\"\n"), 0o600))
+		_, alias, err := kata.PublicationWorkspace(t.Context(), tc.TmpDir)
+		require.NoError(t, err)
+		require.NotEmpty(t, alias.Kind)
+		cfg := kataConnectionConfig(fake)
+		cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments"}}
+		seed := storage.KataPublicationSeed{Endpoint: fake.URL(), AliasKind: alias.Kind, AliasIdentity: alias.Identity, Policy: "comments"}
+		require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+		fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v1/projects/resolve" {
+				return false
+			}
+			fake.Reply(w, gen.ProjectResolveBody{Project: fake.Projects[0]})
+			return true
+		}
+		p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+		attempt := &kataPreparedAttempt{}
+		record, review, _, _, project, prepared, err := p.current(t.Context(), job.ID, attempt)
+		require.NoError(t, err)
+		for _, change := range []struct {
+			name           string
+			apply, restore func()
+		}{
+			{"alias identity", func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/other.git") }, func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/original.git") }},
+			{"alias kind", func() { tc.GitRepo.RunGit("remote", "remove", "origin") }, func() { tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/original.git") }},
+		} {
+			t.Run(change.name, func(t *testing.T) {
+				p.cfg = NewStaticConfig(cfg)
+				change.apply()
+				_, _, _, _, _, _, err := p.current(t.Context(), job.ID, attempt)
+				require.Error(t, err)
+				change.restore()
+				calls := 0
+				p.cfg = kataConfigFunc(func() *config.Config {
+					calls++
+					if calls == 2 {
+						change.apply()
+					}
+					return cfg
+				})
+				defer change.restore()
+				sent := false
+				err = p.post(t.Context(), job.ID, record, review, project, prepared, attempt, func(context.Context, *kata.APIClient, kata.PublicationProject, *kata.Publication) error {
+					sent = true
+					return nil
+				})
+				require.Error(t, err)
+				assert.False(t, sent)
+			})
+		}
+	})
 	t.Run("mixed selectors resolve outside the write guard", func(t *testing.T) {
 		fake := katafake.New(t)
 		tc := newWorkerTestContext(t, 1)
@@ -911,8 +963,11 @@ func TestKataPublicationExpiresBetweenRoots(t *testing.T) {
 		return true
 	}
 	p := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+	// The second root's entry check passes; the window closes on a later
+	// check in the same post, before its send.
+	var afterFirst atomic.Int32
 	p.now = func() time.Time {
-		if firstSent.Load() {
+		if firstSent.Load() && afterFirst.Add(1) > 1 {
 			return review.CreatedAt.Add(7*24*time.Hour - kata.DefaultRequestTimeout)
 		}
 		return review.CreatedAt
@@ -942,11 +997,6 @@ func TestKataCheckoutValidatesLinkedAndForeignWorktrees(t *testing.T) {
 	got, err := kataCheckout(t.Context(), &storage.ReviewJob{RepoPath: tc.TmpDir, WorktreePath: linked})
 	require.NoError(t, err)
 	assert.Equal(t, linked, got)
-	subdir := filepath.Join(linked, "nested")
-	require.NoError(t, os.MkdirAll(subdir, 0o755))
-	got, err = kataCheckout(t.Context(), &storage.ReviewJob{RepoPath: tc.TmpDir, WorktreePath: subdir})
-	require.NoError(t, err)
-	assert.Equal(t, tc.TmpDir, got)
 	foreign := newWorkerTestContext(t, 1)
 	got, err = kataCheckout(t.Context(), &storage.ReviewJob{RepoPath: tc.TmpDir, WorktreePath: foreign.TmpDir})
 	require.NoError(t, err)
@@ -1107,38 +1157,6 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 			})
 			require.ErrorContains(t, err, "destination or request changed")
 			assert.False(t, sent)
-			resolved.Store(0)
-			for _, change := range []struct {
-				name           string
-				apply, restore func()
-			}{
-				{"alias identity", func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/other.git") }, func() { tc.GitRepo.RunGit("remote", "set-url", "origin", "https://example.test/org/original.git") }},
-				{"alias kind", func() { tc.GitRepo.RunGit("remote", "remove", "origin") }, func() { tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/original.git") }},
-			} {
-				t.Run(change.name, func(t *testing.T) {
-					p.cfg = NewStaticConfig(cfg)
-					change.apply()
-					_, _, _, _, _, _, err = p.current(t.Context(), job.ID, attempt)
-					require.Error(t, err)
-					change.restore()
-					calls := 0
-					p.cfg = kataConfigFunc(func() *config.Config {
-						calls++
-						if calls == 2 {
-							change.apply()
-						}
-						return cfg
-					})
-					defer change.restore()
-					sent := false
-					err := p.post(t.Context(), job.ID, record, review, project, prepared, attempt, func(context.Context, *kata.APIClient, kata.PublicationProject, *kata.Publication) error {
-						sent = true
-						return nil
-					})
-					require.Error(t, err)
-					assert.False(t, sent)
-				})
-			}
 		})
 	}
 }

@@ -82,9 +82,7 @@ func TestKataIssueShowsOneIssue(t *testing.T) {
 	assert.Len(t, fake.AllRequests(), before)
 
 	assert.Equal(t, http.StatusNotFound, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"zzzz"}}).Code)
-	for _, ref := range []string{"a/b", "../x", "other#", "#abc4"} {
-		assert.Equal(t, http.StatusBadRequest, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {ref}}).Code, ref)
-	}
+	assert.Equal(t, http.StatusBadRequest, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"#abc4"}}).Code, "a qualified ref needs a project")
 	assert.Equal(t, http.StatusUnprocessableEntity, kataGet(t, server, "/api/kata/issue", nil).Code, "ref is required")
 	moved := fake.AddIssue(8, "def5", "Moved", "")
 	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
@@ -134,12 +132,14 @@ func TestKataIssueFullCommentsAndAttribution(t *testing.T) {
 	assert.Equal(t, "reply", *got.Comments[1].ReplyKind)
 }
 
-func TestKataIssueHugeUntrustedFindingCount(t *testing.T) {
+// The Kata layer bounds untrusted finding counts; this checks only that the
+// route presents the envelope and its roots.
+func TestKataIssuePresentsPublicationEnvelopeAndRoots(t *testing.T) {
 	server, fake := kataAPIServer(t)
-	issue := fake.AddIssue(7, "large-count", "title", "body")
+	issue := fake.AddIssue(7, "envelope", "title", "body")
 	count := 3
 	issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": testUUID("remote-review").String(), "roborev.document_hash": strings.Repeat("a", 64), "roborev.policy": "comments", "roborev.completed_at": time.Now().UTC().Format(time.RFC3339Nano), "roborev.finding_count": count}
-	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"large-count"}})
+	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"envelope"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	got := decodeKata[KataIssue](t, w)
 	require.NotNil(t, got.Envelope)

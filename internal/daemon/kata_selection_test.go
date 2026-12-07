@@ -195,7 +195,11 @@ func TestKataSelectionSuppressesSuppliedRepoHooks(t *testing.T) {
 	assert.Equal(t, "global", selected.seed.Project)
 }
 
-func TestKataCompletionCapturesUnknownVerdictFallback(t *testing.T) {
+// The worker's unknown-verdict fallback stores the review document as Output
+// with no verdict and no StructuredOutput. RunAgentReview always returns a
+// verdict, so processJob cannot reach that branch for a Kata-eligible job;
+// this pins the completion shape that branch passes through.
+func TestKataCompletionCapturesMarkerFromOutputOnlyDocument(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "fallback-review", "worker")
 	cfg := config.DefaultConfig()
