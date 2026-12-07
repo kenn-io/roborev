@@ -89,7 +89,7 @@ func applyRootHelp(root *cobra.Command) {
 var roborevCommandGroups = map[string]string{
 	"job": "review", "report": "review", "hook": "setup", "agent": "setup", "signing": "setup", "storage": "maintenance", "cli": "setup",
 	"review": "review", "wait": "review", "list": "review", "show": "review", "search": "review", "analyze": "review", "insights": "review", "tui": "review", "ui": "review", "summary": "review", "cost": "review", "stream": "review", "log": "review", "enqueue": "review", "prompt": "review",
-	"fix": "fix", "refine": "fix", "run": "fix", "comment": "fix", "respond": "fix", "close": "fix", "compact": "fix",
+	"fix": "fix", "refine": "fix", "run": "fix", "comment": "fix", "respond": "fix", "close": "fix", "compact": "fix", "kata": "fix",
 	"init": "setup", "doctor": "setup", "quickstart": "setup", "check-agents": "setup", "config": "setup", "install-hook": "setup", "uninstall-hook": "setup", "agent-hook": "setup", "skills": "setup", "mcp": "setup", "signing-init": "setup", "help": "setup", "completion": "setup",
 	"daemon": "data", "status": "data", "pause": "data", "unpause": "data", "cancel": "data", "snooze": "data", "repo": "data", "export": "data", "sync": "data", "ci": "data", "post-commit": "data", "remap": "data",
 	"update": "maintenance", "version": "maintenance", "backfill-tokens": "maintenance", "backfill-verdicts": "maintenance", "legacy-reviews": "maintenance", "verify-web-assets": "maintenance",

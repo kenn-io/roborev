@@ -48,6 +48,7 @@ type HookRunner struct {
 	cancelShell   context.CancelFunc
 	shutdownGrace time.Duration
 	newKataClient func(workdir string) kata.Client
+	onKataPublish func(ctx context.Context, hook config.HookConfig, event Event, workdir string)
 }
 
 // NewHookRunner creates a new HookRunner that subscribes to events from the broadcaster.
@@ -752,12 +753,35 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 
+	findingsMode := strings.TrimSpace(hook.Findings)
+	if event.Type == "review.completed" && (findingsMode == config.KataFindingsComments || findingsMode == config.KataFindingsSummary) {
+		if hr.onKataPublish != nil {
+			// Run under the daemon-lifetime hook context rather than a 30s timeout
+			// so multi-finding publications finish cleanly.
+			hr.onKataPublish(hr.shellCtx, hook, event, workdir)
+			return
+		}
+		hr.logger.Printf("kata hook (job %d): structured findings publication is unavailable", event.JobID)
+		return
+	}
+
 	client := hr.newKataClient(workdir)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	req, ok := kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
+	var req kata.CreateReq
+	var ok bool
+	if event.Type == "review.failed" && findingsMode == config.KataFindingsSummary {
+		// Summary mode withholds repo, commit, PR, and error diagnostic details.
+		req, ok = kataCreateRequest(hook, event, kataCommit{})
+		if ok {
+			req.Title = "Roborev review failed"
+			req.Body = "A roborev review failed."
+		}
+	} else {
+		req, ok = kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
+	}
 	if !ok {
 		return
 	}

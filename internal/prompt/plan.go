@@ -43,10 +43,16 @@ func WithFixPlan(implementationPrompt, plan string) string {
 
 // BuildFixPlanPrompt assembles read-only analysis context shared by fix flows.
 func BuildFixPlanPrompt(repoPath string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, instructions string) (string, error) {
-	return buildFixPlanPrompt(repoPath, repoPath, cfg, findings, minSeverity, responses, instructions)
+	return buildFixPlanPrompt(repoPath, repoPath, cfg, findings, minSeverity, responses, "", instructions)
 }
 
-func buildFixPlanPrompt(repoPath, skillRoot string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, instructions string) (string, error) {
+// BuildFixPlanPromptWithKataDiscussion is like BuildFixPlanPrompt, adding
+// formatted untrusted Kata finding discussions when non-empty.
+func BuildFixPlanPromptWithKataDiscussion(repoPath string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, kataDiscussion, instructions string) (string, error) {
+	return buildFixPlanPrompt(repoPath, repoPath, cfg, findings, minSeverity, responses, kataDiscussion, instructions)
+}
+
+func buildFixPlanPrompt(repoPath, skillRoot string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, kataDiscussion, instructions string) (string, error) {
 	var context strings.Builder
 	if guidelines := LoadGuidelinesLocal(repoPath, cfg); guidelines != "" {
 		context.WriteString("## Project Guidelines\n\n" + guidelines + "\n\n")
@@ -58,6 +64,7 @@ func buildFixPlanPrompt(repoPath, skillRoot string, cfg *config.Config, findings
 	context.WriteString(FormatPlans(plans))
 	context.WriteString(FormatToolAttempts(attempts))
 	context.WriteString(FormatUserComments(comments))
+	context.WriteString(FormatKataDiscussionSection(kataDiscussion))
 	if instructions != "" {
 		context.WriteString("## Additional Context\n\n" + instructions + "\n\n")
 	}
@@ -101,7 +108,7 @@ func (b *Builder) BuildPlanPrompt(review *storage.Review, responses []storage.Re
 	}
 	return buildFixPlanPrompt(
 		b.repoPath, skillRoot, b.globalCfg,
-		FixPlanReviewContext(b.context(), b.repoPath, review), minSeverity, responses, "",
+		FixPlanReviewContext(b.context(), b.repoPath, review), minSeverity, responses, b.kataDiscussion, "",
 	)
 }
 

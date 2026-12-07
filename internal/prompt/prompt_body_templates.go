@@ -60,6 +60,7 @@ type addressPromptView struct {
 	PreviousPlans     string
 	ToolAttempts      []addressAttemptView
 	UserComments      []addressAttemptView
+	KataDiscussion    string
 	SeverityFilter    string
 	ReviewFindings    string
 	OriginalDiff      string
@@ -67,8 +68,9 @@ type addressPromptView struct {
 }
 
 type reviewAttemptContext struct {
-	Review    storage.Review
-	Responses []storage.Response
+	Review         storage.Review
+	Responses      []storage.Response
+	KataDiscussion string
 }
 
 type systemPromptView = SystemTemplateContext
@@ -119,10 +121,11 @@ func previousReviewsFromView(views []previousReviewView) []PreviousReviewTemplat
 	reviews := make([]PreviousReviewTemplateContext, 0, len(views))
 	for _, view := range views {
 		reviews = append(reviews, PreviousReviewTemplateContext{
-			Commit:    view.Commit,
-			Output:    view.Output,
-			Comments:  reviewCommentsFromView(view.Comments),
-			Available: view.Available,
+			Commit:         view.Commit,
+			Output:         view.Output,
+			Comments:       reviewCommentsFromView(view.Comments),
+			KataDiscussion: view.KataDiscussion,
+			Available:      view.Available,
 		})
 	}
 	return reviews
@@ -132,11 +135,12 @@ func reviewAttemptsFromView(views []reviewAttemptView) []ReviewAttemptTemplateCo
 	attempts := make([]ReviewAttemptTemplateContext, 0, len(views))
 	for _, view := range views {
 		attempts = append(attempts, ReviewAttemptTemplateContext{
-			Label:    view.Label,
-			Agent:    view.Agent,
-			When:     view.When,
-			Output:   view.Output,
-			Comments: reviewCommentsFromView(view.Comments),
+			Label:          view.Label,
+			Agent:          view.Agent,
+			When:           view.When,
+			Output:         view.Output,
+			Comments:       reviewCommentsFromView(view.Comments),
+			KataDiscussion: view.KataDiscussion,
 		})
 	}
 	return attempts
@@ -161,11 +165,12 @@ func inRangeReviewsFromView(views []InRangeReviewTemplateContext) []InRangeRevie
 	reviews := make([]InRangeReviewTemplateContext, 0, len(views))
 	for _, view := range views {
 		reviews = append(reviews, InRangeReviewTemplateContext{
-			Commit:   view.Commit,
-			Agent:    view.Agent,
-			Verdict:  view.Verdict,
-			Output:   view.Output,
-			Comments: reviewCommentsFromView(view.Comments),
+			Commit:         view.Commit,
+			Agent:          view.Agent,
+			Verdict:        view.Verdict,
+			Output:         view.Output,
+			Comments:       reviewCommentsFromView(view.Comments),
+			KataDiscussion: view.KataDiscussion,
 		})
 	}
 	return reviews
@@ -244,6 +249,7 @@ func templateContextFromAddressView(view addressPromptView) TemplateContext {
 			PreviousPlans:     view.PreviousPlans,
 			ToolAttempts:      toolAttempts,
 			UserComments:      userComments,
+			KataDiscussion:    view.KataDiscussion,
 			SeverityFilter:    view.SeverityFilter,
 			ReviewFindings:    view.ReviewFindings,
 			OriginalDiff:      view.OriginalDiff,
@@ -497,6 +503,7 @@ func previousReviewViews(contexts []HistoricalReviewContext) []previousReviewVie
 			view.Available = true
 			view.Output = ctx.Review.Output
 		}
+		view.KataDiscussion = ctx.KataDiscussion
 		if len(ctx.Responses) > 0 {
 			view.Comments = make([]reviewCommentView, 0, len(ctx.Responses))
 			for _, resp := range ctx.Responses {
@@ -522,10 +529,11 @@ func inRangeReviewViews(contexts []HistoricalReviewContext) []InRangeReviewTempl
 			verdictLabel = "failed"
 		}
 		view := InRangeReviewTemplateContext{
-			Commit:  gitrepo.ShortSHA(ctx.SHA),
-			Agent:   ctx.Review.Agent,
-			Verdict: verdictLabel,
-			Output:  ctx.Review.Output,
+			Commit:         gitrepo.ShortSHA(ctx.SHA),
+			Agent:          ctx.Review.Agent,
+			Verdict:        verdictLabel,
+			Output:         ctx.Review.Output,
+			KataDiscussion: ctx.KataDiscussion,
 		}
 		if len(ctx.Responses) > 0 {
 			view.Comments = make([]reviewCommentView, 0, len(ctx.Responses))
@@ -567,9 +575,10 @@ func previousAttemptViewsFromContexts(attempts []reviewAttemptContext) []reviewA
 	views := make([]reviewAttemptView, 0, len(attempts))
 	for i, attempt := range attempts {
 		view := reviewAttemptView{
-			Label:  "Review Attempt " + strconv.Itoa(i+1),
-			Agent:  attempt.Review.Agent,
-			Output: attempt.Review.Output,
+			Label:          "Review Attempt " + strconv.Itoa(i+1),
+			Agent:          attempt.Review.Agent,
+			Output:         attempt.Review.Output,
+			KataDiscussion: attempt.KataDiscussion,
 		}
 		if !attempt.Review.CreatedAt.IsZero() {
 			view.When = attempt.Review.CreatedAt.Format("2006-01-02 15:04")

@@ -74,9 +74,10 @@ IMPORTANT: Do not report a missing test when the only proposed test would be tau
 
 // HistoricalReviewContext holds a commit SHA and its associated review (if any) plus responses.
 type HistoricalReviewContext struct {
-	SHA       string
-	Review    *storage.Review
-	Responses []storage.Response
+	SHA            string
+	Review         *storage.Review
+	Responses      []storage.Response
+	KataDiscussion string
 }
 
 // Builder constructs review prompts
@@ -92,6 +93,8 @@ type Builder struct {
 	planSkillRoot  string
 	repoID         int64
 	kataClient     kata.Client
+	kataLookup     *kataDiscussionLookup
+	kataDiscussion string
 	sessionContext bool
 	// structuredOutput appends the JSON output instruction to built-in
 	// review prompts when the agent will return schema-constrained findings.
@@ -191,6 +194,15 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
 	next := *b
 	next.kataClient = client
+	next.kataLookup = nil
+	return &next
+}
+
+// WithKataDiscussion attaches formatted untrusted Kata finding replies to
+// address and plan prompts built by this builder.
+func (b *Builder) WithKataDiscussion(discussion string) *Builder {
+	next := *b
+	next.kataDiscussion = strings.TrimSpace(discussion)
 	return &next
 }
 
@@ -1413,7 +1425,10 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 
 	attempts := make([]reviewAttemptContext, 0, len(reviews))
 	for _, review := range reviews {
-		attempt := reviewAttemptContext{Review: review}
+		attempt := reviewAttemptContext{
+			Review:         review,
+			KataDiscussion: b.lookupKataDiscussion(&review),
+		}
 		if review.JobID > 0 {
 			responses, err := b.db.GetCommentsForJob(review.JobID)
 			if err == nil {
@@ -1452,7 +1467,11 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 			contexts = append(contexts, HistoricalReviewContext{SHA: sha})
 			continue
 		}
-		ctx := HistoricalReviewContext{SHA: sha, Review: review}
+		ctx := HistoricalReviewContext{
+			SHA:            sha,
+			Review:         review,
+			KataDiscussion: b.lookupKataDiscussion(review),
+		}
 		if review.JobID > 0 {
 			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
 				ctx.Responses = storage.PromptTrustedResponses(responses)
@@ -1537,6 +1556,7 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 	view := addressPromptView{
 		SeverityFilter: config.SeverityInstruction(minSeverity),
 		ReviewFindings: review.Output,
+		KataDiscussion: b.kataDiscussion,
 		JobID:          review.JobID,
 	}
 

@@ -94,6 +94,12 @@ func markConfigValidationError(err error) error {
 	return &configValidationError{err: err}
 }
 
+// Kata hook finding publication modes.
+const (
+	KataFindingsComments = "comments"
+	KataFindingsSummary  = "summary"
+)
+
 // HookConfig defines a hook that runs on review events
 type HookConfig struct {
 	Event    string   `toml:"event"`                // "review.failed", "review.completed", "review.*"
@@ -105,6 +111,23 @@ type HookConfig struct {
 	Project  string   `toml:"project"`              // kata: project name (defaults to .kata.toml binding)
 	Labels   []string `toml:"labels"`               // kata: extra labels (roborev is always added)
 	Priority *int     `toml:"priority"`             // kata: issue priority (0..4); nil = kata default
+	Findings string   `toml:"findings"`             // kata: "" (legacy issue body), "comments" (one comment per finding), or "summary"
+}
+
+func validateHooks(hooks []HookConfig) error {
+	for i, h := range hooks {
+		f := strings.TrimSpace(h.Findings)
+		if f == "" {
+			continue
+		}
+		if h.Type != "kata" {
+			return fmt.Errorf("hooks[%d].findings is only valid when type = \"kata\"", i)
+		}
+		if f != KataFindingsComments && f != KataFindingsSummary {
+			return fmt.Errorf("hooks[%d].findings must be %q or %q, got %q", i, KataFindingsComments, KataFindingsSummary, h.Findings)
+		}
+	}
+	return nil
 }
 
 type AdvancedConfig struct {
@@ -777,6 +800,9 @@ func (c *Config) Validate() (err error) {
 	if err := c.Integrations.Kata.Validate(); err != nil {
 		return fmt.Errorf("integrations.kata: %w", err)
 	}
+	if err := validateHooks(c.Hooks); err != nil {
+		return err
+	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
@@ -1018,6 +1044,9 @@ func (c *RepoConfig) Validate() (err error) {
 		return err
 	}
 	if err := validateKataRubricsMode(c.KataRubrics.Mode, false, false); err != nil {
+		return err
+	}
+	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {

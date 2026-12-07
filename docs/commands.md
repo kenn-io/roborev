@@ -2121,6 +2121,30 @@ run. Eligible calls count as agent activity instead of app opens.
 
 See: [Agent Skills](/docs/guides/agent-skills/)
 
+## Kata Finding Discussions
+
+When `[integrations.kata] enabled = true`, use `roborev kata` to inspect,
+publish, and reply to individual structured review findings in Kata through the
+local daemon's configured connection (not exposed over remote HTTPS or remote
+browser sessions):
+
+```bash
+roborev kata show 42                              # Read-only view of findings and replies
+roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
+roborev kata create 42                            # Publish or resume within the 7-day window
+roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
+roborev kata comment 42 --refute c:000001 -m 'Guarded in middleware.go:24 before handler runs.'
+```
+
+| Subcommand | Description |
+|------------|-------------|
+| `kata show <job\|issue>` | Read-only inspection of issue status, finding roots, and attributed replies (`--issue`, `--json`) |
+| `kata create <job>` | Publish or resume finding comments for an eligible failing review matching a configured `findings` hook (`--json`) |
+| `kata comment <job\|issue>` | Send a typed `--reply`, `--confirm`, `--refute`, or `--supersede` targeting a 1-based finding number, comment UID, or `c:<handle>` (`-m`, `--issue`, `--force`, `--json`) |
+
+See:
+[Kata Integration](/docs/integrations/kata/#individual-finding-comments-and-typed-replies)
+
 ## MCP Server
 
 ```bash

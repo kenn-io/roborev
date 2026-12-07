@@ -1256,6 +1256,138 @@ func (o *BatchJobsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// KataCommentRequestOptions is the options needed to make a request to KataComment.
+type KataCommentRequestOptions struct {
+	Body *KataCommentBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataCommentRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataCommentRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataCommentRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataCommentRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataCommentRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// KataDiscussionRequestOptions is the options needed to make a request to KataDiscussion.
+type KataDiscussionRequestOptions struct {
+	Query *KataDiscussionQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataDiscussionRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataDiscussionRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataDiscussionRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataDiscussionRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataDiscussionRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// KataPublishRequestOptions is the options needed to make a request to KataPublish.
+type KataPublishRequestOptions struct {
+	Body *KataPublishBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *KataPublishRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *KataPublishRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *KataPublishRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *KataPublishRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *KataPublishRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // CleanJobLogsRequestOptions is the options needed to make a request to CleanJobLogs.
 type CleanJobLogsRequestOptions struct {
 	Body *CleanJobLogsBody

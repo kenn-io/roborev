@@ -17,11 +17,12 @@ import (
 const PriorRangeReviewsFilePathPlaceholder = "/tmp/roborev prior range reviews placeholder"
 
 type priorRangeReview struct {
-	Range    string                    `xml:"range,attr"`
-	Agent    string                    `xml:"agent,attr"`
-	When     string                    `xml:"created-at,attr"`
-	Output   string                    `xml:"output"`
-	Comments []priorRangeReviewComment `xml:"comments>comment"`
+	Range          string                    `xml:"range,attr"`
+	Agent          string                    `xml:"agent,attr"`
+	When           string                    `xml:"created-at,attr"`
+	Output         string                    `xml:"output"`
+	Comments       []priorRangeReviewComment `xml:"comments>comment"`
+	KataDiscussion string                    `xml:"kata-discussion,omitempty"`
 }
 
 type priorRangeReviewComment struct {
@@ -148,10 +149,11 @@ func (b *Builder) priorRangeReviewViews(
 				continue
 			}
 			view := priorRangeReview{
-				Range:  gitrepo.ShortSHA(resolvedStart) + ".." + gitrepo.ShortSHA(resolvedEnd),
-				Agent:  review.Agent,
-				When:   review.CreatedAt.Format("2006-01-02 15:04"),
-				Output: review.Output,
+				Range:          gitrepo.ShortSHA(resolvedStart) + ".." + gitrepo.ShortSHA(resolvedEnd),
+				Agent:          review.Agent,
+				When:           review.CreatedAt.Format("2006-01-02 15:04"),
+				Output:         review.Output,
+				KataDiscussion: b.lookupKataDiscussion(review),
 			}
 			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
 				for _, response := range storage.PromptTrustedResponses(responses) {

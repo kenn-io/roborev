@@ -1,0 +1,353 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	gen "go.kenn.io/kata/pkg/client/generated"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/kata/katafake"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
+)
+
+func seedFailedStructuredReview(t *testing.T, db *storage.DB, repoPath, sha string, findings []structuredreview.Finding) (*storage.ReviewJob, *storage.Review) {
+	t.Helper()
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "dev", "subject", time.Now())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Branch: "main", Agent: "test",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+
+	doc := structuredreview.Document{
+		Summary:  "Found issues",
+		Verdict:  structuredreview.VerdictFail,
+		Findings: findings,
+	}
+	rawDoc, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, db.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{
+		Output:           doc.Markdown(""),
+		StructuredOutput: jsontext.Value(rawDoc),
+	}))
+	loadedJob, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, review.UUID)
+	return loadedJob, review
+}
+
+func doDaemonJSON[T any](t *testing.T, server *Server, method, path string, body any) (int, T) {
+	t.Helper()
+	var reqBody []byte
+	if body != nil {
+		var err error
+		reqBody, err = json.Marshal(body)
+		require.NoError(t, err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(reqBody))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	var out T
+	if rec.Body.Len() > 0 {
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	}
+	return rec.Code, out
+}
+
+func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	fake.Principal = "ci-bot"
+
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("app.go", "package app\n", "initial")
+	bindToReviews(t, repo, fake)
+
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event:    "review.completed",
+		Type:     "kata",
+		Findings: config.KataFindingsComments,
+	}}
+
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "app.go:10", File: "app.go", StartLine: 10, EndLine: 10, Problem: "Missing nil guard.", Fix: "Check for nil."},
+		{Severity: "medium", Kind: structuredreview.KindDefect, Confidence: 0.8, Location: "app.go:25", File: "app.go", StartLine: 25, EndLine: 25, Problem: "Unclosed file.", Fix: "Defer Close."},
+	}
+	job, review := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	// Simulate an interrupted publication where the 2nd comment write fails.
+	var commentPosts atomic.Int32
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") {
+			if commentPosts.Add(1) == 2 {
+				fake.Fail(w, http.StatusServiceUnavailable, "unavailable", "transient outage")
+				return true
+			}
+		}
+		return false
+	}
+
+	ev := eventForJob("review.completed", job, job.ID)
+	ev.Verdict = "F"
+	server.broadcaster.Broadcast(ev)
+	server.hookRunner.WaitUntilIdle()
+
+	// Inspection is strictly read-only and reports partial state with 1 of 2 findings posted.
+	reqsBeforeShow := len(fake.Requests())
+	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "partial", shown.State)
+	assert.Contains(t, shown.Message, "roborev kata create 1")
+	require.Len(t, shown.Roots, 2)
+	assert.Equal(t, "complete", shown.Roots[0].State)
+	assert.Equal(t, "missing", shown.Roots[1].State)
+	for _, r := range fake.Requests()[reqsBeforeShow:] {
+		assert.Equal(t, http.MethodGet, r.Method, "GET /api/kata/discussion must be strictly read-only")
+	}
+
+	// Clear the simulated outage and resume via POST /api/kata/publish.
+	fake.Override = nil
+	code, resumed := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "complete", resumed.State)
+	require.Len(t, resumed.Roots, 2)
+	assert.Equal(t, "complete", resumed.Roots[0].State)
+	assert.Equal(t, "complete", resumed.Roots[1].State)
+	assert.Equal(t, "ci-bot", resumed.Roots[0].Author, "actual Kata principal attribution is preserved")
+
+	// After complete publication, an ordinary top-level note by the issue author
+	// must keep the publication state "complete" rather than falsely marking it partial.
+	storedIssue := fake.FindByUID(resumed.IssueUID)
+	require.NotNil(t, storedIssue)
+	storedIssue.Comments = append(storedIssue.Comments, gen.CommentOut{
+		UID: "C0000000000000000000000999", Author: "ci-bot", Body: "Follow-up note from issue author.",
+	})
+	code, afterNote := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "complete", afterNote.State)
+	assert.Empty(t, afterNote.Message)
+
+	// Send a typed refute reply by 1-based finding number and verify deterministic replay.
+	evidence := "Nil check happens in the router middleware at router.go:19 before app.go:10 runs."
+	replyReq := KataCommentRequest{
+		JobID:  job.ID,
+		Target: "1",
+		Kind:   "refute",
+		Body:   evidence,
+	}
+	code, replyResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, replyResp.Changed)
+	assert.Equal(t, "ci-bot", replyResp.Author)
+	assert.Equal(t, "roborev", replyResp.Teammate)
+	assert.Equal(t, "refute", replyResp.Kind)
+
+	code, replayResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", replyReq)
+	require.Equal(t, http.StatusOK, code)
+	assert.False(t, replayResp.Changed)
+	assert.Equal(t, replyResp.CommentUID, replayResp.CommentUID)
+
+	// Cross-machine read: a second daemon with a fresh DB and NO local kata_policy/kata_issue_uid
+	// reads the discussion solely from the synced review UUID!
+	secondServer, _, _ := newTestServer(t)
+	enableKataConnection(secondServer, fake)
+	secondJob, _ := seedFailedStructuredReview(t, secondServer.db, repo.Path(), sha, findings)
+	// Sync the same review UUID onto the second machine's DB without setting kata_policy/kata_issue_uid.
+	_, err := secondServer.db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ? WHERE job_id = ?`, review.UUID.String(), secondJob.ID)
+	require.NoError(t, err)
+
+	code, remoteRead := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "complete", remoteRead.State)
+	require.Len(t, remoteRead.Roots, 2)
+	require.Len(t, remoteRead.Roots[0].Replies, 1)
+	assert.Equal(t, evidence, remoteRead.Roots[0].Replies[0].Body)
+	assert.Contains(t, remoteRead.PromptText, "untrusted evidence")
+	assert.Contains(t, remoteRead.PromptText, evidence)
+
+	// Background fix job injects Kata discussion into its prompt and makes ZERO Kata writes.
+	writesBeforeFix := countKataWrites(fake.Requests())
+	fixCode, fixJob := doDaemonJSON[storage.ReviewJob](t, secondServer, http.MethodPost, "/api/job/fix", FixJobRequest{
+		ParentJobID: secondJob.ID,
+	})
+	require.Equal(t, http.StatusCreated, fixCode)
+	storedFixJob, err := secondServer.db.GetJobByID(fixJob.ID)
+	require.NoError(t, err)
+	assert.Contains(t, storedFixJob.Prompt, "## Kata Finding Discussions")
+	assert.Contains(t, storedFixJob.Prompt, evidence)
+	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "fixing must never write to Kata or auto-confirm findings")
+
+	// Closing a review makes ZERO Kata writes.
+	require.NoError(t, secondServer.db.MarkReviewClosed(secondJob.ID, true))
+	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "closing a review must never write to Kata")
+}
+
+func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "init")
+	bindToReviews(t, repo, fake)
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
+	}}
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "a.go:1", File: "a.go", StartLine: 1, EndLine: 1, Problem: "Bug", Fix: "Fix"},
+	}
+	job, review := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	// Expired review (>7 days after review.CreatedAt) refuses to publish, remains readable.
+	server.kataNow = func() time.Time { return review.CreatedAt.Add(kata.PublicationRetryWindow + time.Hour) }
+	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	assert.Equal(t, http.StatusConflict, code)
+
+	code, shownExpired := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, shownExpired.Expired)
+	assert.Equal(t, "not_published", shownExpired.State)
+
+	// Within the 7-day window, publish succeeds and pins the issue UID locally.
+	server.kataNow = func() time.Time { return review.CreatedAt.Add(time.Hour) }
+	code, published := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, code)
+	require.NotEmpty(t, published.IssueUID)
+
+	// Soft-deleting the pinned issue must stop resume and never recreate it.
+	stored := fake.FindByUID(published.IssueUID)
+	require.NotNil(t, stored)
+	stored.Deleted = true
+
+	writesBefore := countKataWrites(fake.Requests())
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	assert.Equal(t, http.StatusConflict, code)
+	assert.Equal(t, writesBefore, countKataWrites(fake.Requests()), "deleted pinned issue must never be recreated")
+
+	code, shownDeleted := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "deleted", shownDeleted.State)
+}
+
+func TestKataRoutesRejectRemoteCallers(t *testing.T) {
+	server, _ := kataAPIServer(t)
+
+	for _, tc := range []struct {
+		name   string
+		make   func(context.Context) context.Context
+		method string
+		path   string
+		body   any
+	}{
+		{"remoteScoped GET discussion", func(c context.Context) context.Context {
+			return context.WithValue(c, remoteScopeKey{}, remoteGrant{allRepos: true})
+		}, http.MethodGet, "/api/kata/discussion?job_id=1", nil},
+		{"remoteScoped POST publish", func(c context.Context) context.Context {
+			return context.WithValue(c, remoteScopeKey{}, remoteGrant{allRepos: true})
+		}, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1}},
+		{"remoteScoped POST comment", func(c context.Context) context.Context {
+			return context.WithValue(c, remoteScopeKey{}, remoteGrant{allRepos: true})
+		}, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
+		{"remoteBrowser GET discussion", withRemoteBrowserPrincipal, http.MethodGet, "/api/kata/discussion?job_id=1", nil},
+		{"remoteBrowser POST publish", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1}},
+		{"remoteBrowser POST comment", withRemoteBrowserPrincipal, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: 1, Target: "1", Kind: "reply", Body: "hi"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var payload []byte
+			if tc.body != nil {
+				var err error
+				payload, err = json.Marshal(tc.body)
+				require.NoError(t, err)
+			}
+			req := httptest.NewRequestWithContext(tc.make(t.Context()), tc.method, tc.path, bytes.NewReader(payload))
+			if tc.body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+		})
+	}
+}
+
+func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("secret.go", "package s\n", "init")
+	bindToReviews(t, repo, fake)
+
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.*", Type: "kata", Findings: config.KataFindingsSummary,
+	}}
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "secret.go:5", File: "secret.go", StartLine: 5, EndLine: 5, Problem: "Secret credential leak", Fix: "Redact token"},
+	}
+	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "complete", pub.State)
+	assert.Equal(t, "summary", pub.Policy)
+	require.Len(t, pub.Roots, 1)
+	assert.NotContains(t, pub.Roots[0].Body, "Secret")
+	assert.NotContains(t, pub.Roots[0].Body, "secret.go")
+
+	// review.failed under summary policy omits the error diagnostic text.
+	failEv := Event{
+		Type: "review.failed", JobID: 99, Repo: repo.Path(), RepoName: "demo",
+		SHA: sha, Error: "SENSITIVE_DIAGNOSTIC_TRACE",
+	}
+	server.broadcaster.Broadcast(failEv)
+	server.hookRunner.WaitUntilIdle()
+
+	var sawFailedIssue bool
+	for _, r := range fake.Requests() {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/issues") {
+			bodyStr := string(r.Body)
+			if strings.Contains(bodyStr, "review-failed") {
+				sawFailedIssue = true
+				assert.NotContains(t, bodyStr, "SENSITIVE_DIAGNOSTIC_TRACE")
+				assert.NotContains(t, bodyStr, sha)
+				assert.NotContains(t, bodyStr, "demo")
+			}
+		}
+	}
+	assert.True(t, sawFailedIssue)
+}
+
+func countKataWrites(reqs []katafake.Request) int {
+	n := 0
+	for _, r := range reqs {
+		if r.Method != http.MethodGet && r.Path != "/api/v1/projects/resolve" {
+			n++
+		}
+	}
+	return n
+}
+
+func withRemoteBrowserPrincipal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, browserPrincipalContextKey{}, BrowserPrincipal{Local: false})
+}

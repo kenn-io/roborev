@@ -366,6 +366,7 @@ type AddressTemplateContext struct {
 	PreviousPlans     string
 	ToolAttempts      []AddressAttemptTemplateContext
 	UserComments      []AddressAttemptTemplateContext
+	KataDiscussion    string
 	SeverityFilter    string
 	ReviewFindings    string
 	OriginalDiff      string
@@ -404,26 +405,29 @@ type ReviewCommentTemplateContext struct {
 }
 
 type PreviousReviewTemplateContext struct {
-	Commit    string
-	Output    string
-	Comments  []ReviewCommentTemplateContext
-	Available bool
+	Commit         string
+	Output         string
+	Comments       []ReviewCommentTemplateContext
+	KataDiscussion string
+	Available      bool
 }
 
 type InRangeReviewTemplateContext struct {
-	Commit   string
-	Agent    string
-	Verdict  string
-	Output   string
-	Comments []ReviewCommentTemplateContext
+	Commit         string
+	Agent          string
+	Verdict        string
+	Output         string
+	Comments       []ReviewCommentTemplateContext
+	KataDiscussion string
 }
 
 type ReviewAttemptTemplateContext struct {
-	Label    string
-	Agent    string
-	When     string
-	Output   string
-	Comments []ReviewCommentTemplateContext
+	Label          string
+	Agent          string
+	When           string
+	Output         string
+	Comments       []ReviewCommentTemplateContext
+	KataDiscussion string
 }
 
 type AddressAttemptTemplateContext struct {

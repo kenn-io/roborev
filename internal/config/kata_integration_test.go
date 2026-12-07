@@ -264,3 +264,27 @@ func FuzzParseKataEndpoint(f *testing.F) {
 		}
 	})
 }
+
+func TestHookFindingsValidation(t *testing.T) {
+	t.Parallel()
+	valid := []HookConfig{
+		{Event: "review.completed", Type: "kata"},
+		{Event: "review.completed", Type: "kata", Findings: KataFindingsComments},
+		{Event: "review.completed", Type: "kata", Findings: KataFindingsSummary},
+		{Event: "review.completed", Type: "webhook", URL: "https://example.com/hook"},
+	}
+	for _, h := range valid {
+		require.NoError(t, (&Config{Hooks: []HookConfig{h}}).Validate())
+		require.NoError(t, (&RepoConfig{Hooks: []HookConfig{h}}).Validate())
+	}
+
+	invalid := []HookConfig{
+		{Event: "review.completed", Type: "kata", Findings: "invalid"},
+		{Event: "review.completed", Type: "webhook", URL: "https://example.com/hook", Findings: KataFindingsComments},
+		{Event: "review.completed", Type: "command", Command: "echo hi", Findings: KataFindingsSummary},
+	}
+	for _, h := range invalid {
+		require.Error(t, (&Config{Hooks: []HookConfig{h}}).Validate())
+		require.Error(t, (&RepoConfig{Hooks: []HookConfig{h}}).Validate())
+	}
+}
