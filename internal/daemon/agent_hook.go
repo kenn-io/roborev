@@ -59,8 +59,10 @@ func resolveTrackedRepo(
 	if err != nil {
 		return agenthook.TrackedRepoResolution{}, fmt.Errorf("lookup repo: %w", err)
 	}
-	if repo.Identity != "" &&
-		config.ResolveRepoIdentity(lookupPath, nil) != repo.Identity {
+	current, source := config.ResolveRepoIdentitySource(lookupPath, nil)
+	matches := repo.Identity == current || (source == "remote" &&
+		config.TrackedIdentityMatches(repo.Identity, current))
+	if repo.Identity != "" && !matches {
 		return agenthook.TrackedRepoResolution{}, nil
 	}
 	resolved := agenthook.TrackedRepoResolution{

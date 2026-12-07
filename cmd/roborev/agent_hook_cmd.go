@@ -128,16 +128,10 @@ func runLocalAgentHook(agent kitagenthook.Agent, opts agenthook.Options, stdin i
 	if input.SessionID == "" {
 		return fmt.Errorf("decode %s input: missing session_id", displayName)
 	}
-	instruction := opts.Instruction
-	if input.HookEventName == "UserPromptSubmit" || input.HookEventName == "SessionStart" {
-		// Injected reminders carry purpose-built guidance in the daemon.
-		// The CLI default-fills Instruction with the stop-decision text,
-		// which would override it, so only explicitly configured
-		// instructions travel for these events.
-		if strings.TrimSpace(instruction) == strings.TrimSpace(agenthook.DefaultInstruction) {
-			instruction = ""
-		}
-	}
+	// Send "" for built-in defaults on every event so new daemons pick the
+	// current flow and older daemons fall back to their own prose defaults
+	// instead of joining a fenced diagram with trailing text on the fence line.
+	instruction := agenthook.CustomInstruction(opts.Instruction)
 	resp, err := postAgentHook(context.Background(), opts.RoborevServerAddr, agenthook.Request{
 		MCP:                   opts.MCP,
 		Agent:                 agent,
@@ -328,6 +322,7 @@ func addAgentHookRunFlags(cmd *cobra.Command, opts *agenthook.Options) {
 	cmd.Flags().IntVar(&opts.CommitThreshold, "commit-threshold", opts.CommitThreshold, "PostToolUse commit threshold; 0 disables commit triggering")
 	cmd.Flags().IntVar(&opts.FailedReviewThreshold, "failed-review-threshold", opts.FailedReviewThreshold, "open failed roborev review threshold; 0 disables review triggering")
 	cmd.Flags().StringVar(&opts.Instruction, "instruction", opts.Instruction, "continuation instruction")
+	cmd.Flags().Lookup("instruction").DefValue = "built-in triage flow"
 	cmd.Flags().StringVar(&opts.RoborevServerAddr, "roborev-server", opts.RoborevServerAddr, "roborev daemon address; defaults to runtime discovery")
 }
 

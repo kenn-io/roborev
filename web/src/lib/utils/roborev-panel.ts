@@ -87,26 +87,17 @@ export function panelCostUsd(
   let total = ownCost ?? 0;
   let hasAnyCost = ownCost !== null;
 
-  if (members !== undefined) {
-    for (const member of members) {
-      const memberCost = parseCostUsd(member.token_usage);
-      if (memberCost !== null) {
-        total += memberCost;
-        hasAnyCost = true;
-      }
-    }
-    return hasAnyCost ? total : null;
-  }
-
   const summary = job.panel_summary;
-  if (
-    summary &&
-    ((summary.members_with_cost ?? 0) > 0 ||
-      summary.members_cost_complete === true)
-  ) {
+  if (summary?.members_cost_known) {
     return total + (summary.members_cost_usd ?? 0);
   }
-
+  for (const member of members ?? []) {
+    const memberCost = parseCostUsd(member.token_usage);
+    if (memberCost !== null) {
+      total += memberCost;
+      hasAnyCost = true;
+    }
+  }
   return hasAnyCost ? total : null;
 }
 

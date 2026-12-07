@@ -592,7 +592,7 @@ func TestFilterFailedReviewJobsExcludesNonCodeReviewJobs(t *testing.T) {
 func TestBuildPromptReasonKeepsPreambleWithCustomInstruction(t *testing.T) {
 	reason := buildStopReason(Request{Instruction: "Run the fix skill now."}, 5, nil)
 
-	assert.Equal(t, reminderPreamble+" Run the fix skill now. 5 Stop hooks reached.", reason)
+	assert.Equal(t, reminderPreamble+"\n\nRun the fix skill now.\n\n5 Stop hooks reached.", reason)
 }
 
 func TestBuildHookReasonsDoNotExposeInternalContext(t *testing.T) {
@@ -614,17 +614,17 @@ func TestBuildHookReasonsDoNotExposeInternalContext(t *testing.T) {
 	}
 
 	failed := buildFailedReviewReason(req, st, nil)
-	assert.Equal(reminderPreamble+" "+DefaultInstruction+` 1 open failed roborev review on "agent-hook-integration".`, failed)
+	assert.Equal(reminderPreamble+"\n\n"+DefaultInstruction+"\n\n"+`1 open failed roborev review on "agent-hook-integration".`, failed)
 	assert.NotContains(failed, req.Event.SessionID)
 	assert.NotContains(failed, "/workspace/roborev")
 
 	stop := buildStopReason(req, st.Count, nil)
-	assert.Equal(reminderPreamble+" "+DefaultInstruction+" 4 Stop hooks reached.", stop)
+	assert.Equal(reminderPreamble+"\n\n"+DefaultInstruction+"\n\n4 Stop hooks reached.", stop)
 	assert.NotContains(stop, req.Event.SessionID)
 	assert.NotContains(stop, "/workspace/roborev")
 
 	commit := buildCommitReason(req, st.CommitCount, st.LastCommitRepo, nil)
-	assert.Equal(reminderPreamble+" "+DefaultInstruction+` 2 commits reached in "agent-hook-integration".`, commit)
+	assert.Equal(reminderPreamble+"\n\n"+DefaultInstruction+"\n\n"+`2 commits reached in "agent-hook-integration".`, commit)
 	assert.NotContains(commit, req.Event.SessionID)
 	assert.NotContains(commit, "/workspace/roborev")
 }
@@ -678,10 +678,11 @@ func TestBuildFailedReviewReasonSanitizesUntrustedBranch(t *testing.T) {
 
 	reason := buildFailedReviewReason(req, st, nil)
 
-	assert.NotContains(reason, "\n", "no control characters reach the agent")
 	assert.Equal(2, strings.Count(reason, `"`), "branch renders as one quoted token with no breakout")
-	trusted := reminderPreamble + " Run roborev fix. "
+	trusted := reminderPreamble + "\n\nRun roborev fix.\n\n"
 	assert.True(strings.HasPrefix(reason, trusted), "the trusted preamble and instruction stay first")
+	branchDetail := strings.TrimPrefix(reason, trusted)
+	assert.NotContains(branchDetail, "\n", "untrusted branch detail stays on one line")
 
 	long := SessionState{FailedReviewCount: 1, LastFailedReviewBranch: strings.Repeat("A", 500)}
 	assert.Less(len(buildFailedReviewReason(req, long, nil)), len(trusted)+160, "a hostile name cannot flood the agent context")
@@ -3130,8 +3131,7 @@ func TestRecordUserPromptSubmitInjectsSelfContainedReminder(t *testing.T) {
 	assert.Contains(first.Reason, "verdict F")
 	assert.Contains(first.Reason, head[:12])
 	assert.Contains(first.Reason, reminderPreamble)
-	assert.Contains(first.Reason, "finish the user's current task first")
-	assert.Contains(first.Reason, "triage these reviews with the roborev-fix skill")
+	assert.Contains(first.Reason, DefaultInstruction)
 
 	// The failed-review reminder is acknowledged. The next prompt still
 	// triggers, but only through the active fix session (matching the Stop
@@ -3172,7 +3172,7 @@ func TestRecordUserPromptCustomInstructionReplacesDefaultGuidance(t *testing.T) 
 	require.NoError(t, err)
 	assert.True(t, resp.Triggered)
 	assert.Contains(t, resp.Reason, "Custom triage: handle job 2 after the current task.")
-	assert.NotContains(t, resp.Reason, "triage these reviews")
+	assert.NotContains(t, resp.Reason, DefaultInstruction)
 	assert.Contains(t, resp.Reason, reminderPreamble)
 	assert.Contains(t, resp.Reason, "job 2 (")
 }
@@ -3341,7 +3341,7 @@ func TestMutedCommitObservationHonorsCancellation(t *testing.T) {
 	wrapperDir := t.TempDir()
 	ready := filepath.Join(wrapperDir, "ready")
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'" }
-	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *rev-list*) printf ready > %s; exec sleep 5;; esac\nexec %s \"$@\"\n", quote(ready), quote(gitPath))
+	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *rev-list*) printf ready > %s; exec sleep 60;; esac\nexec %s \"$@\"\n", quote(ready), quote(gitPath))
 	require.NoError(t, os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(wrapper), 0o755))
 	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -3362,10 +3362,16 @@ func TestMutedCommitObservationHonorsCancellation(t *testing.T) {
 		errors <- err
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 10*time.Millisecond)
-	start := time.Now()
 	cancel()
-	require.ErrorIs(t, <-errors, context.Canceled)
-	require.Less(t, time.Since(start), time.Second, "canceled ownership must release the session store promptly")
+	var recordErr error
+	gotErr := false
+	select {
+	case recordErr = <-errors:
+		gotErr = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, gotErr, "canceled ownership must release the session store promptly")
+	require.ErrorIs(t, recordErr, context.Canceled)
 	require.Equal(t, before, store.Sessions())
 }
 

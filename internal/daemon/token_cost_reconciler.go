@@ -3,10 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"go.kenn.io/roborev/internal/backfill"
@@ -28,12 +28,6 @@ const (
 	// resolve it. Older jobs remain reachable via `roborev backfill-tokens`,
 	// which scans without an age bound.
 	tokenCostMaxCandidateAge = 7 * 24 * time.Hour
-	// tokenCostNoUsageSettle is how long after a job finishes a "session has
-	// no usage" answer is final. AgentsView can store a Codex session before
-	// it parses the session's token_count line, and its fallback reconcile
-	// runs every 15 minutes (periodicSyncInterval in cmd/agentsview/main.go,
-	// AgentsView v0.47.0).
-	tokenCostNoUsageSettle = 15 * time.Minute
 )
 
 type tokenCostRetryState struct {
@@ -41,11 +35,36 @@ type tokenCostRetryState struct {
 	ticksRemaining int
 }
 
-// tokenCostMissDelay doubles the wait from the scan interval with each miss.
-// It never exceeds the candidate age window, after which the job leaves the
-// scan anyway.
-func (wp *WorkerPool) tokenCostMissDelay(count int) time.Duration {
-	limit := wp.tokenCostMaxCandidateAge
+type tokenCostInFlight struct {
+	jobs    map[int64]bool
+	cancel  map[int64]context.CancelFunc
+	done    chan tokenCostCompletion
+	wg      sync.WaitGroup
+	down    bool
+	probeAt time.Time
+}
+
+func newTokenCostInFlight(size int) *tokenCostInFlight {
+	return &tokenCostInFlight{jobs: make(map[int64]bool), cancel: make(map[int64]context.CancelFunc), done: make(chan tokenCostCompletion, size)}
+}
+
+type tokenCostCompletion struct {
+	jobID    int64
+	retry    bool
+	resolved bool
+	err      error
+}
+
+func tokenCostProviderUnavailable(err error) bool {
+	return errors.Is(err, tokens.ErrUsageProviderUnavailable) || errors.Is(err, tokens.ErrUsageProviderOutage)
+}
+
+// tokenCostMissDelay leaves half of each pricing window for a scan pass.
+func (wp *WorkerPool) tokenCostMissDelay(count int, age time.Duration) time.Duration {
+	limit := 30 * time.Minute
+	if age >= 24*time.Hour {
+		limit = 12 * time.Hour
+	}
 	delay := wp.tokenCostScanInterval
 	for i := 1; i < count && delay < limit; i++ {
 		delay *= 2
@@ -69,9 +88,11 @@ func (wp *WorkerPool) runTokenCostReconciler() {
 	defer wp.wg.Done()
 
 	wp.recoverTokenUsageLogs(wp.stopCtx)
-	cursor := wp.reconcileTokenCostPage(wp.stopCtx, 0)
-	scanTicker := time.NewTicker(wp.tokenCostScanInterval)
-	defer scanTicker.Stop()
+	var cursor int64
+	inflight := newTokenCostInFlight(wp.tokenCostPageSize)
+	defer inflight.wg.Wait()
+	scanTimer := time.NewTimer(0)
+	defer scanTimer.Stop()
 	logScanTicker := time.NewTicker(wp.tokenUsageLogScanInterval)
 	defer logScanTicker.Stop()
 	retryTicker := time.NewTicker(wp.tokenCostRetryInterval)
@@ -85,13 +106,59 @@ func (wp *WorkerPool) runTokenCostReconciler() {
 		case jobID := <-wp.tokenCostRetryCh:
 			wp.addTokenCostRetry(pending, jobID)
 		case <-retryTicker.C:
-			wp.processTokenCostRetries(wp.stopCtx, pending)
-		case <-scanTicker.C:
-			cursor = wp.reconcileTokenCostPage(wp.stopCtx, cursor)
+			wp.processTokenCostRetries(wp.stopCtx, pending, inflight)
+		case completed := <-inflight.done:
+			if errors.Is(wp.finishTokenCostLookup(inflight, pending, completed), context.Canceled) {
+				continue
+			}
+			delay := time.Duration(0)
+			if tokenCostProviderUnavailable(completed.err) {
+				cursor = 0
+				delay = wp.tokenCostScanInterval
+			}
+			scanTimer.Reset(delay)
+		case <-scanTimer.C:
+			var more bool
+			cursor, more = wp.reconcileTokenCostPage(wp.stopCtx, cursor, inflight)
+			delay := wp.tokenCostScanInterval
+			if more {
+				delay = 0
+			}
+			scanTimer.Reset(delay)
 		case <-logScanTicker.C:
 			wp.recoverTokenUsageLogs(wp.stopCtx)
 		}
 	}
+}
+
+// finishTokenCostLookup records a finished lookup. A provider outage cancels
+// the other lookups and holds new ones until the next probe. It returns the
+// lookup's error.
+func (wp *WorkerPool) finishTokenCostLookup(
+	inflight *tokenCostInFlight, pending map[int64]tokenCostRetryState, completed tokenCostCompletion,
+) error {
+	delete(inflight.jobs, completed.jobID)
+	inflight.cancel[completed.jobID]()
+	delete(inflight.cancel, completed.jobID)
+	if errors.Is(completed.err, context.Canceled) {
+		return completed.err
+	}
+	if tokenCostProviderUnavailable(completed.err) {
+		if !inflight.down {
+			log.Printf("token cost reconciliation: usage provider unavailable: %v", completed.err)
+			inflight.down = true
+			inflight.probeAt = time.Now().Add(wp.tokenCostScanInterval)
+			for _, cancel := range inflight.cancel {
+				cancel()
+			}
+		}
+	} else if inflight.down {
+		inflight.down = false
+	}
+	if completed.retry {
+		wp.finishTokenCostRetry(pending, completed)
+	}
+	return completed.err
 }
 
 func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
@@ -187,8 +254,11 @@ func (wp *WorkerPool) addTokenCostRetry(
 }
 
 func (wp *WorkerPool) processTokenCostRetries(
-	ctx context.Context, pending map[int64]tokenCostRetryState,
+	ctx context.Context, pending map[int64]tokenCostRetryState, inflight *tokenCostInFlight,
 ) {
+	if inflight.down && time.Now().Before(inflight.probeAt) {
+		return
+	}
 	jobIDs := make([]int64, 0, len(pending))
 	for jobID, state := range pending {
 		if state.ticksRemaining > 0 {
@@ -204,43 +274,74 @@ func (wp *WorkerPool) processTokenCostRetries(
 		jobIDs = jobIDs[:wp.tokenCostPageSize]
 	}
 
-	providerUnavailableLogged := false
 	for _, jobID := range jobIDs {
-		resolved, err := wp.reconcileTokenCostJob(ctx, jobID)
-		if resolved {
-			delete(pending, jobID)
+		if inflight.jobs[jobID] {
 			continue
 		}
-		if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
-			if errors.Is(err, tokens.ErrUsageProviderUnavailable) {
-				if !providerUnavailableLogged {
-					log.Printf("token cost reconciliation: usage provider unavailable: %v", err)
-					providerUnavailableLogged = true
-				}
-			} else if !errors.Is(err, context.Canceled) {
-				log.Printf("token cost reconciliation: job %d: %v", jobID, err)
-			}
+		if len(inflight.jobs) >= wp.tokenCostPageSize {
+			break
 		}
-		state := pending[jobID]
-		state.attempts++
-		if state.attempts >= wp.tokenCostImmediateAttempts {
-			delete(pending, jobID)
-			continue
+		startTokenCostLookup(ctx, inflight, jobID, true, func(ctx context.Context) (bool, error) {
+			return wp.reconcileTokenCostJob(ctx, jobID)
+		})
+		if inflight.down {
+			inflight.probeAt = time.Now().Add(wp.tokenCostScanInterval)
+			break
 		}
-		state.ticksRemaining = 1 << state.attempts
-		pending[jobID] = state
 	}
+}
+
+// startTokenCostLookup runs one lookup outside the reconciler loop, which
+// reads its result from inflight.done.
+func startTokenCostLookup(
+	ctx context.Context, inflight *tokenCostInFlight, jobID int64, retry bool,
+	lookup func(context.Context) (bool, error),
+) {
+	inflight.jobs[jobID] = true
+	lookupCtx, cancel := context.WithCancel(ctx)
+	inflight.cancel[jobID] = cancel
+	inflight.wg.Go(func() {
+		resolved, err := lookup(lookupCtx)
+		if lookupCtx.Err() != nil {
+			err = lookupCtx.Err()
+		}
+		inflight.done <- tokenCostCompletion{jobID: jobID, retry: retry, resolved: resolved, err: err}
+	})
+}
+
+func (wp *WorkerPool) finishTokenCostRetry(pending map[int64]tokenCostRetryState, completed tokenCostCompletion) {
+	if tokenCostProviderUnavailable(completed.err) {
+		return
+	}
+	if completed.resolved {
+		delete(pending, completed.jobID)
+		return
+	}
+	if completed.err != nil && !errors.Is(completed.err, tokens.ErrSessionWithoutUsage) && !errors.Is(completed.err, context.Canceled) {
+		log.Printf("token cost reconciliation: job %d: %v", completed.jobID, completed.err)
+	}
+	state := pending[completed.jobID]
+	state.attempts++
+	if state.attempts >= wp.tokenCostImmediateAttempts {
+		delete(pending, completed.jobID)
+		return
+	}
+	state.ticksRemaining = 1 << state.attempts
+	pending[completed.jobID] = state
 }
 
 // reconcileTokenCostPage looks up one page of due candidates. Each lookup can
 // start an agentsview process or send an HTTP request, so a job that does not
-// resolve is rechecked with exponential backoff, and lookups stop once the
-// provider settles that the session has no usage. The state is stored per job
-// attempt so a daemon restart keeps it.
+// resolve is rechecked with exponential backoff. The state is stored per job
+// attempt so a daemon restart keeps it. When the batch lookup fails, each
+// candidate's lookup runs in the background and reports on inflight.done.
 func (wp *WorkerPool) reconcileTokenCostPage(
-	ctx context.Context, afterJobID int64,
-) int64 {
+	ctx context.Context, afterJobID int64, inflight *tokenCostInFlight,
+) (int64, bool) {
 	now := time.Now()
+	if inflight.down && now.Before(inflight.probeAt) {
+		return 0, false
+	}
 	startedAfter := now.Add(-wp.tokenCostMaxCandidateAge)
 	candidates, err := wp.db.ListDueTokenCostCandidates(
 		ctx, afterJobID, wp.tokenCostPageSize, startedAfter, now,
@@ -249,7 +350,7 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		if !errors.Is(err, context.Canceled) {
 			log.Printf("token cost reconciliation: %v", err)
 		}
-		return afterJobID
+		return afterJobID, false
 	}
 	if len(candidates) < wp.tokenCostPageSize {
 		// The scan wraps here, so drop state for jobs that left the scan.
@@ -258,8 +359,26 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 			log.Printf("token cost reconciliation: %v", err)
 		}
 	}
+	fullPage := len(candidates) == wp.tokenCostPageSize
+	truncated := false
+	selected := candidates[:0]
+	for _, candidate := range candidates {
+		if inflight.jobs[candidate.JobID] {
+			continue
+		}
+		if len(selected)+len(inflight.jobs) >= wp.tokenCostPageSize {
+			truncated = true
+			break
+		}
+		selected = append(selected, candidate)
+		if inflight.down {
+			inflight.probeAt = now.Add(wp.tokenCostScanInterval)
+			break
+		}
+	}
+	candidates = selected
 	if len(candidates) == 0 {
-		return 0
+		return 0, false
 	}
 
 	var ids []string
@@ -268,75 +387,77 @@ func (wp *WorkerPool) reconcileTokenCostPage(
 		ids = append(ids, sessionIDs...)
 	}
 	fetch := wp.fetchTokenUsage
+	reconcile := func(ctx context.Context, candidate storage.DueTokenCostCandidate, fetch func(context.Context, string) (*tokens.Usage, error)) (bool, error) {
+		resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, fetch)
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || tokenCostProviderUnavailable(err) {
+			return resolved, err
+		}
+		if !resolved {
+			wp.recordTokenCostMiss(ctx, candidate, time.Now())
+		}
+		if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
+			log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
+		}
+		return resolved, err
+	}
 	if len(ids) > 0 {
 		results, batchErr := wp.fetchTokenUsageBatch(ctx, ids)
 		if ctx.Err() != nil {
-			return afterJobID
+			return afterJobID, false
 		}
-		if batchErr == nil {
-			fetch = func(ctx context.Context, id string) (*tokens.Usage, error) {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				result := results[id]
-				return result.Usage, result.Err
+		if batchErr != nil {
+			if !errors.Is(batchErr, tokens.ErrBatchUnsupported) {
+				log.Printf("token cost reconciliation: batch usage lookup: %v", batchErr)
 			}
-		} else if !errors.Is(batchErr, tokens.ErrBatchUnsupported) {
-			log.Printf("token cost reconciliation: batch usage lookup: %v", batchErr)
+			for _, candidate := range candidates {
+				startTokenCostLookup(ctx, inflight, candidate.JobID, false, func(ctx context.Context) (bool, error) {
+					return reconcile(ctx, candidate, wp.fetchTokenUsage)
+				})
+			}
+			if !fullPage && !truncated {
+				return 0, false
+			}
+			return candidates[len(candidates)-1].JobID, fullPage && len(inflight.jobs) < wp.tokenCostPageSize
+		}
+		inflight.down = false
+		fetch = func(ctx context.Context, id string) (*tokens.Usage, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			result := results[id]
+			return result.Usage, result.Err
 		}
 	}
 
 	cursor := afterJobID
 	for _, candidate := range candidates {
-		resolved, err := wp.reconcileTokenCostCandidate(ctx, candidate.TokenCostCandidate, fetch)
+		_, err := reconcile(ctx, candidate, fetch)
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return cursor
+			return cursor, false
 		}
-		noUsageSessionID := ""
-		if noUsage, ok := errors.AsType[*sessionWithoutUsageError](err); ok {
-			noUsageSessionID = noUsage.sessionID
-		}
-		if err != nil && !errors.Is(err, tokens.ErrSessionWithoutUsage) {
-			if errors.Is(err, tokens.ErrUsageProviderUnavailable) {
-				log.Printf("token cost reconciliation: usage provider unavailable: %v", err)
-				return cursor
-			}
-			log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
-		}
-		if !resolved {
-			wp.recordTokenCostMiss(ctx, candidate, noUsageSessionID, now)
+		if tokenCostProviderUnavailable(err) {
+			log.Printf("token cost reconciliation: usage provider unavailable: %v", err)
+			return cursor, false
 		}
 		cursor = candidate.JobID
 	}
-	if len(candidates) < wp.tokenCostPageSize {
-		return 0
+	if !fullPage {
+		return 0, false
 	}
-	return cursor
+	return cursor, true
 }
 
-// recordTokenCostMiss schedules the next lookup of a candidate that did not
-// price. noUsageSessionID names the provider session this lookup found
-// without usage, or is empty. Lookups stop when the provider reports the same
-// session without usage on two lookups in a row, the later one at least
-// tokenCostNoUsageSettle after the job finished, so usage that was still being
-// indexed gets a second look. A job with several phase sessions keeps going
-// when the empty answer moves from one session to another.
+// recordTokenCostMiss schedules another lookup of an unpriced attempt.
 func (wp *WorkerPool) recordTokenCostMiss(
-	ctx context.Context, candidate storage.DueTokenCostCandidate, noUsageSessionID string, now time.Time,
+	ctx context.Context, candidate storage.DueTokenCostCandidate, now time.Time,
 ) {
 	lookup := storage.TokenCostLookup{
-		JobID:            candidate.JobID,
-		StartedAt:        candidate.StartedAtRaw,
-		SessionID:        candidate.SessionID,
-		Misses:           candidate.LookupMisses + 1,
-		NoUsageSessionID: noUsageSessionID,
+		JobID:     candidate.JobID,
+		StartedAt: candidate.StartedAtRaw,
+		SessionID: candidate.SessionID,
+		Misses:    candidate.LookupMisses + 1,
 	}
-	settled := noUsageSessionID != "" &&
-		noUsageSessionID == candidate.LastNoUsageSessionID &&
-		now.Sub(candidate.FinishedAt) >= tokenCostNoUsageSettle
-	if !settled {
-		lookup.NextCheckAt = now.Add(wp.tokenCostMissDelay(lookup.Misses))
-	}
+	lookup.NextCheckAt = now.Add(wp.tokenCostMissDelay(lookup.Misses, now.Sub(candidate.StartedAt)))
 	if err := wp.db.SaveTokenCostLookup(ctx, lookup); err != nil &&
 		!errors.Is(err, context.Canceled) {
 		log.Printf("token cost reconciliation: job %d: %v", candidate.JobID, err)
@@ -364,9 +485,6 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	fetchedSessions := make([]*tokens.Usage, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
 		fetched, err := fetch(ctx, sessionID)
-		if errors.Is(err, tokens.ErrSessionWithoutUsage) {
-			return false, &sessionWithoutUsageError{sessionID: sessionID, err: err}
-		}
 		if err != nil {
 			return false, err
 		}
@@ -403,19 +521,6 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	}
 	return updated, nil
 }
-
-// sessionWithoutUsageError names the provider session that the usage provider
-// reported without usage. It wraps tokens.ErrSessionWithoutUsage.
-type sessionWithoutUsageError struct {
-	sessionID string
-	err       error
-}
-
-func (e *sessionWithoutUsageError) Error() string {
-	return fmt.Sprintf("provider session %s: %v", e.sessionID, e.err)
-}
-
-func (e *sessionWithoutUsageError) Unwrap() error { return e.err }
 
 // setReconciledSessions records the sessions reconciliation priced. When some
 // expected sessions have no ID, the stored row already counts every phase's

@@ -14,6 +14,7 @@ export interface RepoStats {
   passed_reviews: number;
   queued_jobs: number;
   repo: Repo;
+  review_counts?: boolean;
   running_jobs: number;
   total_jobs: number;
 }

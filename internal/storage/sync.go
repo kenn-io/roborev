@@ -337,7 +337,7 @@ func (db *DB) ClearAllSyncedAt() error {
 }
 
 // BackfillRepoIdentities computes and sets identity for repos that don't have one.
-// Uses config.ResolveRepoIdentity to ensure consistency with new repo creation.
+// Uses config.ResolveRepoIdentitySource to ensure consistency with new repo creation.
 // Returns the number of repos backfilled.
 func (db *DB) BackfillRepoIdentities() (int, error) {
 	// Get repos without identity
@@ -366,14 +366,14 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 	backfilled := 0
 	for _, r := range repos {
 		// Use the same resolver as new repo creation to ensure consistency
-		identity := config.ResolveRepoIdentity(r.path, nil)
+		identity, source := config.ResolveRepoIdentitySource(r.path, nil)
 		if identity == "" {
 			// Shouldn't happen since ResolveRepoIdentity always returns something,
 			// but skip if it does
 			continue
 		}
 
-		if _, err := db.GetOrCreateRepo(r.path, identity); err != nil {
+		if _, err := db.GetOrCreateRepo(r.path, identity, source); err != nil {
 			// May fail due to duplicate identity - skip
 			continue
 		}
@@ -517,6 +517,7 @@ type SyncableJob struct {
 	UUID                  uuid.UUID
 	RepoID                int64
 	RepoIdentity          string
+	RepoIdentitySource    string
 	CommitID              *int64
 	CommitSHA             string
 	CommitAuthor          string
@@ -535,6 +536,7 @@ type SyncableJob struct {
 	Reasoning             string
 	JobType               string
 	ReviewType            string
+	RubricSHA256          *string
 	PatchID               string
 	Status                string
 	Agentic               bool
@@ -570,9 +572,9 @@ type SyncableJob struct {
 // idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
 var jobsToSyncQuery = `
 		SELECT
-			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''),
+			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
 			j.commit_id, COALESCE(c.sha, ''), COALESCE(c.author, ''), COALESCE(c.subject, ''), COALESCE(c.timestamp, ''),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
 			j.enqueued_at, COALESCE(j.started_at, ''), COALESCE(j.finished_at, ''),
 			COALESCE(zstd_decompress(jc.prompt), ''), zstd_decompress(jc.diff_content), j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
 			COALESCE(j.worktree_path, ''), COALESCE(j.source, ''), COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
@@ -614,9 +616,9 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 		var dirtyFiles sql.NullString
 
 		err := rows.Scan(
-			&j.ID, &j.UUID, &j.RepoID, &j.RepoIdentity,
+			&j.ID, &j.UUID, &j.RepoID, &j.RepoIdentity, &j.RepoIdentitySource,
 			&commitID, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &commitTimestamp,
-			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
+			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
 			&enqueuedAt, &startedAt, &finishedAt,
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
@@ -674,6 +676,7 @@ func (db *DB) MarkJobSynced(jobID int64) error {
 // the exact terminal attempt that was pushed. MarkJobsSynced restores synced_at
 // only when the row still matches all of them.
 type JobSyncMark struct {
+	RubricSHA256    *string
 	EnqueuedAtRaw   string
 	SourceMachineID uuid.UUID
 	ID              int64
@@ -695,6 +698,7 @@ type JobSyncMark struct {
 // the push loop and the WHERE clause in agreement.
 func NewJobSyncMark(j SyncableJob) JobSyncMark {
 	return JobSyncMark{
+		RubricSHA256:    j.RubricSHA256,
 		EnqueuedAtRaw:   j.EnqueuedAtRaw,
 		SourceMachineID: j.SourceMachineID,
 		ID:              j.ID,
@@ -732,6 +736,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 //     overwrite the reset's synced_at = NULL and strand the cleared-cost state.
 //     status moves off the terminal push set on every reset; session_id and
 //     agent_invoked further pin the attempt against a same-second re-completion.
+//   - rubric_sha256: a same-second digest write must invalidate a stale mark.
 //   - agent, model, provider, error, started_at, finished_at: for sessionless,
 //     unpriced attempts, the fields above can all match again after a reset plus
 //     same-second terminal re-completion. These attempt metadata fields keep a
@@ -756,7 +761,8 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
 		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
 		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
-		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?`)
+		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
+		   AND rubric_sha256 IS ?`)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
@@ -769,7 +775,7 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 		}
 		if _, err := stmt.Exec(
 			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID,
+			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
 		); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
 		}
@@ -931,6 +937,10 @@ type SyncableResponse struct {
 // GetCommentsToSync returns comments created locally that need to be pushed.
 // Only returns comments whose parent job has already been synced.
 func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
+	return db.commentsToSync(machineID, 0, limit)
+}
+
+func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
 	rows, err := db.Query(`
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid,
@@ -942,9 +952,10 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 		AND j.uuid IS NOT NULL
 		AND r.synced_at IS NULL
 		AND j.synced_at IS NOT NULL
+		AND r.id > ?
 		ORDER BY r.id
 		LIMIT ?
-	`, machineID, limit)
+	`, machineID, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
@@ -1052,9 +1063,9 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked,
 			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
 			worktree_path, source, min_severity, backup_agent, backup_model,
-			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting,
+			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
 			source_machine_id, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			status = excluded.status,
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
@@ -1092,6 +1103,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 			panel_member_index = excluded.panel_member_index,
 			panel_member_config_json = excluded.panel_member_config_json,
 			non_voting = excluded.non_voting,
+			rubric_sha256 = excluded.rubric_sha256,
 			updated_at = excluded.updated_at,
 			synced_at = ?
 			WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
@@ -1132,6 +1144,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 				AND review_jobs.panel_member_index IS excluded.panel_member_index
 				AND review_jobs.panel_member_config_json IS excluded.panel_member_config_json
 				AND review_jobs.non_voting IS excluded.non_voting
+				AND review_jobs.rubric_sha256 IS excluded.rubric_sha256
 				AND review_jobs.updated_at IS excluded.updated_at
 			)
 	`, j.UUID, repoID, commitID, j.GitRef, nullStr(j.Branch), nullStr(j.SessionID), nullStr(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullStr(j.Model), nullStr(j.Provider), nullStr(j.RequestedModel), nullStr(j.RequestedProvider), j.Reasoning, j.JobType,
@@ -1139,7 +1152,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
 		nullStr(dirtyFilesJSON), nullStr(j.Error), nullStr(j.TokenUsage),
 		nullStr(j.WorktreePath), nullStr(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
-		j.PanelRunUUID, nullStr(j.PanelRole), nullStr(j.PanelName), nullStr(j.PanelMemberName), j.PanelMemberIndex, nullStr(j.PanelMemberConfigJSON), j.NonVoting,
+		j.PanelRunUUID, nullStr(j.PanelRole), nullStr(j.PanelName), nullStr(j.PanelMemberName), j.PanelMemberIndex, nullStr(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
 		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.attempts.active[localID] != nil, now, attemptOrder < 0)
 	if err != nil {
 		return false, err
@@ -1445,7 +1458,8 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 
 // GetOrCreateRepoByIdentity finds or creates a repo for syncing by identity.
 // The logic is:
-//  1. If exactly one local repo has this identity, use it (always preferred)
+//  1. If exactly one local repo has this identity, or else exactly one has an
+//     equivalent remote with a recorded remote source, use it
 //  2. If a placeholder repo exists (root_path == identity), use it
 //  3. If 0 or 2+ local repos have this identity, create a placeholder
 //
@@ -1456,14 +1470,14 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 //
 // Note: Single local repos are always preferred, even if a placeholder exists
 // from a previous sync (e.g., when there were 0 or 2+ clones before).
-func (db *DB) GetOrCreateRepoByIdentity(identity string) (int64, error) {
+func (db *DB) GetOrCreateRepoByIdentity(identity, source string) (int64, error) {
 	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
-		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity)
+		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity, source)
 		return id, err
 	})
 }
 
-func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity string) (int64, bool, error) {
+func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity, source string) (int64, bool, error) {
 	// First, check for local repos with this identity
 	// (excluding placeholders where root_path == identity)
 	rows, err := s.query(ctx, `SELECT id FROM repos WHERE identity = ? AND root_path != ?`, identity, identity)
@@ -1484,6 +1498,12 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		return 0, false, fmt.Errorf("iterate repos: %w", err)
 	}
 
+	if len(repoIDs) == 0 && source == "remote" {
+		repoIDs, err = s.equivalentRepoIDs(ctx, identity)
+		if err != nil {
+			return 0, false, err
+		}
+	}
 	// If exactly one local repo exists, always use it (even if placeholder exists)
 	if len(repoIDs) == 1 {
 		return repoIDs[0], false, nil
@@ -1514,6 +1534,29 @@ func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity st
 		return 0, false, fmt.Errorf("read placeholder repo ID: %w", err)
 	}
 	return id, true, nil
+}
+
+func (s *pullSession) equivalentRepoIDs(ctx context.Context, identity string) ([]int64, error) {
+	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND root_path != identity`)
+	if err != nil {
+		return nil, fmt.Errorf("find repos by remote: %w", err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var candidate string
+		if err := rows.Scan(&id, &candidate); err != nil {
+			return nil, fmt.Errorf("scan repo remote: %w", err)
+		}
+		if config.SameRemoteIdentity(candidate, identity) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate repo remotes: %w", err)
+	}
+	return ids, nil
 }
 
 // ExtractRepoNameFromIdentity extracts a human-readable name from a git identity.

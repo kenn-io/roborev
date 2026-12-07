@@ -14,6 +14,7 @@ func MCPGuides() ([]mcpskills.Guide, error) {
 		{"roborev-design-review", "Review a design"},
 		{"roborev-design-review-branch", "Review a branch design"},
 		{"roborev-fix", "Address review findings"},
+		{"roborev-kata-swarm", "Set up a Kata finding-verification swarm"},
 		{"roborev-lookahead-review", "Review for look-ahead bias"},
 		{"roborev-lookahead-review-branch", "Review a branch for look-ahead bias"},
 		{"roborev-refine", "Iterate on review findings"},

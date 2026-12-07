@@ -36,6 +36,7 @@ const (
 // ExperimentDefinition is a named configuration experiment. Pointer fields
 // preserve the distinction between an omitted value and an explicit zero.
 type ExperimentDefinition struct {
+	Success   *ExperimentSuccess   `toml:"success,omitempty" json:"success,omitempty"`
 	Enabled   *bool                `toml:"enabled,omitempty" json:"-"`
 	Ratio     *float64             `toml:"ratio,omitempty" json:"ratio"`
 	Workflows []ExperimentWorkflow `toml:"workflows,omitempty" json:"workflows"`
@@ -82,6 +83,7 @@ type canonicalExperimentDefinition struct {
 	Ratio     float64              `json:"ratio"`
 	Workflows []ExperimentWorkflow `json:"workflows"`
 	Config    map[string]any       `json:"config"`
+	Success   *ExperimentSuccess   `json:"success,omitempty"`
 }
 
 // ExperimentConfigCheck validates one materialized experiment config beyond
@@ -537,6 +539,9 @@ func validateExperimentDefinition(id string, definition ExperimentDefinition) er
 		}
 		seen[workflow] = struct{}{}
 	}
+	if err := ValidateExperimentSuccess(definition.Success); err != nil {
+		return fmt.Errorf("experiment %q: %w", id, err)
+	}
 	if err := validateExperimentOverlay(definition.Config); err != nil {
 		return fmt.Errorf("experiment %q config: %w", id, err)
 	}
@@ -570,8 +575,12 @@ func validateExperimentOverlay(overlay map[string]any) error {
 func canonicalizeExperimentDefinition(definition ExperimentDefinition) ([]byte, string, error) {
 	workflows := slices.Clone(definition.Workflows)
 	slices.Sort(workflows)
+	success, err := canonicalizeExperimentSuccess(definition.Success)
+	if err != nil {
+		return nil, "", err
+	}
 	encoded, err := json.Marshal(canonicalExperimentDefinition{
-		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config,
+		Ratio: *definition.Ratio, Workflows: workflows, Config: definition.Config, Success: success,
 	}, json.Deterministic(true))
 	if err != nil {
 		return nil, "", err
@@ -914,7 +923,7 @@ func experimentDefinitionComplete(definition ExperimentDefinition) bool {
 }
 
 func experimentEnabledOnly(definition ExperimentDefinition) bool {
-	return definition.Enabled != nil && definition.Ratio == nil && len(definition.Workflows) == 0 && len(definition.Config) == 0
+	return definition.Enabled != nil && definition.Ratio == nil && len(definition.Workflows) == 0 && len(definition.Config) == 0 && definition.Success == nil
 }
 
 func experimentEnabled(definition ExperimentDefinition) bool {

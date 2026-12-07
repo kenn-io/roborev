@@ -10,23 +10,39 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
+
+type agentAvailability struct {
+	manual    bool
+	automatic bool
+}
+
+type watchedRepo struct {
+	storage.Repo
+	Paused         bool
+	PostCommitHook bool
+}
 
 // reviewAgentHealth reports whether this daemon can run the review agents
 // that the global config selects for post-commit and manual reviews. Enqueue
 // rejects a review whose agents cannot run, and a post-commit hook has no
 // terminal to report that on, so the daemon reports it here instead. Repo
 // configs can select other agents; `roborev doctor` checks those per repo.
-func reviewAgentHealth(ctx context.Context, cfg *config.Config) storage.ComponentHealth {
-	problems := reviewAgentProblems(ctx, cfg)
+// It also reports separately whether manual and automatic reviews can run.
+func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+	problems, manual, automatic := reviewAgentProblems(ctx, cfg)
 	if len(problems) == 0 {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 	}
 	return storage.ComponentHealth{
 		Name:    "agents",
 		Healthy: false,
 		Message: fmt.Sprintf("%s (daemon PATH=%s)", strings.Join(problems, "; "), os.Getenv("PATH")),
+	}, agentAvailability{
+		manual:    len(manual) == 0,
+		automatic: len(automatic) == 0,
 	}
 }
 
@@ -41,15 +57,22 @@ type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
 	// run performs one check; it is a field so tests can control it.
-	run func(ctx context.Context, cfg *config.Config) storage.ComponentHealth
+	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability)
 	// onFirst, when set, receives the first completed result.
 	onFirst func(storage.ComponentHealth)
+	// repos, when set, lists the watched checkouts. Manual and automatic review
+	// availability follow the configs each checkout selects, whatever the
+	// global agent can run.
+	repos func(ctx context.Context) []watchedRepo
 
-	mu         sync.Mutex
-	latest     storage.ComponentHealth
-	checked    bool
-	refreshing bool
-	wg         sync.WaitGroup
+	mu           sync.Mutex
+	latest       storage.ComponentHealth
+	availability agentAvailability
+	checked      bool
+	refreshing   bool
+	dirty        bool
+	dirtyCfg     *config.Config
+	wg           sync.WaitGroup
 }
 
 func newAgentHealthCache() *agentHealthCache {
@@ -65,17 +88,30 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	}
 	c.refreshing = true
 	c.wg.Go(func() {
-		health := c.run(c.ctx, cfg)
+		health, availability := c.run(c.ctx, cfg)
+		if c.repos != nil {
+			if repos := c.repos(c.ctx); len(repos) > 0 {
+				availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
+			}
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
 		if c.ctx.Err() != nil {
+			c.dirty = false
+			c.dirtyCfg = nil
 			return
 		}
 		first := !c.checked
-		c.latest, c.checked = health, true
+		c.latest, c.availability, c.checked = health, availability, true
 		if first && c.onFirst != nil {
 			c.onFirst(health)
+		}
+		if c.dirty {
+			nextCfg := c.dirtyCfg
+			c.dirty = false
+			c.dirtyCfg = nil
+			c.refreshLocked(nextCfg)
 		}
 	})
 }
@@ -84,6 +120,22 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 func (c *agentHealthCache) start(cfg *config.Config) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.refreshLocked(cfg)
+}
+
+// refresh requests a background check for updated config or repository state.
+// If a check is already running, one follow-up check starts once it finishes.
+func (c *agentHealthCache) refresh(cfg *config.Config) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return
+	}
+	if c.refreshing {
+		c.dirty = true
+		c.dirtyCfg = cfg
+		return
+	}
 	c.refreshLocked(cfg)
 }
 
@@ -100,6 +152,18 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	return c.latest
 }
 
+// observeAvailability reports whether manual and automatic reviews can run and
+// starts a refresh. Until the first check finishes both report available.
+func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshLocked(cfg)
+	if !c.checked {
+		return agentAvailability{manual: true, automatic: true}
+	}
+	return c.availability
+}
+
 // wait blocks until a running background check finishes.
 func (c *agentHealthCache) wait() { c.wg.Wait() }
 
@@ -110,19 +174,135 @@ func (c *agentHealthCache) stop() {
 	c.wg.Wait()
 }
 
+// repoReviewAvailability reports whether manual and automatic reviews can run
+// in the watched checkouts, using the config enqueue selects for each one's
+// current branch (inferred from HEAD when detached), its experiment assignment
+// included. Automatic availability considers repositories eligible for
+// automatic reviews (unpaused with an active post-commit hook) when any exist,
+// otherwise valid watched checkouts, and falls back to globalAutomatic when no
+// valid checkout exists. A path that is not the root of its own checkout is
+// skipped, as enqueue would review the enclosing checkout in its place.
+func repoReviewAvailability(
+	ctx context.Context, cfg *config.Config, repos []watchedRepo, globalAutomatic bool,
+) agentAvailability {
+	var (
+		manualOK       bool
+		eligibleAutoOK bool
+		anyValidAutoOK bool
+		eligibleRepos  int
+		validRepos     int
+	)
+	for _, repo := range repos {
+		if ctx.Err() != nil {
+			return agentAvailability{}
+		}
+		if !isCheckoutRoot(ctx, repo.RootPath) {
+			continue
+		}
+		validRepos++
+		eligible := !repo.Paused && repo.PostCommitHook
+		if eligible {
+			eligibleRepos++
+		}
+		scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
+		arm, err := selectedReviewArm(ctx, scoped, repo.Repo)
+		if err != nil {
+			continue
+		}
+		_, manual, automatic := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		if len(manual) == 0 {
+			manualOK = true
+		}
+		if len(automatic) == 0 {
+			anyValidAutoOK = true
+			if eligible {
+				eligibleAutoOK = true
+			}
+		}
+		if manualOK && eligibleAutoOK {
+			break
+		}
+	}
+	automaticOK := globalAutomatic
+	if eligibleRepos > 0 {
+		automaticOK = eligibleAutoOK
+	} else if validRepos > 0 {
+		automaticOK = anyValidAutoOK
+	}
+	return agentAvailability{
+		manual:    manualOK,
+		automatic: automaticOK,
+	}
+}
+
+// selectedReviewArm returns the config a review of the checkout's current
+// branch runs with, the way enqueue selects it: under the identity stored for
+// the repository, or the one it resolves when none is stored yet. cfg is
+// already scoped to the checkout's project.
+func selectedReviewArm(ctx context.Context, cfg *config.Config, repo storage.Repo) (config.ExperimentArmConfig, error) {
+	repoCfg, raw, err := config.LoadRepoConfigWithRawCtx(ctx, repo.RootPath)
+	if err != nil {
+		return config.ExperimentArmConfig{}, err
+	}
+	identity := repo.Identity
+	if identity == "" {
+		identity = config.ResolveRepoIdentity(repo.RootPath, func(path, remote string) string {
+			return git.GetRemoteURLCtx(ctx, path, remote)
+		})
+	}
+	sel, err := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+		Workflow: config.ExperimentWorkflowReview,
+		Subject: config.ExperimentSubject{
+			Repository: identity,
+			Branch:     reviewBranch(ctx, repo.RootPath),
+		},
+		Global: cfg, Repo: repoCfg, RawRepo: raw,
+	})
+	return config.ExperimentArmConfig{
+		RepoConfig: sel.RepoConfig, Assignable: true,
+		Review: config.MergeReviewConfigFromConfig(sel.RepoConfig, cfg),
+	}, err
+}
+
+// reviewBranch returns the branch a review of HEAD is attributed to: the
+// checked-out branch, or for a detached HEAD the one enqueue infers from the
+// commit.
+func reviewBranch(ctx context.Context, path string) string {
+	if branch := git.GetCurrentBranchCtx(ctx, path); branch != "" {
+		return branch
+	}
+	sha, err := git.ResolveSHACtx(ctx, path, "HEAD")
+	if err != nil {
+		return ""
+	}
+	return git.InferBranchForCommit(ctx, path, sha)
+}
+
 // reviewAgentProblems checks every kind of review the global config can start:
 // post-commit and manual reviews, in the default arm and in the experimental
 // arm of an enabled review experiment. Each one runs the panel it selects, or
-// else the single review agent, the way enqueue resolves them.
-func reviewAgentProblems(ctx context.Context, cfg *config.Config) []string {
+// else the single review agent, the way enqueue resolves them. It returns the
+// problems for all of them and, separately, those manual and automatic reviews
+// meet.
+func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual, automatic []string) {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
 	if err != nil {
-		return []string{firstLine(err.Error())}
+		problem := []string{firstLine(err.Error())}
+		return problem, problem, problem
 	}
-	var problems []string
-	add := func(problem string) {
-		if !slices.Contains(problems, problem) {
-			problems = append(problems, problem)
+	return reviewArmsProblems(ctx, cfg, "", arms)
+}
+
+// reviewArmsProblems returns the problems of each assignable arm for every
+// kind of review, and separately those manual and automatic reviews meet. A
+// non-empty repo is the checkout the reviews run in, whose own ACP agents panel
+// members can use.
+func reviewArmsProblems(
+	ctx context.Context, cfg *config.Config, repo string, arms []config.ExperimentArmConfig,
+) (problems, manual, automatic []string) {
+	add := func(list *[]string, problem string) {
+		if !slices.Contains(*list, problem) {
+			*list = append(*list, problem)
 		}
 	}
 	for _, arm := range arms {
@@ -131,24 +311,31 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) []string {
 		}
 		for _, src := range doctorPanelSources {
 			if ctx.Err() != nil {
-				return problems
+				return problems, manual, automatic
 			}
-			name := arm.PanelName(src.source)
-			if name == "" {
+			problem := ""
+			if name := arm.PanelName(src.source); name == "" {
 				if err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
-					add(firstLine(err.Error()))
+					problem = firstLine(err.Error())
 				}
+			} else if p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg); p.Error != "" {
+				problem = fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
+			} else if p.Synthesis.Error != "" {
+				problem = fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
+			}
+			if problem == "" {
 				continue
 			}
-			p := planDoctorPanel("", name, arm.RepoConfig, cfg)
-			if p.Error != "" {
-				add(fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error)))
-			} else if p.Synthesis.Error != "" {
-				add(fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error)))
+			add(&problems, problem)
+			switch src.source {
+			case "":
+				add(&manual, problem)
+			case storage.JobSourcePostCommit:
+				add(&automatic, problem)
 			}
 		}
 	}
-	return problems
+	return problems, manual, automatic
 }
 
 // singleReviewAgentError reports why the single review agent cannot run. It

@@ -16,6 +16,14 @@
     return filteredCounts ? (filtered ?? "--") : daemonTotal;
   }
 
+  const connection = $derived(
+    !daemon?.isAvailable()
+      ? "Disconnected"
+      : daemon.getReviewAgentsAvailable()
+        ? "Connected"
+        : "No review agent",
+  );
+
   function formatVersion(version: string): string {
     if (version.startsWith("v")) return version;
     return `v${version}`;
@@ -26,11 +34,12 @@
   <div class="daemon-status">
     <span
       class="conn-indicator"
-      class:connected={daemon.isAvailable()}
-      title={daemon.isAvailable() ? "Connected" : "Disconnected"}
+      class:connected={connection === "Connected"}
+      class:no-agent={connection === "No review agent"}
+      title={connection}
     >
       <span class="conn-dot"></span>
-      {daemon.isAvailable() ? "Connected" : "Disconnected"}
+      {connection}
     </span>
 
     {#if daemon.isAvailable()}
@@ -101,6 +110,10 @@
 
   .connected .conn-dot {
     background: var(--review-done);
+  }
+
+  .no-agent .conn-dot {
+    background: var(--review-queued);
   }
 
   .separator {

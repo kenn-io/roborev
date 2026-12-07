@@ -548,7 +548,7 @@ type piJobLogSink struct {
 // newPiInvocationLogWriter creates separate compaction state for each output
 // stream.
 func newPiInvocationLogWriter(name string, out io.Writer) io.Writer {
-	if name == "pi" {
+	if name == "pi" || name == "omp" {
 		return &piJobLogSink{out: out}
 	}
 	return out

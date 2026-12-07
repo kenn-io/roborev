@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    CopyButton,
     EmptyState,
     TableHeaderCell,
     overlayScrollbars,
@@ -9,6 +8,7 @@
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
   import JobRow from "./JobRow.svelte";
+  import FirstReview from "./FirstReview.svelte";
 
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
@@ -56,11 +56,11 @@
 
   // A list emptied by a chosen filter, or by hiding closed reviews that
   // exist, keeps the filter message; only a scope with no reviews at all
-  // offers the first one.
-  const showFirstReview = $derived(
+  // offers the first one. Once shown, keep it mounted across background job
+  // reloads so a stream reconnect does not wipe a typed repository path.
+  const eligibleForFirstReview = $derived(
     jobsStore !== undefined &&
       jobsStore.hasLoadedJobs() &&
-      !jobsStore.isLoading() &&
       jobsStore.getError() === null &&
       jobsStore.getJobs().length === 0 &&
       !jobsStore.getFilterRepo() &&
@@ -76,6 +76,14 @@
           0
       ),
   );
+  let wasShowingFirstReview = false;
+  const showFirstReview = $derived.by(() => {
+    const next =
+      eligibleForFirstReview &&
+      (!jobsStore!.isLoading() || wasShowingFirstReview);
+    wasShowingFirstReview = next;
+    return next;
+  });
 
   // A new observer reports the sentinel's position once on observe(). The
   // effect builds one each time a load finishes, so a page that leaves the
@@ -127,109 +135,111 @@
       insetTop: () => tableHead ?? null,
     })}
   >
-    <table
-      class="job-table"
-      class:sorting={jobsStore?.isSortPending()}
-      aria-busy={jobsStore?.isSortPending() ?? false}
-    >
-      <thead bind:this={tableHead}>
-        <tr>
-          {#each columns as col (col.key)}
-            <TableHeaderCell
-              label={col.label}
-              numeric={col.numeric ?? false}
-              sortable
-              sortDirection={sortDirection(col)}
-              onsort={() => sortBy(col.key)}
-              class={`th-${col.key}`}
-            />
-          {/each}
-        </tr>
-        {#if jobsStore && jobsStore.getSortError() !== null}
-          <tr class="sort-error-row">
-            <td colspan={columns.length}>
-              <div class="sort-error" role="alert">
-                Could not sort jobs.
-                <button
-                  type="button"
-                  class="sort-retry"
-                  onclick={() => jobsStore.retrySort()}
-                >
-                  Retry
-                </button>
-              </div>
-            </td>
+    {#if !showFirstReview}
+      <table
+        class="job-table"
+        class:sorting={jobsStore?.isSortPending()}
+        aria-busy={jobsStore?.isSortPending() ?? false}
+      >
+        <thead bind:this={tableHead}>
+          <tr>
+            {#each columns as col (col.key)}
+              <TableHeaderCell
+                label={col.label}
+                numeric={col.numeric ?? false}
+                sortable
+                sortDirection={sortDirection(col)}
+                onsort={() => sortBy(col.key)}
+                class={`th-${col.key}`}
+              />
+            {/each}
           </tr>
-        {/if}
-      </thead>
-      <tbody>
-        {#if jobsStore}
-          {#each jobsStore.getJobs() as job (job.id)}
-            {@const runUuid = job.panel_run_uuid ?? undefined}
-            {@const expandable = isPanelParent(job) && runUuid !== undefined}
-            {@const expanded =
-              expandable &&
-              runUuid !== undefined &&
-              jobsStore.isPanelExpanded(runUuid)}
-            {@const members =
-              runUuid !== undefined
-                ? jobsStore.getPanelMembers(runUuid)
-                : undefined}
-            {@const memberError =
-              runUuid !== undefined
-                ? jobsStore.getPanelMemberError(runUuid)
-                : undefined}
-            <JobRow
-              {job}
-              {members}
-              {expandable}
-              {expanded}
-              selected={jobsStore.getSelectedJobId() === job.id}
-              highlighted={jobsStore.getHighlightedJobId() === job.id}
-              onclick={() => jobsStore.selectJob(job.id)}
-              ontoggle={() => jobsStore.togglePanel(job)}
-            />
-            {#if expanded && runUuid !== undefined}
-              {#if jobsStore.isLoadingMembers(runUuid) && members === undefined}
-                <tr class="members-status-row">
-                  <td colspan={columns.length}>Loading reviewers…</td>
-                </tr>
-              {:else}
-                {#each members ?? [] as panelMember (panelMember.id)}
-                  <JobRow
-                    job={panelMember}
-                    member
-                    selected={jobsStore.getSelectedJobId() === panelMember.id}
-                    highlighted={jobsStore.getHighlightedJobId() ===
-                      panelMember.id}
-                    onclick={() => jobsStore.selectJob(panelMember.id)}
-                  />
-                {/each}
-                {#if jobsStore.isLoadingMembers(runUuid)}
+          {#if jobsStore && jobsStore.getSortError() !== null}
+            <tr class="sort-error-row">
+              <td colspan={columns.length}>
+                <div class="sort-error" role="alert">
+                  Could not sort jobs.
+                  <button
+                    type="button"
+                    class="sort-retry"
+                    onclick={() => jobsStore.retrySort()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              </td>
+            </tr>
+          {/if}
+        </thead>
+        <tbody>
+          {#if jobsStore}
+            {#each jobsStore.getJobs() as job (job.id)}
+              {@const runUuid = job.panel_run_uuid ?? undefined}
+              {@const expandable = isPanelParent(job) && runUuid !== undefined}
+              {@const expanded =
+                expandable &&
+                runUuid !== undefined &&
+                jobsStore.isPanelExpanded(runUuid)}
+              {@const members =
+                runUuid !== undefined
+                  ? jobsStore.getPanelMembers(runUuid)
+                  : undefined}
+              {@const memberError =
+                runUuid !== undefined
+                  ? jobsStore.getPanelMemberError(runUuid)
+                  : undefined}
+              <JobRow
+                {job}
+                {members}
+                {expandable}
+                {expanded}
+                selected={jobsStore.getSelectedJobId() === job.id}
+                highlighted={jobsStore.getHighlightedJobId() === job.id}
+                onclick={() => jobsStore.selectJob(job.id)}
+                ontoggle={() => jobsStore.togglePanel(job)}
+              />
+              {#if expanded && runUuid !== undefined}
+                {#if jobsStore.isLoadingMembers(runUuid) && members === undefined}
                   <tr class="members-status-row">
-                    <td colspan={columns.length}>Refreshing reviewers…</td>
+                    <td colspan={columns.length}>Loading reviewers…</td>
                   </tr>
-                {/if}
-                {#if memberError}
-                  <tr class="members-status-row error">
-                    <td colspan={columns.length}>
-                      Could not refresh reviewers.
-                      <button
-                        type="button"
-                        class="members-retry"
-                        onclick={() => jobsStore.refreshPanelMembers(runUuid)}
-                      >
-                        Retry
-                      </button>
-                    </td>
-                  </tr>
+                {:else}
+                  {#each members ?? [] as panelMember (panelMember.id)}
+                    <JobRow
+                      job={panelMember}
+                      member
+                      selected={jobsStore.getSelectedJobId() === panelMember.id}
+                      highlighted={jobsStore.getHighlightedJobId() ===
+                        panelMember.id}
+                      onclick={() => jobsStore.selectJob(panelMember.id)}
+                    />
+                  {/each}
+                  {#if jobsStore.isLoadingMembers(runUuid)}
+                    <tr class="members-status-row">
+                      <td colspan={columns.length}>Refreshing reviewers…</td>
+                    </tr>
+                  {/if}
+                  {#if memberError}
+                    <tr class="members-status-row error">
+                      <td colspan={columns.length}>
+                        Could not refresh reviewers.
+                        <button
+                          type="button"
+                          class="members-retry"
+                          onclick={() => jobsStore.refreshPanelMembers(runUuid)}
+                        >
+                          Retry
+                        </button>
+                      </td>
+                    </tr>
+                  {/if}
                 {/if}
               {/if}
-            {/if}
-          {/each}
-        {/if}
-      </tbody>
-    </table>
+            {/each}
+          {/if}
+        </tbody>
+      </table>
+    {/if}
 
     {#if jobsStore?.getHasMore()}
       <div
@@ -239,7 +249,7 @@
       ></div>
     {/if}
 
-    {#if jobsStore?.isLoading()}
+    {#if jobsStore?.isLoading() && !showFirstReview}
       <div class="loading-bar" role="status">Loading...</div>
     {/if}
 
@@ -259,21 +269,7 @@
     {/if}
 
     {#if showFirstReview}
-      <div class="first-review">
-        <EmptyState
-          title="No reviews yet"
-          description="Your next commit starts a review.&#10;To review the current commit now, run:"
-        >
-          <span class="first-review-command">
-            <code>roborev review</code>
-            <CopyButton
-              text="roborev review"
-              ariaLabel="Copy command"
-              title="Copy command"
-            />
-          </span>
-        </EmptyState>
-      </div>
+      <FirstReview />
     {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getJobs().length === 0}
       <EmptyState title="No jobs found" />
     {/if}
@@ -403,37 +399,6 @@
     position: sticky;
     left: 0;
     height: 1px;
-  }
-
-  /* Contributes no box, so EmptyState still centers in the table host. */
-  .first-review {
-    display: contents;
-  }
-
-  /* Set the title a step further from the body than its lines sit apart,
-     and break the body between its two sentences. */
-  .first-review :global(.kit-empty-state__title) {
-    margin-bottom: var(--space-3);
-  }
-
-  .first-review :global(.kit-empty-state__description) {
-    white-space: pre-line;
-  }
-
-  .first-review-command {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-sm);
-    background: var(--bg-inset);
-    color: var(--text-secondary);
-    font-size: var(--font-size-xs);
-  }
-
-  .first-review-command code {
-    font-family: var(--font-mono);
   }
 
   .members-retry,

@@ -568,6 +568,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			for _, pendingRef := range pendingRefs {
 				pendingReview, pendingJob, err := resolvePendingReviewRef(ctx, client, repoPath, pendingRef)
 				if err != nil {
+					if waitAbandoned(ctx, err) {
+						return err
+					}
 					if pendingJob == nil {
 						return fmt.Errorf("fetch pending fix review: %w", err)
 					}
@@ -624,6 +627,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 				fmt.Printf("Waiting for in-progress review (job %d)...\n", pendingJob.ID)
 				review, err := client.WaitForReview(ctx, pendingJob.ID)
 				if err != nil {
+					if waitAbandoned(ctx, err) {
+						return err
+					}
 					fmt.Printf("Warning: review failed: %v\n", err)
 					stall.resetSignals()
 					if iteration > opts.maxIterations {
@@ -712,6 +718,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 						return nil
 					}
 					if err != nil {
+						if waitAbandoned(ctx, err) {
+							return err
+						}
 						return fmt.Errorf("branch review failed: %w", err)
 					}
 				}
@@ -1035,6 +1044,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		fmt.Printf("Waiting for review of new commit (job %d)...\n", newJob.ID)
 		review, err := client.WaitForReview(ctx, newJob.ID)
 		if err != nil {
+			if waitAbandoned(ctx, err) {
+				return err
+			}
 			fmt.Printf("Warning: review failed: %v\n", err)
 			stall.reset()
 			stall.pendingFixSHA = newCommit
@@ -1274,6 +1286,7 @@ func runRefineAllBranches(
 	)
 
 	var failedBranches []string
+	var waitErr error
 
 	for _, b := range branches {
 		fmt.Printf("\n=== Refining branch %q ===\n", b)
@@ -1297,6 +1310,10 @@ func runRefineAllBranches(
 			if _, changed := errors.AsType[*planningStateError](err); changed {
 				// Preserve caller changes, including their current branch.
 				return err
+			}
+			if waitAbandoned(ctx, err) {
+				waitErr = err
+				break
 			}
 			fmt.Printf(
 				"Warning: refine on %q: %v\n", b, err,
@@ -1337,6 +1354,12 @@ func runRefineAllBranches(
 		)
 	}
 
+	if waitErr != nil {
+		if len(failedBranches) > 0 {
+			return fmt.Errorf("refine failed on %d branch(es): %s: %w", len(failedBranches), strings.Join(failedBranches, ", "), waitErr)
+		}
+		return waitErr
+	}
 	if len(failedBranches) > 0 {
 		return fmt.Errorf(
 			"refine failed on %d branch(es): %s",
@@ -1346,6 +1369,11 @@ func runRefineAllBranches(
 	}
 
 	return nil
+}
+
+func waitAbandoned(ctx context.Context, err error) bool {
+	_, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err)
+	return ctx.Err() != nil || unreachable
 }
 
 // resolveAllowUnsafeAgents determines whether to allow unsafe agents.
@@ -1446,14 +1474,9 @@ func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath
 	}
 
 	switch job.Status {
-	case storage.JobStatusQueued, storage.JobStatusRunning:
+	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone:
+		// The review may not be stored yet even when the job is done.
 		review, err = client.WaitForReview(ctx, job.ID)
-	case storage.JobStatusDone:
-		review, err = client.GetReviewByJobID(ctx, job.ID)
-		if err == nil && review == nil {
-			// The job can become visible before its decoded review is stored.
-			review, err = client.WaitForReview(ctx, job.ID)
-		}
 	default:
 		// Failed, canceled, skipped, and superseded jobs cannot produce a
 		// pending review result. Preserve a stored result if one exists.

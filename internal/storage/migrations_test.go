@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -126,48 +129,34 @@ func TestOpenBaselinesDatabaseFromBeforeNumberedMigrations(t *testing.T) {
 	assert.Equal(t, "repo", name)
 }
 
-func TestOpenWidensAutoDesignDedupIndexAfterDuplicatesAreRemoved(t *testing.T) {
+func TestAutoDesignIndexUpgrade(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := Open(path)
+	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	repoID := createRepo(t, db, "/synthetic/repo").ID
+	db := &DB{DB: raw}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
+	repoID := createLegacyRepo(t, db, "/synthetic/repo").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
-	insertAutoDesign := func(db *DB, commitID any) error {
-		_, err := db.ExecContext(t.Context(), `
-			INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source)
-			VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')
-		`, repoID, commitID)
-		return err
-	}
-	// Reproduce a database that reached the baseline with a commitless and a
-	// commit-backed auto-design job for one git_ref, so only the narrow index fit.
-	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref`)
+	// A version 21 database could retain the narrow index after an earlier upgrade.
+	_, err = db.ExecContext(t.Context(), `DROP INDEX idx_review_jobs_auto_design_dedup_ref;
+		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id, git_ref, review_type) WHERE source = 'auto_design' AND commit_id IS NULL`)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `
-		CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
-		ON review_jobs(repo_id, git_ref, review_type)
-		WHERE source = 'auto_design' AND commit_id IS NULL
-	`)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, review_type, source) VALUES (?, 'beef', 'queued', 'design', 'auto_design')`, repoID)
 	require.NoError(t, err)
-	require.NoError(t, insertAutoDesign(db, nil))
-	require.NoError(t, insertAutoDesign(db, commitID))
-	require.NoError(t, db.Close())
-
-	db, err = Open(path)
-	require.NoError(t, err, "duplicates must not block startup")
-	var jobs int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobs))
-	assert.Equal(t, 2, jobs)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE commit_id IS NOT NULL`)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source) VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')`, repoID, commitID)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
-
 	db, err = Open(path)
 	require.NoError(t, err)
 	defer db.Close()
-	require.Error(t, insertAutoDesign(db, commitID),
-		"a commit-backed job must collide with the commitless job for its git_ref")
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ?`, repoID).Scan(&count))
+	assert.Equal(t, 2, count)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, status, review_type, source) VALUES (?, ?, 'beef', 'queued', 'design', 'auto_design')`, repoID, commitID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, review_type, source) VALUES (?, 'beef', 'queued', 'design', 'auto_design')`, repoID)
+	require.NoError(t, err)
 }
 
 func TestCIPanelRetireReasonMigration(t *testing.T) {
@@ -332,6 +321,23 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	assert.Equal(existing[0].ID, claimed.ID, "the upgrade must preserve queued work")
 }
 
+func TestRubricDigestMigration25(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:24]))
+	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.False(t, exists)
+	require.Equal(t, 25, schemaMigrations[24].version)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	exists, err = hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
+	require.NoError(t, err)
+	assert.True(t, exists)
+	assert.Equal(t, 25, appliedVersions(t, db)[24])
+}
+
 func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
@@ -383,5 +389,69 @@ func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 		var origin string
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_machine_id FROM review_jobs WHERE id = ?`, job.ID).Scan(&origin))
 		assert.Equal(t, want[i], origin)
+	}
+}
+
+func TestRepoIdentitySourceMigration(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	db := &DB{DB: raw}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:22]))
+	remote, explicit, switched, changed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, path := range []string{remote, explicit, switched, changed} {
+		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", path).Run())
+	}
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", remote, "remote", "add", "origin", "git@example.com:team/project.git").Run())
+	require.NoError(t, os.WriteFile(filepath.Join(explicit, ".roborev-id"), []byte("git@example.com:team/explicit.git"), 0o644))
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", switched, "remote", "add", "origin", "https://example.com/team/project.git").Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", changed, "remote", "add", "origin", "https://example.com/team/other.git").Run())
+	for _, tc := range []struct{ path, identity string }{
+		{remote, "git@example.com:team/project.git"},
+		{explicit, "git@example.com:team/explicit.git"},
+		{switched, "git@example.com:team/project.git"},
+		{changed, "git@example.com:team/project.git"},
+	} {
+		path, err := normalizeRepoPath(tc.path)
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES (?, 'repo', ?)`, path, tc.identity)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for _, tc := range []struct{ path, source string }{
+		{remote, "remote"}, {explicit, "explicit"}, {switched, "remote"}, {changed, ""},
+	} {
+		repo, err := db.GetRepoByPath(tc.path)
+		require.NoError(t, err)
+		assert.Equal(t, tc.source, repo.IdentitySource)
+	}
+	require.NoError(t, migrateRepoIdentitySource(t.Context(), db))
+	require.NoError(t, db.Close())
+}
+
+func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:23]))
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 2)
+	now := time.Now().UTC()
+	for i, job := range jobs {
+		var next any
+		if i > 0 {
+			next = formatSQLiteTimestamp(now.Add(time.Duration(i) * 24 * time.Hour))
+		}
+		_, err := db.ExecContext(t.Context(), `INSERT INTO token_cost_lookups (job_id, started_at, session_id, misses, no_usage_session_id, next_check_at) VALUES (?, ?, ?, ?, ?, ?)`, job.ID, "start", "session", i+7, "session", next)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for i, job := range jobs {
+		var misses int
+		var next string
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT misses, next_check_at FROM token_cost_lookups WHERE job_id = ?`, job.ID).Scan(&misses, &next))
+		assert.Equal(t, i+7, misses)
+		assert.False(t, parseSQLiteTime(next).Before(now.Truncate(time.Second)))
+		assert.False(t, parseSQLiteTime(next).After(time.Now()))
 	}
 }

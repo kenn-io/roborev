@@ -16,6 +16,39 @@ failed reviews and review findings back into Kata as issues.
     skipped without failing the review.
 - The repo must be bound to a Kata project with a committed `.kata.toml`.
 
+## Explicit API connection
+
+The global `[integrations.kata]` settings and API client provide an explicit
+endpoint and credential. Existing review, hook, and goal workflows still use the
+Kata CLI; setting these options does not redirect those workflows yet.
+
+Unix socket endpoints are supported on non-Windows platforms. Both the socket
+and its parent directory must be owned by the same user running roborev, neither
+may be a symlink, and the parent directory must be private (no group or other
+permissions, such as `0700`). Windows refuses Unix sockets because it cannot
+verify those checks. The API client does not start a local Kata daemon, so a
+Unix socket endpoint requires a running daemon rather than an implicitly started
+one that exits after an idle timeout.
+
+The API client checks the current server and active project before each
+operation. It requires Kata API schema 0.21.0 or newer, and uses cursor
+pagination starting at 0.27.0. Invalid credential headers are authentication
+errors; invalid retry-key headers are request errors. For API connections,
+workspace discovery stops at the nearest `.git` file or directory and reads the
+nearest `.kata.toml`. It follows the physical Git boundary when a symlink
+crosses into another repository. The binding must use version 1 and contain a
+valid project name or legacy `project.identity`. An invalid binding stops
+lookup. Local `.kata.local.toml` files do not select the API project. Existing
+CLI-based workflows retain their previous binding rules.
+
+Implicit API selection sends the workspace's Git or local alias without a
+project name and returns its current canonical project name. An unregistered
+alias or an issue-scoped credential that forbids alias-only lookup returns
+`project_not_found`; the lookup never registers an alias or rewrites binding
+files. Run `kata init` to register the workspace, or set an explicit hook
+`project`. The configured default applies when there is no binding. Resolver
+refusals remain errors; the client does not fall back to the old binding name.
+
 ## Superpowers specs, plans and the open graph
 
 [Superpowers Intent Reviews](/docs/integrations/goal-review/) review design
@@ -100,9 +133,76 @@ Rerunning any other review panel starts new jobs and can open another issue.
 See [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration)
 in the review hooks guide for hook fields and event patterns.
 
+## Confirm or refute findings with a swarm
+
+`/roborev-kata-swarm` (`$roborev-kata-swarm` in Codex) sets up an optional
+swarm: teammates the user starts in separate sessions confirm or refute each
+finding in a review's Kata issue with a typed reply, so the issue shows who
+answered and why. A lead records one outcome per finding: `confirmed`,
+`refuted`, `contested` or `unchecked`. It needs a Kata binding, a `kata` whose
+help lists the brief's options, and a hook that
+[files the review's issue](#filing-findings-as-kata-issues). The skill proposes
+a committed brief, such as `review-rubrics/swarm.md`, that holds every command.
+
+Limits:
+
+- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes,
+    and a reply never closes the Kata issue or the review.
+- Teammate names are self-declared attribution, not verified identity.
+- Findings and replies go to each teammate's provider, the Kata server and any
+    hub it federates to.
+
 ## Closing the Loop
 
 Together, the two directions form a workflow: a commit references a Kata issue,
 the review prompt includes that issue as task intent, and if the review fails or
 finds problems, the findings land back in the Kata backlog with the commands to
 reproduce and fix them.
+
+## Archiving custom rubrics
+
+Roborev can attach the exact rendered custom rubric to issues referenced by a
+local commit, range, or panel member review. This requires Kata 0.21.0 or later,
+with `kata` on the roborev daemon's `PATH`. First configure the Kata vault with
+`kata docbank setup`. Then opt in globally in `~/.roborev/config.toml`:
+
+```toml
+[kata_rubrics]
+mode = "current" # off (default) or current
+```
+
+The vault is readable by everyone who can read issues or write metadata on that
+Kata daemon. Enable this only if that audience may read your rubrics. A
+repository can opt out with `[kata_rubrics] mode = "off"` in `.roborev.toml`; it
+cannot enable the feature.
+
+Roborev archives after the review completes, subject to these rules:
+
+- It attaches `roborev-rubric.<type>.<digest>.md` to every referenced issue in
+    the bound project. The name uses the first 16 SHA-256 characters; the review
+    records the full digest. A moved issue is skipped if it now belongs to
+    another project. A move between the last check and the attachment write can
+    still change the destination.
+- Repeated reviews reuse an existing reference with the same name. Editing a
+    rubric adds a new reference and retains the old ones. Concurrent archiving
+    from separate machines can create duplicates.
+- A repository-defined type is eligible only when its template and all includes
+    resolve inside the repository, including through symlinks. Untracked and
+    ignored files are eligible. Global types can use external absolute or `~`
+    paths, while any repository-relative paths they use must also resolve inside
+    the repository.
+- The full rendered rubric is preserved. Built-in types, supplied prompts or
+    settings, dirty reviews, CI reviews and synthesis are excluded.
+- Archiving is best effort. Failures are logged without a durable retry; the
+    next review referencing the issue tries again.
+- Before Kata's federated evidence support ships, a relayed project uploads to
+    the serving daemon's vault, which other hubs may not be able to read.
+
+Run `roborev doctor` in the repository to check the mode, project binding, and
+Kata CLI. Repositories without a `.kata.toml` binding report `info` and do not
+archive rubrics. When Kata exposes its Docbank credential state, doctor reports
+whether its key resolves. This does not verify connectivity. If Kata omits that
+state or its health cannot be read—including for an unconfigured Docbank, a
+local Docbank, a stopped Kata daemon, older daemons, or restricted
+diagnostics—doctor reports it as unknown. Run `kata doctor` in the repository on
+the daemon host to check Docbank configuration without starting the daemon.

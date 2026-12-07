@@ -25,6 +25,7 @@ var derivedDroidSkills = []string{
 	"roborev-design-review",
 	"roborev-design-review-branch",
 	"roborev-fix",
+	"roborev-kata-swarm",
 	"roborev-lookahead-review",
 	"roborev-lookahead-review-branch",
 	"roborev-refine",
@@ -38,6 +39,7 @@ var derivedDroidSkills = []string{
 
 var derivedClaudeSkills = []string{
 	"roborev-fix",
+	"roborev-kata-swarm",
 	"roborev-refine",
 	"roborev-respond",
 	"roborev-setup-review",
@@ -56,6 +58,7 @@ var derivedGrokSkills = []string{
 	"roborev-design-review",
 	"roborev-design-review-branch",
 	"roborev-fix",
+	"roborev-kata-swarm",
 	"roborev-lookahead-review",
 	"roborev-lookahead-review-branch",
 	"roborev-refine",

@@ -152,8 +152,8 @@ Before enabling the CI poller, you need:
 
 1. **At least one AI agent** installed. The poller auto-detects installed agents
     in this order: `codex`, `claude-code`, `gemini`, `copilot`, `opencode`,
-    `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`. You can check
-    what's available with:
+    `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`, `omp`. You can
+    check what's available with:
 
     ```bash
     roborev agent check             # smoke-test all installed agents
@@ -565,11 +565,12 @@ the pull request's `roborev` status, which can be on the same commit after a
 fast-forward merge. It is informational: as with the pull request status, its
 state reports whether the review ran, and its description reports the result.
 
-A status that GitHub does not accept right away is sent again on the next poll.
-The poller stops trying when GitHub will never accept it: the daemon has no
-GitHub credentials, the token cannot write commit statuses, or GitHub no longer
-has the commit. When the GitHub App token request fails, the status is retried,
-even if the fallback token was refused. The review itself is still stored.
+A status that GitHub does not accept is sent again on each poll, including when
+credentials are missing or cannot write statuses. Once the review finished more
+than 72 hours ago, the next refused send stops retries and the daemon log names
+the commit. A 422 response, such as for a commit removed by a force push, stops
+retries immediately. Results given up on before this change stay settled. The
+review itself is still stored.
 
 | State | Description | When |
 |-------|-------------|------|
@@ -1157,6 +1158,11 @@ outcome:
 PR comments require usable review output. Failed attempts keep their agent
 errors and command output in local logs and state for diagnosis.
 
+If GitHub refuses a review comment with HTTP 422, roborev stops retrying it,
+records the run as `abandoned`, and sets the commit status to `error` with
+"Review failed to post". The daemon log includes GitHub's response. A 422 saying
+comments were submitted too quickly or flagged as spam keeps retrying.
+
 If panel members produced review output but the synthesis agent hits quota or a
 transient provider failure, roborev now retries the panel instead of posting the
 degraded raw-member fallback. Genuine synthesis failures still fall back to the
@@ -1275,7 +1281,7 @@ for AgentsView to read. Label components may not begin with the reserved
 
 When `agents` is empty, the poller auto-detects the first available agent from:
 codex, claude-code, gemini, copilot, opencode, cursor, kiro, kilo, droid, pi,
-grok, muse.
+grok, muse, omp.
 
 ### Quiet Hours Options
 
@@ -1712,6 +1718,7 @@ Local reviews of your own commits are unchanged.
 | Copilot | Removes `COPILOT_ALLOW_ALL` and the `GITHUB_COPILOT_PROMPT_MODE_*` variables. Prompt mode then skips repository hooks and workspace MCP servers. A folder you trusted before is still trusted. |
 | Kilo | Sets `KILO_DISABLE_PROJECT_CONFIG=1`, which skips project config, plugins, and MCP servers. |
 | Muse | Already runs non-agentic reviews in a private home without trusted workspaces. |
+| omp | Fails the review. omp has no way to skip the checkout's configuration: the checkout's `SYSTEM.md` replaces omp's system prompt, and its `.omp/config.yml` changes omp's settings. |
 
 Some agents have no way to skip project configuration. Do not use them to review
 pull requests from authors you do not trust:

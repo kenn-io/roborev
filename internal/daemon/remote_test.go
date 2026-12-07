@@ -124,7 +124,9 @@ func TestRemoteScopesIDListAndReplay(t *testing.T) {
 		}
 		// A verifier restarted in the same second rejects signatures the previous
 		// process could have admitted, then accepts ones signed after the cutoff.
-		remote, err = s.newRemoteHandler(cfg)
+		prepared, err := prepareRemoteStartup(cfg)
+		require.NoError(t, err)
+		remote, err = s.newRemoteHandler(cfg, prepared)
 		require.NoError(t, err)
 		out = httptest.NewRecorder()
 		remote.ServeHTTP(out, replay)
@@ -586,7 +588,9 @@ func TestRemoteRechecksJobScopeAfterBody(t *testing.T) {
 // already passed, so tests can sign requests immediately.
 func startedRemoteHandler(t *testing.T, s *Server, cfg config.RemoteConfig) *remoteHandler {
 	t.Helper()
-	h, err := s.newRemoteHandler(cfg)
+	prepared, err := prepareRemoteStartup(cfg)
+	require.NoError(t, err)
+	h, err := s.newRemoteHandler(cfg, prepared)
 	require.NoError(t, err)
 	h.nonces = requestsigning.NewNonceCache(time.Now().Add(-time.Minute))
 	return h

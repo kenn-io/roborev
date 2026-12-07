@@ -115,14 +115,14 @@ type AgentHookConfig struct {
 	TurnThreshold         int    `toml:"turn_threshold" comment:"Stop hook threshold; 0 disables Stop-based prompting."`
 	CommitThreshold       int    `toml:"commit_threshold" comment:"PostToolUse commit threshold; 0 disables commit-based prompting."`
 	FailedReviewThreshold int    `toml:"failed_review_threshold" comment:"Open failed roborev review threshold; 0 disables review-based prompting."`
-	Instruction           string `toml:"instruction" comment:"Instruction emitted when the agent hook decides a review/fix pass is needed."`
+	Instruction           string `toml:"instruction" comment:"Instruction emitted when the agent hook decides a review/fix pass is needed. Empty uses the built-in instruction."`
 }
 
 type DroidHookConfig struct {
 	TurnThreshold         int    `toml:"turn_threshold" comment:"Stop hook threshold; 0 disables Stop-based prompting."`
 	CommitThreshold       int    `toml:"commit_threshold" comment:"PostToolUse commit threshold; 0 disables commit-based prompting."`
 	FailedReviewThreshold int    `toml:"failed_review_threshold" comment:"Open failed roborev review threshold; 0 disables review-based prompting."`
-	Instruction           string `toml:"instruction" comment:"Instruction emitted when the Droid hook decides a review/fix pass is needed."`
+	Instruction           string `toml:"instruction" comment:"Instruction emitted when the Droid hook decides a review/fix pass is needed. Empty uses the built-in instruction."`
 }
 type CodexConfig struct {
 	DisableReviewSkills    bool `toml:"disable_review_skills" comment:"Disable Codex skill instructions for review jobs."`
@@ -424,6 +424,7 @@ type Config struct {
 	PiCmd         string `toml:"pi_cmd"`
 	OpenCodeCmd   string `toml:"opencode_cmd"`
 	MuseCmd       string `toml:"muse_cmd"`
+	OmpCmd        string `toml:"omp_cmd"`
 	GrokCmd       string `toml:"grok_cmd"`
 	DroidCmd      string `toml:"droid_cmd"`
 
@@ -480,6 +481,10 @@ type Config struct {
 	KataContext KataContextConfig `toml:"kata_context"`
 	// Agent session context for review prompts. Repos may only set "off".
 	SessionContext SessionContextConfig `toml:"session_context"`
+	KataRubrics    KataRubricsConfig    `toml:"kata_rubrics"`
+	// Optional connections to other services. Global-only: credentials and
+	// endpoints are the daemon owner's choice, never a repository's.
+	Integrations IntegrationsConfig `toml:"integrations"`
 	// Candidate-gate policy. Keep this global so checkout config cannot weaken it.
 	GoalReview GoalReviewPolicyConfig `toml:"goal_review"`
 
@@ -741,6 +746,9 @@ func (c *Config) Validate() (err error) {
 	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
 		return err
 	}
+	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
+		return err
+	}
 	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
@@ -764,6 +772,9 @@ func (c *Config) Validate() (err error) {
 	}
 	if err := validateSearchConfig(c.Search); err != nil {
 		return err
+	}
+	if err := c.Integrations.Kata.Validate(); err != nil {
+		return fmt.Errorf("integrations.kata: %w", err)
 	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
@@ -979,6 +990,7 @@ type RepoConfig struct {
 	KataContext KataContextConfig `toml:"kata_context"`
 	// Agent session context can be disabled per repository.
 	SessionContext SessionContextConfig `toml:"session_context"`
+	KataRubrics    KataRubricsConfig    `toml:"kata_rubrics"`
 
 	// Superpowers intent and open Kata graph review (per-repo, opt-in).
 	GoalReview GoalReviewConfig `toml:"goal_review"`
@@ -1002,6 +1014,9 @@ func (c *RepoConfig) Validate() (err error) {
 		return err
 	}
 	if err := c.SessionContext.Validate(); err != nil {
+		return err
+	}
+	if err := validateKataRubricsMode(c.KataRubrics.Mode, false, false); err != nil {
 		return err
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
@@ -1047,11 +1062,6 @@ const (
 	DefaultReviewContextCount    = 3
 	DefaultPiJSONSchemaExtension = "npm:@nqbao/pi-json-schema@0.1.1"
 	DefaultAgentQuotaCooldown    = 30 * time.Minute
-	DefaultAgentHookInstruction  = `Triage the review job IDs named in this reminder with the roborev-fix skill,
-and only those IDs. Fix reachable defects with the smallest change that stays
-inside the user's current task, decline or disprove the rest with a recorded
-reason, and ask the user about anything that would grow the task. Then return
-to the work this reminder interrupted.`
 
 	// DefaultHookTimeout bounds how long the post-commit hook waits for the
 	// daemon's enqueue handler before giving up so a stalled daemon never
@@ -1079,6 +1089,7 @@ func DefaultConfig() *Config {
 		PiCmd:              "pi",
 		OpenCodeCmd:        "opencode",
 		MuseCmd:            "muse",
+		OmpCmd:             "omp",
 		GrokCmd:            "grok",
 		DroidCmd:           "droid",
 		MouseEnabled:       true,
@@ -1093,15 +1104,17 @@ func DefaultConfig() *Config {
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
 		DroidHook: DroidHookConfig{
 			TurnThreshold:         5,
 			CommitThreshold:       0,
 			FailedReviewThreshold: 4,
-			Instruction:           DefaultAgentHookInstruction,
+			Instruction:           "",
 		},
-		KataContext: KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataContext:  KataContextConfig{Mode: KataModeOff, MaxChars: defaultKataMaxChars},
+		KataRubrics:  KataRubricsConfig{Mode: KataModeOff},
+		Integrations: IntegrationsConfig{Kata: KataIntegrationConfig{Teammate: DefaultKataTeammate}},
 		Agent: AgentConfig{
 			Codex: CodexConfig{
 				DisableReviewSkills:    true,
@@ -1195,6 +1208,9 @@ func parseGlobalFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, safeGlobalConfigError(path, err)
 	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, md.IsDefined("kata_rubrics", "mode")); err != nil {
+		return nil, safeGlobalConfigError(path, err)
+	}
 	cfg.migrateDeprecated(md)
 	if err := cfg.migrateSearchEmbeddingsAPIKeyEnv(path, md); err != nil {
 		return nil, safeGlobalConfigError(path, err)
@@ -1203,6 +1219,9 @@ func parseGlobalFrom(path string) (*Config, error) {
 }
 
 func normalizeGlobalConfig(cfg *Config) error {
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, true, false); err != nil {
+		return err
+	}
 	if err := normalizeClientConfig(cfg); err != nil {
 		return err
 	}
@@ -1268,6 +1287,7 @@ func applyDaemonSections(c *Config) []error {
 		{"search", func() error { return validateSearchConfig(c.Search) }},
 		{"remote", func() error { return validateRemoteConfig(c.Remote) }},
 		{"web", func() error { return normalizeWebConfig(&c.Web, c.AuthKey) }},
+		{"integrations.kata", c.Integrations.Kata.Validate},
 	} {
 		if err := section.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("[%s]: %w", section.name, err))
@@ -1560,6 +1580,11 @@ func (c *Config) migrateSearchEmbeddingsAPIKeyEnv(path string, md toml.MetaData)
 // All per-repo config loaders (decoded and raw) route through this so they
 // agree on which file is authoritative.
 func RepoConfigPath(repoPath string) string {
+	return RepoConfigPathCtx(context.Background(), repoPath)
+}
+
+// RepoConfigPathCtx resolves the repo config path using ctx for git lookups.
+func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 	local := filepath.Join(repoPath, ".roborev.toml")
 	if _, err := os.Stat(local); err == nil {
 		return local
@@ -1571,7 +1596,7 @@ func RepoConfigPath(repoPath string) string {
 	// Not present (or unreadable) at repoPath. If repoPath is a worktree, the
 	// config may live only in the main checkout. Any resolution failure (not a
 	// git repo, etc.) falls through to the local path.
-	mainRoot, err := git.GetMainRepoRoot(repoPath)
+	mainRoot, err := git.GetMainRepoRootCtx(ctx, repoPath)
 	if err != nil || mainRoot == "" || mainRoot == repoPath {
 		return local
 	}
@@ -1581,7 +1606,7 @@ func RepoConfigPath(repoPath string) string {
 	}
 	// Only inherit an untracked (gitignored/machine-local) main config. A
 	// tracked file belongs to the main checkout's branch, not this worktree.
-	tracked, err := git.HasTrackedFilesUnder(mainRoot, mainPath)
+	tracked, err := git.HasTrackedFilesUnderCtx(ctx, mainRoot, mainPath)
 	if err != nil || tracked {
 		return local
 	}
@@ -1599,7 +1624,12 @@ func LoadRepoConfig(repoPath string) (*RepoConfig, error) {
 // same file contents. The raw map is authoritative for explicit zero-value
 // presence when experiment overlays are merged.
 func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error) {
-	path := RepoConfigPath(repoPath)
+	return LoadRepoConfigWithRawCtx(context.Background(), repoPath)
+}
+
+// LoadRepoConfigWithRawCtx loads repository configuration using ctx for git lookups.
+func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
+	path := RepoConfigPathCtx(ctx, repoPath)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil // No repo config
@@ -1619,6 +1649,9 @@ func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error)
 	var cfg RepoConfig
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, nil, err
 	}
 	if err := validateRepoConfigScope(md); err != nil {
@@ -1647,6 +1680,12 @@ func validateRepoConfigScope(md toml.MetaData) error {
 		return fmt.Errorf(
 			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
 			"fix_guidelines",
+		)
+	}
+	if md.IsDefined("integrations", "kata") {
+		return fmt.Errorf(
+			"repository config key %q is global-only; move it to ~/.roborev/config.toml",
+			"integrations.kata",
 		)
 	}
 	if md.IsDefined("goal_review", "kata_gate") {
@@ -1891,6 +1930,9 @@ func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string
 	var cfg RepoConfig
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
+		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+	}
+	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
 	}
 	if err := validateRepoConfigScope(md); err != nil {
@@ -2732,6 +2774,13 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 // SaveRepoConfigToWithExplicitKeys saves a per-repo configuration while
 // preserving explicit zero-valued keys named in explicitKeys.
 func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys ...string) error {
+	for _, key := range explicitKeys {
+		if key == "kata_rubrics.mode" {
+			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
+				return fmt.Errorf("config: %w", err)
+			}
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -2917,10 +2966,16 @@ func ReadRoborevID(repoPath string) (string, error) {
 // The getRemoteURL parameter allows injection of git remote lookup for testing.
 // Pass nil to use the default git.GetRemoteURL function.
 func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName string) string) string {
+	identity, _ := ResolveRepoIdentitySource(repoPath, getRemoteURL)
+	return identity
+}
+
+// ResolveRepoIdentitySource also reports where the identity came from.
+func ResolveRepoIdentitySource(repoPath string, getRemoteURL func(repoPath, remoteName string) string) (string, string) {
 	// 1. Try .roborev-id file
 	id, err := ReadRoborevID(repoPath)
 	if err == nil && id != "" {
-		return id
+		return id, "explicit"
 	}
 	// If .roborev-id exists but is invalid, fall through (logged at call site if needed)
 
@@ -2931,7 +2986,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	remoteURL := getRemoteURL(repoPath, "")
 	if remoteURL != "" {
 		// Strip credentials from URL to avoid persisting secrets
-		return stripURLCredentials(remoteURL)
+		return stripURLCredentials(remoteURL), "remote"
 	}
 
 	// 4. Fallback to local path
@@ -2939,7 +2994,7 @@ func ResolveRepoIdentity(repoPath string, getRemoteURL func(repoPath, remoteName
 	if err != nil {
 		absPath = repoPath
 	}
-	return "local://" + absPath
+	return "local://" + absPath, ""
 }
 
 // stripURLCredentials removes userinfo (username:password) from a URL.
@@ -2970,4 +3025,44 @@ func stripURLCredentials(rawURL string) string {
 	// Clear the userinfo
 	parsed.User = nil
 	return parsed.String()
+}
+
+// RedactRemoteCredentials removes credentials from a remote address.
+func RedactRemoteCredentials(remote string) string {
+	remote = stripURLCredentials(remote)
+	parsed, err := url.Parse(remote)
+	if err != nil || parsed.Scheme == "" {
+		return remote
+	}
+	parsed.RawQuery, parsed.ForceQuery, parsed.Fragment, parsed.RawFragment = "", false, "", ""
+	return parsed.String()
+}
+
+// KataRubricsConfig controls opt-in archival of custom review rubrics.
+type KataRubricsConfig struct {
+	Mode string `toml:"mode,omitempty" comment:"Archive custom rubrics to referenced Kata issues: off or current (global only)."`
+}
+
+func validateKataRubricsMode(mode string, global, present bool) error {
+	if mode == "" && !present {
+		return nil
+	}
+	if mode == KataModeOff || (global && mode == KataModeCurrent) {
+		return nil
+	}
+	if global {
+		return fmt.Errorf("kata_rubrics.mode must be off or current")
+	}
+	return fmt.Errorf("kata_rubrics.mode in repository configuration must be off")
+}
+
+// ResolveKataRubricsMode applies the repository opt-out to the global setting.
+func ResolveKataRubricsMode(repo *RepoConfig, global *Config) string {
+	if repo != nil && repo.KataRubrics.Mode == KataModeOff {
+		return KataModeOff
+	}
+	if global != nil && global.KataRubrics.Mode == KataModeCurrent {
+		return KataModeCurrent
+	}
+	return KataModeOff
 }

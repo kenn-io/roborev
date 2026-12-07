@@ -13,11 +13,12 @@ import (
 )
 
 type Repo struct {
-	ID        int64     `json:"id"`
-	RootPath  string    `json:"root_path"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
-	Identity  string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
+	ID             int64     `json:"id"`
+	RootPath       string    `json:"root_path"`
+	Name           string    `json:"name"`
+	CreatedAt      time.Time `json:"created_at"`
+	IdentitySource string    `json:"-"`
+	Identity       string    `json:"identity,omitempty"` // Unique identity for sync (git remote URL, .roborev-id, or local path)
 }
 
 type Commit struct {
@@ -104,10 +105,11 @@ type ReviewJob struct {
 	Error               string     `json:"error,omitempty"`
 	Prompt              string     `json:"prompt,omitempty"`
 	RetryCount          int        `json:"retry_count"`
-	DiffContent         *string    `json:"diff_content,omitempty"`  // For dirty reviews (uncommitted changes)
-	DirtyFiles          []string   `json:"dirty_files,omitempty"`   // Unfiltered dirty file names for prompt metadata
-	Agentic             bool       `json:"agentic"`                 // Enable agentic mode (allow file edits)
-	PromptPrebuilt      bool       `json:"prompt_prebuilt"`         // Prompt was set at enqueue time and should be used as-is
+	DiffContent         *string    `json:"diff_content,omitempty"` // For dirty reviews (uncommitted changes)
+	DirtyFiles          []string   `json:"dirty_files,omitempty"`  // Unfiltered dirty file names for prompt metadata
+	Agentic             bool       `json:"agentic"`                // Enable agentic mode (allow file edits)
+	PromptPrebuilt      bool       `json:"prompt_prebuilt"`        // Prompt was set at enqueue time and should be used as-is
+	RubricSHA256        *string    `json:"rubric_sha256,omitempty"`
 	ReviewType          string     `json:"review_type,omitempty"`   // Review type (e.g., "security") - changes system prompt
 	PatchID             string     `json:"patch_id,omitempty"`      // Stable patch-id for rebase tracking
 	OutputPrefix        string     `json:"output_prefix,omitempty"` // Prefix to prepend to review output
@@ -503,6 +505,12 @@ type DaemonStatus struct {
 	ConfigReloadedAt     string            `json:"config_reloaded_at,omitempty"`    // Last config reload timestamp (RFC3339Nano)
 	ConfigReloadCounter  uint64            `json:"config_reload_counter,omitempty"` // Monotonic reload counter (for sub-second detection)
 	WebCapabilities      []string          `json:"web_capabilities"`
+	// ReviewAgentsAvailable reports whether a manual review can run.
+	ReviewAgentsAvailable bool `json:"review_agents_available"`
+	// AutomaticReviewAgentsAvailable reports whether an automatic (post-commit)
+	// review can run for eligible repositories, or with the global config when
+	// none exist.
+	AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }
@@ -562,4 +570,13 @@ type ErrorEntry struct {
 	Component string    `json:"component"`
 	Message   string    `json:"message"`
 	JobID     int64     `json:"job_id,omitempty"`
+}
+
+// RubricID formats the review type and digest prefix for display. It returns
+// empty unless the digest is 64 lowercase hex characters, the SHA-256 form.
+func RubricID(reviewType string, digest *string) string {
+	if digest == nil || len(*digest) != 64 || strings.Trim(*digest, "0123456789abcdef") != "" || reviewType == "" {
+		return ""
+	}
+	return reviewType + "@" + (*digest)[:16]
 }

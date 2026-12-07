@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 )
@@ -15,9 +16,23 @@ func canonicalPath(path string) string {
 }
 
 func lockGitMetadata(repoPath string) func() {
+	lock := gitMetadataLock(repoPath)
+	lock <- struct{}{}
+	return func() { <-lock }
+}
+
+func gitMetadataLock(repoPath string) chan struct{} {
 	key := canonicalPath(repoPath)
-	value, _ := gitMetadataLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	value, _ := gitMetadataLocks.LoadOrStore(key, make(chan struct{}, 1))
+	return value.(chan struct{})
+}
+
+func lockGitMetadataContext(ctx context.Context, repoPath string) (func(), error) {
+	lock := gitMetadataLock(repoPath)
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

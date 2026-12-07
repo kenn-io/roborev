@@ -23,6 +23,7 @@ import (
 	"uuid"
 
 	googlegithub "github.com/google/go-github/v93/github"
+	gitcmd "go.kenn.io/kit/git/cmd"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -164,6 +165,7 @@ type CIPoller struct {
 	pollStopping       bool
 	eventsStopping     bool
 	prCommentIDs       map[ciPRKey]int64                // guarded by mu
+	refusedPanelPosts  map[int64]bool                   // guarded by mu
 	skipPublished      map[ciSkipKey]string             // guarded by mu
 	pollErrors         map[ciPollTarget]ciPollFailure   // guarded by mu
 	monitoredRepos     []string                         // last successful discovery; guarded by mu
@@ -228,6 +230,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		pollErrors:         make(map[ciPollTarget]ciPollFailure),
 		skipPublished:      make(map[ciSkipKey]string),
 		prCommentIDs:       make(map[ciPRKey]int64),
+		refusedPanelPosts:  make(map[int64]bool),
 		dispatchingRetries: make(map[ciPollTarget]int),
 		codeowners:         make(map[ciCodeownersKey]ciCodeowners),
 		trustedActors:      make(map[string]map[string]struct{}),
@@ -240,29 +243,6 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.gitFetchPRHeadFn = gitFetchPRHead
 	p.mergeBaseFn = gitpkg.GetMergeBase
 	p.loadRepoConfigFn = loadCIRepoConfig
-	// CI prompts deliberately carry no kata context. PR-creator trust does
-	// not extend to whoever controls the reviewed head SHA (any write
-	// collaborator can push to a same-repo PR branch), and GitHub's polling
-	// APIs expose no non-spoofable head-pusher signal to gate on, so kata
-	// task-ledger content stays out of CI prompts entirely (it could
-	// otherwise surface in publicly posted PR comments). Kata context is a
-	// local-review feature; the worker also skips it for CI jobs.
-	p.buildReviewPromptFn = func(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
-		builder := prompt.NewBuilderWithConfig(p.db, cfg).
-			WithContext(ctx).
-			ForRepo(repoPath, repoID).
-			WithRepoConfig(repoCfg, repoCfgRef).
-			WithStructuredOutput(true).
-			WithPullRequest(pr)
-		return builder.BuildWithAdditionalContext(
-			gitRef,
-			contextCount,
-			agentName,
-			reviewType,
-			minSeverity,
-			additionalContext,
-		)
-	}
 	p.postPRCommentFn = p.postPRComment
 
 	if cfg.CI.GitHubAppConfigured() {
@@ -562,6 +542,7 @@ func (p *CIPoller) poll(ctx context.Context) {
 }
 
 func (p *CIPoller) pollRepo(ctx context.Context, ghRepo string, cfg *config.Config) error {
+	ctx = context.WithValue(ctx, ciFetchStalledKey{}, new(error))
 	// Clear the cache so heads not yet reviewed, including those skipped by
 	// the author filter, see current ownership on each poll.
 	p.forgetCodeowners(ghRepo)
@@ -747,7 +728,7 @@ func (p *CIPoller) reconcileRetryHealth(
 func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *config.Config) error {
 	// Retry unfinished cancellation before any gate can skip this PR. Active
 	// panels remain subject to the normal enqueue and quiet-hours decisions.
-	if err := p.supersedePriorPanels(ghRepo, pr.Number, pr.HeadRefOid, false); err != nil {
+	if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, false); err != nil {
 		return err
 	}
 	// Skip if this HEAD already has a panel run, unless its retry is deferred.
@@ -794,7 +775,7 @@ func (p *CIPoller) processPR(ctx context.Context, ghRepo string, pr ghPR, cfg *c
 		if dec.quietOnly {
 			p.markPanelsForStalePost(ghRepo, pr)
 		} else {
-			if err := p.supersedePriorPanels(ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
+			if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
 				return err
 			}
 		}
@@ -859,7 +840,7 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 	// fetch/merge-base so a transient clone/fetch failure never cancels the prior
 	// run. Throttled rapid re-pushes supersede before returning above, without
 	// enqueuing a replacement run.
-	if err := p.supersedePriorPanels(ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
+	if err := p.supersedePriorPanelsContext(ctx, ghRepo, pr.Number, pr.HeadRefOid, true); err != nil {
 		return false, err
 	}
 
@@ -1827,7 +1808,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 	contextCount := config.ResolveReviewContextCount(in.repoCfg, in.cfg)
 	memberOpts := make([]storage.EnqueueOpts, 0, len(in.members))
 	for i, m := range in.members {
-		storedPrompt, err := p.callBuildReviewPrompt(
+		built, err := p.callBuildReviewPromptResult(
 			ctx, in.repo.RootPath, in.gitRef, in.repo.ID, contextCount,
 			m.Agent, m.ReviewType, reviewMinSeverity, in.prDiscussionContext,
 			in.pullRequest, in.repoCfg, in.repoCfgRef, in.cfg,
@@ -1840,7 +1821,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			}
 			log.Printf("CI poller: failed to prebuild prompt for %s (member=%s, agent=%s): %v; enqueuing without stored prompt",
 				in.target(), m.Name, m.Agent, err)
-			storedPrompt = ""
+			built = prompt.BuildResult{}
 		}
 		acpSnapshot, err := snapshotACPExecutionConfig(
 			in.repoCfg, in.cfg, m.Agent, m.BackupAgent,
@@ -1859,6 +1840,10 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 				"snapshot ACP config for panel member %q: %w", m.Name, err,
 			)
 		}
+		var digest *string
+		if built.RubricSHA256 != "" {
+			digest = &built.RubricSHA256
+		}
 		memberOpts = append(memberOpts, storage.EnqueueOpts{
 			RepoID:                in.repo.ID,
 			GitRef:                in.gitRef,
@@ -1872,8 +1857,9 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			Reasoning:             m.Reasoning,
 			ReviewType:            m.ReviewType,
 			MinSeverity:           reviewMinSeverity,
-			Prompt:                storedPrompt,
-			PromptPrebuilt:        storedPrompt != "",
+			Prompt:                built.Prompt,
+			PromptPrebuilt:        built.Prompt != "",
+			RubricSHA256:          digest,
 			JobType:               storage.JobTypeRange,
 			Source:                storage.JobSourceCI,
 			PanelRole:             storage.PanelRoleMember,
@@ -2075,9 +2061,9 @@ func (p *CIPoller) ensureClone(
 	}
 
 	// Resolve identity from the cloned repo's remote.
-	identity := config.ResolveRepoIdentity(clonePath, nil)
+	identity, source := config.ResolveRepoIdentitySource(clonePath, nil)
 
-	repo, err := p.db.GetOrCreateRepo(clonePath, identity)
+	repo, err := p.db.GetOrCreateRepo(clonePath, identity, source)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"register cloned repo %s: %w", ghRepo, err,
@@ -2506,21 +2492,54 @@ func (p *CIPoller) listOpenPRs(ctx context.Context, ghRepo string) ([]ghPR, erro
 	return prs, nil
 }
 
-// gitFetchCtx runs git fetch in the repo with context for cancellation.
-func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	// Name origin: without a remote, fetch follows the checked-out branch's
-	// remote, which in a registered checkout can be a contributor's fork.
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "--prune", "origin")
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, string(out))
+// ciGitFetchTimeout bounds the serial poll pass to one default poll interval per stalled repo.
+var ciGitFetchTimeout = 5 * time.Minute
+
+type ciFetchStalledKey struct{}
+
+func ciFetchStalled(ctx context.Context) error {
+	if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+		return *stalled
 	}
 	return nil
+}
+
+func ciGitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := (gitcmd.Runner{DisableSafeDirectoryForward: true}).Command(ctx, dir, args...)
+	cmd.Env = env
+	return cmd
+}
+
+func ciFetchWithLock(ctx context.Context, repoPath string, fetch func(context.Context) error) error {
+	if err := ciFetchStalled(ctx); err != nil {
+		return err
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ciGitFetchTimeout)
+	defer cancel()
+	unlock, err := lockGitMetadataContext(fetchCtx, repoPath)
+	if err == nil {
+		defer unlock()
+		err = fetch(fetchCtx)
+	}
+	if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("git fetch exceeded %s: %w", ciGitFetchTimeout, context.DeadlineExceeded)
+		if stalled, ok := ctx.Value(ciFetchStalledKey{}).(*error); ok {
+			*stalled = err
+		}
+	}
+	return err
+}
+
+// gitFetchCtx runs git fetch in the repo with context for cancellation.
+func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		// Name origin: without a remote, fetch follows the checked-out branch's
+		// remote, which in a registered checkout can be a contributor's fork.
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "--prune", "origin").CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, string(out))
+		}
+		return nil
+	})
 }
 
 // gitFetchPRHead makes the PR head commit the GitHub API reported available in
@@ -2528,20 +2547,15 @@ func gitFetchCtx(ctx context.Context, repoPath string, env []string) error {
 // the commit by SHA. It does not use pull/<N>/head: GitHub can leave that ref
 // on an older commit for hours after a fork force-push.
 func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string) error {
-	unlock := lockGitMetadata(repoPath)
-	defer unlock()
-	if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "fetch", "--quiet", "origin", headSHA)
-	procutil.HideConsole(cmd)
-	if env != nil {
-		cmd.Env = env
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
-	}
-	return gitHasCommit(ctx, repoPath, headSHA, env)
+	return ciFetchWithLock(ctx, repoPath, func(ctx context.Context) error {
+		if gitHasCommit(ctx, repoPath, headSHA, env) == nil {
+			return nil
+		}
+		if out, err := ciGitCommand(ctx, repoPath, env, "fetch", "--quiet", "origin", headSHA).CombinedOutput(); err != nil {
+			return fmt.Errorf("git fetch origin %s: %w: %s", headSHA, err, strings.TrimSpace(string(out)))
+		}
+		return gitHasCommit(ctx, repoPath, headSHA, env)
+	})
 }
 
 // gitHasCommit reports, with git's diagnostics, whether sha names a commit
@@ -2666,15 +2680,23 @@ func (p *CIPoller) deliverPanelFinalStatus(status storage.CIPanelFinalStatus) {
 // finalizePanelStatus records comment delivery and the final status intent
 // together, so a failed status write never requires another PR comment.
 func (p *CIPoller) finalizePanelStatus(row *storage.CIPanel, outcome, state, description string) {
+	p.finalizePanelStatusWithFailure(row, outcome, state, description, nil)
+}
+
+func (p *CIPoller) finalizePanelStatusWithFailure(row *storage.CIPanel, outcome, state, description string, onFailure func()) bool {
 	if err := p.db.MarkPanelPosted(row.ID, outcome, state, description); err != nil {
 		log.Printf("CI poller: error finalizing panel %d: %v", row.ID, err)
+		if onFailure != nil {
+			onFailure()
+		}
 		p.releasePanelClaim(row.ID)
-		return
+		return false
 	}
 	p.deliverPanelFinalStatus(storage.CIPanelFinalStatus{
 		PanelID: row.ID, GithubRepo: row.GithubRepo, HeadSHA: row.HeadSHA,
 		State: state, Description: description,
 	})
+	return true
 }
 
 func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
@@ -2685,6 +2707,13 @@ func (p *CIPoller) postPanelRun(ctx context.Context, row *storage.CIPanel) {
 	}
 	if !won {
 		return // another path is posting this run
+	}
+	p.mu.Lock()
+	refused := p.refusedPanelPosts[row.ID]
+	p.mu.Unlock()
+	if refused {
+		p.finalizeRefusedPanel(row)
+		return
 	}
 
 	if !p.guardPanelPostTarget(ctx, row) {
@@ -3039,10 +3068,8 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	return panelCommentPublication{body: body, clean: prepared.IsClean(), whenClean: whenClean}, nil
 }
 
-// handlePanelPostError resolves a failed comment post: a permanent GitHub access
-// error abandons the run (error status + terminal attempt + posted_at, never
-// retry); any other (transient) error sets an error status and releases the
-// claim for a later sweep.
+// handlePanelPostError abandons permanent failures and releases the claim for
+// transient failures so a later sweep can retry.
 func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 	log.Printf("CI poller: error posting panel comment for %s#%d: %v",
 		row.GithubRepo, row.PRNumber, postErr)
@@ -3050,11 +3077,31 @@ func (p *CIPoller) handlePanelPostError(row *storage.CIPanel, postErr error) {
 		p.abandonPanelPost(row, "Review failed to post", "inaccessible GitHub repo/PR")
 		return
 	}
-	if statusErr := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); statusErr != nil {
-		log.Printf("CI poller: failed to set error status for %s@%s: %v",
-			row.GithubRepo, row.HeadSHA, statusErr)
+	if isPermanentCommentRefusal(postErr) {
+		p.mu.Lock()
+		p.refusedPanelPosts[row.ID] = true
+		p.mu.Unlock()
+		p.finalizeRefusedPanel(row)
+		return
 	}
+	p.setPanelPostErrorStatus(row)
 	p.releasePanelClaim(row.ID)
+}
+
+func (p *CIPoller) setPanelPostErrorStatus(row *storage.CIPanel) {
+	if err := p.callSetCommitStatus(row.GithubRepo, row.HeadSHA, "error", "Review failed to post"); err != nil {
+		log.Printf("CI poller: failed to set error status for %s@%s: %v", row.GithubRepo, row.HeadSHA, err)
+	}
+}
+
+func (p *CIPoller) finalizeRefusedPanel(row *storage.CIPanel) {
+	if p.finalizePanelStatusWithFailure(row, storage.PanelOutcomeAbandoned, "error", "Review failed to post", func() {
+		p.setPanelPostErrorStatus(row)
+	}) {
+		p.mu.Lock()
+		delete(p.refusedPanelPosts, row.ID)
+		p.mu.Unlock()
+	}
 }
 
 func (p *CIPoller) abandonPanelPost(row *storage.CIPanel, statusDesc, reason string) {
@@ -3117,6 +3164,10 @@ func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string)
 // enqueues. Mappings remain non-postable throttle memory, and failures remain
 // eligible for later polls. Current-head attempts retain their retry backoff.
 func (p *CIPoller) supersedePriorPanels(ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
+	return p.supersedePriorPanelsContext(context.Background(), ghRepo, prNumber, newHeadSHA, includeActive)
+}
+
+func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
 	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("list panels for supersede cleanup: %w", err)
@@ -3136,7 +3187,8 @@ func (p *CIPoller) supersedePriorPanels(ghRepo string, prNumber int, newHeadSHA 
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("supersede: retire mapping %s: %w", row.PanelRunUUID, err))
 			continue
 		}
-		canceled, err := cancelPanelRunParentFirst(p.db, p.jobCancelFn, synth)
+		// Complete the cancellation snapshot even if the poll is interrupted.
+		canceled, err := cancelPanelRunParentFirst(context.WithoutCancel(ctx), p.db, p.jobCancelFn, synth)
 		p.broadcastCanceledJobs(canceled)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("supersede: cancel run %s: %w", row.PanelRunUUID, err))
@@ -3525,7 +3577,7 @@ func (p *CIPoller) cleanupClosedPRPanels(ctx context.Context, ghRepo string, ope
 		if target.Open {
 			continue
 		}
-		if err := p.cancelClosedPRPanelRuns(ghRepo, prNumber); err != nil {
+		if err := p.cancelClosedPRPanelRuns(ctx, ghRepo, prNumber); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel closed PR #%d panels: %w", prNumber, err))
 			continue
 		}
@@ -3601,7 +3653,7 @@ func (p *CIPoller) deleteClosedPRAttempts(ghRepo string, prNumber int) error {
 // cancelClosedPRPanelRuns cancels (parent-first) and retires every unposted
 // panel run for a confirmed-closed PR, including retired runs awaiting cleanup.
 // Keep delivery mappings so an explicit rerun can still target the same PR.
-func (p *CIPoller) cancelClosedPRPanelRuns(ghRepo string, prNumber int) error {
+func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, prNumber int) error {
 	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
 	if err != nil {
 		return fmt.Errorf("list unposted panels: %w", err)
@@ -3620,7 +3672,8 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ghRepo string, prNumber int) error {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("retire panel %s: %w", row.PanelRunUUID, err))
 			continue
 		}
-		canceled, err := cancelPanelRunParentFirst(p.db, p.jobCancelFn, synth)
+		// Complete the cancellation snapshot even if the poll is interrupted.
+		canceled, err := cancelPanelRunParentFirst(context.WithoutCancel(ctx), p.db, p.jobCancelFn, synth)
 		p.broadcastCanceledJobs(canceled)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
@@ -3774,6 +3827,27 @@ func isPermanentGitHubAccessError(err error) bool {
 	}
 }
 
+// isPermanentCommentRefusal excludes spam responses, which can succeed on retry.
+func isPermanentCommentRefusal(err error) bool {
+	var githubErr *googlegithub.ErrorResponse
+	if !errors.As(err, &githubErr) || githubErr.Response == nil || githubErr.Response.StatusCode != http.StatusUnprocessableEntity || githubErr.Response.Request == nil || githubErr.Response.Request.Method == http.MethodGet {
+		return false
+	}
+	isSpam := func(message string) bool {
+		message = strings.ToLower(message)
+		return strings.Contains(message, "too quickly") || strings.Contains(message, "spam")
+	}
+	if isSpam(githubErr.Message) {
+		return false
+	}
+	for _, detail := range githubErr.Errors {
+		if isSpam(detail.Message) {
+			return false
+		}
+	}
+	return true
+}
+
 func loadCIRepoConfig(repoPath string) (ciRepoConfigSource, error) {
 	defaultBranch, err := gitpkg.GetDefaultBranch(repoPath)
 	if err != nil {
@@ -3869,9 +3943,12 @@ func (p *CIPoller) callMergeBase(repoPath, baseRef, headRef string) (string, err
 	return gitpkg.GetMergeBase(repoPath, baseRef, headRef)
 }
 
-func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
+// CI prompts omit Kata context because the reviewed head may be untrusted and
+// its review can be posted publicly. The worker also skips it for CI jobs.
+func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (prompt.BuildResult, error) {
 	if p.buildReviewPromptFn != nil {
-		return p.buildReviewPromptFn(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
+		text, err := p.buildReviewPromptFn(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
+		return prompt.BuildResult{Prompt: text}, err
 	}
 	builder := prompt.NewBuilderWithConfig(p.db, cfg).
 		WithContext(ctx).
@@ -3879,7 +3956,7 @@ func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef s
 		WithRepoConfig(repoCfg, repoCfgRef).
 		WithStructuredOutput(true).
 		WithPullRequest(pr)
-	return builder.BuildWithAdditionalContext(
+	return builder.BuildResultWithAdditionalContext(
 		gitRef,
 		contextCount,
 		agentName,
@@ -3887,6 +3964,13 @@ func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef s
 		minSeverity,
 		additionalContext,
 	)
+}
+
+// callBuildReviewPrompt preserves the prompt-only test and helper API while
+// the CI path also retains the rendered rubric digest.
+func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
+	result, err := p.callBuildReviewPromptResult(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
+	return result.Prompt, err
 }
 
 func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {

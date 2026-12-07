@@ -1,4 +1,5 @@
 import { Effect, Option } from "effect";
+import { SvelteSet } from "svelte/reactivity";
 import type { AppRuntime } from "../../runtime/runtime";
 import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
 import { retryIdempotentRead } from "../../api/retry-policy";
@@ -185,6 +186,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let selectedReviewRevision = $state(0);
   let highlightedJobId = $state<number | undefined>(undefined);
   let rerunningJobIds = $state<Set<number>>(new Set());
+  const pendingRepositoryReviews = new SvelteSet<string>();
   let loadedLimit = DEFAULT_PAGE_LIMIT;
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
@@ -353,6 +355,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
       if (interestedPanelRun) runs.add(interestedPanelRun);
+      for (const runUuid of Object.keys(panelMembers)) {
+        if (!runs.has(runUuid)) delete panelMembers[runUuid];
+      }
       adjustHiddenHighlight();
       return Array.from(runs);
     });
@@ -1263,6 +1268,16 @@ export function createJobsStore(opts: JobsStoreOptions) {
     getPanelMembers,
     getPanelMemberError,
     isLoadingMembers,
+    reportError: (message: string) => opts.onError?.(message),
+    isRepositoryReviewPending: (rootPath: string) =>
+      pendingRepositoryReviews.has(rootPath),
+    beginRepositoryReview: (rootPath: string) => {
+      if (pendingRepositoryReviews.has(rootPath)) return false;
+      pendingRepositoryReviews.add(rootPath);
+      return true;
+    },
+    endRepositoryReview: (rootPath: string) =>
+      pendingRepositoryReviews.delete(rootPath),
     loadJobs,
     loadJobsEffect,
     loadMore,

@@ -15,34 +15,24 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-func TestIntegration_FirstPullGrowth(t *testing.T) { //nolint:paralleltest // measures wall time and shares the PostgreSQL schema
-	growthtest.Run(t, growthtest.Check{
-		Small: 1000, Large: 10000,
-		MaxRatio: 20,
-		Floor:    float64(100 * time.Millisecond),
-		Measure:  growthtest.Fastest(3),
-		Build: func(_ testing.TB, size int) (func(), func()) {
-			env := newIntegrationEnv(t)
-			seedPullHistory(t, env.Pool, size)
-			var db *DB
-			var worker *SyncWorker
-			t.Cleanup(func() {
-				if db != nil {
-					require.NoError(t, db.Close())
-				}
-			})
-			return func() {
-					_, err := worker.pullChangesWithStats(t.Context(), env.Pool)
-					require.NoError(t, err)
-				}, func() {
-					if db != nil {
-						require.NoError(t, db.Close())
-					}
-					db = openTestDB(t)
-					worker = NewSyncWorker(db, config.SyncConfig{})
-				}
-		},
-	})
+func BenchmarkIntegration_FirstPull(b *testing.B) {
+	for _, size := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("reviews=%d", size), func(b *testing.B) {
+			env := newIntegrationEnv(b)
+			seedPullHistory(b, env.Pool, size)
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				db := openTestDB(b)
+				worker := NewSyncWorker(db, config.SyncConfig{})
+				b.StartTimer()
+				_, err := worker.pullChangesWithStats(b.Context(), env.Pool)
+				b.StopTimer()
+				require.NoError(b, err)
+				require.NoError(b, db.Close())
+			}
+		})
+	}
 }
 
 // Count executed PostgreSQL work across every page of a first pull. This

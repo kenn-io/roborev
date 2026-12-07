@@ -30,23 +30,13 @@ func getIntegrationPostgresURL() string {
 
 // integrationEnv manages Postgres connection, schema, and temp directory for integration tests.
 type integrationEnv struct {
-	T      *testing.T
+	T      testing.TB
 	Pool   *PgPool
 	TmpDir string
 	pgURL  string
 }
 
-func (e *integrationEnv) stallRepoWrites() {
-	e.T.Helper()
-	_, err := e.Pool.pool.Exec(e.T.Context(), `
-		CREATE FUNCTION roborev.slow_initial_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
-		CREATE TRIGGER slow_initial_repo BEFORE INSERT ON roborev.repos
-		FOR EACH ROW EXECUTE FUNCTION roborev.slow_initial_repo()`)
-	require.NoError(e.T, err)
-}
-
-func (e *integrationEnv) rejectJobWrites(condition, errorCode, message string, count bool) {
+func (e *integrationEnv) rejectWrites(table, condition, errorCode, message string, count bool) {
 	e.T.Helper()
 	counter := ""
 	if count {
@@ -66,19 +56,19 @@ func (e *integrationEnv) rejectJobWrites(condition, errorCode, message string, c
 			END IF;
 			RETURN NEW;
 		END $$;
-		CREATE TRIGGER reject_job_write BEFORE INSERT OR UPDATE ON roborev.review_jobs
-		FOR EACH ROW EXECUTE FUNCTION roborev.reject_job_write()`, condition, counter, message, errorCode))
+		CREATE TRIGGER reject_job_write BEFORE INSERT OR UPDATE ON roborev.%s
+		FOR EACH ROW EXECUTE FUNCTION roborev.reject_job_write()`, condition, counter, message, errorCode, table))
 	require.NoError(e.T, err)
 	e.T.Cleanup(func() {
-		_, _ = e.Pool.pool.Exec(context.WithoutCancel(e.T.Context()), `
-			DROP TRIGGER IF EXISTS reject_job_write ON roborev.review_jobs;
-			DROP FUNCTION IF EXISTS roborev.reject_job_write()`)
+		_, _ = e.Pool.pool.Exec(context.WithoutCancel(e.T.Context()), fmt.Sprintf(`
+			DROP TRIGGER IF EXISTS reject_job_write ON roborev.%s;
+			DROP FUNCTION IF EXISTS roborev.reject_job_write()`, table))
 	})
 }
 
 // newIntegrationEnv creates a test environment: connects to Postgres, wipes and recreates the schema,
 // and provides a temp directory for SQLite databases.
-func newIntegrationEnv(t *testing.T) *integrationEnv {
+func newIntegrationEnv(t testing.TB) *integrationEnv {
 	t.Helper()
 	url := getIntegrationPostgresURL()
 	ctx := t.Context()
@@ -106,6 +96,14 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 	}
 	t.Cleanup(func() {
 		pool.Close()
+	})
+	t.Cleanup(func() {
+		// Drop the schema after test-specific cleanups (stopping workers,
+		// rolling back transactions) finish so injected triggers, functions,
+		// and seeded rows cannot leak into later tests that reuse the shared
+		// roborev schema via openTestPgPool.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
 	})
 	return env
 }
@@ -146,6 +144,15 @@ func (e *integrationEnv) setupNode(name, repoIdentity, syncInterval string) test
 		e.T.Fatalf("%s: GetOrCreateRepo failed: %v", name, err)
 	}
 	worker := startSyncWorker(e.T, db, e.pgURL, name, syncInterval)
+	return testNode{DB: db, Repo: repo, Worker: worker}
+}
+
+func (e *integrationEnv) setupNodeNoSync(name, repoIdentity, syncInterval string) testNode {
+	e.T.Helper()
+	db := e.openDB(name + ".db")
+	repo, err := db.GetOrCreateRepo(filepath.Join(e.TmpDir, "repo_"+name), repoIdentity)
+	require.NoError(e.T, err)
+	worker := startSyncWorkerNoSync(e.T, db, e.pgURL, name, syncInterval)
 	return testNode{DB: db, Repo: repo, Worker: worker}
 }
 
@@ -269,7 +276,7 @@ func createCompletedReview(t *testing.T, db *DB, repoID int64, sha, author, subj
 
 // startSyncWorker creates a SyncWorker with the given config, starts it, waits for connection,
 // and registers cleanup. Returns the worker.
-func startSyncWorker(t *testing.T, db *DB, pgURL, machineName, interval string) *SyncWorker {
+func startSyncWorker(t testing.TB, db *DB, pgURL, machineName, interval string) *SyncWorker {
 	t.Helper()
 	if interval == "" {
 		interval = "100ms"
@@ -320,7 +327,7 @@ func waitForSyncWorkerConnection(worker *SyncWorker, timeout time.Duration) erro
 // until the first ticker tick. Use this when testing
 // ticker-driven sync behavior.
 func startSyncWorkerNoSync(
-	t *testing.T,
+	t testing.TB,
 	db *DB,
 	pgURL, machineName, interval string,
 ) *SyncWorker {
@@ -518,7 +525,7 @@ func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paral
 			job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
 			require.NoError(t, err)
 			require.NoError(t, db.CancelJob(job.ID))
-			env.rejectJobWrites("TRUE", "23514", "invalid job row", false)
+			env.rejectWrites("review_jobs", "TRUE", "23514", "invalid job row", false)
 			for range 2 {
 				require.NoError(t, pass(), "row errors remain swallowed")
 				assert.Empty(t, reasons, "a constraint violation is not an outage")
@@ -528,7 +535,11 @@ func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paral
 				BEGIN RAISE EXCEPTION 'job writes denied' USING ERRCODE = '42501'; END $$`)
 			require.NoError(t, err)
 			for range 2 {
-				require.NoError(t, pass(), "upload errors remain swallowed")
+				if mode == "sync now" {
+					require.Error(t, pass())
+				} else {
+					require.NoError(t, pass())
+				}
 				assert.Equal(t, []string{"auth"}, reasons)
 			}
 			env.assertPgCount("review_jobs", 0)
@@ -542,7 +553,11 @@ func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paral
 			require.NoError(t, db.CancelJob(job.ID))
 			_, err = env.Pool.pool.Exec(env.T.Context(), "ALTER TABLE roborev.review_jobs ENABLE TRIGGER reject_job_write")
 			require.NoError(t, err)
-			require.NoError(t, pass())
+			if mode == "sync now" {
+				require.Error(t, pass())
+			} else {
+				require.NoError(t, pass())
+			}
 			assert.Equal(t, []string{"auth", "auth"}, reasons)
 		})
 	}
@@ -584,17 +599,32 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
 	cur := pushCursor{}
-	env.stallRepoWrites()
+	tx, err := env.Pool.pool.Begin(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+	_, err = tx.Exec(t.Context(), `LOCK TABLE roborev.repos IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
 	attempts := 0
+	unlocked := false
 	connected := initialSync(t.Context(), &cur, func() error {
 		attempts++
-		return worker.syncPass(300*time.Millisecond, &cur) //nolint:kennlint // deadlinetest: PostgreSQL's stalled repo insert runs outside synctest
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's held table lock runs outside synctest
+		}
+		return worker.syncPass(timeout, &cur)
 	}, func() error {
 		if err := worker.pingPool(t.Context(), env.Pool); err != nil {
 			return err
 		}
-		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER slow_initial_repo ON roborev.repos`)
-		return err
+		if unlocked {
+			return nil
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			return err
+		}
+		unlocked = true
+		return nil
 	})
 	require.True(t, connected)
 	require.Equal(t, 2, attempts)
@@ -603,6 +633,46 @@ func TestIntegration_InitialSyncRetriesStalledFirstBatch(t *testing.T) { //nolin
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE synced_at IS NULL`).Scan(&pending))
 	assert.Equal(t, 30, remote)
 	assert.Zero(t, pending)
+}
+
+func TestIntegration_InitialSyncReplaysCommentsAfterDeadline(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("source", "synthetic-repo", "1h")
+	var jobs []int64
+	for range syncBatchSize + 1 {
+		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, node.DB.CancelJob(job.ID))
+		jobs = append(jobs, job.ID)
+	}
+	_, err := node.DB.AddCommentToJob(jobs[syncBatchSize], "human", "slow")
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err = node.DB.AddCommentToJob(jobs[0], "human", "bad")
+		require.NoError(t, err)
+	}
+	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
+	_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.slow_comment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.response = 'slow' THEN PERFORM pg_sleep(2); END IF; RETURN NEW; END $$; CREATE TRIGGER slow_comment BEFORE INSERT ON roborev.responses FOR EACH ROW EXECUTE FUNCTION roborev.slow_comment()`)
+	require.NoError(t, err)
+	cur := pushCursor{}
+	attempts := 0
+	connected := initialSync(t.Context(), &cur, func() error {
+		attempts++
+		timeout := syncPassTimeout
+		if attempts == 1 {
+			timeout = 300 * time.Millisecond //nolint:kennlint // deadlinetest: PostgreSQL's stalled comment insert runs outside synctest
+		}
+		return node.Worker.syncPass(timeout, &cur)
+	}, func() error {
+		_, err := env.Pool.pool.Exec(t.Context(), `DROP TRIGGER IF EXISTS slow_comment ON roborev.responses`)
+		return err
+	})
+	require.True(t, connected)
+	assert.Equal(t, 2, attempts)
+	env.assertPgCount("responses", 1)
+	var rejected int
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT last_value FROM roborev.rejected_job_writes`).Scan(&rejected))
+	assert.Equal(t, 1+syncBatchSize, rejected)
 }
 
 func TestIntegration_SyncStopsScanningAfterRemoteWriteFailure(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
@@ -615,7 +685,7 @@ func TestIntegration_SyncStopsScanningAfterRemoteWriteFailure(t *testing.T) { //
 		require.NoError(t, err)
 		require.NoError(t, db.CancelJob(job.ID))
 	}
-	env.rejectJobWrites("TRUE", "42501", "write rejected", true)
+	env.rejectWrites("review_jobs", "TRUE", "42501", "write rejected", true)
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	worker.pgPool = env.Pool
 	_ = worker.doSync()
@@ -638,10 +708,11 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 			require.NoError(t, err)
 			good, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "good"), "https://example.com/good.git")
 			require.NoError(t, err)
+			badCount := syncBatchSize + 1
 			for _, repo := range []*Repo{bad, good} {
 				count := 2
 				if repo.ID == bad.ID {
-					count = syncBatchSize
+					count = badCount
 				}
 				for range count {
 					job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -650,35 +721,24 @@ func TestIntegration_SyncScansPastUnpushableJobs(t *testing.T) { //nolint:parall
 				}
 			}
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `
-     CREATE FUNCTION roborev.reject_slow_repo() RETURNS trigger LANGUAGE plpgsql AS $$
-     BEGIN
-      IF NEW.identity = 'https://example.com/bad.git' THEN
-       PERFORM pg_sleep(0.08);
-       RAISE EXCEPTION 'repository rejected' USING ERRCODE = '23514';
-      END IF;
-      RETURN NEW;
-     END $$;
-     CREATE TRIGGER reject_slow_repo BEFORE INSERT ON roborev.repos
-     FOR EACH ROW EXECUTE FUNCTION roborev.reject_slow_repo()`)
+				env.rejectWrites("repos", "NEW.identity = 'https://example.com/bad.git'", "23514", "repository rejected", true)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = '' WHERE id = ?`, bad.ID)
+				require.NoError(t, err)
 			}
-			require.NoError(t, err)
 			worker := NewSyncWorker(db, config.SyncConfig{})
 			worker.pgPool = env.Pool
-			if rejected {
-				require.NoError(t, worker.syncPass(300*time.Millisecond, &pushCursor{})) //nolint:kennlint // deadlinetest: PostgreSQL rejects repository writes outside synctest
-			} else {
-				require.NoError(t, worker.doSync())
-			}
+			require.NoError(t, worker.doSync())
 			var remote, pending int
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT count(*) FROM roborev.review_jobs`).Scan(&remote))
 			assert.Equal(t, 2, remote)
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE repo_id = ? AND synced_at IS NULL`, bad.ID).Scan(&pending))
-			assert.Equal(t, syncBatchSize, pending)
+			assert.Equal(t, badCount, pending)
 			if rejected {
-				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_slow_repo ON roborev.repos`)
+				var attempts int
+				require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM roborev.rejected_job_writes`).Scan(&attempts))
+				assert.Equal(t, 1, attempts)
+				_, err = env.Pool.pool.Exec(t.Context(), `DROP TRIGGER reject_job_write ON roborev.repos`)
 			} else {
 				_, err = db.ExecContext(t.Context(), `UPDATE repos SET identity = 'https://example.com/bad.git' WHERE id = ?`, bad.ID)
 			}
@@ -829,6 +889,38 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 			return false
 		}, "Expected job UUID '%s', got %s", remoteJobUUID, jobs[0].UUID)
 	}
+}
+
+func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	env := newIntegrationEnv(t)
+	const identity = "https://example.com/example/project.git"
+	sourceDB := env.openDB("identity-source.db")
+	root := filepath.Join(env.TmpDir, "source")
+	repo, err := sourceDB.GetOrCreateRepo(root, identity)
+	require.NoError(t, err)
+	source := startSyncWorkerNoSync(t, sourceDB, env.pgURL, "identity-source", "1h")
+	job, _ := createCompletedReview(t, sourceDB, repo.ID, "feedface12345678", "Test", "Identity", "prompt", "review")
+	require.NotNil(t, job.UUID)
+	_, err = source.SyncNow()
+	require.NoError(t, err)
+
+	_, err = sourceDB.GetOrCreateRepo(root, identity, "remote")
+	require.NoError(t, err)
+	_, err = source.SyncNow()
+	require.NoError(t, err)
+	var sourceType string
+	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT COALESCE(repo_identity_source, '') FROM roborev.review_jobs WHERE uuid = $1`, *job.UUID).Scan(&sourceType))
+	assert.Equal(t, "remote", sourceType)
+	targetDB := env.openDB("identity-target.db")
+	targetRepo, err := targetDB.GetOrCreateRepo(filepath.Join(env.TmpDir, "target"), "git@example.com:example/project.git", "remote")
+	require.NoError(t, err)
+	target := startSyncWorkerNoSync(t, targetDB, env.pgURL, "identity-target", "1h")
+	_, err = target.SyncNow()
+	require.NoError(t, err)
+	jobs, err := targetDB.ListJobs("", "", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, targetRepo.ID, jobs[0].RepoID)
 }
 
 func TestIntegration_SearchWakeFollowsCommittedPullsWithoutPostgresSidecars(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -1208,6 +1300,11 @@ func TestIntegration_FinalPush(t *testing.T) { //nolint:paralleltest // shares t
 	)
 	env.assertPgCount("commits", 0)
 	env.assertPgCount("reviews", jobCount)
+
+	_, err := db.GetOrCreateRepo(env.TmpDir, repo.Identity, "remote")
+	require.NoError(t, err)
+	require.NoError(t, worker.FinalPush())
+	env.assertPgCountWhere("review_jobs", "repo_identity_source = 'remote'", nil, jobCount)
 }
 
 func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -1905,7 +2002,7 @@ func TestIntegration_SyncNowTakesOverFromBackgroundPush(t *testing.T) { //nolint
 				job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "rejected", Agent: "test"})
 				require.NoError(t, err)
 				require.NoError(t, db.CancelJob(job.ID))
-				env.rejectJobWrites("NEW.git_ref = 'rejected'", "42501", "job writes denied", false)
+				env.rejectWrites("review_jobs", "NEW.git_ref = 'rejected'", "42501", "job writes denied", false)
 			}
 			createBatchReviews(t, db, repo.ID, 200, "takeover", "Test", "Review")
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -1946,11 +2043,16 @@ func TestIntegration_SyncNowTakesOverFromBackgroundPush(t *testing.T) { //nolint
 			unblock.Do(func() { close(release) })
 			<-done
 			<-background
-			require.NoError(t, syncErr)
 			require.NoError(t, backgroundErr)
-			require.NotNil(t, stats)
-			assert.Positive(stats.PushedJobs)
-			assert.Positive(stats.PushedReviews)
+			if tc.rejectWrite {
+				require.Error(t, syncErr)
+				assert.Nil(stats)
+			} else {
+				require.NoError(t, syncErr)
+				require.NotNil(t, stats)
+				assert.Positive(stats.PushedJobs)
+				assert.Positive(stats.PushedReviews)
+			}
 			machineID, err := db.GetMachineID()
 			require.NoError(t, err)
 			jobs, err := db.GetJobsToSync(machineID, 1000)
@@ -2244,4 +2346,329 @@ func TestIntegration_AfterPullNotifiesAfterFreshBulkPull(t *testing.T) { //nolin
 	require.NoError(t, err)
 	require.NoError(t, target.doSync())
 	assert.Equal(t, 2, pulls, "background sync also notifies after releasing syncMu")
+}
+
+func TestIntegration_SyncNowPullsAfterUploadRefusal(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	for _, kind := range []string{"jobs", "comments", "jobs and reviews"} {
+		t.Run(kind, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			source := env.setupNode("source", "synthetic-repo", "1h")
+			target := env.setupNode("target", "synthetic-repo", "1h")
+			local, _ := createCompletedReview(t, target.DB, target.Repo.ID, "local", "Test", "Test", "prompt", "review")
+			if kind != "jobs" {
+				_, err := target.Worker.SyncNow()
+				require.NoError(t, err)
+			}
+			if kind == "comments" {
+				_, err := target.DB.AddCommentToJob(local.ID, "human", "comment")
+				require.NoError(t, err)
+			}
+			if kind == "jobs and reviews" {
+				require.NoError(t, target.DB.MarkReviewClosedByJobID(local.ID, true))
+				job, err := target.DB.EnqueueJob(EnqueueOpts{RepoID: target.Repo.ID, GitRef: "HEAD", Agent: "test"})
+				require.NoError(t, err)
+				require.NoError(t, target.DB.CancelJob(job.ID))
+			}
+			remoteJob, remoteReview := createCompletedReview(t, source.DB, source.Repo.ID, "remote", "Test", "Test", "prompt", "review")
+			_, err := source.Worker.SyncNow()
+			require.NoError(t, err)
+			if kind == "comments" {
+				env.rejectWrites("responses", "TRUE", "42501", "write denied", false)
+			} else {
+				env.rejectWrites("review_jobs", "TRUE", "42501", "private database detail", false)
+			}
+			if kind == "jobs and reviews" {
+				_, err = env.Pool.pool.Exec(t.Context(), `CREATE FUNCTION roborev.reject_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'review write denied' USING ERRCODE = '42501'; END $$; CREATE TRIGGER reject_review BEFORE INSERT OR UPDATE ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.reject_review()`)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, _ = env.Pool.pool.Exec(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS reject_review ON roborev.reviews; DROP FUNCTION IF EXISTS roborev.reject_review()`)
+				})
+			}
+			var pulled int
+			stats, err := target.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+				if p.Phase == "pull" {
+					pulled = p.TotalJobs
+				}
+				return false
+			})
+			require.EqualError(t, err, "PostgreSQL authentication or permission denied; some work wasn't uploaded")
+			assert.Nil(t, stats)
+			assert.Equal(t, 1, pulled)
+			storedReview, err := target.DB.GetReviewByCommitSHA("remote")
+			require.NoError(t, err)
+			require.NotNil(t, storedReview.UUID)
+			require.Equal(t, remoteReview.UUID, storedReview.UUID)
+			storedJob, err := target.DB.GetJobByID(storedReview.JobID)
+			require.NoError(t, err)
+			assert.Equal(t, remoteJob.UUID, storedJob.UUID)
+		})
+	}
+}
+
+func TestIntegration_SyncNowReportsUploadLimit(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	const limit = syncBatchSize * maxPushBatches
+	for _, tc := range []struct {
+		name             string
+		kind             string
+		count            int
+		refused, changed bool
+		remaining        bool
+	}{
+		{"jobs at limit", "jobs", limit, false, false, false},
+		{"jobs over limit", "jobs", limit + 1, false, false, true},
+		{"comments at limit", "comments", limit, false, false, false},
+		{"comments over limit", "comments", limit + 1, false, false, true},
+		{"refused job", "jobs", 1, true, false, false},
+		{"edited refused job", "jobs", 2, true, true, true},
+		{"edited uploaded job", "jobs", 1, false, true, true},
+		{"edited uploaded review", "reviews", 1, false, true, true},
+		{"refused review", "reviews", 1, true, false, false},
+		{"edited refused review", "reviews", 1, true, true, true},
+		{"refused comment", "comments", 1, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
+			var first int64
+			switch tc.kind {
+			case "jobs":
+				for i := range tc.count {
+					ref := "good"
+					if tc.refused && i == 0 {
+						ref = "bad"
+					}
+					job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: ref, Agent: "test"})
+					require.NoError(t, err)
+					require.NoError(t, node.DB.CancelJob(job.ID))
+					if i == 0 {
+						first = job.ID
+					}
+				}
+				if tc.refused {
+					env.rejectWrites("review_jobs", "NEW.git_ref = 'bad' AND NEW.token_usage IS NULL", "23514", "invalid row", false)
+				}
+			case "comments":
+				job, _ := createCompletedReview(t, node.DB, node.Repo.ID, "abc123", "Test", "Test", "prompt", "review")
+				_, err := node.Worker.SyncNow()
+				require.NoError(t, err)
+				for i := range tc.count {
+					body := "good"
+					if tc.refused && i == 0 {
+						body = "bad"
+					}
+					_, err := node.DB.AddCommentToJob(job.ID, "human", body)
+					require.NoError(t, err)
+				}
+				if tc.refused {
+					env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
+				}
+			case "reviews":
+				createBatchReviews(t, node.DB, node.Repo.ID, tc.count, "commit", "Test", "Review")
+				var reviewUUID string
+				err := node.DB.QueryRowContext(t.Context(), "SELECT id, uuid FROM reviews ORDER BY id LIMIT 1").Scan(&first, &reviewUUID)
+				require.NoError(t, err)
+				if tc.refused {
+					_, err = env.Pool.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION roborev.skip_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.uuid = '%s' THEN RETURN NULL; END IF; RETURN NEW; END $$; CREATE TRIGGER skip_review BEFORE INSERT ON roborev.reviews FOR EACH ROW EXECUTE FUNCTION roborev.skip_review()`, reviewUUID))
+					require.NoError(t, err)
+				}
+			}
+			stats, err := node.Worker.SyncNowWithProgress(func(p SyncProgress) bool {
+				if tc.changed && p.Phase == "push" && p.BatchNum == 1 {
+					if tc.kind == "jobs" {
+						_, err := node.DB.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = ?, synced_at = NULL WHERE id = ?`, `{"total_tokens":42}`, first)
+						require.NoError(t, err)
+					} else {
+						_, err := node.DB.ExecContext(t.Context(), "UPDATE reviews SET updated_at = '2099-01-01 00:00:00', synced_at = NULL WHERE id = ?", first)
+						require.NoError(t, err)
+					}
+				}
+				return true
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.remaining, stats.UploadsRemaining)
+			if !tc.refused && tc.kind != "reviews" {
+				if tc.kind == "jobs" {
+					assert.Equal(t, min(limit, tc.count), stats.PushedJobs)
+				} else {
+					assert.Equal(t, min(limit, tc.count), stats.PushedResponses)
+				}
+			}
+			if tc.refused && tc.kind != "reviews" {
+				machine, err := node.DB.GetMachineID()
+				require.NoError(t, err)
+				if tc.kind == "comments" {
+					pending, err := node.DB.GetCommentsToSync(machine, 10)
+					require.NoError(t, err)
+					assert.Len(t, pending, 1)
+				} else {
+					pending, err := node.DB.GetJobsToSync(machine, 10)
+					require.NoError(t, err)
+					assert.Len(t, pending, 1)
+				}
+			}
+		})
+	}
+}
+
+func TestIntegration_SyncNowCapsReviewsDuringCommentScan(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	const limit = syncBatchSize * maxPushBatches
+	env := newIntegrationEnv(t)
+	node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
+	createBatchReviews(t, node.DB, node.Repo.ID, limit+1, "review", "Test", "Review")
+	_, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = node.DB.ExecContext(t.Context(), "UPDATE reviews SET output = 'edited', updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now'), synced_at = NULL")
+	require.NoError(t, err)
+	for i := range limit {
+		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "pending", Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, node.DB.CancelJob(job.ID))
+		if i == 0 {
+			_, err := node.DB.AddCommentToJob(job.ID, "human", "comment")
+			require.NoError(t, err)
+		}
+	}
+
+	stats, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, limit, stats.PushedReviews)
+	assert.Equal(t, 1, stats.PushedResponses)
+	assert.True(t, stats.UploadsRemaining)
+	stats, err = node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.PushedReviews)
+	assert.False(t, stats.UploadsRemaining)
+}
+
+func TestIntegration_SyncNowRevisitsCommentsAfterParentUploads(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNode("source", "synthetic-repo", "1h")
+	var jobs []int64
+	for range syncBatchSize + 5 {
+		job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+		require.NoError(t, err)
+		require.NoError(t, node.DB.CancelJob(job.ID))
+		jobs = append(jobs, job.ID)
+	}
+	_, err := node.DB.AddCommentToJob(jobs[len(jobs)-1], "human", "late parent")
+	require.NoError(t, err)
+	for range syncBatchSize {
+		_, err := node.DB.AddCommentToJob(jobs[0], "human", "early parent")
+		require.NoError(t, err)
+	}
+	stats, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, syncBatchSize+1, stats.PushedResponses)
+}
+
+func TestIntegration_SyncContinuesPastRefusedCommentBatches(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	for _, mode := range []string{"sync now", "background", "final push"} {
+		t.Run(mode, func(t *testing.T) {
+			env := newIntegrationEnv(t)
+			node := env.setupNode("source", "synthetic-repo", "1h")
+			job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+			require.NoError(t, err)
+			require.NoError(t, node.DB.CancelJob(job.ID))
+			for range syncBatchSize + 1 {
+				_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
+				require.NoError(t, err)
+			}
+			for range syncBatchSize + 1 {
+				_, err := node.DB.AddCommentToJob(job.ID, "human", "good")
+				require.NoError(t, err)
+			}
+			env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", true)
+			switch mode {
+			case "sync now":
+				_, err = node.Worker.SyncNow()
+			case "background":
+				err = node.Worker.doSync()
+			default:
+				err = node.Worker.FinalPush()
+			}
+			require.NoError(t, err)
+			env.assertPgCount("responses", syncBatchSize+1)
+			var attempts int
+			err = env.Pool.pool.QueryRow(t.Context(), "SELECT last_value FROM roborev.rejected_job_writes").Scan(&attempts)
+			require.NoError(t, err)
+			assert.Equal(t, syncBatchSize+3, attempts, "each refused comment is retried individually after its batch fails")
+		})
+	}
+}
+
+func TestIntegration_SyncNowRetriesRefusedComments(t *testing.T) { //nolint:paralleltest // shares PostgreSQL schema
+	env := newIntegrationEnv(t)
+	node := env.setupNodeNoSync("source", "synthetic-repo", "1h")
+	job, err := node.DB.EnqueueJob(EnqueueOpts{RepoID: node.Repo.ID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+	require.NoError(t, node.DB.CancelJob(job.ID))
+	for range syncBatchSize*maxPushBatches + 10 {
+		_, err := node.DB.AddCommentToJob(job.ID, "human", "bad")
+		require.NoError(t, err)
+	}
+	for range 10 {
+		_, err := node.DB.AddCommentToJob(job.ID, "human", "good")
+		require.NoError(t, err)
+	}
+	env.rejectWrites("responses", "NEW.response = 'bad'", "23514", "invalid row", false)
+	first, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 0, first.PushedResponses)
+	assert.True(t, first.UploadsRemaining)
+	_, err = env.Pool.pool.Exec(t.Context(), "DROP TRIGGER reject_job_write ON roborev.responses")
+	require.NoError(t, err)
+	second, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, second.PushedResponses, syncBatchSize*maxPushBatches)
+	assert.True(t, second.UploadsRemaining)
+	third, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, third.PushedResponses, syncBatchSize*maxPushBatches)
+	assert.False(t, third.UploadsRemaining)
+	assert.Equal(t, syncBatchSize*maxPushBatches+20, second.PushedResponses+third.PushedResponses)
+	env.assertPgCount("responses", syncBatchSize*maxPushBatches+20)
+}
+
+func TestIntegration_NewIntegrationEnvDropsSchemaOnCleanup(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	t.Run("seed state", func(t *testing.T) {
+		env := newIntegrationEnv(t)
+		_, err := env.Pool.GetOrCreateRepo(t.Context(), "leaked-repo")
+		require.NoError(t, err)
+		_, err = env.Pool.pool.Exec(t.Context(), `
+			CREATE FUNCTION roborev.leaked_review_blocker() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'leaked trigger' USING ERRCODE = '42501'; END $$;
+			CREATE TRIGGER leaked_review_blocker BEFORE INSERT ON roborev.reviews
+			FOR EACH ROW EXECUTE FUNCTION roborev.leaked_review_blocker()`)
+		require.NoError(t, err)
+	})
+
+	pool := openTestPgPool(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		// Drop the schema after verifying openTestPgPool recovery so this test
+		// leaves no rows behind either.
+		_, err := pool.pool.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS roborev CASCADE")
+		require.NoError(t, err, "drop roborev schema")
+	})
+
+	var leakedRepos int
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM repos WHERE identity = 'leaked-repo'`).Scan(&leakedRepos))
+	assert.Zero(t, leakedRepos, "seeded rows must not survive newIntegrationEnv cleanup")
+
+	machineID := uuid.New()
+	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"))
+	repoID, err := pool.GetOrCreateRepo(ctx, "clean-repo-"+uuid.New().String())
+	require.NoError(t, err)
+	jobUUID := uuid.New()
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, source_machine_id, enqueued_at, created_at, updated_at)
+		VALUES ($1, $2, 'a..b', 'test', 'done', $3, NOW(), NOW(), NOW())`, jobUUID, repoID, machineID)
+	require.NoError(t, err)
+	_, err = pool.pool.Exec(ctx, `
+		INSERT INTO reviews (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, structured_output, updated_by_machine_id)
+		VALUES ($1, $2, (SELECT enqueued_at FROM review_jobs WHERE uuid = $2), (SELECT source_machine_id FROM review_jobs WHERE uuid = $2), 'test', 'prompt', '', $3, $4)`,
+		uuid.New(), jobUUID, string(reviewFixtureJSON("No issues found.")), machineID)
+	require.NoError(t, err, "review insert must not hit triggers left by a prior newIntegrationEnv test")
 }

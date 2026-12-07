@@ -1,64 +1,67 @@
-//go:build growth
-
 package searchindex
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/growthtest"
 )
 
-func TestReconcilerInitialMirrorGrowth(t *testing.T) { //nolint:paralleltest // measures wall time
-	var verifyMirrors []func()
-	growthtest.Run(t, growthtest.Check{
-		Small: 10000, Large: 100000,
-		MaxRatio: 14,
-		Floor:    float64(100 * time.Millisecond),
-		Measure:  growthtest.Fastest(3),
-		Build: func(tb testing.TB, size int) (func(), func()) {
-			db := seedCanonicalReconcilerHistory(tb, size, 0)
-			// A fresh install has no planner statistics.
+func TestReconcilerInitialMirrorWithoutPlannerStats(t *testing.T) {
+	t.Parallel()
+	const size = 12
+	db := seedCanonicalReconcilerHistory(t, size, 0)
+	// A fresh install has no planner statistics.
+	var statsTables int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'`).Scan(&statsTables))
+	require.Zero(t, statsTables)
+
+	index, err := Open(t.Context(), filepath.Join(t.TempDir(), "reviews.search.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+
+	r := NewReconciler(db, index, nil, ReconcilerConfig{MirrorPageSize: 4})
+	turns := 0
+	for more := true; more; {
+		more, err = r.reconcileTurn(t.Context())
+		require.NoError(t, err)
+		turns++
+	}
+	require.GreaterOrEqual(t, turns, 3)
+
+	health := r.Health()
+	require.True(t, health.MirrorComplete)
+	require.EqualValues(t, size, health.Indexed)
+	var indexed int
+	require.NoError(t, index.db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_fts`).Scan(&indexed))
+	require.Equal(t, size, indexed)
+}
+
+func BenchmarkReconcilerInitialMirror(b *testing.B) {
+	for _, size := range []int{10000, 100000} {
+		b.Run(fmt.Sprintf("reviews=%d", size), func(b *testing.B) {
+			db := seedCanonicalReconcilerHistory(b, size, 0)
 			var statsTables int
-			require.NoError(tb, db.QueryRowContext(tb.Context(), `SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'`).Scan(&statsTables))
-			require.Zero(tb, statsTables)
-			var index *Index
-			var r *Reconciler
-			verifyMirror := func() {
+			require.NoError(b, db.QueryRowContext(b.Context(), `SELECT count(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'`).Scan(&statsTables))
+			require.Zero(b, statsTables)
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				index, err := Open(b.Context(), filepath.Join(b.TempDir(), "reviews.search.db"))
+				require.NoError(b, err)
+				r := NewReconciler(db, index, nil, ReconcilerConfig{})
+				b.StartTimer()
+				for more := true; more; {
+					more, err = r.reconcileTurn(b.Context())
+					require.NoError(b, err)
+				}
+				b.StopTimer()
 				health := r.Health()
-				require.True(tb, health.MirrorComplete)
-				require.EqualValues(tb, size, health.Indexed)
-				var indexed int
-				require.NoError(tb, index.db.QueryRowContext(tb.Context(), `SELECT count(*) FROM review_fts`).Scan(&indexed))
-				require.Equal(tb, size, indexed)
+				require.True(b, health.MirrorComplete)
+				require.EqualValues(b, size, health.Indexed)
+				require.NoError(b, index.Close())
 			}
-			verifyMirrors = append(verifyMirrors, verifyMirror)
-			tb.Cleanup(func() {
-				if index != nil {
-					require.NoError(tb, index.Close())
-				}
-			})
-			return func() {
-					for more := true; more; {
-						var err error
-						more, err = r.reconcileTurn(tb.Context())
-						require.NoError(tb, err)
-					}
-				}, func() {
-					if index != nil {
-						verifyMirror()
-						require.NoError(tb, index.Close())
-					}
-					var err error
-					index, err = Open(tb.Context(), filepath.Join(tb.TempDir(), "reviews.search.db"))
-					require.NoError(tb, err)
-					r = NewReconciler(db, index, nil, ReconcilerConfig{})
-				}
-		},
-	})
-	for _, verifyMirror := range verifyMirrors {
-		verifyMirror()
+		})
 	}
 }

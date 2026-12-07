@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 )
 
@@ -63,6 +64,106 @@ func TestDaemonRunHidesWebDevelopmentOrigin(t *testing.T) {
 	flag := cmd.Flags().Lookup("web-dev-origin")
 	require.NotNil(t, flag)
 	assert.True(t, flag.Hidden)
+}
+
+func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
+	writeConfig := func(t *testing.T, dir, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		return path
+	}
+	for _, tc := range []struct {
+		name      string
+		args      func(*testing.T, string) []string
+		wantError string
+		takeover  bool
+	}{
+		{
+			name: "valid selected config",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n")
+				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "127.0.0.1:0"}
+			},
+			takeover: true,
+		},
+		{
+			name: "invalid database directory",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "")
+				file := filepath.Join(dir, "file")
+				require.NoError(t, os.WriteFile(file, nil, 0o600))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0", "--db", filepath.Join(file, "reviews.db")}
+			},
+			wantError: "check database path",
+		},
+
+		{
+			name: "invalid trigger paths",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "[auto_design_review]\nhook_enabled = true\ntrigger_paths = [\"[\"]\n")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "trigger_paths",
+		},
+		{
+			name: "invalid post-commit quiet period",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "post_commit_quiet_period = \"-1s\"\n")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "post_commit_quiet_period",
+		},
+		{
+			name: "missing TCP client certificate",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, fmt.Sprintf("[daemon_tls]\nca_file = %q\nclient_cert_file = %q\nclient_key_file = %q\n",
+					filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "load daemon_tls client certificate",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			dir := t.TempDir()
+			t.Setenv("ROBOREV_DATA_DIR", dir)
+
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+			}
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				if pid == os.Getpid() {
+					return ownedDaemonService(t), nil
+				}
+				return nil, nil
+			}
+			oldKill := killDaemonWithAuth
+			t.Cleanup(func() { killDaemonWithAuth = oldKill })
+			stopped := false
+			stop := errors.New("stop called")
+			killDaemonWithAuth = func(info *daemon.RuntimeInfo, auth config.ClientAuth) error {
+				stopped = true
+				assert.Equal(t, os.Getppid(), info.PID)
+				assert.Equal(t, config.ClientAuth{Key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, auth)
+				return stop
+			}
+
+			cmd := daemonRunCmd()
+			cmd.SetArgs(tc.args(t, dir))
+			err := cmd.Execute()
+			require.Error(t, err)
+			if tc.takeover {
+				require.ErrorIs(t, err, stop)
+				assert.True(t, stopped)
+			} else {
+				assert.Contains(t, err.Error(), tc.wantError)
+				assert.False(t, stopped, "startup preparation must finish before takeover")
+			}
+		})
+	}
 }
 
 func TestDaemonStartShowsWebUIURL(t *testing.T) {

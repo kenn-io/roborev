@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -913,6 +914,58 @@ func TestFetchForSessionReturnsUsageWhenHelperKeepsPipesOpen(t *testing.T) {
 	assert.InDelta(t, 0.07, result.usage.CostUSD, 1e-9)
 }
 
+func TestLookupSessionUsageHTTPProviderFailureBoundary(t *testing.T) {
+	for _, agentsview := range []bool{false, true} {
+		for _, tc := range []struct {
+			name      string
+			status    int
+			transport error
+			outage    [2]bool // endpoint, AgentsView
+		}{
+			{name: "unauthorized", status: http.StatusUnauthorized, outage: [2]bool{true, true}},
+			{name: "forbidden", status: http.StatusForbidden, outage: [2]bool{false, true}},
+			{name: "rate limited", status: http.StatusTooManyRequests, outage: [2]bool{true, true}},
+			{name: "bad gateway", status: http.StatusBadGateway, outage: [2]bool{true, true}},
+			{name: "service unavailable", status: http.StatusServiceUnavailable, outage: [2]bool{true, true}},
+			{name: "server error", status: http.StatusInternalServerError},
+			{name: "gateway timeout", status: http.StatusGatewayTimeout},
+			{name: "connection failure", transport: fmt.Errorf("connection refused"), outage: [2]bool{true, true}},
+			{name: "dial timeout", transport: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, outage: [2]bool{true, true}},
+			{name: "not found", status: http.StatusNotFound},
+			{name: "ambiguous", status: http.StatusConflict},
+			{name: "canceled", transport: context.Canceled},
+			{name: "deadline", transport: context.DeadlineExceeded},
+		} {
+			t.Run(fmt.Sprintf("agentsview-%t/%s", agentsview, tc.name), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+				}))
+				t.Cleanup(server.Close)
+				cfg := FetchConfig{Endpoint: server.URL + "/{session_id}", Timeout: time.Second}
+				if agentsview {
+					cfg.Endpoint = ""
+					cfg.AgentsViewURL = server.URL
+				}
+				if tc.transport != nil {
+					cfg.Client = &http.Client{Transport: agentsViewRoundTripper(func(*http.Request) (*http.Response, error) {
+						return nil, tc.transport
+					})}
+				}
+				_, err := LookupSessionUsage(t.Context(), "session", cfg)
+				mode := 0
+				if agentsview {
+					mode = 1
+				}
+				if tc.outage[mode] {
+					require.ErrorIs(t, err, ErrUsageProviderOutage)
+				} else {
+					require.NotErrorIs(t, err, ErrUsageProviderOutage)
+				}
+			})
+		}
+	}
+}
+
 func TestLookupSessionUsageHTTPSeparatesUnindexedFromUnusedSessions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1039,15 +1092,15 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 		sessionIDs   []string
 		timeout      time.Duration
 		wantFallback bool
-		maxDuration  time.Duration
+		wantCalls    int
 		wantError    string
 	}{
 		{
-			name:        "timeout",
-			script:      "while :; do :; done",
-			sessionIDs:  []string{"slow", "healthy-1", "healthy-2", "healthy-3"},
-			timeout:     time.Second,
-			maxDuration: 3 * time.Second,
+			name:       "timeout",
+			script:     `printf '%s\n' "$*" >> "$BATCH_CALLS"; while :; do :; done`,
+			sessionIDs: []string{"slow", "healthy-1", "healthy-2", "healthy-3"},
+			timeout:    time.Second,
+			wantCalls:  1,
 		},
 		{
 			name:         "unknown command",
@@ -1071,6 +1124,8 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("BATCH_CALLS", calls)
 			installFakeAgentsview(t, "#!/bin/sh\n"+tc.script+"\n")
 			sessionIDs := tc.sessionIDs
 			if sessionIDs == nil {
@@ -1080,10 +1135,12 @@ func TestFetchForSessionsBatchFallbackClassification(t *testing.T) {
 			if timeout == 0 {
 				timeout = time.Second
 			}
-			start := time.Now()
 			results, err := FetchForSessionsWithConfig(t.Context(), sessionIDs, FetchConfig{Timeout: timeout})
-			if tc.maxDuration > 0 {
-				assert.Less(t, time.Since(start), tc.maxDuration)
+			if tc.wantCalls > 0 {
+				data, readErr := os.ReadFile(calls)
+				require.NoError(t, readErr)
+				lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+				assert.Len(t, lines, tc.wantCalls)
 			}
 			if tc.wantFallback {
 				require.ErrorIs(t, err, ErrBatchUnsupported)

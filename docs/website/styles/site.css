@@ -58,7 +58,7 @@
   --fail: #ff7b72;
   --text: #eef7f2;
   --muted: #a3b5ac;
-  --dim: #64776d;
+  --dim: #758a7e;
   --body: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   background: var(--ink);
@@ -121,6 +121,10 @@ a:hover {
   transform: none;
 }
 
+.skip-link:hover {
+  color: var(--ink);
+}
+
 .site-header {
   display: flex;
   align-items: center;
@@ -147,6 +151,47 @@ a:hover {
 .site-header nav a:hover,
 .site-header nav a[aria-current="page"] {
   color: var(--text);
+}
+
+.nav-menu {
+  display: none;
+  position: relative;
+}
+
+.nav-menu summary {
+  display: flex;
+  padding: 0.2rem;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.nav-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.nav-menu summary:hover,
+.nav-menu[open] summary {
+  color: var(--text);
+}
+
+.nav-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.6rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  /* Narrow below 9rem only when enlarged text would push it off screen. */
+  min-width: min(9rem, 100vw - 3rem);
+  padding: 0.4rem 0;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+.site-header .nav-menu-panel a {
+  padding: 0.55rem 1rem;
 }
 
 .sr-only {
@@ -207,7 +252,6 @@ a:hover {
 }
 
 .wordmark,
-.eyebrow,
 .section-index,
 .ledger strong,
 .proof-tag,
@@ -345,7 +389,6 @@ h3 {
   font-weight: 500;
 }
 
-.eyebrow,
 .section-index,
 .proof-tag,
 .choice-label {
@@ -960,16 +1003,16 @@ dialog img {
     width: min(100% - 1.5rem, 76rem);
   }
 
+  /* Wrapping is a fallback for enlarged text; at default sizes it fits. */
   .site-header {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.7rem;
-    padding: 1rem 0;
+    flex-wrap: wrap;
+    gap: 0.75rem;
   }
 
+  /* Stay right-aligned when wrapped so the menu panel opens on screen. */
   .site-header nav {
-    width: 100%;
-    justify-content: space-between;
+    margin-left: auto;
+    gap: 0.75rem;
   }
 
   .repo-meta {
@@ -1009,6 +1052,19 @@ dialog img {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+/* The wordmark plus Guide, Docs, Discord and the GitHub icon need about
+   20rem; below 22.5em (360px at the default font size) they no longer fit
+   beside the margins. Em units move the breakpoint with enlarged text. */
+@media (max-width: 22.49em) {
+  .site-header nav:has(.nav-menu) > a:not(.repo) {
+    display: none;
+  }
+
+  .nav-menu {
+    display: block;
   }
 }
 

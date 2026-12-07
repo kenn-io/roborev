@@ -134,6 +134,7 @@ display_name = "Project A"
 }
 
 func TestProjectRemoteIdentity(t *testing.T) {
+	assert.Equal(t, "example.com/team/project@2", projectRemoteIdentity("example.com:team/project@2.git"))
 	for _, remote := range []string{
 		"git@example.com:team/project-a.git",
 		"ssh://git@EXAMPLE.COM/team/project-a.git",
@@ -144,6 +145,13 @@ func TestProjectRemoteIdentity(t *testing.T) {
 	}
 	for _, remote := range []string{"", "/tmp/project-a", "file:///tmp/project-a", "../project-a"} {
 		assert.Empty(t, projectRemoteIdentity(remote), remote)
+	}
+	for _, remote := range []string{
+		"git@[2001:db8::1]:team/project-a.git",
+		"ssh://git@[2001:db8::1]/team/project-a.git",
+		"https://[2001:db8::1]/team/project-a.git",
+	} {
+		assert.Equal(t, "[2001:db8::1]/team/project-a", projectRemoteIdentity(remote), remote)
 	}
 }
 

@@ -55,7 +55,7 @@ func (h roborevAgentHookHandler) request(
 		Threshold:             h.opts.TurnThreshold,
 		CommitThreshold:       h.opts.CommitThreshold,
 		FailedReviewThreshold: h.opts.FailedReviewThreshold,
-		Instruction:           h.opts.Instruction,
+		Instruction:           agenthook.CustomInstruction(h.opts.Instruction),
 		DeferPostToolReminder: h.agent == kitagenthook.AgentHermes,
 	}, nil
 }

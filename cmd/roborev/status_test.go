@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,28 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 )
+
+func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
+	local, remote := uuid.New(), uuid.New()
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version, MachineID: &local})
+			return true
+		},
+		OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			jobs := []storage.ReviewJob{
+				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
+				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs, "has_more": false})
+			return true
+		},
+	})
+	defer md.Close()
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Regexp(t, `(?m)^\s*1\s+local\s+project\s*$`, output)
+	assert.Regexp(t, `(?m)^\s*2\s+remote\s+project \[remote\]\s*$`, output)
+}
 
 type statusJSONOutput struct {
 	Running bool                 `json:"running"`

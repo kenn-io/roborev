@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/testenv"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestUsageErrorPreservesCause(t *testing.T) {
@@ -191,7 +192,9 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	testutil.NonGitDir(t, dir)
+	t.Chdir(dir)
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com'\n"), 0o600))
 	for _, tc := range []struct {
 		args []string

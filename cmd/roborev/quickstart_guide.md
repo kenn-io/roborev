@@ -34,9 +34,10 @@ Output flags are command-local. `list --json` includes job status and verdict;
 uses `--agent` for concise output; other commands use it to select a provider
 or integration. Errors go to stderr with a recovery hint. Exit codes are
 0 success, 1 runtime failure or a waiting command's FAIL verdict, 2 usage,
-3 export cursor database reset, and 4 invalid values. Displaying a FAIL with
-`show` succeeds. Use `roborev --help` for environment variables and command groups,
-and each command's `--help` for its flags and examples.
+3 export cursor can no longer be resumed (discard it and backfill), and
+4 invalid values. Displaying a FAIL with `show` succeeds. Use `roborev --help`
+for environment variables and command groups, and each command's `--help` for
+its flags and examples.
 
 ## How roborev works
 

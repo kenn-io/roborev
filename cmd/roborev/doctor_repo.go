@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"strings"
+
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -30,11 +33,7 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 				Summary: "repository is registered with the daemon",
 			})
 		default:
-			out = append(out, doctorCheck{
-				ID: "repo.registered", Category: "repo", Status: doctorInfo,
-				Summary: "repository is not registered yet; it registers on its first review",
-				Fix:     "roborev init",
-			})
+			out = append(out, checkDoctorUntrackedRepo(env))
 		}
 	}
 
@@ -72,6 +71,65 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 
 	out = append(out, checkDoctorSnapshotDir(env)...)
 	return out
+}
+
+func checkDoctorUntrackedRepo(env *doctorEnv) doctorCheck {
+	path := env.repoPath
+	if root, err := gitrepo.MainRoot(env.ctx, path); err == nil {
+		path = root
+	}
+	repo, err := env.daemon.RegisteredRepo(env.ctx, path)
+	if err != nil {
+		return doctorCheck{
+			ID: "repo.registered", Category: "repo", Status: doctorWarn,
+			Summary: "could not check whether the daemon knows this repository", Details: []string{err.Error()},
+		}
+	}
+	if repo == nil {
+		return doctorCheck{
+			ID: "repo.registered", Category: "repo", Status: doctorInfo,
+			Summary: "repository is not registered yet; it registers on its first review", Fix: "roborev init",
+		}
+	}
+	registered := ""
+	if repo.Identity != nil {
+		registered = *repo.Identity
+	}
+	current, source := config.ResolveRepoIdentitySource(path, nil)
+	registeredName, currentName := doctorIdentity(registered), doctorIdentity(current)
+	if registeredName == currentName && registered != current {
+		registeredName, currentName = doctorFullIdentity(registered), doctorFullIdentity(current)
+	}
+	label := "origin"
+	if source != "remote" || git.GetRemoteURL(path, "origin") == "" {
+		label = "its identity"
+	}
+	return doctorCheck{
+		ID: "repo.registered", Category: "repo", Status: doctorWarn,
+		Summary: fmt.Sprintf("registered as %s, but %s is now %s", registeredName, label, currentName),
+		Details: []string{"Agent reminders are off for this checkout."},
+		Fix:     fmt.Sprintf("If this is the same repository, run roborev repo move . . from the main checkout at %s. This moves its earlier reviews to the new identity on this machine. Do not run it for a different repository.", path),
+	}
+}
+
+func doctorFullIdentity(identity string) string {
+	if config.RemoteIdentity(identity) == "" {
+		return doctorIdentity(identity)
+	}
+	return config.RedactRemoteCredentials(identity)
+}
+
+func doctorIdentity(identity string) string {
+	if strings.HasPrefix(identity, "local://") {
+		return identity
+	}
+	if remote := config.RemoteIdentity(identity); remote != "" {
+		return remote
+	}
+	if !strings.ContainsAny(identity, ":@") && config.ValidateRoborevID(identity) == "" {
+		return identity
+	}
+	return "an address roborev can't read"
 }
 
 // checkDoctorSnapshotDir checks the directory used to hand oversized diffs to

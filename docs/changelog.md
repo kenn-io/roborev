@@ -5,6 +5,35 @@ description: Release history for roborev
 
 All notable changes to roborev, grouped by minor release.
 
+## Unreleased
+
+**Upgrade notes**
+
+- When using `--server`, `repo show` requires a daemon from this release or
+    later. `repo list` also requires one when repositories are present.
+
+**New features**
+
+- Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
+    Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
+    `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
+    untrusted checkouts. omp resumes sessions for branch session reuse,
+    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
+- Set up an optional Kata swarm with `/roborev-kata-swarm`
+    (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
+    independent evidence. See
+    [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+
+**Improvements**
+
+- Starting roborev as a systemd user service stops a manually started daemon
+    using the same data directory, after its running reviews finish.
+- Agent Hook reminders use the same triage diagram for Stop, commit,
+    failed-review, and injected reminders. Custom instructions still replace the
+    built-in flow, and saved copies of shipped defaults follow its current
+    version. When the user paused or asked to see findings first, the flow ends
+    waiting for their decision instead of returning to other work.
+
 ## 0.77.0
 
 <small>2026-12-01</small>

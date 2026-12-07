@@ -110,7 +110,7 @@ func (opts *TestRepoOpts) applyDefaults() {
 	}
 }
 
-func createTestRepo(t *testing.T, pool *pgxpool.Pool, opts TestRepoOpts) int64 {
+func createTestRepo(t testing.TB, pool *pgxpool.Pool, opts TestRepoOpts) int64 {
 	t.Helper()
 	opts.applyDefaults()
 

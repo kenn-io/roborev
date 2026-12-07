@@ -382,6 +382,64 @@ func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testin
 	assert.Equal("backup-model", configuredBackup.model)
 }
 
+func TestSynthesisAvailabilityFallbackExperimentReport(t *testing.T) {
+	for _, tc := range []struct{ name, planned, selected string }{
+		{"backup", "report-synthesis-unavailable", "report-synthesis-backup"},
+		{"alias", "claude", "claude-code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wc := newWorkerTestContext(t, 1)
+			const clean = `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`
+			backup := &synthesisEntrypointTestAgent{name: "report-synthesis-backup", result: clean}
+			agent.RegisterForTest(t, backup)
+			switch tc.name {
+			case "backup":
+				agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{name: tc.planned, command: "roborev-test-missing-report-primary"})
+			case "alias":
+				original, err := agent.Get("claude-code")
+				require.NoError(t, err)
+				t.Cleanup(func() { agent.Register(original) })
+				agent.Register(&synthesisEntrypointTestAgent{name: tc.selected, result: clean})
+			}
+			run := uuid.New()
+			sha := testutil.GetHeadSHA(t, wc.TmpDir)
+			opts, err := panelSynthesisOpts(targetDescriptor{}, "example", run, config.SynthesisSpec{Agent: tc.planned, Model: "primary-model", BackupAgent: "report-synthesis-backup", BackupModel: "backup-model"}, nil, wc.Pool.cfgGetter.Config())
+			require.NoError(t, err)
+			opts.RepoID, opts.GitRef = wc.Repo.ID, sha
+			memberOpts := []storage.EnqueueOpts{
+				{RepoID: wc.Repo.ID, GitRef: sha, Agent: "test", PanelRunUUID: &run, PanelMemberName: "voter"},
+				{RepoID: wc.Repo.ID, GitRef: sha, Agent: "test", PanelRunUUID: &run, PanelMemberName: "second", PanelMemberIndex: 1},
+			}
+			plan, err := experimentPlanForPanel(memberOpts, opts)
+			require.NoError(t, err)
+			opts.Experiment, err = storageAssignmentForExperiment(&config.ExperimentAssignment{ID: "synthesis-v1", DefinitionHash: "definition", DefinitionJSON: `{"ratio":0.5}`, Arm: config.ExperimentArmExperimental, SubjectHash: "topic"}, plan)
+			require.NoError(t, err)
+			members, synth, err := wc.DB.EnqueuePanelRun(memberOpts, opts)
+			require.NoError(t, err)
+			for i, member := range members {
+				markMemberRunning(t, wc, member.ID)
+				require.NoError(t, wc.DB.MarkJobAgentInvoked(member.ID, testWorkerID, "test"))
+				output := "No issues found."
+				if i == 0 {
+					output = `{"schema_version":4,"summary":"Found an issue.","verdict":"fail","findings":[{"severity":"high","kind":"defect","confidence":0.8,"problem":"A value is lost.","fix":"Preserve the value.","file":"test.txt","start_line":1,"end_line":1}]}`
+				}
+				require.NoError(t, testutil.CompleteReviewFixture(wc.DB, member.ID, "test", "", output))
+			}
+			job := releaseAndClaimSynthesis(t, wc, run)
+			wc.Pool.processSynthesisJob(t.Context(), testWorkerID, job)
+			stored, err := wc.DB.GetJobByID(synth.ID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, stored.Status)
+			assert.Equal(t, tc.planned, stored.Agent)
+			assert.Equal(t, "primary-model", stored.Model)
+			review, err := wc.DB.GetReviewByJobID(synth.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.selected, review.Agent)
+			assert.NotEmpty(t, review.StructuredOutput)
+		})
+	}
+}
+
 func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -615,6 +673,8 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	const memberAOutput = "## Review\nNo issues found."
 	completeMember(t, tc, members[0].ID, memberAgent, memberAOutput)
 	failMember(t, tc, members[1].ID)
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1,token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0.01}`, members[0].ID)
+	require.NoError(t, err)
 
 	synth := releaseAndClaimSynthesis(t, tc, runUUID)
 	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
@@ -626,6 +686,10 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	assert.Equal(storage.VerdictPass, storage.ParseVerdict(review.Output), "verdict carried from member output")
 	assert.Equal(memberAgent, review.Agent, "review labeled with the surviving member's agent")
 	assert.False(synthCalled, "passthrough must not invoke an agent")
+	parent, err := tc.DB.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.Empty(parent.TokenUsage, "passthrough must not copy member usage into the no-agent parent")
+	assert.False(jobAgentInvoked(t, tc, synth.ID))
 }
 
 // TestSynthesisInstructionsRunAgentForSingleSuccess verifies a panel with
@@ -845,6 +909,8 @@ func TestSynthesisAllPassingSkipsAgent(t *testing.T) {
 	setSynthesisAgent(t, tc, runUUID, synthAgent)
 	completeMember(t, tc, members[0].ID, memberAgent, "No issues found.")
 	completeMember(t, tc, members[1].ID, memberAgent, "No findings to report.")
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked=1,token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0.01}`, members[0].ID)
+	require.NoError(t, err)
 
 	synth := releaseAndClaimSynthesis(t, tc, runUUID)
 	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
@@ -855,6 +921,10 @@ func TestSynthesisAllPassingSkipsAgent(t *testing.T) {
 	assert.Equal("No issues found.", review.StructuredOutput["summary"])
 	assert.Equal(storage.VerdictPass, storage.ParseVerdict(review.Output))
 	assert.False(synthCalled, "clean panels must not invoke an extra synthesis agent")
+	parent, err := tc.DB.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.Empty(parent.TokenUsage, "clean synthesis must not copy member usage into the no-agent parent")
+	assert.False(jobAgentInvoked(t, tc, synth.ID))
 }
 
 func TestSynthesisUsesReviewEntrypoint(t *testing.T) {
@@ -1661,4 +1731,26 @@ func TestSynthesisAllMembersSkippedSkipsRun(t *testing.T) {
 	stored := tc.assertJobStatus(t, synth.ID, storage.JobStatusSkipped)
 	assert.Equal(t, reason, stored.SkipReason)
 	assert.False(t, synthCalled, "no agent should run when every member was skipped")
+}
+
+func TestSynthesisTimeoutFailsOver(t *testing.T) {
+	const backup = "synthesis-timeout-backup"
+	// An unavailable primary resolves to the backup, which then must not run again.
+	for _, tt := range []struct{ primary, wantBackup string }{{"synthesis-timeout", backup}, {"synthesis-timeout-unavailable", ""}} {
+		t.Run(tt.primary, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+			calls := 0
+			registerTimeoutAgents(t, &calls, "synthesis-timeout", backup)
+			agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{name: "synthesis-timeout-unavailable", command: "roborev-test-missing-timeout-primary"})
+			runUUID, members, synth := enqueuePanelRun(t, tc, "timeout-panel", []memberSpec{{name: "m0", agent: "test"}, {name: "m1", agent: "test"}})
+			setSynthesisAgent(t, tc, runUUID, tt.primary)
+			_, err := tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET backup_agent = ? WHERE id = ?`, backup, synth.ID)
+			require.NoError(t, err)
+			for _, member := range members {
+				completeMember(t, tc, member.ID, "test", "## Review Findings\n\n- Severity: Medium\n- Location: a.go:1\n- Problem: A\n- Fix: Fix A")
+			}
+			assertTimeoutFailsOver(t, tc, releaseAndClaimSynthesis(t, tc, runUUID), tt.wantBackup, &calls)
+		})
+	}
 }

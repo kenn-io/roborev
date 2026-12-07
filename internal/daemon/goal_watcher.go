@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -27,22 +28,34 @@ type goalCheckout struct {
 	configRoot string
 	err        error
 }
+type pendingGoal struct {
+	hash string
+	id   int64
+}
+type goalRetry struct {
+	id      int64
+	attempt int
+}
+
 type goalWatchDeps struct {
 	checkouts func(context.Context) ([]goalCheckout, error)
 	inspect   func(context.Context, goalCheckout) (goalWatchInput, error)
-	pending   func(string, []string) ([]string, error)
+	pending   func(string, []string) ([]pendingGoal, error)
+	job       func(context.Context, int64) (*storage.ReviewJob, error)
+	succeeded func(string, string) (bool, error)
 	completed func(string, []string) (string, error)
-	enqueue   func(context.Context, goalCheckout, goalreview.Snapshot) (string, error)
+	enqueue   func(context.Context, goalCheckout, goalreview.Snapshot) (pendingGoal, error)
 	report    func(string, error)
 }
 type goalWatcher struct {
 	deps         goalWatchDeps
 	fingerprints map[string]string
+	retries      map[string]goalRetry
 	errors       map[string]string
 }
 
 func newGoalWatcher(deps goalWatchDeps) *goalWatcher {
-	return &goalWatcher{deps: deps, fingerprints: map[string]string{}, errors: map[string]string{}}
+	return &goalWatcher{deps: deps, fingerprints: map[string]string{}, retries: map[string]goalRetry{}, errors: map[string]string{}}
 }
 
 func (w *goalWatcher) poll(ctx context.Context) {
@@ -68,6 +81,7 @@ func (w *goalWatcher) poll(ctx context.Context) {
 	for root := range w.fingerprints {
 		if !seen[root] {
 			delete(w.fingerprints, root)
+			delete(w.retries, root)
 		}
 	}
 	for root := range w.errors {
@@ -85,26 +99,46 @@ func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout) e
 	}
 	if !input.enabled || len(input.watch) == 0 {
 		delete(w.fingerprints, root)
+		delete(w.retries, root)
 		return nil
 	}
+	hash := input.snapshot.WatchID(input.watch)
+	var pending []pendingGoal
 	if _, loaded := w.fingerprints[root]; !loaded {
+		pending, err = w.deps.pending(root, input.watch)
+		if err != nil {
+			return err
+		}
+		for _, item := range pending {
+			if item.hash == hash && item.id != 0 {
+				w.track(root, item, 1)
+				return nil
+			}
+		}
 		completed, err := w.deps.completed(root, input.watch)
 		if err != nil {
 			return err
 		}
 		w.fingerprints[root] = completed
 	}
-	hash := input.snapshot.WatchID(input.watch)
+	attempt := 1
 	if hash == w.fingerprints[root] {
-		return nil
+		attempt, err = w.retryAttempt(ctx, root, input.snapshot.ID())
+		if err != nil || attempt == 0 {
+			return err
+		}
 	}
-	pending, err := w.deps.pending(root, input.watch)
-	if err != nil {
-		return err
+	if pending == nil {
+		pending, err = w.deps.pending(root, input.watch)
+		if err != nil {
+			return err
+		}
 	}
-	if slices.Contains(pending, hash) {
-		w.fingerprints[root] = hash
-		return nil
+	for _, item := range pending {
+		if item.hash == hash {
+			w.track(root, item, attempt)
+			return nil
+		}
 	}
 	if len(pending) > 0 {
 		return nil
@@ -113,8 +147,51 @@ func (w *goalWatcher) pollCheckout(ctx context.Context, checkout goalCheckout) e
 	if err != nil {
 		return err
 	}
-	w.fingerprints[root] = admitted
+	w.track(root, admitted, attempt)
 	return nil
+}
+
+func (w *goalWatcher) track(root string, item pendingGoal, attempt int) {
+	w.fingerprints[root] = item.hash
+	if attempt == 1 {
+		delete(w.retries, root)
+	}
+	if item.id != 0 {
+		w.retries[root] = goalRetry{id: item.id, attempt: attempt}
+	}
+}
+
+func (w *goalWatcher) retryAttempt(ctx context.Context, root, currentRef string) (int, error) {
+	retry, ok := w.retries[root]
+	if !ok {
+		return 0, nil
+	}
+	job, err := w.deps.job(ctx, retry.id)
+	if err != nil {
+		return 0, err
+	}
+	if job == nil || job.Status != storage.JobStatusFailed {
+		if job == nil || (job.Status != storage.JobStatusQueued && job.Status != storage.JobStatusRunning) {
+			delete(w.retries, root)
+		}
+		return 0, nil
+	}
+	if review.DefaultRetrySchedule.GenuineExhausted(retry.attempt) {
+		delete(w.retries, root)
+		return 0, fmt.Errorf("goal review retries exhausted after %d attempts for %s, job %d", retry.attempt, root, job.ID)
+	}
+	if job.FinishedAt == nil || time.Since(*job.FinishedAt) < review.DefaultRetrySchedule.NextDelay(retry.attempt) {
+		return 0, nil
+	}
+	succeeded, err := w.deps.succeeded(root, currentRef)
+	if err != nil {
+		return 0, err
+	}
+	if succeeded {
+		delete(w.retries, root)
+		return 0, nil
+	}
+	return retry.attempt + 1, nil
 }
 
 func (w *goalWatcher) report(root string, err error) {
@@ -151,6 +228,13 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 	for _, repo := range repos {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		state, err := s.db.RepoReviewState(ctx, repo.RootPath)
+		if err != nil {
+			return nil, err
+		}
+		if state == storage.RepoReviewsRemoved {
+			continue
 		}
 		if _, err := os.Stat(repo.RootPath); os.IsNotExist(err) {
 			continue
@@ -195,22 +279,36 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 	return checkouts, nil
 }
 
-func (s *Server) goalPending(root string, watch []string) ([]string, error) {
-	pending := []string{}
+func goalJobMatches(job storage.ReviewJob, root string) bool {
+	checkout := job.RepoPath
+	if job.WorktreePath != "" {
+		checkout = job.WorktreePath
+	}
+	return job.Source != "goal_gate" && filepath.Clean(checkout) == filepath.Clean(root)
+}
+
+func (s *Server) goalSucceeded(root, ref string) (bool, error) {
+	jobs, err := s.db.ListJobs("done", "", 0, 0, storage.WithGitRef(ref), storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
+	if err != nil {
+		return false, err
+	}
+	for _, job := range jobs {
+		if goalJobMatches(job, root) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) goalPending(root string, watch []string) ([]pendingGoal, error) {
+	pending := []pendingGoal{}
 	for _, status := range []string{"queued", "running"} {
 		jobs, err := s.db.ListJobs(status, "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview), storage.WithoutPrompt())
 		if err != nil {
 			return nil, err
 		}
 		for _, job := range jobs {
-			if job.Source == "goal_gate" {
-				continue
-			}
-			checkout := job.RepoPath
-			if job.WorktreePath != "" {
-				checkout = job.WorktreePath
-			}
-			if filepath.Clean(checkout) == filepath.Clean(root) {
+			if goalJobMatches(job, root) {
 				snapshot, err := goalreview.ParseSnapshot(job.Prompt)
 				if err != nil {
 					return nil, fmt.Errorf("parse pending goal review %d snapshot: %w", job.ID, err)
@@ -218,7 +316,11 @@ func (s *Server) goalPending(root string, watch []string) ([]string, error) {
 				if snapshot.ID() != job.GitRef {
 					return nil, fmt.Errorf("pending goal review %d snapshot digest mismatch", job.ID)
 				}
-				pending = append(pending, snapshot.WatchID(watch))
+				item := pendingGoal{hash: snapshot.WatchID(watch)}
+				if job.Source == "goal_watch" {
+					item.id = job.ID
+				}
+				pending = append(pending, item)
 			}
 		}
 	}
@@ -278,24 +380,35 @@ func (s *Server) newGoalWatcher() *goalWatcher {
 			return input, err
 		},
 		pending:   s.goalPending,
+		job:       s.db.GetJobByIDContext,
+		succeeded: s.goalSucceeded,
 		completed: s.goalCompleted,
-		enqueue: func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (string, error) {
+		enqueue: func(ctx context.Context, checkout goalCheckout, snapshot goalreview.Snapshot) (pendingGoal, error) {
+			s.settingsMu.Lock()
+			defer s.settingsMu.Unlock()
+			state, err := s.db.RepoReviewState(ctx, checkout.configRoot)
+			if err != nil {
+				return pendingGoal{}, err
+			}
+			if state == storage.RepoReviewsRemoved {
+				return pendingGoal{}, nil
+			}
 			output, err := s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: checkout.root, ReviewType: config.ReviewTypeGoal, Source: "goal_watch"}, checkout.configRoot, &snapshot)
 			if err != nil {
-				return "", err
+				return pendingGoal{}, err
 			}
 			if output.Status != 201 {
-				return "", fmt.Errorf("enqueue goal review: %v", output.Body)
+				return pendingGoal{}, fmt.Errorf("enqueue goal review: %v", output.Body)
 			}
 			created, ok := output.Body.(EnqueueCreatedResponse)
 			if !ok || created.ReviewJob == nil {
-				return "", fmt.Errorf("unexpected goal enqueue response")
+				return pendingGoal{}, fmt.Errorf("unexpected goal enqueue response")
 			}
 			repo, err := config.LoadRepoConfig(checkout.configRoot)
 			if err != nil {
-				return "", err
+				return pendingGoal{}, err
 			}
-			return snapshot.WatchID(config.ResolveGoalReview(repo).Watch), nil
+			return pendingGoal{hash: snapshot.WatchID(config.ResolveGoalReview(repo).Watch), id: created.ID}, nil
 		},
 		report: s.reportGoalWatchError,
 	})
