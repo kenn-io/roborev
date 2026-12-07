@@ -31,6 +31,7 @@ type FindingStatsGroupBy string
 const (
 	Agent      FindingStatsGroupBy = "agent"
 	Arm        FindingStatsGroupBy = "arm"
+	Member     FindingStatsGroupBy = "member"
 	Model      FindingStatsGroupBy = "model"
 	ReviewType FindingStatsGroupBy = "review-type"
 	Severity   FindingStatsGroupBy = "severity"
@@ -39,7 +40,7 @@ const (
 // Validate checks if the FindingStatsGroupBy value is valid
 func (f FindingStatsGroupBy) Validate() error {
 	switch f {
-	case Agent, Arm, Model, ReviewType, Severity:
+	case Agent, Arm, Member, Model, ReviewType, Severity:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingStatsGroupBy value, got: %v", f))
@@ -389,6 +390,7 @@ type GetSummaryQueryBy string
 const (
 	GetSummaryQueryByAgent      GetSummaryQueryBy = "agent"
 	GetSummaryQueryByArm        GetSummaryQueryBy = "arm"
+	GetSummaryQueryByMember     GetSummaryQueryBy = "member"
 	GetSummaryQueryByModel      GetSummaryQueryBy = "model"
 	GetSummaryQueryByReviewType GetSummaryQueryBy = "review-type"
 	GetSummaryQueryBySeverity   GetSummaryQueryBy = "severity"
@@ -397,7 +399,7 @@ const (
 // Validate checks if the GetSummaryQueryBy value is valid
 func (g GetSummaryQueryBy) Validate() error {
 	switch g {
-	case GetSummaryQueryByAgent, GetSummaryQueryByArm, GetSummaryQueryByModel, GetSummaryQueryByReviewType, GetSummaryQueryBySeverity:
+	case GetSummaryQueryByAgent, GetSummaryQueryByArm, GetSummaryQueryByMember, GetSummaryQueryByModel, GetSummaryQueryByReviewType, GetSummaryQueryBySeverity:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetSummaryQueryBy value, got: %v", g))

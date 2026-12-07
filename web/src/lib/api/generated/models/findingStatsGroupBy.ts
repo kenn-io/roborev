@@ -11,4 +11,5 @@ export const FindingStatsGroupBy = {
   agent: "agent",
   model: "model",
   arm: "arm",
+  member: "member",
 } as const;

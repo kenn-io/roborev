@@ -14,6 +14,7 @@ import (
 // querier abstracts *sql.DB and *sql.Tx for summary queries.
 type querier interface {
 	Query(query string, args ...any) (*sql.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
@@ -204,7 +205,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	}
 
 	if opts.Findings {
-		s.Findings, err = findingStats(tx, opts, opts.GroupBy)
+		s.Findings, err = findingStats(context.Background(), tx, opts, opts.GroupBy)
 		if err != nil {
 			return nil, err
 		}

@@ -10,4 +10,5 @@ export const GetSummaryBy = {
   agent: "agent",
   model: "model",
   arm: "arm",
+  member: "member",
 } as const;

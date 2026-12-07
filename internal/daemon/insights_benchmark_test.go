@@ -76,10 +76,11 @@ func BenchmarkFetchInsightsReviews(b *testing.B) {
 				case "50-percent-failing":
 					want = maxInsightsReviews
 				}
+				asOf := since.Add(3000 * time.Minute)
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
-					reviews, err := server.fetchInsightsReviews("/synthetic/repo", "main", since)
+					reviews, err := server.fetchInsightsReviews("/synthetic/repo", "main", since, asOf)
 					require.NoError(b, err)
 					require.Len(b, reviews, want)
 				}

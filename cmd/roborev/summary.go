@@ -126,7 +126,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&findings, "findings", false, "show version-bound finding outcomes")
-	cmd.Flags().StringVar(&groupBy, "by", "", "group findings by severity, review-type, agent, model, or arm (default severity)")
+	cmd.Flags().StringVar(&groupBy, "by", "", "group findings by severity, review-type, agent, model, arm, or member (default severity)")
 	cmd.Flags().IntVar(&minSamples, "min-samples", storage.DefaultFindingMinSamples, "minimum labeled findings for displaying a rate")
 	cmd.Flags().StringVar(&repoPath, "repo", "", "scope to a single repo (default: current repo)")
 	cmd.Flags().StringVar(&branch, "branch", "", "scope to a single branch")
@@ -484,6 +484,10 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		}
 		cmd.Printf("  Total retained spend: %s (completed reviews only)\n", spend)
 	}
+	if f.Members != nil {
+		printMemberFindingSummary(cmd, f.Members)
+		return
+	}
 	if len(f.Rows) == 0 {
 		cmd.Println()
 		return
@@ -545,4 +549,85 @@ func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
 		return fmt.Sprintf("~$%.2f", amount)
 	}
 	return fmt.Sprintf("≥$%.2f (%d/%d priced)", amount, cost.JobsWithCost, cost.JobsTotal)
+}
+
+func memberRepoLabels(rows []storage.MemberStatsRow) ([]string, bool) {
+	seen := map[string]int{}
+	var distinct []storage.RepoSummary
+	for _, row := range rows {
+		if _, ok := seen[row.RepoPath]; !ok {
+			seen[row.RepoPath] = len(distinct)
+			distinct = append(distinct, storage.RepoSummary{Path: row.RepoPath})
+		}
+	}
+	if len(distinct) <= 1 {
+		return nil, false
+	}
+	short := repoLabels(distinct)
+	labels := make([]string, len(rows))
+	for i, row := range rows {
+		labels[i] = short[seen[row.RepoPath]]
+	}
+	return labels, true
+}
+
+func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
+	cmd.Println("Panel member contribution")
+	if stats.SkippedPanelRuns > 0 {
+		cmd.Printf("  Excluded %d panel run(s) from attribution and member spend (source attribution unavailable).\n", stats.SkippedPanelRuns)
+	}
+	if len(stats.Rows) == 0 {
+		cmd.Println("  No panel member runs in this window.")
+		cmd.Println()
+		return
+	}
+	labels, showRepo := memberRepoLabels(stats.Rows)
+	showSpend := false
+	for _, row := range stats.Rows {
+		if row.Cost.HasUsableSpend() {
+			showSpend = true
+			break
+		}
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	if showRepo {
+		fmt.Fprint(w, "  Repo\tPanel\tMember\tRuns\tAttributed\tStructured\tSkipped\tRaised\tCited\tAgreed\tSolo")
+	} else {
+		fmt.Fprint(w, "  Panel\tMember\tRuns\tAttributed\tStructured\tSkipped\tRaised\tCited\tAgreed\tSolo")
+	}
+	if showSpend {
+		fmt.Fprint(w, "\tMember spend\tCost/cited")
+	}
+	fmt.Fprintln(w)
+	for i, row := range stats.Rows {
+		panel := row.PanelName
+		if panel == "" {
+			panel = "(unnamed)"
+		}
+		member := row.MemberName
+		if member == "" {
+			member = "(unnamed)"
+		}
+		if showRepo {
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
+				labels[i], panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
+		} else {
+			fmt.Fprintf(w, "  %s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d",
+				panel, member, row.Runs, row.AttributedRuns, row.StructuredRuns, row.SkippedRuns, row.FindingsRaised, row.Cited, row.Agreed, row.Solo)
+		}
+		if showSpend {
+			spend, per := "-", "-"
+			if row.Cost.HasUsableSpend() {
+				spend = formatFindingSpend(row.Cost, row.Cost.TotalUSD)
+				if row.CostPerCited != nil {
+					per = formatFindingSpend(row.Cost, *row.CostPerCited)
+				}
+			}
+			fmt.Fprintf(w, "\t%s\t%s", spend, per)
+		}
+		fmt.Fprintln(w)
+	}
+	_ = w.Flush()
+	cmd.Println("  Cited/Agreed count synthesis citations (volume, not confirmed outcomes); multi-member findings count under each citing member.")
+	cmd.Println()
 }

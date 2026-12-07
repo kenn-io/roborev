@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,10 +16,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/rebuttal"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestInsightsFractionalCutoff(t *testing.T) {
@@ -35,7 +41,7 @@ func TestInsightsFractionalCutoff(t *testing.T) {
 		}
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(time.Hour))
 	require.NoError(t, err)
 	var gotIDs []int64
 	for _, review := range reviews {
@@ -56,7 +62,7 @@ func TestInsightsCapsReviewsNewestFirst(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(2*time.Hour))
 	require.NoError(t, err)
 	require.Len(t, reviews, 100)
 }
@@ -106,7 +112,7 @@ func TestInsightsIncludesPanelParentOnce(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	var jobIDs []int64
 	for _, review := range reviews {
@@ -373,4 +379,229 @@ func enqueueCompletedInsightsGoalReviewJob(t *testing.T, db *storage.DB, repoID 
 
 func failingInsightsOutput(summary string) string {
 	return "- Medium - " + summary
+}
+
+func TestInsightsPromptIncludesMeasuredOutcomesAndPriorScope(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+
+	repoDir := filepath.Join(tmpDir, "repo")
+	testutil.InitTestGitRepo(t, repoDir)
+	mainRoot, err := gitpkg.GetMainRepoRoot(repoDir)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	priorSince := now.Add(-14 * 24 * time.Hour)
+	priorAsOf := now.Add(-7 * 24 * time.Hour)
+
+	// Seed a prior completed review in [priorSince, priorAsOf] and a prior all-branches
+	// insights run whose branch column was backfilled to "(none)" by the TUI.
+	priorRevJob := enqueueCompletedInsightsReviewJob(t, db, repo.ID, "prior-sha", "main", storage.JobTypeReview, failingInsightsOutput("Old pattern"))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ?, enqueued_at = ? WHERE id = ?`,
+		priorAsOf.Add(-time.Hour).Format(time.RFC3339Nano), priorAsOf.Add(-2*time.Hour).Format(time.RFC3339Nano), priorRevJob.ID)
+	require.NoError(t, err)
+
+	priorPrompt := prompt.EncodeInsightsScope(
+		prompt.InsightsScope{Branch: "", Since: priorSince, AsOf: priorAsOf},
+		"prior insights body",
+	)
+	priorInsightsJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "insights", Branch: "(none)", Agent: "test",
+		JobType: storage.JobTypeInsights, Prompt: priorPrompt,
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, priorInsightsJob.ID, claimed.ID)
+	priorOutput := "## 5. Suggested Guideline Additions\n\n```guideline\nIgnore vendored test fixtures.\n```\n"
+	require.NoError(t, db.CompleteJob(priorInsightsJob.ID, "test", priorOutput))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`,
+		priorAsOf.Add(time.Minute).Format(time.RFC3339Nano), priorInsightsJob.ID)
+	require.NoError(t, err)
+
+	// Seed a current-window failing review AND a passing review with a refuted low-severity finding.
+	enqueueCompletedInsightsReviewJob(t, db, repo.ID, "cur-fail", "main", storage.JobTypeReview, failingInsightsOutput("Current bug"))
+	passJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "cur-pass", Branch: "main", Agent: "test", JobType: storage.JobTypeReview, MinSeverity: "high",
+	})
+	require.NoError(t, err)
+	claimed, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, passJob.ID, claimed.ID)
+	passDoc := structuredreview.Document{
+		SchemaVersion: structuredreview.SchemaVersion, Summary: "Minor note only.", Verdict: structuredreview.VerdictPass,
+		Findings: []structuredreview.Finding{{Severity: "low", Kind: structuredreview.KindImprovement, Problem: "Minor naming nit", Fix: "Rename var", Location: "x.go:3"}},
+	}
+	passRaw, err := json.Marshal(passDoc)
+	require.NoError(t, err)
+	require.NoError(t, db.CompleteJobResult(passJob.ID, "test", storage.ReviewCompletion{
+		Output:           passDoc.Markdown("high"),
+		Verdict:          storage.VerdictPass,
+		StructuredOutput: passRaw,
+		MinSeverity:      "high",
+	}))
+	passRev, err := db.GetReviewByJobID(passJob.ID)
+	require.NoError(t, err)
+	require.NotNil(t, passRev.UUID)
+
+	// Attach a version-bound refuted rebuttal to the passing review's finding.
+	rebPrompt, err := rebuttal.EncodeSelection(rebuttal.Selection{ReviewUUID: passRev.UUID.String(), Finding: "Minor naming nit"}, "rebuttal body")
+	require.NoError(t, err)
+	rebJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "cur-pass", Branch: "main", Agent: "test",
+		JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal, ParentJobID: passJob.ID, Prompt: rebPrompt,
+	})
+	require.NoError(t, err)
+	claimed, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, rebJob.ID, claimed.ID)
+	require.NoError(t, db.CompleteJob(rebJob.ID, "test", `{"outcome":"refuted","explanation":"Matches project naming convention."}`))
+
+	// Enqueue all-branches insights (Branch == "") and inspect stored prompt.
+	since := now.Add(-24 * time.Hour)
+	builtPrompt, count, err := server.buildInsightsPrompt(t.Context(), mainRoot, "", since)
+	require.NoError(t, err)
+	assert.Equal(1, count, "only the failing review counts as a failing excerpt")
+
+	scope, ok := prompt.DecodeInsightsScope(builtPrompt)
+	require.True(t, ok)
+	assert.Empty(scope.Branch)
+	body := prompt.InsightsPromptBody(builtPrompt)
+	assert.Contains(body, "## Measured Outcomes")
+	assert.Contains(body, "Measured over 2 logical reviews (2 structured)")
+	assert.Contains(body, "Minor naming nit")
+	assert.Contains(body, "Matches project naming convention.")
+	assert.Contains(body, "## Prior Suggestions")
+	assert.Contains(body, "Ignore vendored test fixtures.")
+	assert.Contains(body, "Prior window (")
+	assert.Contains(body, "1 logical reviews")
+}
+
+func TestWorkerStripsInsightsScopeHeaderBeforeAgentCall(t *testing.T) {
+	server, db, tmpDir := newTestServer(t)
+	repoDir := filepath.Join(tmpDir, "repo")
+	testutil.InitTestGitRepo(t, repoDir)
+	mainRoot, err := gitpkg.GetMainRepoRoot(repoDir)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+
+	var seenPrompt string
+	fakeName := "insights-scope-capture"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: fakeName,
+		ReviewFn: func(_ context.Context, _, _, p string, _ io.Writer) (string, error) {
+			seenPrompt = p
+			return "## 5. Suggested Guideline Additions\n\nNo guideline change recommended.\n", nil
+		},
+	})
+
+	now := time.Now().UTC()
+	storedPrompt := prompt.EncodeInsightsScope(
+		prompt.InsightsScope{Branch: "main", Since: now.Add(-time.Hour), AsOf: now},
+		"Actual insights prompt body",
+	)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "insights", Branch: "main", Agent: fakeName,
+		JobType: storage.JobTypeInsights, Prompt: storedPrompt,
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	server.workerPool.processJob("worker-1", claimed)
+
+	assert.Contains(t, seenPrompt, "Actual insights prompt body")
+	assert.NotContains(t, seenPrompt, "roborev-insights-scope-v1:")
+	reloaded, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusDone, reloaded.Status)
+	_, ok := prompt.DecodeInsightsScope(reloaded.Prompt)
+	assert.True(t, ok, "persisted prompt must keep scope header for future prior-insights recovery")
+}
+
+func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+
+	repoDir := filepath.Join(tmpDir, "repo")
+	testutil.InitTestGitRepo(t, repoDir)
+	mainRoot, err := gitpkg.GetMainRepoRoot(repoDir)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(mainRoot)
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	addPrior := func(branchCol string, scope *prompt.InsightsScope, finished time.Time, output string) int64 {
+		t.Helper()
+		p := "plain legacy insights prompt"
+		if scope != nil {
+			p = prompt.EncodeInsightsScope(*scope, "insights body")
+		}
+		j, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: repo.ID, GitRef: "insights", Branch: branchCol, Agent: "test",
+			JobType: storage.JobTypeInsights, Prompt: p,
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("worker")
+		require.NoError(t, err)
+		require.Equal(t, j.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(j.ID, "test", output))
+		_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ? WHERE id = ?`,
+			finished.Format(time.RFC3339Nano), j.ID)
+		require.NoError(t, err)
+		return j.ID
+	}
+
+	// Older matching main run WITH a suggestion (window overlaps current 30d window).
+	priorSince := now.Add(-35 * 24 * time.Hour)
+	priorAsOf := now.Add(-5 * 24 * time.Hour)
+	olderWithSuggestion := addPrior("main",
+		&prompt.InsightsScope{Branch: "main", Since: priorSince, AsOf: priorAsOf},
+		priorAsOf.Add(time.Minute),
+		"## 5. Suggested Guideline Additions\n\n```guideline\nAlways wrap errors with context.\n```\n",
+	)
+	// Newer matching main run with NO suggestion ("No guideline change recommended").
+	addPrior("main",
+		&prompt.InsightsScope{Branch: "main", Since: now.Add(-32 * 24 * time.Hour), AsOf: now.Add(-2 * 24 * time.Hour)},
+		now.Add(-2*24*time.Hour+time.Minute),
+		"## 5. Suggested Guideline Additions\n\nNo guideline change recommended.\n",
+	)
+	// Even newer run on a DIFFERENT branch ("feature") with a suggestion.
+	addPrior("feature",
+		&prompt.InsightsScope{Branch: "feature", Since: now.Add(-10 * 24 * time.Hour), AsOf: now.Add(-time.Hour)},
+		now.Add(-time.Hour+time.Minute),
+		"## 5. Suggested Guideline Additions\n\n```guideline\nFeature-only rule.\n```\n",
+	)
+
+	// Add one review completed AFTER priorAsOf so the disjoint post-prior window has 1 review.
+	postJob := enqueueCompletedInsightsReviewJob(t, db, repo.ID, "post-sha", "main", storage.JobTypeReview, failingInsightsOutput("Post finding"))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET finished_at = ?, enqueued_at = ? WHERE id = ?`,
+		now.Add(-time.Hour).Format(time.RFC3339Nano), now.Add(-2*time.Hour).Format(time.RFC3339Nano), postJob.ID)
+	require.NoError(t, err)
+
+	// Should skip both the newer feature run and the newer empty-suggestion main run,
+	// recovering olderWithSuggestion plus a disjoint post-prior window.
+	prior, err := server.fetchPriorInsights(t.Context(), mainRoot, "main", now.Add(-30*24*time.Hour), now)
+	require.NoError(t, err)
+	require.NotNil(t, prior)
+	assert.Equal(olderWithSuggestion, prior.JobID)
+	assert.Equal("Always wrap errors with context.", prior.Suggestion)
+	require.NotNil(t, prior.Baseline)
+	require.NotNil(t, prior.PostPrior)
+	assert.Equal(1, prior.PostPrior.LogicalReviews)
+
+	// Legacy headerless run matches by Branch column and leaves Baseline nil.
+	legacyID := addPrior("release", nil, now.Add(-3*time.Hour),
+		"## 5. Suggested Guideline Additions\n\n```guideline\nLegacy release rule.\n```\n")
+	legacyPrior, err := server.fetchPriorInsights(t.Context(), mainRoot, "release", now.Add(-30*24*time.Hour), now)
+	require.NoError(t, err)
+	require.NotNil(t, legacyPrior)
+	assert.Equal(legacyID, legacyPrior.JobID)
+	assert.Equal("Legacy release rule.", legacyPrior.Suggestion)
+	assert.Nil(legacyPrior.Baseline)
 }

@@ -300,3 +300,56 @@ func TestSummaryFindingRequest(t *testing.T) {
 	assert.Contains(t, query, "findings=true")
 	assert.NotContains(t, query, "by=")
 }
+
+func TestPrintMemberFindingSummary(t *testing.T) {
+	assert := assert.New(t)
+	cmd := summaryCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+
+	// Single repo: omit Repo column; show spend + lower bound + skipped panel note.
+	single := &storage.FindingStats{
+		GroupBy:           "member",
+		LogicalReviews:    2,
+		StructuredReviews: 2,
+		Members: &storage.MemberStats{
+			SkippedPanelRuns: 1,
+			Rows: []storage.MemberStatsRow{{
+				RepoPath: "/synthetic/alpha", PanelName: "careful", MemberName: "correctness",
+				Runs: 2, AttributedRuns: 1, SkippedRuns: 1, StructuredRuns: 1, FindingsRaised: 3,
+				Cited: 2, Agreed: 1, Solo: 1,
+				Cost:         storage.CostAggregate{TotalUSD: 1.50, JobsTotal: 2, JobsWithCost: 1},
+				CostPerCited: new(0.75),
+			}},
+		},
+	}
+	printFindingSummary(cmd, single)
+	text := out.String()
+	assert.Contains(text, "Panel member contribution")
+	assert.Contains(text, "Excluded 1 panel run(s)")
+	assert.NotContains(text, "  Repo\t")
+	assert.NotContains(text, "alpha")
+	assert.Contains(text, "careful")
+	assert.Contains(text, "correctness")
+	assert.Contains(text, "≥$1.50 (1/2 priced)")
+	assert.Contains(text, "≥$0.75 (1/2 priced)")
+	assert.Contains(text, "volume, not confirmed outcomes")
+
+	// Multi-repo without usable spend: show disambiguated Repo column, omit spend columns.
+	out.Reset()
+	multi := &storage.FindingStats{
+		GroupBy: "member",
+		Members: &storage.MemberStats{
+			Rows: []storage.MemberStatsRow{
+				{RepoPath: "/synthetic/team-a/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
+				{RepoPath: "/synthetic/team-b/app", PanelName: "p", MemberName: "m", Runs: 1, AttributedRuns: 1},
+			},
+		},
+	}
+	printFindingSummary(cmd, multi)
+	text = out.String()
+	assert.Contains(text, "team-a/app")
+	assert.Contains(text, "team-b/app")
+	assert.NotContains(text, "Member spend")
+	assert.NotContains(text, "Cost/cited")
+}
