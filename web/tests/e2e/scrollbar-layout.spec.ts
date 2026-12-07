@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Locator } from "@playwright/test";
 
-import { openReview, openReviews } from "./support";
+import { jobRow, openReview, openReviews } from "./support";
 
 // Headless Chromium hides scrollbars by default, which would mask a
 // regression back to classic layout-consuming scrollbars.
@@ -266,6 +266,105 @@ test("keeps the public site header in place between short and long pages", async
   expect(await overflows(root)).toBe(true);
   expect(await left(wordmark)).toBe(shortPageX);
 });
+
+test(
+  "keeps review content reachable at the minimum dock height",
+  { tag: "@local-session" },
+  async ({ page, context }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const command = `codex exec ${"--option value ".repeat(80)}end`;
+    await page.route("**/api/jobs?**", async (route) => {
+      const response = await route.fetch();
+      const result = await response.json();
+      for (const job of result.jobs ?? []) {
+        if (job.id === 54) job.command_line = command;
+      }
+      await route.fulfill({ response, json: result });
+    });
+    await openReview(page, 54);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const handle = drawer.getByRole("separator", { name: "Review details" });
+    await handle.focus();
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowDown");
+    await expect(drawer).toHaveCSS("height", "200px");
+    await expect(drawer.getByText("Reasoning: thorough")).toBeInViewport();
+    await expect(
+      drawer.getByText("correctness", { exact: true }),
+    ).toBeInViewport();
+    const body = drawer.locator(".kit-bottom-dock__body");
+    await expect(body).toBeVisible();
+    await expect(drawer.getByText("Summary", { exact: true })).toBeInViewport();
+    const bounds = await drawer.evaluate((element) => {
+      const box = (selector: string) =>
+        element.querySelector(selector)!.getBoundingClientRect().toJSON();
+      return {
+        header: box(".kit-bottom-dock__header"),
+        command: box(".command-frame"),
+        tab: box(".tab-bar"),
+        body: box(".kit-bottom-dock__body"),
+        footer: box(".kit-bottom-dock__footer"),
+      };
+    });
+    expect(bounds.command.bottom).toBeLessThanOrEqual(bounds.tab.top);
+    expect(bounds.tab.bottom).toBeLessThanOrEqual(bounds.body.top);
+    await expect(
+      drawer.getByRole("button", { name: "Close Review", exact: true }),
+    ).toBeVisible();
+    const row = drawer.getByRole("button", {
+      name: `Copy command: ${command}`,
+    });
+    await row.focus();
+    await page.keyboard.press("Enter");
+    const feedback = row.locator(".kit-copy-command__status-content");
+    await expect(feedback).toHaveText("Copied");
+    await expect(feedback).toBeInViewport();
+    await drawer
+      .getByRole("button", { name: "Close Review", exact: true })
+      .click();
+    await expect(
+      drawer.getByRole("button", { name: "Reopen", exact: true }),
+    ).toBeVisible();
+  },
+);
+
+test(
+  "starts a newly selected command at its beginning",
+  { tag: "@local-session" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    const first = `codex exec ${"--first value ".repeat(80)}end`;
+    const second = `codex exec ${"--second value ".repeat(80)}end`;
+    await page.route("**/api/jobs?**", async (route) => {
+      const response = await route.fetch();
+      const result = await response.json();
+      for (const job of result.jobs ?? []) {
+        if (job.id === 53) job.command_line = first;
+        if (job.id === 52) job.command_line = second;
+      }
+      await route.fulfill({ response, json: result });
+    });
+    await openReview(page, 53);
+    const drawer = page.getByRole("region", { name: "Review details" });
+    const scroll = drawer.locator(".command-scroll");
+    await expect(
+      drawer.getByRole("button", { name: `Copy command: ${first}` }),
+    ).toBeVisible();
+    await scroll.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    expect(
+      await scroll.evaluate((element) => element.scrollTop),
+    ).toBeGreaterThan(0);
+    await jobRow(page, 52).click();
+    await expect(
+      drawer.getByRole("button", { name: `Copy command: ${second}` }),
+    ).toBeVisible();
+    await expect
+      .poll(() => scroll.evaluate((element) => element.scrollTop))
+      .toBe(0);
+  },
+);
 
 test(
   "keeps the review usable with a long command on a narrow screen",
