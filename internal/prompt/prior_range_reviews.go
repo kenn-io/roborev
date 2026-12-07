@@ -17,6 +17,7 @@ import (
 const PriorRangeReviewsFilePathPlaceholder = "/tmp/roborev prior range reviews placeholder"
 
 type priorRangeReview struct {
+	Source   *storage.Review           `xml:"-"`
 	Range    string                    `xml:"range,attr"`
 	Agent    string                    `xml:"agent,attr"`
 	When     string                    `xml:"created-at,attr"`
@@ -41,7 +42,11 @@ func (b *Builder) priorRangeReviewsForRef(rangeRef string, limit int) []priorRan
 	if err != nil {
 		return nil
 	}
-	return b.priorRangeReviewViews(start, rangeRef, commits, limit)
+	views := b.priorRangeReviewViews(start, rangeRef, commits, limit)
+	for i := range views {
+		views[i].Output = b.kataReplies.Decorate(b.context(), views[i].Source).Output
+	}
+	return views
 }
 
 func (b *Builder) writePriorRangeReviewsSnapshot(reviews []priorRangeReview, target SnapshotTarget) (string, func(), error) {
@@ -148,6 +153,7 @@ func (b *Builder) priorRangeReviewViews(
 				continue
 			}
 			view := priorRangeReview{
+				Source: review,
 				Range:  gitrepo.ShortSHA(resolvedStart) + ".." + gitrepo.ShortSHA(resolvedEnd),
 				Agent:  review.Agent,
 				When:   review.CreatedAt.Format("2006-01-02 15:04"),

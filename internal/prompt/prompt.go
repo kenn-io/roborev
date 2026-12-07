@@ -92,6 +92,7 @@ type Builder struct {
 	planSkillRoot  string
 	repoID         int64
 	kataClient     kata.Client
+	kataReplies    *KataContextCache
 	sessionContext bool
 	// structuredOutput appends the JSON output instruction to built-in
 	// review prompts when the agent will return schema-constrained findings.
@@ -191,6 +192,14 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
 	next := *b
 	next.kataClient = client
+	return &next
+}
+
+// WithKataReplies returns a builder that adds each included source review's
+// current Kata discussion. Builder copies share the cache.
+func (b *Builder) WithKataReplies(cache *KataContextCache) *Builder {
+	next := *b
+	next.kataReplies = cache
 	return &next
 }
 
@@ -1413,6 +1422,12 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 
 	attempts := make([]reviewAttemptContext, 0, len(reviews))
 	for _, review := range reviews {
+		// Stored attempts lack the UUID and job a Kata read needs.
+		if b.kataReplies != nil {
+			if full, err := b.db.GetReviewByJobIDContext(b.context(), review.JobID); err == nil {
+				review = *b.kataReplies.Decorate(b.context(), full)
+			}
+		}
 		attempt := reviewAttemptContext{Review: review}
 		if review.JobID > 0 {
 			responses, err := b.db.GetCommentsForJob(review.JobID)
@@ -1452,6 +1467,7 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 			contexts = append(contexts, HistoricalReviewContext{SHA: sha})
 			continue
 		}
+		review = b.kataReplies.Decorate(b.context(), review)
 		ctx := HistoricalReviewContext{SHA: sha, Review: review}
 		if review.JobID > 0 {
 			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
