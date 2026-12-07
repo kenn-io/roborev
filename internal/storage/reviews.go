@@ -902,6 +902,17 @@ func (db *DB) GetReviewKataPublication(ctx context.Context, jobID int64) (KataPu
 	return KataPublicationState{Policy: policy.String, IssueUID: issueUID.String}, nil
 }
 
+// GetReviewKataPublicationByUUID returns the local Kata publication state for
+// jobID only if the current review row still carries reviewUUID.
+func (db *DB) GetReviewKataPublicationByUUID(ctx context.Context, jobID int64, reviewUUID uuid.UUID) (KataPublicationState, error) {
+	var policy, issueUID sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT kata_policy, kata_issue_uid FROM reviews WHERE job_id = ? AND uuid = ?`, jobID, reviewUUID.String()).Scan(&policy, &issueUID)
+	if err != nil {
+		return KataPublicationState{}, err
+	}
+	return KataPublicationState{Policy: policy.String, IssueUID: issueUID.String}, nil
+}
+
 // SetReviewKataPublication updates the local Kata publication columns for
 // jobID and reviewUUID, preserving any existing non-empty value when the
 // argument is empty. Matching reviewUUID prevents a concurrent rerun from

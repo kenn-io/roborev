@@ -53,16 +53,29 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 					Handle:   "c:000001",
 					Author:   "roborev",
 					Teammate: "roborev",
-					Replies: []kata.FindingReply{{
-						UID:       "C0000000000000000000000002",
-						Handle:    "c:000002",
-						Author:    "alice\x1b[2J",
-						Teammate:  "alice-bot",
-						Kind:      "refute",
-						Body:      "Guarded upstream\x1b[31m!",
-						CreatedAt: edited,
-						EditedAt:  &edited,
-					}},
+					Body:     "### 1. High\n\n**Location:** auth.go:42\n\n**Problem:** Missing nil check\x1b[31m.\n\n<!-- roborev:v1 review=11111111-1111-1111-1111-111111111111 n=0 -->",
+					Replies: []kata.FindingReply{
+						{
+							UID:        "C0000000000000000000000002",
+							Handle:     "c:000002",
+							Author:     "alice\x1b[2J",
+							Teammate:   "alice-bot",
+							Kind:       "refute",
+							ReplyToUID: "C0000000000000000000000001",
+							Body:       "Guarded upstream\x1b[31m!",
+							CreatedAt:  edited,
+							EditedAt:   &edited,
+						},
+						{
+							UID:        "C0000000000000000000000003",
+							Handle:     "c:000003",
+							Author:     "bob",
+							Kind:       "refute",
+							ReplyToUID: "C0000000000000000000000002",
+							Body:       "Bypassed on websocket route.",
+							CreatedAt:  edited,
+						},
+					},
 				}},
 			})
 			return true
@@ -74,7 +87,10 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 	assert.Contains(t, stdout, "Status: complete")
 	assert.Contains(t, stdout, "Issue: reviews#n001 (I0000000000000000000000001)")
 	assert.Contains(t, stdout, "Finding 1: complete c:000001")
+	assert.Contains(t, stdout, "**Location:** auth.go:42")
+	assert.NotContains(t, stdout, "<!-- roborev:v1")
 	assert.Contains(t, stdout, "Kata refute by alice/alice-bot c:000002")
+	assert.Contains(t, stdout, "Kata refute by bob c:000003 (C0000000000000000000000003) [in reply to c:000002]")
 	assert.Contains(t, stdout, "[edited]")
 	assert.NotContains(t, stdout, "\x1b[", "ANSI escape sequences must be stripped from untrusted Kata fields")
 

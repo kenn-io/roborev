@@ -191,7 +191,7 @@ func TestPublicationE2E(t *testing.T) {
 		Actor: new(kata.WriteActor), Teammate: &teammate,
 		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: "too short",
 	}
-	_, err = unbound.CreateComment(ctx, projectID, found.UID, shortReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", shortReq.Body))
+	_, err = unbound.CreateComment(ctx, projectID, found.UID, shortReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", shortReq.Body, false))
 	require.Error(t, err)
 
 	// Real Kata accepts an evidence-bearing refute and deduplicates exact retries.
@@ -200,7 +200,7 @@ func TestPublicationE2E(t *testing.T) {
 		Actor: new(kata.WriteActor), Teammate: &teammate,
 		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: evidence,
 	}
-	key := kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", evidence)
+	key := kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", evidence, false)
 	posted, err := unbound.CreateComment(ctx, projectID, found.UID, refuteReq, key)
 	require.NoError(t, err)
 	assert.True(t, posted.Changed)
@@ -216,11 +216,11 @@ func TestPublicationE2E(t *testing.T) {
 		Actor: new(kata.WriteActor), Teammate: &teammate,
 		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: second,
 	}
-	_, err = unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second))
+	_, err = unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second, false))
 	require.Error(t, err)
 
 	dupReq.Force = new(true)
-	forced, err := unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second+"-f"))
+	forced, err := unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second, true))
 	require.NoError(t, err)
 	assert.True(t, forced.Changed)
 }

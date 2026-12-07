@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -255,6 +256,13 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 			fmt.Fprint(out, ")")
 		}
 		fmt.Fprintln(out)
+		if root.Body != nil {
+			if body := sanitizeSearchExcerpt(kata.StripFindingMarker(*root.Body)); body != "" {
+				for line := range strings.SplitSeq(body, "\n") {
+					fmt.Fprintf(out, "  %s\n", line)
+				}
+			}
+		}
 		if len(root.Backlinks) > 0 {
 			safeLinks := make([]string, len(root.Backlinks))
 			for i, bl := range root.Backlinks {
@@ -262,14 +270,38 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 			}
 			fmt.Fprintf(out, "  Backlinks: %s\n", strings.Join(safeLinks, ", "))
 		}
+		rootUID := ""
+		if root.UID != nil {
+			rootUID = *root.UID
+		}
+		parentLabels := make(map[string]string, len(root.Replies)+1)
+		for _, r := range root.Replies {
+			if r.UID != "" {
+				label := sanitizeSearchSingleLine(r.UID)
+				if r.Handle != nil && *r.Handle != "" {
+					label = sanitizeSearchSingleLine(*r.Handle)
+				}
+				parentLabels[strings.ToLower(r.UID)] = label
+			}
+		}
 		for _, reply := range root.Replies {
-			renderKataReply(out, "  ", reply)
+			renderKataReply(out, "  ", reply, rootUID, parentLabels)
 		}
 	}
 	if len(resp.GeneralComments) > 0 {
 		fmt.Fprintln(out, "\nGeneral comments:")
+		generalLabels := make(map[string]string, len(resp.GeneralComments))
 		for _, c := range resp.GeneralComments {
-			renderKataReply(out, "  ", c)
+			if c.UID != "" {
+				label := sanitizeSearchSingleLine(c.UID)
+				if c.Handle != nil && *c.Handle != "" {
+					label = sanitizeSearchSingleLine(*c.Handle)
+				}
+				generalLabels[strings.ToLower(c.UID)] = label
+			}
+		}
+		for _, c := range resp.GeneralComments {
+			renderKataReply(out, "  ", c, "", generalLabels)
 		}
 	}
 	if resp.Message != nil && strings.TrimSpace(*resp.Message) != "" {
@@ -277,7 +309,7 @@ func renderKataDiscussion(out io.Writer, resp *generated.KataDiscussionResponse)
 	}
 }
 
-func renderKataReply(out io.Writer, indent string, reply generated.FindingReply) {
+func renderKataReply(out io.Writer, indent string, reply generated.FindingReply, rootUID string, parentLabels map[string]string) {
 	kind := "reply"
 	if reply.Kind != nil && *reply.Kind != "" {
 		kind = sanitizeSearchSingleLine(*reply.Kind)
@@ -291,6 +323,13 @@ func renderKataReply(out io.Writer, indent string, reply generated.FindingReply)
 		fmt.Fprintf(out, " %s", sanitizeSearchSingleLine(*reply.Handle))
 	}
 	fmt.Fprintf(out, " (%s)", sanitizeSearchSingleLine(reply.UID))
+	if reply.ReplyToUID != nil && *reply.ReplyToUID != "" && !strings.EqualFold(*reply.ReplyToUID, rootUID) {
+		parent := parentLabels[strings.ToLower(*reply.ReplyToUID)]
+		if parent == "" {
+			parent = sanitizeSearchSingleLine(*reply.ReplyToUID)
+		}
+		fmt.Fprintf(out, " [in reply to %s]", parent)
+	}
 	if reply.EditedAt != nil {
 		fmt.Fprint(out, " [edited]")
 	}

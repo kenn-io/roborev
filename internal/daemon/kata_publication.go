@@ -339,7 +339,7 @@ func postKataReply(
 	if force {
 		commentReq.Force = new(true)
 	}
-	key := kata.ReplyIdempotencyKey(shown.Issue.UID, target.UID, teammate, string(kind), body)
+	key := kata.ReplyIdempotencyKey(shown.Issue.UID, target.UID, teammate, string(kind), body, force)
 	posted, err := apiClient.CreateComment(ctx, shown.Issue.ProjectID, shown.Issue.UID, commentReq, key)
 	if err != nil {
 		return KataCommentResponse{}, err
@@ -418,8 +418,11 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		return KataDiscussionResponse{}, err
 	}
 
-	localState, err := s.db.GetReviewKataPublication(ctx, jobID)
+	localState, err := s.db.GetReviewKataPublicationByUUID(ctx, jobID, reviewID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return KataDiscussionResponse{}, fmt.Errorf("%w: review changed while publishing", kata.ErrConflict)
+		}
 		return KataDiscussionResponse{}, fmt.Errorf("read local kata publication state: %w", err)
 	}
 	if localState.Policy != "" && localState.Policy != policy {
@@ -470,7 +473,7 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 			}
 			return KataDiscussionResponse{}, err
 		}
-		if err := verifyIssueMatchesPublication(shown.Issue, projectID, policy); err != nil {
+		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
 			return KataDiscussionResponse{}, err
 		}
 	} else {
@@ -515,7 +518,7 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		if err != nil {
 			return KataDiscussionResponse{}, err
 		}
-		if err := verifyIssueMatchesPublication(shown.Issue, projectID, policy); err != nil {
+		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
 			return KataDiscussionResponse{}, err
 		}
 	}
@@ -833,9 +836,12 @@ func checkPublishEligibility(job *storage.ReviewJob, review *storage.Review, doc
 	return nil
 }
 
-func verifyIssueMatchesPublication(issue gen.ShowIssueOut, expectedProjectID int64, expectedPolicy string) error {
+func verifyIssueMatchesPublication(issue gen.ShowIssueOut, expectedReviewID uuid.UUID, expectedProjectID int64, expectedPolicy string) error {
 	if issue.ProjectID != expectedProjectID {
 		return fmt.Errorf("%w: Kata issue %s is in a different project", kata.ErrConflict, issue.ShortID)
+	}
+	if got, ok := issue.Metadata[kata.MetaReviewUUID].(string); ok && got != "" && !strings.EqualFold(got, expectedReviewID.String()) {
+		return fmt.Errorf("%w: Kata issue %s belongs to a different review (%s)", kata.ErrConflict, issue.ShortID, got)
 	}
 	if got, ok := issue.Metadata[kata.MetaPolicy].(string); ok && got != "" && got != expectedPolicy {
 		return fmt.Errorf("%w: Kata issue %s was published with policy %q, not %q", kata.ErrConflict, issue.ShortID, got, expectedPolicy)

@@ -342,12 +342,16 @@ func FindingIdempotencyKey(reviewUUID uuid.UUID, position int) string {
 }
 
 // ReplyIdempotencyKey derives a deterministic Kata idempotency key from the
-// reply's target, teammate, kind, and body so rerunning the exact same command
-// replays cleanly within Kata's 7-day idempotency window without colliding
-// across teammates.
-func ReplyIdempotencyKey(issueUID, targetUID, teammate, kind, body string) string {
+// reply's target, teammate, kind, body, and force flag so rerunning the exact
+// same command replays cleanly within Kata's 7-day idempotency window without
+// colliding across teammates or between non-forced and forced overrides.
+func ReplyIdempotencyKey(issueUID, targetUID, teammate, kind, body string, force bool) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s", strings.ToLower(issueUID), strings.ToLower(targetUID), teammate, kind, body)
+	forceTag := ""
+	if force {
+		forceTag = "force"
+	}
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s", strings.ToLower(issueUID), strings.ToLower(targetUID), teammate, kind, forceTag, body)
 	return "roborev:reply:" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
@@ -404,6 +408,12 @@ func BuildFindingCommentBody(reviewUUID uuid.UUID, position int, finding structu
 }
 
 var findingMarkerRE = regexp.MustCompile(`<!--\s*roborev:v1\s+review=([0-9a-fA-F-]+)\s+n=(-?\d+)\s*-->`)
+
+// StripFindingMarker removes the internal roborev HTML correlation comment from
+// a finding root body for human-readable display.
+func StripFindingMarker(body string) string {
+	return strings.TrimSpace(findingMarkerRE.ReplaceAllString(body, ""))
+}
 
 // ParseFindingMarker extracts the single roborev finding marker from a comment
 // body. It returns ok=false when no marker exists and err!=nil when a comment

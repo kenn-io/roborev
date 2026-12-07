@@ -151,7 +151,11 @@ independent because the user starts each teammate in a separate session.
    queued reviews (treat an omitted `job.source` as empty, not missing
    metadata). If the review is an unstructured historical review, the ref is
    dirty, or no commit matches the reviewed changes, stop: the user commits and
-   requests a new review. Lead searches with
+   requests a new review. If the repo publishes individual finding comments
+   (`findings = "comments"`), lead first runs `roborev kata show <id> --json`:
+   when `state` is `"complete"`, use that `issue_uid` and its `roots` directly
+   (if `state` is `"partial"` or `"deleted"`, stop and report). Otherwise
+   (legacy issue-body hooks), lead searches with
    `kata --teammate=lead search '<first 7 characters of the SHA>' --lexical --label review-finding --agent`,
    repeating it with `--cursor '<next_cursor>'` until the result has no
    `next_cursor`, opens each match with
@@ -167,7 +171,10 @@ independent because the user starts each teammate in a separate session.
    identity metadata (including `panel` on a panel synthesis job) is missing,
    stop and report; never guess.
 2. `<result>` is the top-level `uuid`; if absent, use
-   `<id>-<job_id>-<full-reviewed-SHA>` from the same JSON. The issue body may be
+   `<id>-<job_id>-<full-reviewed-SHA>` from the same JSON. When step 1 obtained
+   complete published `roots` from `roborev kata show <id> --json` (under
+   `findings = "comments"`), reuse each root comment's `handle` (or `uid`)
+   directly without posting duplicate roots. Otherwise, the issue body may be
    truncated, so lead posts one root per finding from the full output, where
    `<n>` is the finding's number (`### <n>.`) among every stored finding. Lead
    writes `finding-<n>.md`, and other scratch files, outside the reviewed

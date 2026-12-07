@@ -95,7 +95,7 @@ func TestPublicationFlowAndTypedReplies(t *testing.T) {
 		Actor: new(WriteActor), Teammate: &teammate,
 		ReplyTo: &target1.UID, Kind: new(gen.Refute), Body: evidence,
 	}
-	replyKey := ReplyIdempotencyKey(created.Issue.UID, target1.UID, teammate, "refute", evidence)
+	replyKey := ReplyIdempotencyKey(created.Issue.UID, target1.UID, teammate, "refute", evidence, false)
 	refuted, err := apiClient.CreateComment(t.Context(), projectID, created.Issue.UID, refuteReq, replyKey)
 	require.NoError(t, err)
 	assert.True(t, refuted.Changed)
@@ -187,10 +187,12 @@ func TestAnalyzeThreadAnomaliesAndBodyLimit(t *testing.T) {
 		assert.Equal(t, "attacker", a.GeneralComments[0].Author)
 	})
 
-	t.Run("reply idempotency keys differ across teammates", func(t *testing.T) {
-		k1 := ReplyIdempotencyKey("I1", "C1", "alice", "confirm", "Reproduced on main with TestSessionNil.")
-		k2 := ReplyIdempotencyKey("I1", "C1", "bob", "confirm", "Reproduced on main with TestSessionNil.")
+	t.Run("reply idempotency keys differ across teammates and force overrides", func(t *testing.T) {
+		k1 := ReplyIdempotencyKey("I1", "C1", "alice", "confirm", "Reproduced on main with TestSessionNil.", false)
+		k2 := ReplyIdempotencyKey("I1", "C1", "bob", "confirm", "Reproduced on main with TestSessionNil.", false)
+		k3 := ReplyIdempotencyKey("I1", "C1", "alice", "confirm", "Reproduced on main with TestSessionNil.", true)
 		assert.NotEqual(t, k1, k2)
+		assert.NotEqual(t, k1, k3)
 	})
 
 	t.Run("summary policy discloses no finding details", func(t *testing.T) {

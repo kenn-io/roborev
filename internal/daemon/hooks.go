@@ -754,15 +754,20 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 	}
 
 	findingsMode := strings.TrimSpace(hook.Findings)
-	if event.Type == "review.completed" && (findingsMode == config.KataFindingsComments || findingsMode == config.KataFindingsSummary) {
-		if hr.onKataPublish != nil {
-			// Run under the daemon-lifetime hook context rather than a 30s timeout
-			// so multi-finding publications finish cleanly.
-			hr.onKataPublish(hr.shellCtx, hook, event, workdir)
+	if findingsMode == config.KataFindingsComments || findingsMode == config.KataFindingsSummary {
+		if event.Source == storage.JobSourceCI || event.Source == storage.JobSourceCIBranch || event.Source == storage.JobSourceRebuttal {
 			return
 		}
-		hr.logger.Printf("kata hook (job %d): structured findings publication is unavailable", event.JobID)
-		return
+		if event.Type == "review.completed" {
+			if hr.onKataPublish != nil {
+				// Run under the daemon-lifetime hook context rather than a 30s timeout
+				// so multi-finding publications finish cleanly.
+				hr.onKataPublish(hr.shellCtx, hook, event, workdir)
+				return
+			}
+			hr.logger.Printf("kata hook (job %d): structured findings publication is unavailable", event.JobID)
+			return
+		}
 	}
 
 	client := hr.newKataClient(workdir)

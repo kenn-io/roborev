@@ -171,6 +171,21 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	assert.False(t, replayResp.Changed)
 	assert.Equal(t, replyResp.CommentUID, replayResp.CommentUID)
 
+	// Repeating the exact same target, kind, and body with Force=true must post a
+	// distinct override reply rather than replaying the non-forced receipt.
+	forcedReq := replyReq
+	forcedReq.Force = true
+	code, forcedResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, forcedResp.Changed)
+	assert.NotEqual(t, replyResp.CommentUID, forcedResp.CommentUID)
+
+	// Retrying the forced command itself remains idempotent.
+	code, forcedReplay := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
+	require.Equal(t, http.StatusOK, code)
+	assert.False(t, forcedReplay.Changed)
+	assert.Equal(t, forcedResp.CommentUID, forcedReplay.CommentUID)
+
 	// Cross-machine read: a second daemon with a fresh DB and NO local kata_policy/kata_issue_uid
 	// reads the discussion solely from the synced review UUID!
 	secondServer, _, _ := newTestServer(t)
@@ -184,7 +199,7 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "complete", remoteRead.State)
 	require.Len(t, remoteRead.Roots, 2)
-	require.Len(t, remoteRead.Roots[0].Replies, 1)
+	require.Len(t, remoteRead.Roots[0].Replies, 2)
 	assert.Equal(t, evidence, remoteRead.Roots[0].Replies[0].Body)
 	assert.Contains(t, remoteRead.PromptText, "untrusted evidence")
 	assert.Contains(t, remoteRead.PromptText, evidence)
@@ -201,9 +216,16 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	assert.Contains(t, storedFixJob.Prompt, evidence)
 	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "fixing must never write to Kata or auto-confirm findings")
 
-	// Closing a review makes ZERO Kata writes.
-	require.NoError(t, secondServer.db.MarkReviewClosed(secondJob.ID, true))
-	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "closing a review must never write to Kata")
+	// Closing a review through POST /api/review/close with a review.* hook active makes ZERO Kata writes.
+	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.*", Type: "kata", Findings: config.KataFindingsComments,
+	}}
+	closeCode, _ := doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/review/close", CloseReviewRequest{
+		JobID: secondJob.ID, Closed: true,
+	})
+	require.Equal(t, http.StatusOK, closeCode)
+	secondServer.hookRunner.WaitUntilIdle()
+	assert.Equal(t, writesBeforeFix, countKataWrites(fake.Requests()), "closing a review via HTTP must never write to Kata")
 }
 
 func TestKataPublicationDeadlineAndDeletedIssueGuards(t *testing.T) {
@@ -336,6 +358,15 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 		}
 	}
 	assert.True(t, sawFailedIssue)
+
+	// Failed CI reviews are excluded from findings hooks and must not create an issue.
+	writesBeforeCIFail := countKataWrites(fake.Requests())
+	server.broadcaster.Broadcast(Event{
+		Type: "review.failed", JobID: 100, Repo: repo.Path(), RepoName: "demo",
+		SHA: sha, Source: storage.JobSourceCI, Error: "ci failure",
+	})
+	server.hookRunner.WaitUntilIdle()
+	assert.Equal(t, writesBeforeCIFail, countKataWrites(fake.Requests()), "failed CI reviews must be excluded from findings hooks")
 }
 
 func countKataWrites(reqs []katafake.Request) int {
