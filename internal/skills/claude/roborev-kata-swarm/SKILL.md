@@ -172,8 +172,8 @@ independent because the user starts each teammate in a separate session.
    paging with `--since` while `comments_truncated` is true. Require its
    `issue.uid` to equal roborev's issue UID. For every finding, require the
    printed handle and UID to identify one root comment and require that comment
-   body to contain that finding section verbatim. A missing finding, summary-
-   only body, UID or handle mismatch, truncated response, edited comment, or
+   body to contain that finding section verbatim. A missing finding, summary-only
+   body, UID or handle mismatch, truncated response, edited comment, or
    non-root comment stops the swarm with a report. The published comment is the
    root. Never post roots.
 
@@ -217,14 +217,11 @@ independent because the user starts each teammate in a separate session.
      --idempotency-key 'swarm:<result>:f<n>' --agent
    ```
 
-   Roots are never edited. A changed finding needs a new review, whose new
-   result gets new roots; outcomes are never carried forward.
-   On the published path, the root is the published comment. Its
-   write `finding-<n>.md` outside the reviewed repository with the finding
-   verbatim and without the `swarm:` first line, and step 3 gives teammates
-   that file and the published handle. Roots
-   are never edited. A changed finding needs a new review, whose new result
-   gets new roots; outcomes are never carried forward.
+   On the published path, the root is the published comment. Lead writes
+   `finding-<n>.md` outside the reviewed repository with the finding verbatim
+   and without a `swarm:` line; step 3 gives teammates that file and the
+   published handle. Roots are never edited: a changed finding needs a new
+   review, whose new result gets new roots; outcomes are never carried forward.
 3. Lead assigns each finding to the teammates for its reviewers. A standalone
    review has one reviewer, its review type (using `default` when
    `job.review_type` is omitted, empty, `default`, `general`, or `review`). A
