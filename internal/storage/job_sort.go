@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
-
-	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // JobSortColumn names a column the job listing can be ordered by. The columns
@@ -190,62 +188,6 @@ var jobElapsedSortExpr = func() string {
 	return "COALESCE(MAX(0, CAST(ROUND((" + end + " - (" + start + ")) * 86400, 3) AS INTEGER)), -1)"
 }()
 
-// jobCostSortExpr is a job's reported USD cost, or -1 when it reports none. A
-// panel synthesis row adds its members' costs.
-var jobCostSortExpr = func() string {
-	cost := func(alias string) string {
-		usage := alias + ".token_usage"
-		return "CASE WHEN json_valid(" + usage + ") THEN CASE WHEN json_type(" + usage + ", '$.has_cost') = 'true'" +
-			" AND json_type(" + usage + ", '$.cost_usd') IN ('integer', 'real')" +
-			" THEN json_extract(" + usage + ", '$.cost_usd') END END"
-	}
-	own := cost("j")
-	members := "(SELECT SUM(" + cost("m") + ") " + jobPanelMembersFrom + ")"
-	return "CASE WHEN " + jobPanelParentCond +
-		" THEN COALESCE((" + own + ") + " + members + ", " + own + ", " + members + ", -1)" +
-		" ELSE COALESCE(" + own + ", -1) END"
-}()
-
-// Finding sort weights rank critical and high findings above any number of
-// medium ones, and medium above any number of low ones, as long as a review
-// has fewer than 10,000 findings of one group.
-const (
-	findingsSortWeightHigh   = 100_000_000
-	findingsSortWeightMedium = 10_000
-)
-
-// jobFindingsSortExpr ranks a job by the finding counts ListJobs reports with
-// WithFindingCounts: critical and high findings first, then medium, then low,
-// grouped as the TUI and web tables show them. A job without counts sorts as
-// -1, below a review with no findings. The conditions follow
-// HasFindingCountsOutput and ReviewFindingCounts.
-var jobFindingsSortExpr = func() string {
-	doc := "rv.structured_output"
-	readable := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('" + strings.Join([]string{
-		JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeGoalReview, JobTypeSynthesis, JobTypeCompact,
-	}, "', '") + "')" +
-		" ELSE j.commit_id IS NOT NULL OR j.git_ref = 'dirty' OR jc.diff_content IS NOT NULL OR instr(j.git_ref, '..') > 0 END"
-	hasCounts := "j.status IN ('" + strings.Join([]string{
-		string(JobStatusDone), string(JobStatusApplied), string(JobStatusRebased),
-	}, "', '") + "')" +
-		" AND COALESCE(j.error, '') = '' AND (" + readable + ")" +
-		" AND json_valid(" + doc + ") AND json_type(" + doc + ", '$.legacy') IS NULL" +
-		" AND COALESCE(json_extract(" + doc + ", '$.verdict'), '') != '" + structuredreview.VerdictUnableToReview + "'"
-	// Decoding trims and lowercases a severity and rejects a finding without a
-	// known severity, a problem, or a fix, which leaves the review without
-	// counts.
-	trimmed := func(field string) string {
-		return "CASE WHEN f.type = 'object' THEN trim(f.value ->> '" + field + "', ' ' || char(9, 10, 11, 12, 13)) END"
-	}
-	weight := fmt.Sprintf("CASE lower(%[3]s) WHEN 'critical' THEN %[1]d WHEN 'high' THEN %[1]d"+
-		" WHEN 'medium' THEN %[2]d WHEN 'low' THEN 1 END",
-		findingsSortWeightHigh, findingsSortWeightMedium, trimmed("severity"))
-	invalid := "(" + weight + ") IS NULL OR COALESCE(" + trimmed("problem") + ", '') = '' OR COALESCE(" + trimmed("fix") + ", '') = ''"
-	total := "(SELECT CASE WHEN MAX(" + invalid + ") THEN -1 ELSE COALESCE(SUM(" + weight + "), 0) END" +
-		" FROM json_each(" + doc + ", '$.findings') f)"
-	return "CASE WHEN " + hasCounts + " THEN " + total + " ELSE -1 END"
-}()
-
 func sqlParseVerdict(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	switch v := args[0].(type) {
 	case nil:
@@ -256,5 +198,19 @@ func sqlParseVerdict(_ *sqlite.FunctionContext, args []driver.Value) (driver.Val
 		return string(ParseVerdict(string(v))), nil
 	default:
 		return nil, fmt.Errorf("roborev_parse_verdict: unsupported argument type %T", v)
+	}
+}
+
+// sqlV26NormalizeFinding freezes migration 26's Unicode normalization.
+func sqlV26NormalizeFinding(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	switch value := args[0].(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return strings.ToLower(strings.TrimSpace(value)), nil
+	case []byte:
+		return strings.ToLower(strings.TrimSpace(string(value))), nil
+	default:
+		return nil, fmt.Errorf("roborev_v26_normalize_finding: unsupported argument type %T", value)
 	}
 }

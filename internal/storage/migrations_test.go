@@ -465,7 +465,7 @@ func TestJobSortKeysMigrationBackfill(t *testing.T) {
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort", 2)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', started_at = '2026-01-01 00:00:00', finished_at = '2026-01-01 00:01:00', token_usage = '{"has_cost":true,"cost_usd":1.5}' WHERE id = ?`, jobs[0].ID)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, jobs[0].ID, sortDoc("high"))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, jobs[0].ID, sortDoc("\u00a0high\u2003"))
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done' WHERE id=?`, jobs[1].ID)
 	require.NoError(t, err)
@@ -483,7 +483,7 @@ func TestJobSortKeysMigrationBackfill(t *testing.T) {
 		assert.Equal(t, "F", verdict)
 		assert.Equal(t, 1, closed)
 		assert.InDelta(t, 1.5, cost, 0.00001)
-		assert.Equal(t, findingsSortWeightHigh, findings)
+		assert.Equal(t, 100_000_000, findings)
 		assert.Equal(t, 60, elapsed)
 		require.NoError(t, migrateJobSortKeys(t.Context(), db))
 	}

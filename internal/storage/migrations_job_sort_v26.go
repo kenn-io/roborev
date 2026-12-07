@@ -86,9 +86,9 @@ var v26FindingsSortExpr = func() string {
 	// known severity, a problem, or a fix, which leaves the review without
 	// counts.
 	trimmed := func(field string) string {
-		return "CASE WHEN f.type = 'object' THEN trim(f.value ->> '" + field + "', ' ' || char(9, 10, 11, 12, 13)) END"
+		return "CASE WHEN f.type = 'object' THEN roborev_v26_normalize_finding(CAST(f.value ->> '" + field + "' AS TEXT)) END"
 	}
-	weight := fmt.Sprintf("CASE lower(%[3]s) WHEN 'critical' THEN %[1]d WHEN 'high' THEN %[1]d"+
+	weight := fmt.Sprintf("CASE %[3]s WHEN 'critical' THEN %[1]d WHEN 'high' THEN %[1]d"+
 		" WHEN 'medium' THEN %[2]d WHEN 'low' THEN 1 END",
 		v26FindingsSortWeightHigh, v26FindingsSortWeightMedium, trimmed("severity"))
 	invalid := "(" + weight + ") IS NULL OR COALESCE(" + trimmed("problem") + ", '') = '' OR COALESCE(" + trimmed("fix") + ", '') = ''"

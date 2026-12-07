@@ -215,6 +215,10 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 		{name: "no findings", jobType: JobTypeReview, structured: sortDoc()},
 		{name: "unknown severity", jobType: JobTypeReview, structured: sortDoc("info")},
 		{name: "padded severity", jobType: JobTypeReview, structured: sortDoc(" Medium\t")},
+		{name: "unicode whitespace", jobType: JobTypeReview, structured: sortDoc("\u00a0high\u2003")},
+		{name: "low finding", jobType: JobTypeReview, structured: sortDoc("low")},
+		{name: "unicode case", jobType: JobTypeReview, structured: sortDoc("H\u0130GH")},
+		{name: "unicode blank problem", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"\u00a0","fix":"fix","location":null}]}`},
 		{name: "finding without fix", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":" ","location":null}]}`},
 		{name: "unable to review", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"unable_to_review","findings":[]}`},
 		{name: "legacy document", jobType: JobTypeReview, structured: `{"schema_version":0,"legacy":{"markdown":"m","recorded_verdict":null}}`},
@@ -240,14 +244,17 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 	jobs, err := db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings}))
 	require.NoError(t, err)
 	require.Len(t, jobs, len(tests))
-	for _, job := range jobs {
+	positions := make(map[string]int, len(jobs))
+	for i, job := range jobs {
+		positions[names[job.ID]] = i
 		want := int64(-1)
 		if counts := job.FindingCounts; counts != nil {
-			want = int64(counts.Critical+counts.High)*findingsSortWeightHigh +
-				int64(counts.Medium)*findingsSortWeightMedium + int64(counts.Low)
+			want = int64(counts.Critical+counts.High)*100_000_000 +
+				int64(counts.Medium)*10_000 + int64(counts.Low)
 		}
 		assert.Equal(t, []any{want}, job.SortKey, names[job.ID])
 	}
+	assert.Less(t, positions["unicode whitespace"], positions["low finding"])
 }
 
 func TestListJobsRejectsSortPositionForAnotherColumn(t *testing.T) {
@@ -364,7 +371,6 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 		t.Helper()
 		query := `SELECT COUNT(*) FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE ` +
 			`j.sort_verdict IS NOT (` + jobVerdictSortExpr(true) + `) OR j.sort_closed IS NOT COALESCE(rv.closed, -1) OR ` +
-			`j.sort_cost IS NOT (` + jobCostSortExpr + `) OR j.sort_findings IS NOT (` + jobFindingsSortExpr + `) OR ` +
 			`j.sort_elapsed IS NOT (` + strings.ReplaceAll(jobElapsedSortExpr, "?", "'9999-12-31'") + `)`
 		var mismatches int
 		require.NoError(t, db.QueryRowContext(t.Context(), query).Scan(&mismatches))
@@ -372,18 +378,26 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 	}
 	check()
 	for _, update := range []struct {
-		query string
-		args  []any
+		query                         string
+		args                          []any
+		panelCost                     float64
+		firstFindings, secondFindings int
 	}{
-		{`UPDATE reviews SET closed = 0, verdict_bool = NULL, output = 'No issues found.', structured_output = ? WHERE job_id = ?`, []any{sortDoc("low"), ids[0]}},
-		{`DELETE FROM reviews WHERE job_id = ?`, []any{ids[1]}},
-		{`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":1.5}', started_at = '2025-12-31 23:59:00', finished_at = '2026-01-01 00:03:00' WHERE panel_role = 'member'`, nil},
-		{`UPDATE review_jobs SET panel_run_uuid = NULL WHERE panel_role = 'member'`, nil},
-		{`DELETE FROM review_jobs WHERE panel_role = 'member'`, nil},
+		{`UPDATE reviews SET closed = 0, verdict_bool = NULL, output = 'No issues found.', structured_output = ? WHERE job_id = ?`, []any{sortDoc("low"), ids[0]}, 0.25, 1, 100010000},
+		{`DELETE FROM reviews WHERE job_id = ?`, []any{ids[1]}, 0.25, 1, -1},
+		{`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":1.5}', started_at = '2025-12-31 23:59:00', finished_at = '2026-01-01 00:03:00' WHERE panel_role = 'member'`, nil, 3.05, 1, -1},
+		{`UPDATE review_jobs SET panel_run_uuid = NULL WHERE panel_role = 'member'`, nil, 0.05, 1, -1},
+		{`DELETE FROM review_jobs WHERE panel_role = 'member'`, nil, 0.05, 1, -1},
 	} {
 		_, err := db.ExecContext(t.Context(), update.query, update.args...)
 		require.NoError(t, err)
 		check()
+		var panelCost float64
+		var firstFindings, secondFindings int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT sort_cost FROM review_jobs WHERE id=?), (SELECT sort_findings FROM review_jobs WHERE id=?), (SELECT sort_findings FROM review_jobs WHERE id=?)`, ids[5], ids[0], ids[1]).Scan(&panelCost, &firstFindings, &secondFindings))
+		assert.InDelta(t, update.panelCost, panelCost, 0.00001)
+		assert.Equal(t, update.firstFindings, firstFindings)
+		assert.Equal(t, update.secondFindings, secondFindings)
 	}
 }
 
@@ -424,6 +438,11 @@ func TestJobSortKeysInvalidHistoricalFindings(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
 		assert.Equal(t, -1, key)
 	}
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET structured_output=? WHERE job_id=?`, sortDoc("high\u00a0"), jobs[0].ID)
+	require.NoError(t, err)
+	var key int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
+	assert.Equal(t, 100000000, key)
 }
 
 func TestJobSortKeysFollowLegacyDiff(t *testing.T) {
