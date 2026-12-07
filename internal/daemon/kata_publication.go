@@ -501,21 +501,17 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 			seed = &storage.KataPublicationSeed{Project: name}
 		}
 	}
-	var client *kata.APIClient
-	if seed == nil && !missingCheckout {
-		client, err = kata.NewAPIClient(checkout, cfg.Integrations.Kata)
-	} else {
-		client, err = kata.NewAPIClient("", cfg.Integrations.Kata)
+	// Without a saved or configured selection, the checkout's binding or the
+	// default project selects the destination.
+	var selected storage.KataPublicationSeed
+	if seed != nil {
+		selected, checkout = *seed, ""
 	}
+	client, err := kata.NewAPIClient(checkout, cfg.Integrations.Kata)
 	if err != nil {
 		return nil, err
 	}
-	var project kata.PublicationProject
-	if seed == nil {
-		project, err = client.ResolvePublicationProject(ctx, "")
-	} else {
-		project, err = resolveKataSeed(ctx, client, *seed)
-	}
+	project, err := resolveKataSeed(ctx, client, selected)
 	if err != nil {
 		return nil, err
 	}
