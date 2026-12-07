@@ -116,7 +116,7 @@ type = "beads"
 | `review.closed` | A review is marked closed |
 | `review.reopened` | A closed review is reopened |
 | `review.commented` | A comment is added to a job or commit |
-| `review.*` | Wildcard: matches hook-enabled `review.` events |
+| `review.*` | Wildcard: matches any `review.` event |
 
 Note the distinction between `review.completed` with verdict `F` (the review ran
 successfully and found issues) and `review.failed` (the review job itself
@@ -496,7 +496,7 @@ roborev daemon run 2>&1 | grep -i hook
 
 If a hook isn't firing, check:
 
-1. The `event` field matches the event type (use `review.*` to catch all hook-enabled review events)
+1. The `event` field matches the event type (use `review.*` to catch everything)
 1. The config file is valid TOML (`cat ~/.roborev/config.toml | toml-lint` or
     similar)
 1. The command works when run manually from the repo directory

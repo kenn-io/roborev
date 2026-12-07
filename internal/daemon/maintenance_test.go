@@ -31,9 +31,6 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 
 	server, db, _ := newTestServer(t)
 
-	subscriber, events := server.broadcaster.SubscribeStream("")
-	t.Cleanup(func() { server.broadcaster.Unsubscribe(subscriber) })
-
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "Author", "Subject", time.Now())
@@ -78,12 +75,6 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 
 	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-
-	select {
-	case event := <-events:
-		t.Fatalf("unpriced usage emitted an event: %+v", event)
-	default:
-	}
 
 	updated, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
@@ -184,8 +175,6 @@ func TestBackfillTokensAggregatesPlanPhaseSessions(t *testing.T) {
 	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
 	require.NoError(t, err)
 	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	subscriber, events := server.broadcaster.SubscribeStream("")
-	t.Cleanup(func() { server.broadcaster.Unsubscribe(subscriber) })
 
 	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{
 		"planner-session": `{"session_id":"planner-session","agent":"codex",` +
@@ -203,19 +192,6 @@ func TestBackfillTokensAggregatesPlanPhaseSessions(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
 	assert.Equal(t, 1, report.Updated)
 	assert.ElementsMatch(t, []string{"planner-session", "implementation-session"}, *requested)
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.updated", event.Type)
-		assert.Equal(t, job.ID, event.JobID)
-		assert.True(t, event.SuppressHooks)
-	default:
-		t.Fatal("missing cost update event")
-	}
-	select {
-	case event := <-events:
-		t.Fatalf("unexpected second event: %+v", event)
-	default:
-	}
 
 	updated, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)

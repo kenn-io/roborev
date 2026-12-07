@@ -778,9 +778,6 @@ func TestHumaBackfillTokensUpdatesMatchingEligibleJob(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	subscriber, events := srv.broadcaster.SubscribeStream("")
-	t.Cleanup(func() { srv.broadcaster.Unsubscribe(subscriber) })
-
 	body, err := json.Marshal(map[string]any{
 		"sessions": []map[string]any{
 			{
@@ -819,20 +816,6 @@ func TestHumaBackfillTokensUpdatesMatchingEligibleJob(t *testing.T) {
 	assert.Equal(t, job.ID, resp.Results[0].JobID)
 	assert.Equal(t, "updated", resp.Results[0].Status)
 
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.updated", event.Type)
-		assert.Equal(t, job.ID, event.JobID)
-		assert.True(t, event.SuppressHooks)
-	default:
-		t.Fatal("missing cost update event")
-	}
-	select {
-	case event := <-events:
-		t.Fatalf("unexpected second event: %+v", event)
-	default:
-	}
-
 	updated, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	usage := tokens.ParseJSON(updated.TokenUsage)
@@ -841,56 +824,6 @@ func TestHumaBackfillTokensUpdatesMatchingEligibleJob(t *testing.T) {
 	assert.Equal(t, int64(118000), usage.PeakContextTokens)
 	assert.True(t, usage.HasCost)
 	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestHumaBackfillTokensEmitsOnceForMultipleSessions(t *testing.T) {
-	srv, db, dir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
-	require.NoError(t, err)
-	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	subscriber, events := srv.broadcaster.SubscribeStream("")
-	t.Cleanup(func() { srv.broadcaster.Unsubscribe(subscriber) })
-	body, err := json.Marshal(map[string]any{"sessions": []map[string]any{
-		{"session_id": "planner-session", "has_token_data": false, "has_cost": true, "cost_usd": 0.13},
-		{"session_id": "implementation-session", "has_token_data": false, "has_cost": true, "cost_usd": 0.29},
-	}, "dry_run": true})
-	require.NoError(t, err)
-	response := serveHuma(t, srv, http.MethodPost, "/api/tokens/backfill", body)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	select {
-	case event := <-events:
-		t.Fatalf("dry run emitted event: %+v", event)
-	default:
-	}
-	body, err = json.Marshal(map[string]any{"sessions": []map[string]any{
-		{"session_id": "planner-session", "has_token_data": false, "has_cost": true, "cost_usd": 0.13},
-		{"session_id": "implementation-session", "has_token_data": false, "has_cost": true, "cost_usd": 0.29},
-	}})
-	require.NoError(t, err)
-	response = serveHuma(t, srv, http.MethodPost, "/api/tokens/backfill", body)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.updated", event.Type)
-		assert.Equal(t, job.ID, event.JobID)
-		assert.True(t, event.SuppressHooks)
-	default:
-		t.Fatal("missing event")
-	}
-	select {
-	case event := <-events:
-		t.Fatalf("unexpected second event: %+v", event)
-	default:
-	}
-	response = serveHuma(t, srv, http.MethodPost, "/api/tokens/backfill", body)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	select {
-	case event := <-events:
-		t.Fatalf("unchanged cost emitted event: %+v", event)
-	default:
-	}
 }
 
 func TestHumaBackfillTokensSkipsReusedSession(t *testing.T) {

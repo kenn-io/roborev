@@ -185,10 +185,15 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenUsageLogScanInterval:    tokenUsageLogScanInterval,
 		tokenUsageLogPageSize:        tokenUsageLogPageSize,
 	}
-	if broadcaster != nil {
-		db.SetCostChangedListener(func(job *storage.ReviewJob) {
-			event := eventForJob("review.updated", job, job.ID)
-			event.StreamOnly = true
+	if db != nil && broadcaster != nil {
+		db.SetUsageStoredListener(func(jobID int64) {
+			// The write has committed and has no caller context to retain.
+			job, err := db.GetJobMetadataContext(context.Background(), jobID)
+			if err != nil {
+				log.Printf("read job metadata after usage update: %v", err)
+				return
+			}
+			event := eventForJob("review.updated", job, jobID)
 			event.SuppressHooks = true
 			broadcaster.Broadcast(event)
 		})

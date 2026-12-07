@@ -239,7 +239,7 @@ type DB struct {
 	*sql.DB
 	analytics     statementCache
 	attempts      jobAttempts
-	onCostChanged func(*ReviewJob)
+	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID

@@ -96,7 +96,10 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	marker := filepath.Join(t.TempDir(), "hook-fired")
+	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
+	t.Cleanup(hooks.Stop)
+	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -130,12 +133,14 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	default:
 		t.Error("expected an event after pricing the review")
 	}
+	hooks.WaitUntilIdle()
+	assert.NoFileExists(t, marker)
 }
 
 func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -167,56 +172,6 @@ func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 		assert.True(t, event.SuppressHooks)
 	default:
 		t.Fatal("missing cost update event")
-	}
-}
-
-func TestTokenCostMetadataFailureLeavesCandidateRetryable(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	job := seedTokenCostCandidate(t, tc, "metadata-retry", `{}`)
-	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, candidate)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = 'invalid' WHERE job_uuid = ?`, job.UUID.String())
-	require.NoError(t, err)
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
-	require.NoError(t, err)
-	_, err = tc.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, func(context.Context, string) (*tokens.Usage, error) {
-		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
-	})
-	require.Error(t, err)
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = ? WHERE id = ?`, job.UUID.String(), job.ID)
-	require.NoError(t, err)
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = ? WHERE job_uuid = 'invalid'`, job.UUID.String())
-	require.NoError(t, err)
-	fetch := func(context.Context, string) (*tokens.Usage, error) {
-		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
-	}
-	retry, err := tc.DB.GetTokenCostCandidate(job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, retry)
-	assert.Equal(t, candidate.TokenUsage, retry.TokenUsage)
-	select {
-	case event := <-events:
-		t.Fatalf("metadata read failure emitted event: %+v", event)
-	default:
-	}
-	updated, err := tc.Pool.reconcileTokenCostCandidate(t.Context(), *retry, fetch)
-	require.NoError(t, err)
-	require.True(t, updated)
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.updated", event.Type)
-		assert.Equal(t, job.ID, event.JobID)
-		assert.True(t, event.SuppressHooks)
-	default:
-		t.Fatal("missing retry event")
-	}
-	select {
-	case event := <-events:
-		t.Fatalf("unexpected extra event: %+v", event)
-	default:
 	}
 }
 

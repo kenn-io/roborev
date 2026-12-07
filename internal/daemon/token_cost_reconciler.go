@@ -181,13 +181,13 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 			return
 		}
 		for _, candidate := range candidates {
-			wp.recoverTokenUsageLog(ctx, candidate)
+			wp.recoverTokenUsageLog(candidate)
 			cursor = candidate.JobID
 		}
 	}
 }
 
-func (wp *WorkerPool) recoverTokenUsageLog(ctx context.Context, candidate storage.TokenUsageLogCandidate) {
+func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandidate) {
 	current, err := JobLogIsCurrentAttempt(candidate.JobID, &candidate.StartedAt)
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -235,10 +235,8 @@ func (wp *WorkerPool) recoverTokenUsageLog(ctx context.Context, candidate storag
 		log.Printf("token cost reconciliation: job %d log save: %v", candidate.JobID, err)
 		return
 	}
-	if updated {
-		if wp.budgetRouter != nil {
-			wp.budgetRouter.Invalidate()
-		}
+	if updated && wp.budgetRouter != nil {
+		wp.budgetRouter.Invalidate()
 	}
 }
 
@@ -518,10 +516,8 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	if err != nil {
 		return false, err
 	}
-	if updated {
-		if wp.budgetRouter != nil {
-			wp.budgetRouter.Invalidate()
-		}
+	if updated && wp.budgetRouter != nil {
+		wp.budgetRouter.Invalidate()
 	}
 	return updated, nil
 }

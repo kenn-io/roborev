@@ -1963,57 +1963,76 @@ describe("createJobsStore panel expansion", () => {
   it("refreshes a collapsed panel when a member is priced", async () => {
     const emitEvent = stubEventStream();
     const parent = makePanelParent(10);
+    const other = makePanelParent(20);
     let priced = false;
     const api = {
       listJobs: vi.fn().mockImplementation((query: Record<string, unknown>) =>
         Promise.resolve({
           jobs: query.panel_run
             ? [
-                parent,
-                {
-                  ...makeMember(11, "run-10", 0),
-                  ...(priced
-                    ? { token_usage: '{"has_cost":true,"cost_usd":0.17}' }
-                    : {}),
-                },
-                makeMember(12, "run-10", 1),
+                makeMember(
+                  query.panel_run === "run-10" ? 11 : 21,
+                  String(query.panel_run),
+                  0,
+                ),
+                makeMember(
+                  query.panel_run === "run-10" ? 12 : 22,
+                  String(query.panel_run),
+                  1,
+                ),
               ]
-            : query.status === "failed" ? [] : [parent],
+            : [
+                priced
+                  ? {
+                      ...parent,
+                      panel_summary: {
+                        ...parent.panel_summary!,
+                        members_with_cost: 1,
+                        members_cost_usd: 0.17,
+                      },
+                    }
+                  : parent,
+                other,
+              ],
         }),
       ),
     };
     const store = createJobsStore({ api: api as never, navigate: vi.fn() });
     const owner = store.connectEventStream("/api/roborev");
-    await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
-    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(1));
+    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(2));
     store.togglePanel(parent);
     await vi.waitFor(() =>
       expect(store.getPanelMembers("run-10")).toHaveLength(2),
     );
     store.togglePanel(parent);
-    expect(panelCostUsd(parent, store.getPanelMembers("run-10"))).toBeNull();
-    store.setFilter("status", "failed");
-    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(0));
+    store.togglePanel(other);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-20")).toHaveLength(2),
+    );
+    store.togglePanel(other);
     priced = true;
     const callsBeforeEvent = api.listJobs.mock.calls.length;
     emitEvent(
       '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":11,"repo":"example","repo_name":"example","sha":"abc"}\n',
     );
-    await vi.waitFor(() => expect(api.listJobs.mock.calls.length).toBeGreaterThan(callsBeforeEvent));
-    store.setFilter("status", undefined);
-    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(1));
     await vi.waitFor(() =>
       expect(
-        api.listJobs.mock.calls.filter(([q]) => q.panel_run).length,
-      ).toBeGreaterThan(1),
+        panelCostUsd(store.getJobs()[0]!, store.getPanelMembers("run-10")),
+      ).toBe(0.17),
     );
-    await vi.waitFor(() =>
-      expect(panelCostUsd(parent, store.getPanelMembers("run-10"))).toBe(0.17),
-    );
-    store.togglePanel(parent);
     expect(
-      store.getVisibleJobs().find((job) => job.id === 11)?.token_usage,
-    ).toContain("0.17");
+      api.listJobs.mock.calls
+        .slice(callsBeforeEvent)
+        .filter(([q]) => q.panel_run),
+    ).toHaveLength(0);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(
+        api.listJobs.mock.calls
+          .slice(callsBeforeEvent)
+          .filter(([q]) => q.panel_run === "run-10"),
+      ).toHaveLength(1),
+    );
     store.disconnectEventStream(owner);
     globalThis.fetch = originalFetch;
   });

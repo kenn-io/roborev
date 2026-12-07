@@ -173,35 +173,7 @@ func TestTokenCostReconcilerRecoversClaudeJobLog(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "claude-code", "prompt", "No issues found."))
 	writeClaudeUsageLog(t, job, "recovered-session")
 
-	metadata, err := tc.DB.GetJobMetadataContext(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.NotNil(t, metadata.UUID)
-	subscriber, events := tc.Broadcaster.SubscribeStream("")
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
-	require.NoError(t, err)
 	tc.Pool.recoverTokenUsageLogs(t.Context())
-	var usageBefore string
-	require.NoError(t, tc.DB.QueryRowContext(t.Context(), `SELECT COALESCE(token_usage, '') FROM review_jobs WHERE id = ?`, job.ID).Scan(&usageBefore))
-	assert.Empty(t, usageBefore)
-	select {
-	case event := <-events:
-		t.Fatalf("metadata read failure emitted event: %+v", event)
-	default:
-	}
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = ? WHERE id = ?`, metadata.UUID.String(), job.ID)
-	require.NoError(t, err)
-
-	tc.Pool.recoverTokenUsageLogs(t.Context())
-
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.updated", event.Type)
-		assert.Equal(t, job.ID, event.JobID)
-		assert.True(t, event.SuppressHooks)
-	default:
-		t.Fatal("missing cost update event")
-	}
 
 	assert := assert.New(t)
 	recovered, usage := storedUsage(t, tc.DB, job.ID)
@@ -247,19 +219,4 @@ func TestBackfillTokensUsesClaudeJobLog(t *testing.T) {
 	assert.Equal(int64(20), usage.OutputTokens)
 	assert.True(usage.HasCost)
 	assert.InDelta(0.5, usage.CostUSD, 1e-9)
-}
-
-func TestCaptureSessionlessUsageBroadcastsCost(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "claude-code")
-	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "claude-code", "prompt", "No issues found."))
-	writeClaudeUsageLog(t, job, "sessionless")
-	id, events := tc.Broadcaster.SubscribeStream("")
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
-	tc.Pool.captureSessionlessUsage(testWorkerID, job, "claude-code")
-	event := requireEvent(t, events)
-	assert.Equal(t, "review.updated", event.Type)
-	assert.Equal(t, job.ID, event.JobID)
 }

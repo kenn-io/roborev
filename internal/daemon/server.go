@@ -3174,7 +3174,7 @@ func (s *Server) humaAddComment(
 }
 
 func (s *Server) humaBackfillTokens(
-	ctx context.Context, input *BackfillTokensInput,
+	_ context.Context, input *BackfillTokensInput,
 ) (*BackfillTokensOutput, error) {
 	if len(input.Body.Sessions) == 0 {
 		return nil, huma.Error400BadRequest("sessions are required")
@@ -3196,7 +3196,9 @@ func (s *Server) humaBackfillTokens(
 		})
 	}
 
-	summary, err := backfill.ApplyTokenUsage(ctx, s.db, sessions, input.Body.DryRun)
+	summary, err := backfill.ApplyTokenUsage(
+		s.db, sessions, input.Body.DryRun,
+	)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("backfill tokens: %v", err),
@@ -5030,7 +5032,7 @@ func (s *Server) humaStreamEvents(
 			return
 		}
 
-		subID, eventCh := s.broadcaster.SubscribeStream(input.Repo)
+		subID, eventCh := s.broadcaster.Subscribe(input.Repo)
 		defer s.broadcaster.Unsubscribe(subID)
 		flusher.Flush()
 

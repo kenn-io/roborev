@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"go.kenn.io/roborev/internal/tokens"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -1233,8 +1232,8 @@ type TokenUsageWrite struct {
 	RequireUniqueSession bool
 }
 
-// SetCostChangedListener registers a listener before writes begin.
-func (db *DB) SetCostChangedListener(listener func(*ReviewJob)) { db.onCostChanged = listener }
+// SetUsageStoredListener registers a listener before writes begin.
+func (db *DB) SetUsageStoredListener(listener func(int64)) { db.onUsageStored = listener }
 
 // BackfillJobTokenUsageIfCurrent stores recovered token usage only while the
 // terminal row still has the expected usage snapshot. The compare-and-swap
@@ -1326,19 +1325,13 @@ func (db *DB) BackfillJobTokenUsageIfCurrent(w TokenUsageWrite) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var job *ReviewJob
-	if rows > 0 && db.onCostChanged != nil && tokens.CostChanged(w.ExpectedTokenUsage, tokens.ParseJSON(w.TokenUsageJSON)) {
-		job, err = readJobByID(ctx, conn, w.JobID, jobTextNone)
-		if err != nil {
-			return false, err
-		}
-	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return false, err
 	}
 	committed = true
-	if job != nil {
-		db.onCostChanged(job)
+	if rows > 0 && w.TokenUsageJSON != w.ExpectedTokenUsage && db.onUsageStored != nil {
+		conn.Close()
+		db.onUsageStored(w.JobID)
 	}
 	return rows > 0, nil
 }
@@ -2807,7 +2800,7 @@ func (db *DB) GetJobByID(id int64) (*ReviewJob, error) {
 }
 
 func (db *DB) GetJobByIDContext(ctx context.Context, id int64) (*ReviewJob, error) {
-	job, err := readJobByID(ctx, db, id, jobTextAll)
+	job, err := db.readJobByID(ctx, id, jobTextAll)
 	if err != nil {
 		return nil, err
 	}
@@ -2819,12 +2812,10 @@ func (db *DB) GetJobByIDContext(ctx context.Context, id int64) (*ReviewJob, erro
 
 // GetJobMetadataContext reads a job without its text or experiment assignments.
 func (db *DB) GetJobMetadataContext(ctx context.Context, id int64) (*ReviewJob, error) {
-	return readJobByID(ctx, db, id, jobTextNone)
+	return db.readJobByID(ctx, id, jobTextNone)
 }
 
-func readJobByID(ctx context.Context, db interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, id int64, text jobTextColumns) (*ReviewJob, error) {
+func (db *DB) readJobByID(ctx context.Context, id int64, text jobTextColumns) (*ReviewJob, error) {
 	var j ReviewJob
 	var fields reviewJobScanFields
 	err := db.QueryRowContext(ctx, `

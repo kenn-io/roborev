@@ -30,7 +30,6 @@ type Event struct {
 	WorktreePath      string     `json:"worktree_path,omitempty"`
 	SuppressRepoHooks bool       `json:"-"`
 	SuppressHooks     bool       `json:"-"`
-	StreamOnly        bool       `json:"-"`
 	// PanelFailureSummary marks a panel failure that no synthesis agent caused.
 	// It lets Kata hooks receive the event despite SuppressHooks: they skip
 	// reviewer events, so it is their one issue for the panel, while other
@@ -73,7 +72,6 @@ type Subscriber struct {
 	RepoPath string // Filter: only send events for this repo (empty = all)
 	Ch       chan Event
 	Queue    *EventQueue
-	stream   bool
 }
 
 // EventQueue retains events until its subscriber takes them.
@@ -106,7 +104,6 @@ func (q *EventQueue) Take() []Event {
 // Broadcaster interface manages event subscriptions and broadcasting
 type Broadcaster interface {
 	Subscribe(repoPath string) (int, <-chan Event)
-	SubscribeStream(repoPath string) (int, <-chan Event)
 	SubscribeQueue(repoPath string) (int, *EventQueue)
 	Unsubscribe(id int)
 	Broadcast(event Event)
@@ -141,14 +138,6 @@ func NewBroadcaster() Broadcaster {
 // Subscribe adds a new subscriber with optional repo filter
 // Returns a subscriber ID and event channel
 func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
-	return b.subscribe(repoPath, false)
-}
-
-func (b *EventBroadcaster) SubscribeStream(repoPath string) (int, <-chan Event) {
-	return b.subscribe(repoPath, true)
-}
-
-func (b *EventBroadcaster) subscribe(repoPath string, stream bool) (int, <-chan Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -160,7 +149,6 @@ func (b *EventBroadcaster) subscribe(repoPath string, stream bool) (int, <-chan 
 		ID:       id,
 		RepoPath: repoPath,
 		Ch:       ch,
-		stream:   stream,
 	}
 
 	b.subscribers[id] = sub
@@ -187,9 +175,6 @@ func (b *EventBroadcaster) Broadcast(event Event) {
 	defer b.mu.RUnlock()
 
 	for _, sub := range b.subscribers {
-		if event.StreamOnly && !sub.stream {
-			continue
-		}
 		// Apply repo filter if set
 		if sub.RepoPath != "" && sub.RepoPath != event.Repo {
 			continue

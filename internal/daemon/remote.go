@@ -302,7 +302,7 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 		return
 	}
 	_ = controller.SetWriteDeadline(time.Time{})
-	id, ch := h.server.broadcaster.SubscribeStream("")
+	id, ch := h.server.broadcaster.Subscribe("")
 	defer h.server.broadcaster.Unsubscribe(id)
 	for {
 		select {

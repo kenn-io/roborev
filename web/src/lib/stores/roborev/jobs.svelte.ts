@@ -283,7 +283,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function wantsPanelMembers(runUuid: string): boolean {
-    return expandedPanels[runUuid] === true || interestedPanelRun === runUuid || panelMembers[runUuid] !== undefined;
+    return expandedPanels[runUuid] === true || interestedPanelRun === runUuid;
   }
 
   const fetchJobsAuthority = Effect.fn("RoborevJobs.fetchAuthority")(function* (
@@ -355,6 +355,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
       if (interestedPanelRun) runs.add(interestedPanelRun);
+      for (const runUuid of Object.keys(panelMembers)) {
+        if (!runs.has(runUuid)) delete panelMembers[runUuid];
+      }
       adjustHiddenHighlight();
       return Array.from(runs);
     });

@@ -1,7 +1,6 @@
 package backfill
 
 import (
-	"context"
 	"fmt"
 	"time"
 
@@ -415,7 +414,7 @@ func hasTokenCounts(usage tokens.Usage) bool {
 }
 
 func ApplyTokenUsage(
-	ctx context.Context, db *storage.DB, sessions []SessionUsage, dryRun bool,
+	db *storage.DB, sessions []SessionUsage, dryRun bool,
 ) (TokenSummary, error) {
 	candidates := make(map[int64]storage.TokenCostCandidate)
 	candidatesBySession := make(map[string]int64)
@@ -536,9 +535,6 @@ func ApplyTokenUsage(
 		aggregate.ExpectedProviderSessions = expected
 		merged := MergeTokenUsage(group.candidate.TokenUsage, aggregate)
 		if !dryRun {
-			if err := ctx.Err(); err != nil {
-				return summary, err
-			}
 			stored, updated, err := StoreMergedTokenUsage(
 				db, CapturedUsage{
 					JobID:             group.candidate.JobID,
