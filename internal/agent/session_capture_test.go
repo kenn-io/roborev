@@ -42,6 +42,11 @@ func TestExtractSessionID(t *testing.T) {
 			want: "pi-session-321",
 		},
 		{
+			name: "omp forked session header keeps its own id",
+			line: `{"type":"session","version":3,"id":"01a24c02-111e-73c0-a463-a87daba00603","cwd":"/tmp/b","parentSession":"01a24bdf-3180-7403-9b7a-2f9e4098e508"}`,
+			want: "01a24c02-111e-73c0-a463-a87daba00603",
+		},
+		{
 			name: "codex thread started",
 			line: `{"type":"thread.started","thread_id":"thread-789"}`,
 			want: "thread-789",

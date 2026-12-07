@@ -378,3 +378,50 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 		})
 	}
 }
+
+// A queued session that omp cannot find starts a fresh session; the worker
+// must store the id omp reports and attribute token usage to it. The session
+// is queued as branch reuse does, with the CLI the resolved agent reports.
+func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX executable")
+	}
+	for _, tc := range []struct{ name, cli string }{
+		{"reported CLI", sessionCLIForAgent(agent.NewOmpAgent("omp"))},
+		{"legacy job without a CLI", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testenv.SetDataDir(t)
+			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			document := string(testutil.ReviewFixtureJSON("No issues found."))
+			encoded, err := json.Marshal(document)
+			require.NoError(t, err)
+			stream := `{"type":"session","id":"fresh-session"}` + "\n" +
+				`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":` + string(encoded) + `}],"stopReason":"stop","usage":{"input":10,"output":3}}}`
+			script := "#!/bin/sh\n[ \"$1\" = --version ] && { echo omp/19.2.1; exit 0; }\ncat >/dev/null\ncat <<'OUTPUT'\n" + stream + "\nOUTPUT\n"
+			t.Cleanup(testutil.MockBinaryInPath(t, "omp", script))
+			server, db, _ := newTestServer(t)
+			var usageSessions []string
+			server.workerPool.tokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
+				usageSessions = append(usageSessions, sessionID)
+				return &tokens.Usage{InputTokens: 10, OutputTokens: 3}, nil
+			}
+			repo := testutil.NewGitRepo(t)
+			head := repo.CommitFile("file.txt", "target\n", "target")
+			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='missing-session', session_cli=NULLIF(?, '') WHERE id=?`,
+				tc.cli, job.ID)
+			require.NoError(t, err)
+			claimed, err := db.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			server.workerPool.processJob(testWorkerID, claimed)
+			stored, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			require.Equal(t, storage.JobStatusDone, stored.Status, stored.Error)
+			assert.Equal(t, "fresh-session", stored.SessionID)
+			assert.Contains(t, usageSessions, "fresh-session")
+			assert.NotEmpty(t, stored.TokenUsage)
+		})
+	}
+}
