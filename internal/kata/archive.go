@@ -13,6 +13,8 @@ import (
 // duplicates.
 var archiveSem = make(chan struct{}, 1)
 
+var _ RubricArchiver = (*CLIClient)(nil)
+
 func (c *CLIClient) resolveProjectID(ctx context.Context, project string) (int64, error) {
 	c.projectIDsMu.Lock()
 	id, ok := c.projectIDs[project]

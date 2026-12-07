@@ -16,6 +16,39 @@ failed reviews and review findings back into Kata as issues.
     skipped without failing the review.
 - The repo must be bound to a Kata project with a committed `.kata.toml`.
 
+## Explicit API connection
+
+The global `[integrations.kata]` settings and API client provide an explicit
+endpoint and credential. Existing review, hook, and goal workflows still use the
+Kata CLI; setting these options does not redirect those workflows yet.
+
+Unix socket endpoints are supported on non-Windows platforms. Both the socket
+and its parent directory must be owned by the same user running roborev, neither
+may be a symlink, and the parent directory must be private (no group or other
+permissions, such as `0700`). Windows refuses Unix sockets because it cannot
+verify those checks. The API client does not start a local Kata daemon, so a
+Unix socket endpoint requires a running daemon rather than an implicitly started
+one that exits after an idle timeout.
+
+The API client checks the current server and active project before each
+operation. It requires Kata API schema 0.21.0 or newer, and uses cursor
+pagination starting at 0.27.0. Invalid credential headers are authentication
+errors; invalid retry-key headers are request errors. For API connections,
+workspace discovery stops at the nearest `.git` file or directory and reads the
+nearest `.kata.toml`. It follows the physical Git boundary when a symlink
+crosses into another repository. The binding must use version 1 and contain a
+valid project name or legacy `project.identity`. An invalid binding stops
+lookup. Local `.kata.local.toml` files do not select the API project. Existing
+CLI-based workflows retain their previous binding rules.
+
+Implicit API selection sends the workspace's Git or local alias without a
+project name and returns its current canonical project name. An unregistered
+alias or an issue-scoped credential that forbids alias-only lookup returns
+`project_not_found`; the lookup never registers an alias or rewrites binding
+files. Run `kata init` to register the workspace, or set an explicit hook
+`project`. The configured default applies when there is no binding. Resolver
+refusals remain errors; the client does not fall back to the old binding name.
+
 ## Superpowers specs, plans and the open graph
 
 [Superpowers Intent Reviews](/docs/integrations/goal-review/) review design

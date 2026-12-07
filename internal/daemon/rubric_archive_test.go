@@ -182,7 +182,7 @@ func TestProcessJobArchiveDoesNotDelayCompletion(t *testing.T) {
 		finished:   make(chan struct{}),
 	}
 	var archivePath string
-	tc.Pool.archiveClient = func(path string) kata.Client {
+	tc.Pool.archiveClient = func(path string) kata.RubricArchiver {
 		archivePath = path
 		binding, bindingErr := kata.NewCLIClient(path).Binding(t.Context())
 		if bindingErr != nil {
@@ -272,7 +272,7 @@ func TestPanelMembersArchiveDistinctRubrics(t *testing.T) {
 	})
 
 	fake := &panelArchiveClient{FakeClient: &katatest.FakeClient{BindingResult: kata.Binding{Project: "demo"}}, records: make(chan panelArchiveRecord)}
-	tc.Pool.archiveClient = func(string) kata.Client { return fake }
+	tc.Pool.archiveClient = func(string) kata.RubricArchiver { return fake }
 	for i, expected := range []struct{ reviewType, content string }{{"alpha", "alpha checks\n"}, {"beta", "beta checks\n"}} {
 		claimed, err := tc.DB.ClaimJob(testWorkerID)
 		require.NoError(t, err)
