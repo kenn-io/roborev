@@ -106,7 +106,7 @@ func statusForError(err error, project string) Status {
 	case errors.Is(err, ErrIncompatible), errors.Is(err, ErrInvalidResponse),
 		errors.Is(err, ErrRedirect), errors.Is(err, ErrRequestRejected), errors.Is(err, ErrNotFound):
 		s.State = StateIncompatible
-		s.Message = "The server is reachable or configured but is not a compatible Kata API (needs API schema " + MinAPISchemaVersion + " through " + MaxAPISchemaVersion + ")."
+		s.Message = "The server is reachable or configured but is not a compatible Kata API (needs API schema " + MinAPISchemaVersion + " or newer)."
 	default:
 		s.State = StateUnreachable
 		s.Message = "The Kata server is unavailable."

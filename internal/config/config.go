@@ -761,10 +761,10 @@ func (c *Config) Validate() (err error) {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
-	if err := c.AgentsView.Validate(c.Cost); err != nil {
+	if err := c.SessionContext.Validate(); err != nil {
 		return err
 	}
-	if err := c.SessionContext.Validate(); err != nil {
+	if err := c.AgentsView.Validate(c.Cost); err != nil {
 		return err
 	}
 	if err := c.Budget.Validate(); err != nil {

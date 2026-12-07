@@ -24,10 +24,6 @@ import (
 const (
 	// MinAPISchemaVersion is the oldest Kata API schema the connection accepts.
 	MinAPISchemaVersion = "0.21.0"
-	// MaxAPISchemaVersion is the newest producer contract reviewed for the connection.
-	// Kata v0.24.0 internal/daemon/openapi.go reports 0.71.0; its
-	// docs/reference/http-api.md records the 0.53.0 content_revision addition.
-	MaxAPISchemaVersion = "0.71.0"
 	// PaginationAPISchemaVersion is the first schema that honors a list cursor
 	// (Kata v0.19.0's cmd/kata/api_compat.go, apiVersionDiscoveryPagination).
 	// An older server ignores the cursor and would repeat the first page.
@@ -153,7 +149,7 @@ func workspaceAlias(ctx context.Context, selected workspaceProject) (*gen.AliasI
 }
 
 func compatibleAPISchema(reported string) bool {
-	return schemaAtLeast(reported, MinAPISchemaVersion) && semver.Compare("v"+strings.TrimPrefix(strings.TrimSpace(reported), "v"), "v"+MaxAPISchemaVersion) <= 0
+	return schemaAtLeast(reported, MinAPISchemaVersion)
 }
 
 // schemaAtLeast compares a reported "MAJOR.MINOR.PATCH" (a leading v is
@@ -230,6 +226,11 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
 		if errors.Is(err, ErrNotFound) {
 			err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
+		} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
+			// Kata returns 403 scoped_operation_forbidden when an issue-scoped
+			// credential calls alias-only resolve without a project name. The
+			// credential is valid; project selection needs an explicit project.
+			err = &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: apiErr.Message, Class: ErrProjectNotFound}
 		}
 		if err != nil {
 			return 0, "", info, err

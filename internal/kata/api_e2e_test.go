@@ -32,7 +32,7 @@ func TestAPIClientE2E(t *testing.T) {
 
 	info, err := c.Info(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, "0.71.0", info.APISchemaVersion)
+	assert.NotEmpty(t, info.APISchemaVersion)
 
 	b, err := c.Binding(ctx)
 	require.NoError(t, err)

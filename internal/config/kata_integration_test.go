@@ -43,9 +43,9 @@ func TestKataIntegrationAccepted(t *testing.T) {
 		},
 		{
 			name:     "unix socket needs no key",
-			contents: "[integrations.kata]\nenabled = true\nendpoint = \"unix:///run/kata/api.sock\"\n",
+			contents: "[integrations.kata]\nenabled = true\nendpoint = \"unix:///run/user/1000/kata/api.sock\"\n",
 			want: KataIntegrationConfig{
-				Enabled: true, Endpoint: "unix:///run/kata/api.sock", Teammate: DefaultKataTeammate,
+				Enabled: true, Endpoint: "unix:///run/user/1000/kata/api.sock", Teammate: DefaultKataTeammate,
 			},
 		},
 		{

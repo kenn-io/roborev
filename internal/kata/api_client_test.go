@@ -85,9 +85,9 @@ func TestAPIClientSchemaGate(t *testing.T) {
 		{"0.43.0", false},
 		{"0.43.1", false},
 		{"0.71.0", false},
-		{"0.71.1", true},
-		{"1.0.0", true},
-		{"99.0.0", true},
+		{"0.71.1", false},
+		{"1.0.0", false},
+		{"99.0.0", false},
 		{"0.20.9", true},
 		{"0.9.0", true},
 		{"", true},
@@ -581,6 +581,7 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 		{name: "default", project: "other"},
 		{name: "named override", binding: other, override: "reviews", project: "reviews"},
 		{name: "unknown alias", binding: reviews, status: 404, code: "project_not_initialized", wantErr: ErrProjectNotFound, alias: true},
+		{name: "issue-scoped credential", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
 		{name: "invalid syntax", binding: "not = = toml", wantErr: ErrInvalidBinding},
@@ -624,6 +625,10 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 			_, err := c.Create(t.Context(), CreateReq{Title: "Alias-selected review", Project: tc.override})
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(tc.code, ErrorCode(err))
+			if tc.code == "scoped_operation_forbidden" {
+				assert.NotErrorIs(err, ErrAuthenticationRequired)
+				assert.Equal(StateProjectNotFound, statusForError(err, "").State)
+			}
 			if errors.Is(tc.wantErr, ErrInvalidBinding) {
 				assert.Empty(f.AllRequests(), "invalid local input must not contact the server or select a default")
 				return
