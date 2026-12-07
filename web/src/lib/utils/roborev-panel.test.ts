@@ -195,7 +195,9 @@ describe("panelCostUsd", () => {
   });
 
   it("distinguishes a known zero member cost from an unknown cost", () => {
-    expect(panelCostUsd(makeParent({ members_cost_known: true }), undefined)).toBe(0);
+    expect(
+      panelCostUsd(makeParent({ members_cost_known: true }), undefined),
+    ).toBe(0);
     expect(panelCostUsd(makeParent(), undefined)).toBeNull();
   });
 
