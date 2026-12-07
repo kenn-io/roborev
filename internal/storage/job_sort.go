@@ -120,12 +120,6 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 	}
 }
 
-// jobPanelParentCond matches a panel synthesis row, whose elapsed time and
-// cost cover its members.
-const jobPanelParentCond = "j.panel_role = 'synthesis' AND NULLIF(j.panel_run_uuid, '') IS NOT NULL"
-
-const jobPanelMembersFrom = "FROM review_jobs m WHERE m.panel_run_uuid = j.panel_run_uuid AND m.panel_role = 'member'"
-
 // jobReviewTypeLabelExpr is the text of the table's type column: the review
 // type ("panel" for a synthesis row, "default" for a plain review), prefixed
 // with the job type for jobs other than plain reviews and syntheses.
@@ -168,20 +162,9 @@ func jobVerdictSortExpr(includeFindings bool) string {
 // and out of every later page. Times keep their fractional seconds, so a job
 // that starts later in the same second as AsOf still counts as not started.
 // A panel synthesis row starts with its earliest member.
-func jobElapsedStartExpr(asOf string) string {
-	startOf := func(column string) string {
-		started := sqlitePreciseJulianExpr(column)
-		return "CASE WHEN " + started + " <= julianday(" + asOf + ") THEN " + started + " END"
-	}
-	ownStart := startOf("j.started_at")
-	memberStart := "(SELECT MIN(" + startOf("m.started_at") + ") " + jobPanelMembersFrom + ")"
-	return "CASE WHEN " + jobPanelParentCond +
-		" THEN COALESCE(MIN(" + ownStart + ", " + memberStart + "), " + ownStart + ", " + memberStart + ")" +
-		" ELSE " + ownStart + " END"
-}
-
 var jobElapsedSortExpr = func() string {
-	start := jobElapsedStartExpr("?")
+	// Use migration 26's frozen start expression to keep stored and live keys aligned.
+	start := v26ElapsedStartExpr("?")
 	end := "MIN(COALESCE(" + sqlitePreciseJulianExpr("j.finished_at") + ", julianday(?)), julianday(?))"
 	// Julian days are floating point, so round to the millisecond before
 	// dropping the fraction; 100 seconds can otherwise come out as 99.
