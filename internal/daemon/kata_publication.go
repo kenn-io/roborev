@@ -486,7 +486,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		if missingCheckout {
 			checkout = ""
 		}
-		name, err := kataInspectionProject(cfg, review.Job, checkout)
+		name, err := kataInspectionProject(ctx, cfg, review.Job, checkout)
 		if err != nil {
 			return nil, err
 		}

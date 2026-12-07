@@ -59,7 +59,7 @@ func collectKataSelection(ctx context.Context, cfg *config.Config, job *storage.
 	if cfg == nil || !cfg.Integrations.Kata.Enabled || suppressKataHooks(job) {
 		return nil, nil
 	}
-	hooks, err := kataPublicationHooks(cfg, job, checkout)
+	hooks, err := kataPublicationHooks(ctx, cfg, job, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +171,10 @@ func resolveKataSeed(ctx context.Context, client *kata.APIClient, seed storage.K
 
 // kataPublicationHooks applies the same supplied-review suppression to reads
 // and writes. Reading chooses a project without conferring authorization.
-func kataPublicationHooks(cfg *config.Config, job *storage.ReviewJob, checkout string) ([]config.HookConfig, error) {
+func kataPublicationHooks(ctx context.Context, cfg *config.Config, job *storage.ReviewJob, checkout string) ([]config.HookConfig, error) {
 	hooks := append([]config.HookConfig(nil), cfg.Hooks...)
 	if checkout != "" && !hasSuppliedReviewSettings(job) {
-		rc, err := config.LoadRepoConfig(checkout)
+		rc, _, err := config.LoadRepoConfigWithRawCtx(ctx, checkout)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +185,8 @@ func kataPublicationHooks(cfg *config.Config, job *storage.ReviewJob, checkout s
 	return hooks, nil
 }
 
-func kataInspectionProject(cfg *config.Config, job *storage.ReviewJob, checkout string) (string, error) {
-	hooks, err := kataPublicationHooks(cfg, job, checkout)
+func kataInspectionProject(ctx context.Context, cfg *config.Config, job *storage.ReviewJob, checkout string) (string, error) {
+	hooks, err := kataPublicationHooks(ctx, cfg, job, checkout)
 	if err != nil {
 		return "", err
 	}

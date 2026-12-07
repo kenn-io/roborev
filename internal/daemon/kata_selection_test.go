@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -241,25 +245,25 @@ func TestKataInspectionProjectRequiresUnambiguousExplicitProject(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "other"}, {Type: "kata", Event: "review.completed", Findings: "summary", Project: "other"}}
 	job := &storage.ReviewJob{JobType: storage.JobTypeReview}
-	name, err := kataInspectionProject(cfg, job, "")
+	name, err := kataInspectionProject(t.Context(), cfg, job, "")
 	require.NoError(t, err)
 	assert.Equal(t, "other", name)
 	cfg.Hooks[1].Project = "different"
-	_, err = kataInspectionProject(cfg, job, "")
+	_, err = kataInspectionProject(t.Context(), cfg, job, "")
 	require.ErrorContains(t, err, "ambiguous")
 	cfg.Hooks[1].Sources = []string{storage.JobSourcePostCommit}
-	name, err = kataInspectionProject(cfg, job, "")
+	name, err = kataInspectionProject(t.Context(), cfg, job, "")
 	require.NoError(t, err)
 	assert.Equal(t, "other", name)
 	job.Source = storage.JobSourcePostCommit
-	_, err = kataInspectionProject(cfg, job, "")
+	_, err = kataInspectionProject(t.Context(), cfg, job, "")
 	require.ErrorContains(t, err, "ambiguous")
 	cfg.Hooks = cfg.Hooks[1:]
-	name, err = kataInspectionProject(cfg, job, "")
+	name, err = kataInspectionProject(t.Context(), cfg, job, "")
 	require.NoError(t, err)
 	assert.Equal(t, "different", name)
 	cfg.Hooks = nil
-	name, err = kataInspectionProject(cfg, job, "")
+	name, err = kataInspectionProject(t.Context(), cfg, job, "")
 	require.NoError(t, err)
 	assert.Empty(t, name)
 }
@@ -305,4 +309,45 @@ func TestKataSynthesisSelectionDoesNotHoldAttemptGuard(t *testing.T) {
 	<-done
 	_, err := tc.DB.GetReviewByJobID(job.ID)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestKataSelectionStopsStalledConfigLookupOnCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses an executable shell wrapper")
+	}
+	repo := testutil.NewTestRepoWithCommit(t)
+	// A linked worktree without .roborev.toml makes the config lookup ask git
+	// for the main checkout.
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree, "HEAD")
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapperDir := t.TempDir()
+	ready := filepath.Join(wrapperDir, "ready")
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'" }
+	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in rev-parse) printf ready > %s; exec sleep 60;; esac\nexec %s \"$@\"\n", quote(ready), quote(gitPath))
+	require.NoError(t, os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(wrapper), 0o755))
+	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.DefaultConfig()
+	cfg.Integrations.Kata = config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.test"}
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+	job := &storage.ReviewJob{JobType: storage.JobTypeReview}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	go func() {
+		defer close(done)
+		_, _ = collectKataSelection(ctx, cfg, job, worktree)
+	}()
+	// Wall-clock waits: the stalled lookup is a git subprocess, which
+	// synctest cannot observe.
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	testutil.ReceiveWithTimeout(t, done, 5*time.Second)
 }
