@@ -29,9 +29,9 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 			_, _ = buf.ReadFrom(r.Body)
 			body = buf.String()
 		}
-		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root","author":"alice\u001b]0;owned\u0007"}}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
+		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root text\n\tdetail\u001b[2J","author":"alice\u001b]0;owned\u0007"}},{"position":1,"end_position":2,"state":"complete"}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
 		if mode == "teammate" {
-			response = strings.Replace(response, `"body":"root","author":`, `"body":"root","teammate":"team\u001b[2J","author":`, 1)
+			response = strings.Replace(response, `"author":"alice`, `"teammate":"team\u001b[2J","author":"alice`, 1)
 		}
 		if r.Method == http.MethodPost {
 			response = strings.Replace(response, `canonical\u001b[2J`, `other-project\u001b[2J`, 1)
@@ -78,9 +78,9 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		}
 		assert.Contains(t, output.String(), "Destination: destination")
 		if tc.mode == "teammate" {
-			assert.Contains(t, output.String(), "(author: alice; teammate: team; UID: root-uid)")
+			assert.Contains(t, output.String(), "(author: alice; teammate: team; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
 		} else {
-			assert.Contains(t, output.String(), "(author: alice; UID: root-uid)")
+			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
 		}
 		assert.Contains(t, output.String(), "Reply c:reply (reply-uid; confirm) by bob to root-uid (reviewer) [edited]:\nfull reply\n\tsecond line")
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
