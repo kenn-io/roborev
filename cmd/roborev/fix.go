@@ -1191,6 +1191,8 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err := ensureBaseAgent(repoRoot, opts, tracker); err != nil {
 		return err
 	}
+	review.Job = job
+	review = newKataPromptCache().Decorate(ctx, review)
 	implementationPrompt := buildGenericFixPromptWithMetadataForRef(review.Output, minSev, comments, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
 	if opts.plan || opts.planOnly {
 		review.Job = job
@@ -1323,10 +1325,13 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 
 // batchEntry holds a fetched job and its review for batch processing.
 type batchEntry struct {
-	jobID    int64
-	job      *storage.ReviewJob
-	review   *storage.Review
-	comments []storage.Response
+	jobID  int64
+	job    *storage.ReviewJob
+	review *storage.Review
+	// originalOutput is the review as stored, shown to the user; review may
+	// carry the Kata discussion for the agent.
+	originalOutput string
+	comments       []storage.Response
 }
 
 // runFixBatch discovers jobs (or uses provided IDs), splits them into batches
@@ -1493,7 +1498,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if commentsErr != nil && !opts.quiet {
 			cmd.Printf("Warning: could not fetch comments for job %d: %v\n", id, commentsErr)
 		}
-		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments})
+		entries = append(entries, batchEntry{jobID: id, job: job, review: review, originalOutput: review.Output, comments: comments})
 	}
 
 	if len(entries) == 0 {
@@ -1501,6 +1506,12 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			cmd.Println("No eligible jobs to batch.")
 		}
 		return nil
+	}
+
+	kataReplies := newKataPromptCache()
+	for i := range entries {
+		entries[i].review.Job = entries[i].job
+		entries[i].review = kataReplies.Decorate(ctx, entries[i].review)
 	}
 
 	cfg, err := loadClientConfig()
@@ -1559,7 +1570,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			for _, e := range batch {
 				cmd.Printf("Job %d findings:\n", e.jobID)
 				cmd.Println(strings.Repeat("-", 60))
-				streamfmt.PrintMarkdownOrPlain(w, e.review.Output)
+				streamfmt.PrintMarkdownOrPlain(w, e.originalOutput)
 				cmd.Println(strings.Repeat("-", 60))
 				cmd.Println()
 				if e.job.IsReadableReview() {

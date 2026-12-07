@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"uuid"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/spf13/cobra"
@@ -15,14 +16,19 @@ import (
 
 func kataCmd() *cobra.Command {
 	root := &cobra.Command{Use: "kata", Short: "Inspect or publish review findings in Kata"}
-	var findings string
-	show := &cobra.Command{Use: "show JOB", Short: "Show the Kata publication for a review", Args: cobra.ExactArgs(1)}
+	var findings, project string
+	var issueSelector bool
+	show := &cobra.Command{Use: "show JOB|REVIEW-UUID|ISSUE", Short: "Show the Kata discussion for a review or issue", Args: cobra.ExactArgs(1)}
 	create := &cobra.Command{Use: "create JOB", Short: "Create or resume the Kata publication for a review", Args: cobra.ExactArgs(1)}
 	run := func(write bool) func(*cobra.Command, []string) error {
 		return func(cmd *cobra.Command, args []string) error {
 			id, err := strconv.ParseInt(args[0], 10, 64)
-			if err != nil || id <= 0 {
+			if write && (err != nil || id <= 0) {
 				return validationErr(cmd, fmt.Errorf("job must be a positive numeric ID"))
+			}
+			query, err := kataPublicationSelector(args[0], issueSelector, project)
+			if err != nil {
+				return validationErr(cmd, err)
 			}
 			if findings != "" && findings != "comments" && findings != "summary" {
 				return validationErr(cmd, fmt.Errorf("findings must be comments or summary"))
@@ -39,7 +45,7 @@ func kataCmd() *cobra.Command {
 				}
 				response, err = api.KataPublish(cmd.Context(), &generated.KataPublishRequestOptions{Body: &body})
 			} else {
-				response, err = api.KataPublication(cmd.Context(), &generated.KataPublicationRequestOptions{Query: &generated.KataPublicationQuery{JobID: id}})
+				response, err = api.KataPublication(cmd.Context(), &generated.KataPublicationRequestOptions{Query: query})
 			}
 			if err != nil {
 				// A daemon without the route answers with a plain 404 the
@@ -108,8 +114,33 @@ func kataCmd() *cobra.Command {
 		}
 	}
 	show.RunE = run(false)
+	show.Flags().BoolVar(&issueSelector, "issue", false, "read the selector as a Kata issue, including a numeric short ID")
+	show.Flags().StringVar(&project, "project", "", "Kata project for a bare issue ref")
 	create.RunE = run(true)
 	create.Flags().StringVar(&findings, "findings", "", "disclosure for a previously unmarked review: comments or summary")
 	root.AddCommand(show, create, kataResponseCmd())
 	return root
+}
+
+// kataPublicationSelector selects a review job, review UUID, or Kata issue. Numeric
+// selectors are jobs unless asIssue is set.
+func kataPublicationSelector(selector string, asIssue bool, project string) (*generated.KataPublicationQuery, error) {
+	query := &generated.KataPublicationQuery{}
+	if id, err := strconv.ParseInt(selector, 10, 64); err == nil && !asIssue {
+		if id <= 0 {
+			return nil, errors.New("job must be a positive numeric ID")
+		}
+		query.JobID = &id
+	} else if reviewID, err := uuid.Parse(selector); err == nil && !asIssue { //nolint:forbidigo // CLI selector text boundary.
+		query.ReviewUUID = &reviewID
+	} else {
+		query.Issue = &selector
+	}
+	if project != "" {
+		if query.Issue == nil {
+			return nil, errors.New("--project requires an issue selector")
+		}
+		query.Project = &project
+	}
+	return query, nil
 }

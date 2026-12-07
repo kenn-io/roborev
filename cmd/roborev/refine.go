@@ -778,8 +778,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		previousAttempts = append(carriedAttempts, previousAttempts...)
 
 		// Build address prompt
+		// Each iteration reads the current Kata discussion afresh.
+		addressedReview := newKataPromptCache().Decorate(ctx, currentFailedReview)
 		builder := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(repoPath, 0)
-		addressPrompt, err := builder.BuildAddressPrompt(currentFailedReview, previousAttempts, minSev)
+		addressPrompt, err := builder.BuildAddressPrompt(addressedReview, previousAttempts, minSev)
 		if err != nil {
 			return fmt.Errorf("build address prompt: %w", err)
 		}
@@ -800,7 +802,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		}
 
 		if opts.plan {
-			planningPrompt, planErr := builder.BuildPlanPrompt(currentFailedReview, previousAttempts, minSev)
+			planningPrompt, planErr := builder.BuildPlanPrompt(addressedReview, previousAttempts, minSev)
 			if planErr != nil {
 				return planErr
 			}

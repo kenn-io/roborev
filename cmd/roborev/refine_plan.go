@@ -183,6 +183,7 @@ func planRefineReviewAtTarget(
 	review *storage.Review,
 	comments []storage.Response,
 ) (err error) {
+	review = newKataPromptCache().Decorate(ctx, review)
 	planningRepoPath := repoPath
 	if opts.allBranches {
 		worktree, createErr := gitworktree.Create(ctx, repoPath, target, gitworktree.Options{
