@@ -576,6 +576,7 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 		{name: "unsupported type names the command once", unit: "roborev.service", forking: true, wantError: "Type=forking; run systemctl --user restart roborev.service"},
 		{name: "unreadable roborev unit is refused", unit: "roborev.service", lookupErr: &managedRecoveryError{"roborev.service", errors.New("show failed")}, wantError: "systemd service roborev.service: show failed"},
 		{name: "unreadable unrelated unit restarts detached", unit: "terminal.service", lookupErr: &managedRecoveryError{"terminal.service", errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
+		{name: "unreadable unit of another name restarts detached", unit: "roborev-work.service", lookupErr: &managedRecoveryError{"roborev-work.service", errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)

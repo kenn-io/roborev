@@ -39,7 +39,9 @@ All notable changes to roborev, grouped by minor release.
 - On Linux, `roborev daemon restart` and `roborev update` restart a daemon owned
     by a systemd user service through its unit, as macOS does with LaunchAgents.
     Before, they started a separate daemon outside the unit that stopped when
-    the terminal or agent session that ran the command ended.
+    the terminal or agent session that ran the command ended. For a unit they
+    cannot restart safely, they stop before shutdown and print the
+    `systemctl --user restart` command to run.
 
 ## 0.77.0
 

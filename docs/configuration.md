@@ -2313,7 +2313,9 @@ wrapper child of `roborev.service`, another installation, or an unsupported
 unit, and stop with the lookup error when `roborev.service` cannot be read. A
 daemon that runs outside every user service, or below another unit's main
 process (a terminal server, an agent harness), restarts as a detached process.
-Use `roborev update --no-restart` to install without restarting.
+So does a daemon under another unit that cannot be read, for example from a
+session without access to the user manager, even when that unit runs the daemon
+directly. Use `roborev update --no-restart` to install without restarting.
 
 For on-demand startup via socket activation, enable the socket unit instead. The
 daemon starts automatically when a client connects and uses `Type=notify` to
