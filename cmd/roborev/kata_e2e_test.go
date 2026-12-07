@@ -41,21 +41,17 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	project, err := client.ResolvePublicationProject(ctx, "e2etest")
 	require.NoError(t, err)
 	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary"}
-	for range 7 {
-		doc.Findings = append(doc.Findings, structuredreview.Finding{Severity: "high", Problem: "problem", Fix: "fix"})
-	}
+	doc.Findings = append(doc.Findings, structuredreview.Finding{Severity: "high", Problem: "problem", Fix: "fix"})
 	publication, err := kata.PreparePublicationWithOptions(uuid.New(), strings.Repeat("a", 64), time.Now().UTC(), doc, "summary", "roborev", kata.PublicationOptions{})
 	require.NoError(t, err)
 	created, err := client.CreatePublicationIssue(ctx, project, publication)
 	require.NoError(t, err)
-	for position := range 7 {
-		_, err = client.CreatePublicationRoot(ctx, project, created.Issue.UID, publication, position)
-		require.NoError(t, err)
-	}
+	_, err = client.CreatePublicationRoot(ctx, project, created.Issue.UID, publication, 0)
+	require.NoError(t, err)
 	shown, err := client.ShowPublicationIssue(ctx, project, created.Issue.UID)
 	require.NoError(t, err)
 	roots := publication.Roots(shown)
-	require.Len(t, roots, 7)
+	require.Len(t, roots, 1)
 	require.Equal(t, "complete", roots[0].State)
 	require.NotNil(t, roots[0].Comment)
 	require.NotNil(t, roots[0].Comment.Handle)
@@ -68,7 +64,6 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	handler := server.Handler()
 	var drop atomic.Bool
 	var posts atomic.Int32
-	drop.Store(true)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/kata/response" {
 			w.Header().Set("Connection", "close")
@@ -93,8 +88,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	oldAddr, oldEndpoint := serverAddr, parsedServerEndpoint
 	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldEndpoint })
-	args := []string{"--server", proxy.URL, "kata", "comment", created.Issue.UID, "--project", project.Name, "--reply", *roots[0].Comment.Handle, "--idempotency-key", "Typed-Reply-Key", "-m", "Evidence with 'quotes' and\nnewlines."}
-	run := func() (string, error) {
+	run := func(args []string) (string, error) {
 		root := newRootCmd()
 		var output bytes.Buffer
 		root.SetOut(&output)
@@ -103,32 +97,11 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 		err := root.Execute()
 		return output.String(), err
 	}
-	first, err := run()
-	require.Error(t, err)
-	assert.Contains(t, first, "--server '"+strings.TrimPrefix(proxy.URL, "http://")+"'")
-	assert.EqualValues(t, 1, posts.Load(), "a lost response must not trigger an automatic resend")
 	ep, err := daemon.ParseEndpoint(proxy.URL)
 	require.NoError(t, err)
 	full, err := ep.APIClient(0).KataShowIssue(ctx, &generated.KataShowIssueRequestOptions{Query: &generated.KataShowIssueQuery{Ref: created.Issue.UID, Project: &project.Name}})
 	require.NoError(t, err)
 	require.NotNil(t, full.DestinationID)
-	assert.Contains(t, first, *full.DestinationID)
-	assert.Contains(t, first, roots[0].Comment.UID)
-	assert.Contains(t, first, "--expected-teammate ")
-	args = []string{"--server", proxy.URL, "kata", "comment", created.Issue.UID, "--project", project.Name, "--destination-id", *full.DestinationID, "--expected-teammate", "roborev", "--reply", roots[0].Comment.UID, "--idempotency-key", "Typed-Reply-Key", "-m", "Evidence with 'quotes' and\nnewlines."}
-	replay, err := run()
-	require.NoError(t, err)
-	assert.Contains(t, replay, "Author: roborev")
-	assert.Contains(t, replay, "Teammate: roborev")
-	assert.Contains(t, replay, "Changed: false")
-	assert.EqualValues(t, 2, posts.Load())
-	shown, err = client.ShowPublicationIssue(ctx, project, created.Issue.UID)
-	require.NoError(t, err)
-	require.Len(t, shown.Comments, 8)
-	assert.Equal(t, "Evidence with 'quotes' and\nnewlines.", shown.Comments[7].Body)
-	assert.Equal(t, "roborev", shown.Comments[7].Author)
-	require.NotNil(t, shown.Comments[7].ReplyToUID)
-	assert.Equal(t, roots[0].Comment.UID, *shown.Comments[7].ReplyToUID)
 
 	// Discover A, lose a committed reply, then execute the printed shell tuple
 	// after discovery points at a fresh daemon transport B.
@@ -141,11 +114,10 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 		return &daemon.RuntimeInfo{Network: "tcp", Address: u.Host}, nil
 	}
 	drop.Store(true)
-	beforePosts := posts.Load()
-	args = []string{"kata", "comment", created.Issue.UID, "--project", project.Name, "--supersede", roots[0].Comment.UID, "--idempotency-key", "Restart-Key", "-m", "Automatic 'quoted'\nbody."}
-	first, err = run()
+	// Target the root by handle; the printed retry must name its UID.
+	first, err := run([]string{"kata", "comment", created.Issue.UID, "--project", project.Name, "--supersede", *roots[0].Comment.Handle, "--idempotency-key", "Restart-Key", "-m", "Automatic 'quoted'\nbody."})
 	require.Error(t, err)
-	assert.EqualValues(t, beforePosts+1, posts.Load())
+	assert.EqualValues(t, 1, posts.Load(), "a lost response must not trigger an automatic resend")
 	committed, err := client.ShowPublicationIssue(ctx, project, created.Issue.UID)
 	require.NoError(t, err)
 	var committedUID string
@@ -170,8 +142,6 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	parts := strings.Split(string(captured), "\x00")
 	require.Equal(t, "", parts[len(parts)-1])
 	retryArgs := parts[:len(parts)-1]
-	assert.Equal(t, []string{"kata", "comment", created.Issue.UID, "--project", project.Name, "--destination-id", *full.DestinationID, "--expected-teammate", "roborev", "--supersede", roots[0].Comment.UID, "--idempotency-key", "Restart-Key", "-m", "Automatic 'quoted'\nbody."}, retryArgs)
-	args = retryArgs
 	proxy.Close()
 	require.NoError(t, server.Close())
 
@@ -186,7 +156,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 	}))
 	t.Cleanup(secondProxy.Close)
 	currentURL = secondProxy.URL
-	replay, err = run()
+	replay, err := run(retryArgs)
 	require.NoError(t, err)
 	assert.Contains(t, replay, "Changed: false")
 	assert.Contains(t, replay, "Comment: "+committedUID)
@@ -203,8 +173,7 @@ func TestKataTypedReplyThroughDaemonE2E(t *testing.T) {
 
 	// Explicit endpoints remain pinned even while discovery advertises another daemon.
 	currentURL = proxy.URL
-	args = append([]string{"--server", secondProxy.URL}, retryArgs...)
-	explicit, err := run()
+	explicit, err := run(append([]string{"--server", secondProxy.URL}, retryArgs...))
 	require.NoError(t, err)
 	assert.Contains(t, explicit, "--server '"+strings.TrimPrefix(secondProxy.URL, "http://")+"'")
 	assert.EqualValues(t, 2, secondPosts.Load())

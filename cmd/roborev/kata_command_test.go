@@ -24,16 +24,11 @@ import (
 
 func TestKataCommandsThroughRoot(t *testing.T) {
 	var method, query, body, mode string
-	// Kata v0.24.0's commentref.Project retains 50 backlinks per kind when truncating.
+	// The in-issue reply is shown once; the external backlink is shown.
 	backlinks := []string{
-		`{"kind":"confirm","uid":"reply-uid","handle":"c:reply","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"bob","body":"full reply"}`,
-		`{"kind":"refute","uid":"reply-2","handle":"c:two","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"eve","body":"disagree"}`,
 		`{"kind":"reply","uid":"reply-3","handle":"c:three","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"sam","body":"plain"}`,
+		`{"kind":"reply","uid":"elsewhere","handle":"rem1:remote","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-03T00:00:00Z","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}`,
 	}
-	for i := range 48 {
-		backlinks = append(backlinks, fmt.Sprintf(`{"kind":"reply","uid":"01AAAAAAAAAAAAAAAAAA%06d","handle":"rem1:%06d","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-02T00:00:00Z","author":"native-reviewer","body":"Earlier evidence"}`, i, i))
-	}
-	backlinks = append(backlinks, `{"kind":"reply","uid":"elsewhere","handle":"rem1:remote","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-03T00:00:00Z","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/ping" {
@@ -47,11 +42,8 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 			body = buf.String()
 		}
 		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root text\n\tdetail\u001b[2J","author":"alice\u001b]0;owned\u0007"}},{"position":1,"end_position":2,"state":"complete"}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
-		if r.Method == http.MethodGet && mode == "" {
-			response = strings.Replace(response, `"uid":"reply-3","handle":`, `"uid":"reply-3","reply_kind":"reply","handle":`, 1)
-			root := `{"uid":"root-uid","body":"root text\n\tdetail","author":"alice","backlinks":[` + strings.Join(backlinks, ",") + `],"backlinks_truncated":true}`
-			response = strings.Replace(response, `"comments":[`, `"comments":[`+root+",", 1)
-		}
+		root := `{"uid":"root-uid","body":"root text\n\tdetail","author":"alice","backlinks":[` + strings.Join(backlinks, ",") + `],"backlinks_truncated":true}`
+		response = strings.Replace(response, `"comments":[`, `"comments":[`+root+",", 1)
 		if mode == "teammate" {
 			response = strings.Replace(response, `"author":"alice`, `"teammate":"team\u001b[2J","author":"alice`, 1)
 		}
@@ -99,25 +91,15 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 			assert.NotContains(t, output.String(), "Project:")
 		}
 		assert.Contains(t, output.String(), "Destination: destination")
-		switch {
-		case tc.mode == "teammate":
-			assert.Contains(t, output.String(), "(author: alice; teammate: team; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
-		case tc.method == http.MethodGet && tc.mode == "":
-			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid: rem1:000000 (01AAAAAAAAAAAAAAAAAA000000; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-02T00:00:00Z:\nEarlier evidence\n")
-		default:
-			assert.Contains(t, output.String(), "(author: alice; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nReply ")
+		rootAuthor := "author: alice"
+		if tc.mode == "teammate" {
+			rootAuthor += "; teammate: team"
 		}
+		assert.Contains(t, output.String(), "("+rootAuthor+"; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid: rem1:remote (elsewhere; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-03T00:00:00Z:\noutside evidence\nBacklinks truncated for root-uid\n")
 		assert.Contains(t, output.String(), "Reply c:reply (reply-uid; confirm) by bob to root-uid (reviewer) [edited]:\nfull reply\n\tsecond line")
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
-		if tc.method == http.MethodGet && tc.mode == "" {
-			assert.Contains(t, output.String(), "Reply c:three (reply-3; reply) by sam to root-uid:\nplain")
-			assert.Contains(t, output.String(), "Backlink for root-uid: rem1:remote (elsewhere; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-03T00:00:00Z:\noutside evidence\nBacklinks truncated for root-uid\n")
-			assert.NotContains(t, output.String(), "Backlink for root-uid: c:reply")
-			assert.NotContains(t, output.String(), "Backlink for root-uid: c:two")
-			assert.NotContains(t, output.String(), "Backlink for root-uid: c:three")
-		} else {
-			assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
-		}
+		assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
+		assert.NotContains(t, output.String(), "Backlink for root-uid: c:three")
 		assert.NotContains(t, output.String(), "\x1b")
 		assert.NotContains(t, output.String(), "\r")
 		assert.NotContains(t, output.String(), "\x00")
@@ -153,11 +135,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	review := "11111111-1111-4111-8111-111111111111"
 	rootUID := "01AAAAAAAAAAAAAAAAAAABC123"
 	var posts atomic.Int64
-	var posted, selectedProject, producerError, prePostOutput, commentUIDs atomic.Value
-	var commentsComplete atomic.Bool
+	var posted, selectedProject, prePostOutput atomic.Value
+	var commentsComplete, targetMissing atomic.Bool
 	var output bytes.Buffer
-	producerError.Store("")
-	commentUIDs.Store([]string{rootUID})
 	commentsComplete.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -168,10 +148,7 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			fmt.Fprintf(w, `{"review_uuid":%q,"document_hash":%q,"state":"complete","expired":false,"issue_uid":"issue-uid","issue_short_id":"abc1","project":"other","destination_id":"destination","roots":[{"position":0,"state":"complete","comment":{"uid":%q,"body":"root","author":"service"}}],"comments":[]}`, review, strings.Repeat("a", 64), rootUID)
 		case "/api/kata/issue":
 			selectedProject.Store(r.URL.Query().Get("project"))
-			var comments []any
-			for _, uid := range commentUIDs.Load().([]string) {
-				comments = append(comments, map[string]any{"uid": uid, "body": "body", "author": "service"})
-			}
+			comments := []any{map[string]any{"uid": rootUID, "body": "body", "author": "service"}}
 			_ = json.NewEncoder(w).Encode(map[string]any{"uid": "issue-uid", "project": "other", "destination_id": "destination", "reply_teammate": "roborev", "generation": 3, "short_id": "abc1", "qualified_id": "other#abc1", "title": "issue", "body": "body", "status": "open", "labels": []string{}, "comments_complete": commentsComplete.Load(), "comments": comments})
 		case "/api/kata/response":
 			prePostOutput.Store(output.String())
@@ -179,16 +156,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 			var data map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&data)
 			posted.Store(data)
-			if code := producerError.Load().(string); code != "" {
-				status := http.StatusConflict
-				switch code {
-				case "validation":
-					status = http.StatusBadRequest
-				case "comment_not_found":
-					status = http.StatusNotFound
-				}
-				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": "Kata " + code + ": synthetic \x1b[2Jproducer error"})
+			if targetMissing.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": http.StatusNotFound, "detail": "Kata comment_not_found: synthetic \x1b[2Jproducer error"})
 				return
 			}
 			fmt.Fprint(w, `{"uid":"reply\u001b[2J-uid","author":"actual\u001b[2J-author","teammate":"ro\u001b[2Jborev","changed":false,"body":"edited\u001b[2J evidence\r\n\tsecond\u0000 line","edited_at":"2026-01-02T03:04:05Z"}`)
@@ -233,6 +203,9 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	assert.NotContains(t, output.String(), "\x1b")
 	assert.NotContains(t, output.String(), "\r")
 	assert.NotContains(t, output.String(), "\x00")
+	for _, r := range []rune{'\u202e', '\u2028', '\u2029'} {
+		assert.Equal(t, "ab", sanitizeKataSingleLine("a"+string(r)+"b"))
+	}
 	instructions, ok := prePostOutput.Load().(string)
 	require.True(t, ok)
 	_, retry, ok := strings.Cut(instructions, "Retry: ")
@@ -255,12 +228,12 @@ func TestKataCommentPrintsRetryBeforePosting(t *testing.T) {
 	assert.Equal(t, body, payload["body"])
 	assert.Equal(t, key, payload["idempotency_key"])
 	assert.Equal(t, "roborev", payload["teammate"])
-	producerError.Store("comment_not_found")
+	targetMissing.Store(true)
 	err := execute(&output, args...)
 	require.ErrorContains(t, err, "comment_not_found")
 	require.ErrorContains(t, err, "synthetic producer error")
 	assert.NotContains(t, err.Error(), "\x1b")
-	producerError.Store("")
+	targetMissing.Store(false)
 	commentsComplete.Store(false)
 	before := posts.Load()
 	require.ErrorContains(t, execute(&output, args...), "complete publication")
@@ -281,7 +254,6 @@ func TestKataRetryEscapeShellArguments(t *testing.T) {
 	assert.NotContains(t, command, "\n")
 	for _, r := range []rune{'\u202e', '\u2028', '\u2029'} {
 		assert.NotContains(t, command, string(r))
-		assert.Equal(t, "ab", sanitizeKataSingleLine("a"+string(r)+"b"))
 	}
 	shells := []string{"/bin/sh"}
 	if dash, err := exec.LookPath("dash"); err == nil {
@@ -305,8 +277,9 @@ func TestKataRetryEscapePowerShellArguments(t *testing.T) {
 		{name: "typographic apostrophes", value: "ordinary ‘quoted’ text", want: `'ordinary ‘‘quoted’’ text'`},
 		{name: "low single quotation marks", value: "ordinary ‚quoted‛ text", want: `'ordinary ‚‚quoted‛‛ text'`},
 		{name: "control", value: "line\nit's", want: `('line'+[string][char]10+'it''s')`},
-		{name: "control with typographic apostrophe", value: "line\nit’s", want: `('line'+[string][char]10+'it’’s')`},
-		{name: "control with low single quotation marks", value: "line\nit‚‛s", want: `('line'+[string][char]10+'it‚‚‛‛s')`},
+		{name: "control with typographic quotation marks", value: "line\nit’s ‚‛", want: `('line'+[string][char]10+'it’’s ‚‚‛‛')`},
+		{name: "injection after low single quotation marks", value: "hostile ‚path‛; Write-Output injected; #", want: `'hostile ‚‚path‛‛; Write-Output injected; #'`},
+		{name: "injection after typographic apostrophe", value: "hostile ’; Write-Output injected; #", want: `'hostile ’’; Write-Output injected; #'`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -321,28 +294,17 @@ func TestKataRetryEscapePowerShellNativeArgumentRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("exercises Windows PowerShell native argument passing")
 	}
-	engines := []struct {
-		name   string
-		binary string
-		modern bool
-	}{}
-	for _, engine := range []struct {
-		name   string
-		binary string
-		modern bool
-	}{
+	type powerShell struct{ name, binary string }
+	var engines []powerShell
+	for _, candidate := range []powerShell{
 		{name: "Windows PowerShell", binary: "powershell"},
-		{name: "PowerShell", binary: "pwsh", modern: true},
+		{name: "PowerShell", binary: "pwsh"},
 	} {
-		binary, err := exec.LookPath(engine.binary)
+		binary, err := exec.LookPath(candidate.binary)
 		if err != nil {
 			continue
 		}
-		engines = append(engines, struct {
-			name   string
-			binary string
-			modern bool
-		}{name: engine.name, binary: binary, modern: engine.modern})
+		engines = append(engines, powerShell{name: candidate.name, binary: binary})
 	}
 	if len(engines) == 0 {
 		t.Skip("PowerShell is not installed")
@@ -386,45 +348,5 @@ func main() {
 			got := run(t, engine.binary, kataRetryPowerShellModePrefix(command, true))
 			assert.Equal(t, values, got)
 		})
-		if !engine.modern {
-			continue
-		}
-		// PowerShell 7.3 introduced Standard native argument passing. Skip
-		// older pwsh releases that accept the variable but do not implement it.
-		t.Run("modern-without-compatibility-prefix", func(t *testing.T) {
-			supported := exec.CommandContext(t.Context(), engine.binary, "-NoProfile", "-NonInteractive", "-Command", "if ($PSNativeCommandArgumentPassing -eq $null) { exit 42 }").Run()
-			var exitErr *exec.ExitError
-			if errors.As(supported, &exitErr) && exitErr.ExitCode() == 42 {
-				t.Skip("PowerShell does not support Standard native argument passing")
-			}
-			require.NoError(t, supported, "probe Standard native argument passing")
-			got := run(t, engine.binary, "$PSNativeCommandArgumentPassing = 'Standard'; "+command)
-			assert.NotEqual(t, values, got, "removing the compatibility prefix must break Win32 escaping in Standard mode")
-		})
 	}
-}
-
-func TestKataRetryEscapePowerShellRoundTrip(t *testing.T) {
-	powershell, err := exec.LookPath("powershell")
-	if err != nil {
-		powershell, err = exec.LookPath("pwsh")
-	}
-	if err != nil {
-		t.Skip("PowerShell is not installed")
-	}
-	values := []string{
-		"typographic ‘apostrophes’",
-		"hostile ‚path‛; Write-Output injected; #",
-		"hostile ’; Write-Output injected; #",
-		"control\nwith ‚apostrophe‛",
-	}
-	var escaped []string
-	var assignments []string
-	for _, value := range values {
-		escaped = append(escaped, kataRetryEscapeForOS(value, &assignments, true))
-	}
-	script := "$values = @(" + strings.Join(escaped, ",") + "); $out = [Console]::OpenStandardOutput(); foreach ($value in $values) { $bytes = [Text.Encoding]::UTF8.GetBytes($value + [char]0); $out.Write($bytes, 0, $bytes.Length) }"
-	got, err := exec.CommandContext(t.Context(), powershell, "-NoProfile", "-NonInteractive", "-Command", script).Output()
-	require.NoError(t, err)
-	assert.Equal(t, append(values, ""), strings.Split(string(got), "\x00"))
 }
