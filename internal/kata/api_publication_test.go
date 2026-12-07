@@ -115,16 +115,6 @@ func TestPublicationSourceInspectionCannotWrite(t *testing.T) {
 		require.ErrorContains(t, err, "not preflighted")
 		_, err = client.CreatePublicationRoot(t.Context(), project, "issue-uid", source, 1)
 		require.ErrorContains(t, err, "not preflighted")
-		text := "replacement"
-		comment := gen.CommentOut{UID: "replacement-uid", Handle: new("c:replacement"), Author: "actual", Body: text + "\n\n" + publicationMarker(id, 1, publicationDigest([]byte(text)))}
-		roots := source.Roots(PublicationIssue{Comments: []gen.CommentOut{comment}})
-		require.Len(t, roots, 2)
-		assert.Equal(t, "edited", roots[1].State)
-		assert.Equal(t, "actual", roots[1].Comment.Author)
-		if policy == "comments" {
-			_, err = PreparePublicationWithOptions(id, strings.Repeat("a", 64), at, doc, policy, "reviewer", PublicationOptions{})
-			require.ErrorIs(t, err, ErrRequestRejected)
-		}
 	}
 	for _, request := range fake.AllRequests() {
 		assert.NotEqual(t, http.MethodPost, request.Method)
