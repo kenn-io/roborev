@@ -83,21 +83,15 @@ func (c *CLIClient) supportsAttachmentReuse(ctx context.Context) (bool, error) {
 	}
 	state := uint32(1)
 	for line := range strings.SplitSeq(string(out), "\n") {
+		// Kata's flag library prints a boolean flag as --name[=true|false].
 		fields := strings.Fields(line)
-		if len(fields) > 0 && isReuseExistingFlag(fields[0]) {
+		if len(fields) > 0 && strings.HasPrefix(fields[0], "--reuse-existing[=") {
 			state = 2
 			break
 		}
 	}
 	c.archiveReuse.Store(state)
 	return state == 2, nil
-}
-
-// isReuseExistingFlag matches the flag column of Kata's help, including the
-// value syntax used by newer releases.
-func isReuseExistingFlag(field string) bool {
-	rest, ok := strings.CutPrefix(field, "--reuse-existing")
-	return ok && (rest == "" || strings.HasPrefix(rest, "[=") || strings.HasPrefix(rest, "="))
 }
 
 // ArchiveRubric uses atomic reuse when available, or serializes the legacy

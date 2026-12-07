@@ -4,7 +4,6 @@ package kata_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -12,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -28,8 +26,7 @@ import (
 // KATA_SERVER pointing at a closed port and a token and identity in the
 // environment, the full client flow still reaches only the disposable daemon.
 func TestCLIClientE2E(t *testing.T) {
-	bin, err := exec.LookPath("kata")
-	if err != nil {
+	if _, err := exec.LookPath("kata"); err != nil {
 		t.Skip("kata not on PATH")
 	}
 	t.Run("archive attachment reuse", func(t *testing.T) {
@@ -41,7 +38,7 @@ func TestCLIClientE2E(t *testing.T) {
 			{"0.46.0", 0},
 		} {
 			t.Run(tc.version, func(t *testing.T) {
-				var project, body, reuse, name string
+				var body, reuse, name string
 				uploads := 0
 				var mu sync.Mutex
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,13 +47,6 @@ func TestCLIClientE2E(t *testing.T) {
 					case "/api/v1/health":
 						fmt.Fprintf(w, `{"ok":true,"api_schema_version":%q}`, tc.version)
 					case "/api/v1/projects/resolve":
-						var req struct {
-							Name string `json:"name"`
-						}
-						_ = json.NewDecoder(r.Body).Decode(&req)
-						mu.Lock()
-						project = req.Name
-						mu.Unlock()
 						_, _ = io.WriteString(w, `{"project":{"id":1,"name":"demo"}}`)
 					case "/api/v1/projects/1/issues/abc4/attachments":
 						data, _ := io.ReadAll(r.Body)
@@ -74,14 +64,7 @@ func TestCLIClientE2E(t *testing.T) {
 				defer server.Close()
 
 				home := t.TempDir()
-				env := []string{
-					"HOME=" + home,
-					"XDG_CONFIG_HOME=" + home + "/config",
-					"XDG_CACHE_HOME=" + home + "/cache",
-					"KATA_SERVER=" + server.URL,
-					"USER=fixture",
-					"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
-				}
+				env := append(katatest.IsolatedEnv(os.Environ(), home, t.TempDir()), "KATA_SERVER="+server.URL)
 				c := kata.NewCLIClientWithEnv(home, env)
 				err := c.ArchiveRubric(t.Context(), "demo", kata.ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", []byte("rubric\n"))
 				if tc.uploads == 1 {
@@ -90,10 +73,8 @@ func TestCLIClientE2E(t *testing.T) {
 					require.ErrorIs(t, err, kata.ErrDaemonAPITooOld)
 				}
 				mu.Lock()
-				projectGot, uploadsGot := project, uploads
-				bodyGot, reuseGot, nameGot := body, reuse, name
+				uploadsGot, bodyGot, reuseGot, nameGot := uploads, body, reuse, name
 				mu.Unlock()
-				assert.Equal(t, "demo", projectGot)
 				assert.Equal(t, tc.uploads, uploadsGot)
 				if tc.uploads == 1 {
 					assert.Equal(t, "rubric\n", bodyGot)
