@@ -158,6 +158,7 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 	if err != nil {
 		return kitagenthook.Result{}, err
 	}
+	shared := false
 	if opts.MCP {
 		dir := ""
 		if opts.ConfigPath != "" && agent != kitagenthook.AgentClaude {
@@ -185,7 +186,7 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 		if err != nil {
 			return kitagenthook.Result{}, err
 		}
-		shared := filepath.Clean(path) == filepath.Clean(planned.ConfigPath)
+		shared = filepath.Clean(path) == filepath.Clean(planned.ConfigPath)
 		var mcpResult mcpconfig.Result
 		if shared {
 			// Kit owns hook parsing and returns bytes. Merge that result once,
@@ -223,6 +224,20 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 	}
 	if err := InstallSkills(agent, planned.ConfigPath, opts.MCP); err != nil {
 		return kitagenthook.Result{}, err
+	}
+	if _, local := localProfile(string(agent)); !local {
+		// Commit kit-managed hooks through kitagenthook.Install so the
+		// ownership sidecar is written alongside the config.
+		kitOpts, err := KitInstallOptions(agent, opts)
+		if err != nil {
+			return planned, err
+		}
+		if _, err := kitagenthook.Install(agent, kitOpts); err != nil {
+			return planned, err
+		}
+		if !shared {
+			return planned, nil
+		}
 	}
 	if !planned.Changed {
 		return planned, nil

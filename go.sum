@@ -362,8 +362,8 @@ gitlab.com/gitlab-org/api/client-go/v3 v3.40.0 h1:aWkVhgglUeNPqFVMiYDYv5tmfd8xPq
 gitlab.com/gitlab-org/api/client-go/v3 v3.40.0/go.mod h1:jBFhGkTHLKkgeHEdS/A8yA0tQ6UHq96QVsS5muu6flM=
 go.kenn.io/kata v0.24.0 h1:tWLZeGWFRtOCg5dUlffT68kbSD60YBE25WO/WTPSRKU=
 go.kenn.io/kata v0.24.0/go.mod h1:nHuuNQ5S+JF0TJCvJaaT2YTt67khDfHFNrBaGXHUudA=
-go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4 h1:CMfLSMi/lx8oq7VGxhkvpbnvnBmhKtZVjlWPUJEDOX0=
-go.kenn.io/kit v0.63.1-0.20261204120028-b78c0022f2f4/go.mod h1:1k0ebi/ghoVrKCovoqkPK0QrUdjDHL0oRj192xZMqI4=
+go.kenn.io/kit v0.66.0 h1:QPEtZWDQtZh3FXWP9JKoX1ddMZHWvFprbUZCNuvpfNA=
+go.kenn.io/kit v0.66.0/go.mod h1:waRL8saJaaP26jtXIxR7r8thdC19x7Sku3pPuZqiAn8=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=
