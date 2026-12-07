@@ -1021,7 +1021,7 @@ func (db *DB) UpsertPulledJob(j PulledJob, repoID int64, commitID *int64) error 
 // use this to avoid waking derived-data reconcilers for cursor lookback
 // replays and rejected stale records while preserving the public API above.
 func (db *DB) upsertPulledJob(j PulledJob, repoID int64, commitID *int64) (bool, error) {
-	return pullOne(db, true, func(ctx context.Context, s *pullSession) (bool, error) {
+	return pullOne(db, pullLockJob, func(ctx context.Context, s *pullSession) (bool, error) {
 		return s.upsertPulledJob(ctx, j, repoID, commitID)
 	})
 }
@@ -1212,7 +1212,7 @@ func (db *DB) UpsertPulledReview(r PulledReview) error {
 // upsertPulledReview reports whether the canonical review row committed a
 // change. A skipped orphan or stale timestamp is a successful no-op.
 func (db *DB) upsertPulledReview(r PulledReview) (bool, error) {
-	return pullOne(db, true, func(ctx context.Context, s *pullSession) (bool, error) {
+	return pullOne(db, pullLockJob, func(ctx context.Context, s *pullSession) (bool, error) {
 		return s.upsertPulledReview(ctx, r)
 	})
 }
@@ -1401,7 +1401,7 @@ func (db *DB) UpsertPulledResponse(r PulledResponse) error {
 
 // upsertPulledResponse reports whether the append-only response was inserted.
 func (db *DB) upsertPulledResponse(r PulledResponse) (bool, error) {
-	return pullOne(db, false, func(ctx context.Context, s *pullSession) (bool, error) {
+	return pullOne(db, pullLockNone, func(ctx context.Context, s *pullSession) (bool, error) {
 		return s.upsertPulledResponse(ctx, r)
 	})
 }
@@ -1471,7 +1471,7 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 // Note: Single local repos are always preferred, even if a placeholder exists
 // from a previous sync (e.g., when there were 0 or 2+ clones before).
 func (db *DB) GetOrCreateRepoByIdentity(identity, source string) (int64, error) {
-	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
+	return pullOne(db, pullLockNone, func(ctx context.Context, s *pullSession) (int64, error) {
 		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity, source)
 		return id, err
 	})
@@ -1601,7 +1601,7 @@ func ExtractRepoNameFromIdentity(identity string) string {
 
 // GetOrCreateCommitByRepoAndSHA finds or creates a commit.
 func (db *DB) GetOrCreateCommitByRepoAndSHA(repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
-	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
+	return pullOne(db, pullLockNone, func(ctx context.Context, s *pullSession) (int64, error) {
 		id, _, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, sha, author, subject, timestamp)
 		return id, err
 	})

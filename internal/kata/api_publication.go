@@ -264,7 +264,10 @@ func PublicationFromSource(id uuid.UUID, hash string, completed time.Time, doc s
 		text := fmt.Sprintf("Finding %d from a roborev review.", i+1)
 		if policy == "comments" {
 			one := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}, SourceLabels: doc.SourceLabels}
-			text = one.MarkdownFrom("", i+1)
+			text = one.Markdown("")
+			if i != 0 {
+				text = strings.Replace(text, "### 1.", fmt.Sprintf("### %d.", i+1), 1)
+			}
 		}
 		digest := publicationDigest([]byte(text))
 		p.digests = append(p.digests, digest)

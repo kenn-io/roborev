@@ -66,7 +66,7 @@ func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
 			assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
 			issue := fake.AddIssue(7, "synthetic", "findings", "body")
 			issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": before.ReviewUUID.String(), "roborev.document_hash": before.DocumentHash, "roborev.policy": "comments", "roborev.completed_at": review.CreatedAt.In(time.FixedZone("offset", 3600)).Format(time.RFC3339Nano), "roborev.finding_count": 1}
-			text := (structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}}).MarkdownFrom("", 1)
+			text := (structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "Review finding.", Findings: []structuredreview.Finding{finding}}).Markdown("")
 			digest := sha256.Sum256([]byte(text))
 			body := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, before.ReviewUUID, digest)
 			issue.Comments = []gen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: body, Author: "service"}}
