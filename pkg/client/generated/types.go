@@ -3225,7 +3225,6 @@ type KataIssue struct {
 	Comments            []KataComment        `json:"comments,omitempty"`
 	CommentsComplete    *bool                `json:"comments_complete,omitempty"`
 	DestinationID       *string              `json:"destination_id,omitempty"`
-	Generation          int64                `json:"generation" validate:"gte=0"`
 	Labels              []string             `json:"labels" validate:"required"`
 	Metadata            jsontext.Value       `json:"metadata,omitempty"`
 	Parent              *KataLinkPeer        `json:"parent,omitempty"`
@@ -3268,9 +3267,6 @@ func (k KataIssue) Validate() error {
 				errors = errors.Append(fmt.Sprintf("Comments[%d]", i), err)
 			}
 		}
-	}
-	if err := typesValidator.Var(k.Generation, "gte=0"); err != nil {
-		errors = errors.Append("Generation", err)
 	}
 	if err := typesValidator.Var(k.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
@@ -3425,7 +3421,6 @@ type KataResponseRequest struct {
 	Schema         *string `json:"$schema,omitempty"`
 	Body           string  `json:"body" validate:"required"`
 	DestinationID  string  `json:"destination_id" validate:"required"`
-	Generation     int64   `json:"generation" validate:"gte=0"`
 	IdempotencyKey string  `json:"idempotency_key" validate:"required"`
 	IssueUID       string  `json:"issue_uid" validate:"required"`
 	Kind           string  `json:"kind" validate:"required"`

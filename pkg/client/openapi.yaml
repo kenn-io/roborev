@@ -3425,6 +3425,8 @@ components:
           type: object
         parent:
           $ref: "#/components/schemas/KataLinkPeer"
+        project:
+          type: string
         project_uid:
           type: string
         publication_envelope:
@@ -3435,6 +3437,8 @@ components:
           items:
             $ref: "#/components/schemas/KataLinkPeer"
           type: array
+        reply_teammate:
+          type: string
         roots:
           items:
             $ref: "#/components/schemas/KataRoot"
@@ -3541,6 +3545,72 @@ components:
           type: integer
       required:
         - job_id
+      type: object
+    KataReplyReceipt:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/KataReplyReceipt.json
+          format: uri
+          readOnly: true
+          type: string
+        author:
+          type: string
+        body:
+          type: string
+        changed:
+          type: boolean
+        edited_at:
+          format: date-time
+          type: string
+        teammate:
+          type: string
+        uid:
+          type: string
+      required:
+        - uid
+        - author
+        - teammate
+        - changed
+        - body
+      type: object
+    KataResponseRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/KataResponseRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        body:
+          type: string
+        destination_id:
+          type: string
+        idempotency_key:
+          type: string
+        issue_uid:
+          type: string
+        kind:
+          type: string
+        project:
+          type: string
+        target_uid:
+          type: string
+        teammate:
+          type: string
+      required:
+        - project
+        - destination_id
+        - issue_uid
+        - target_uid
+        - kind
+        - body
+        - idempotency_key
+        - teammate
       type: object
     KataRoot:
       additionalProperties: false
@@ -8339,6 +8409,61 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Bad Gateway
       summary: Create or resume finding publication
+      tags:
+        - kata
+  /api/kata/response:
+    post:
+      operationId: kata-response
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KataResponseRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KataReplyReceipt"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Request
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Internal Server Error
+        "502":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Bad Gateway
+      summary: Reply to a Kata finding
       tags:
         - kata
   /api/logs/clean:
