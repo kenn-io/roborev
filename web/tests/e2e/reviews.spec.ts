@@ -642,6 +642,19 @@ test.describe.serial("native review workspace", () => {
       ).toBeGreaterThan(0);
       const body = drawer.locator(".kit-bottom-dock__body");
       await expect(body).toBeVisible();
+      const bodySize = await body.evaluate((element) => ({
+        height: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      }));
+      expect(bodySize.height).toBeGreaterThan(0);
+      expect(bodySize.scrollHeight).toBeGreaterThan(bodySize.height);
+      await expect(drawer.getByText("Summary", { exact: true })).toBeVisible();
+      await expect(
+        drawer.getByRole("button", { name: "Review", exact: true }),
+      ).toBeVisible();
+      await expect(
+        drawer.getByRole("button", { name: "Close Review", exact: true }),
+      ).toBeVisible();
       await commandBox.evaluate((element) => {
         element.scrollTop = 0;
       });
