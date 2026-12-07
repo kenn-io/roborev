@@ -95,11 +95,16 @@ type Attribution struct {
 
 // Client is the kata interface roborev depends on.
 type Client interface {
-	ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error)
-	// ArchiveRubric attaches data under name to a resolved issue within project.
-	ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error
 	Binding(ctx context.Context) (Binding, error)
 	List(ctx context.Context, opts ListOpts) ([]Issue, error)
 	Show(ctx context.Context, ref string) (Issue, error)
 	Create(ctx context.Context, req CreateReq) (CreateResult, error)
+}
+
+// RubricArchiver archives rendered rubrics onto referenced Kata issues.
+type RubricArchiver interface {
+	Binding(ctx context.Context) (Binding, error)
+	ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error)
+	// ArchiveRubric attaches data under name to a resolved issue within project.
+	ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error
 }

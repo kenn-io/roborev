@@ -65,7 +65,7 @@ type WorkerPool struct {
 	budgetRouter         *BudgetRouter
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
-	archiveClient func(string) kata.Client
+	archiveClient func(string) kata.RubricArchiver
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.
@@ -2139,7 +2139,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	if completed && archiveEligible {
 		archiveJob := *job
 		archivePath := checkout.resolvedConfigRepoPath()
-		client := kata.Client(kata.NewCLIClient(archivePath))
+		client := kata.RubricArchiver(kata.NewCLIClient(archivePath))
 		if wp.archiveClient != nil {
 			client = wp.archiveClient(archivePath)
 		}

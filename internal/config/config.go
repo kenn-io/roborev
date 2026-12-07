@@ -1272,6 +1272,7 @@ func applyDaemonSections(c *Config) []error {
 		validate func() error
 	}{
 		{"agentsview", func() error { return c.AgentsView.Validate(c.Cost) }},
+		{"session_context", c.SessionContext.Validate},
 		{"budget", c.Budget.Validate},
 		{"ci", func() error {
 			return errors.Join(

@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func archiveRubricMessages(ctx context.Context, client kata.Client, project string, messages []string, name string, data []byte, report func(error)) {
+func archiveRubricMessages(ctx context.Context, client kata.RubricArchiver, project string, messages []string, name string, data []byte, report func(error)) {
 	seen := map[string]bool{}
 	for _, msg := range messages {
 		for _, ref := range kata.ParseRefs(msg, project) {
@@ -44,7 +44,7 @@ func archiveGlobalFailure(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, kata.ErrUnavailable) || errors.Is(err, kata.ErrDaemonUnavailable) || errors.Is(err, kata.ErrDocbankNotConfigured)
 }
 
-func archiveRubric(ctx context.Context, client kata.Client, job storage.ReviewJob, repoPath string, data []byte, digest string, report func(error)) {
+func archiveRubric(ctx context.Context, client kata.RubricArchiver, job storage.ReviewJob, repoPath string, data []byte, digest string, report func(error)) {
 	binding, err := client.Binding(ctx)
 	if err != nil {
 		report(err)
