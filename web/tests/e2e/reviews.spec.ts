@@ -645,6 +645,11 @@ test.describe.serial("native review workspace", () => {
       }));
       expect(size.height).toBeLessThanOrEqual(96);
       expect(size.scrollHeight).toBeGreaterThan(size.height);
+      expect(
+        await commandScroll.evaluate(
+          (element) => element.offsetWidth - element.clientWidth,
+        ),
+      ).toBe(0);
       await commandScroll.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
