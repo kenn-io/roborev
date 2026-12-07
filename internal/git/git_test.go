@@ -3364,6 +3364,8 @@ func TestValidateWorktreeForRepo(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		assert.False(t, ValidateWorktreeForRepoContext(ctx, wt.Dir, repo.Dir))
+		_, err := GetRepoRootCtx(ctx, wt.Dir)
+		require.Error(t, err, "the linked-worktree root lookup must honor cancellation")
 	})
 
 	t.Run("main repo validates against itself", func(t *testing.T) {
