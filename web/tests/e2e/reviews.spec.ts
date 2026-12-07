@@ -607,6 +607,54 @@ test.describe.serial("native review workspace", () => {
   });
 
   test(
+    "keeps the review usable with a long command on a narrow screen",
+    { tag: "@local-session" },
+    async ({ page, context }) => {
+      await page.setViewportSize({ width: 360, height: 640 });
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const command = `codex exec ${"--option value ".repeat(80)}end`;
+      await page.route("**/api/jobs?**", async (route) => {
+        const response = await route.fetch();
+        const result = await response.json();
+        for (const job of result.jobs ?? []) {
+          if (job.id === 54) job.command_line = command;
+        }
+        await route.fulfill({ response, json: result });
+      });
+
+      await openReview(page, 54);
+      const drawer = page.getByRole("region", { name: "Review details" });
+      const commandBox = drawer.locator(".command-box");
+      await expect(
+        drawer.getByRole("button", { name: `Copy command: ${command}` }),
+      ).toBeVisible();
+      const size = await commandBox.evaluate((element) => ({
+        height: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      }));
+      expect(size.height).toBeLessThanOrEqual(96);
+      expect(size.scrollHeight).toBeGreaterThan(size.height);
+      await commandBox.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      expect(
+        await commandBox.evaluate((element) => element.scrollTop),
+      ).toBeGreaterThan(0);
+      const body = drawer.locator(".kit-bottom-dock__body");
+      await expect(body).toBeVisible();
+      await commandBox.evaluate((element) => {
+        element.scrollTop = 0;
+      });
+      const bounds = await commandBox.boundingBox();
+      if (!bounds) throw new Error("Command box has no bounds");
+      await page.mouse.click(bounds.x + 10, bounds.y + 10);
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(command);
+    },
+  );
+
+  test(
     "shows and copies recorded commands in a local session",
     { tag: "@local-session" },
     async ({ page, context }) => {

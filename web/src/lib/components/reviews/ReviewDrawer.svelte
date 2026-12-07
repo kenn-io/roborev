@@ -499,6 +499,12 @@
   .command-box {
     flex: 1;
     min-width: 0;
+    max-height: 6rem;
+    overflow-y: auto;
+  }
+
+  .command-line > span {
+    padding-top: calc(var(--space-3) + 1px);
   }
 
   .panel-line {
