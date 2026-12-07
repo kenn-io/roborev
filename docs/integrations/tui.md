@@ -122,6 +122,13 @@ wheel scrolls the pane below the pointer. When the detail pane has focus,
 Roborev releases terminal mouse capture so you can drag to select review text.
 Press `Esc` to restore the queue's mouse controls.
 
+While the queue has focus, drag the vertical border between the panes with the
+left mouse button to resize the queue. The width persists in
+`[tui] split_list_width` in `~/.roborev/config.toml`; set it to `0` to return to
+the automatic width. The queue keeps at least 40 columns and the detail pane
+keeps at least 60. Dragging is unavailable while the detail pane has focus,
+because mouse capture is released there for text selection.
+
 Press `L` to lock the stacked or split preference for the TUI session. A split
 preference falls back to stacked when the terminal is too small and returns when
 it grows again. Prompt, comment, help, log, and task screens remain full-screen.
