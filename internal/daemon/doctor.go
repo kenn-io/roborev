@@ -54,7 +54,6 @@ func (s *Server) humaDoctorAgents(
 		}
 	}
 	resp.Body.PathEnv = os.Getenv("PATH")
-	resp.Body.KataConnection = s.doctorKataConnection(ctx, repo)
 	resp.Body.Agents = agent.DiagnoseAll(repoCfg, cfg)
 	for _, name := range input.Agent {
 		if name = strings.TrimSpace(name); name != "" {
@@ -66,6 +65,7 @@ func (s *Server) humaDoctorAgents(
 	if repoCfg != nil {
 		hooks = append(hooks, repoCfg.Hooks...)
 	}
+	resp.Body.KataConnection = s.doctorKataConnection(ctx, repo, hooks)
 	mode := config.ResolveKataRubricsMode(repoCfg, cfg)
 	seen := map[string]bool{}
 	addTool := func(tool string, apiHook bool) {
@@ -143,18 +143,56 @@ func (s *Server) humaDoctorAgents(
 
 // doctorKataConnection evaluates the daemon's Kata API connection for repo
 // without writing to Kata. The daemon holds the credential and runs the hooks,
-// so only its answer says whether they can file.
-func (s *Server) doctorKataConnection(ctx context.Context, repo string) *DoctorKataConnection {
+// so only its answer says whether they can file. It checks every project a
+// kata hook files into and reports the first one that is not usable.
+func (s *Server) doctorKataConnection(ctx context.Context, repo string, hooks []config.HookConfig) *DoctorKataConnection {
 	cfg := s.configWatcher.Config().Integrations.Kata
 	probeCtx, cancel := context.WithTimeout(ctx, doctorKataHealthTimeout)
 	defer cancel()
-	status := kata.EvaluateWith(probeCtx, repo, cfg, "")
-	return &DoctorKataConnection{
-		Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
-		State: string(status.State), Project: status.Project,
-		ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
-		Message: status.Message, SecurityNote: status.SecurityNote,
+	report := func(status kata.Status) *DoctorKataConnection {
+		return &DoctorKataConnection{
+			Enabled: cfg.Enabled, DefaultProject: cfg.DefaultProject,
+			State: string(status.State), Project: status.Project,
+			ServerVersion: status.ServerVersion, APISchemaVersion: status.APISchemaVersion,
+			Message: status.Message, SecurityNote: status.SecurityNote,
+		}
 	}
+	client, err := kata.NewAPIClient(repo, cfg)
+	if err != nil {
+		// Disabled, or enabled but unusable as configured.
+		return report(kata.EvaluateWith(probeCtx, repo, cfg, ""))
+	}
+	// A kata hook names its project, or leaves it to the repository's binding
+	// and then default_project.
+	var named []string
+	unnamed := false
+	for _, h := range hooks {
+		if h.Type != "kata" {
+			continue
+		}
+		if project := strings.TrimSpace(h.Project); project == "" {
+			unnamed = true
+		} else if !slices.Contains(named, project) {
+			named = append(named, project)
+		}
+	}
+	status := client.EvaluateProject(probeCtx, "")
+	if status.State == kata.StateProjectNotFound && !unnamed && strings.TrimSpace(cfg.DefaultProject) == "" {
+		// Nothing files into or reads from an unbound repository unless a
+		// hook relies on its binding, so having no project is not a fault.
+		if _, err := client.Binding(probeCtx); errors.Is(err, kata.ErrNoBinding) {
+			status.State, status.Message = kata.StateReady, "The Kata connection is ready."
+		}
+	}
+	if status.State != kata.StateReady {
+		return report(status)
+	}
+	for _, project := range named {
+		if hookStatus := client.EvaluateProject(probeCtx, project); hookStatus.State != kata.StateReady {
+			return report(hookStatus)
+		}
+	}
+	return report(status)
 }
 
 // doctorPanelSources maps each kind of review to the job source that selects

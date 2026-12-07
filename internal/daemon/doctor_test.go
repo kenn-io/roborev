@@ -381,6 +381,29 @@ func TestDoctorAgentsReportsTheKataConnection(t *testing.T) {
 		assert.Equal(t, "ready", got.State, got.Message)
 		assert.Equal(t, "reviews", got.Project, "the daemon's own directory does not select a project")
 	})
+	// A hook's own project is a destination too, and an unbound repository
+	// with no default project is only a problem for a hook that relies on one.
+	for _, tc := range []struct {
+		name, defaultProject, hooks string
+		wantState, wantProject      string
+	}{
+		{"hook names a missing project", "reviews", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\nproject = \"ghost\"\n", "project_not_found", "ghost"},
+		{"hook names an existing project", "", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\nproject = \"other\"\n", "ready", ""},
+		{"no default and no kata hook", "", "", "ready", ""},
+		{"no default and a hook without a project", "", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\n", "project_not_found", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := kataAPIServer(t)
+			server.configWatcher.Config().Integrations.Kata.DefaultProject = tc.defaultProject
+			repo := t.TempDir()
+			if tc.hooks != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.hooks), 0o600))
+			}
+			got, _ := get(t, server, repo)
+			assert.Equal(t, tc.wantState, got.State, got.Message)
+			assert.Equal(t, tc.wantProject, got.Project)
+		})
+	}
 	t.Run("credential rejected", func(t *testing.T) {
 		server, fake := kataAPIServer(t)
 		fake.Token = "a-different-credential"
