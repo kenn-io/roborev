@@ -516,8 +516,18 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	if err != nil {
 		return false, err
 	}
-	if updated && wp.budgetRouter != nil {
-		wp.budgetRouter.Invalidate()
+	if updated {
+		if wp.budgetRouter != nil {
+			wp.budgetRouter.Invalidate()
+		}
+		job, err := wp.db.GetJobByID(candidate.JobID)
+		if err != nil {
+			log.Printf("load job %d after token cost update: %v", candidate.JobID, err)
+		} else {
+			event := eventForJob("review.updated", job, job.ID)
+			event.SuppressHooks = true
+			wp.broadcaster.Broadcast(event)
+		}
 	}
 	return updated, nil
 }

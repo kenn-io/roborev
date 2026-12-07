@@ -96,6 +96,8 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
+	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
@@ -119,6 +121,15 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	assert.Equal(t, []string{"planner-session", "implementation-session"}, usage.ProviderSessionIDs)
 	assert.True(t, usage.HasCost)
 	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
+	select {
+	case event := <-events:
+		assert.Equal(t, "review.updated", event.Type)
+		assert.Equal(t, job.ID, event.JobID)
+		assert.Equal(t, job.RepoPath, event.Repo)
+		assert.True(t, event.SuppressHooks)
+	default:
+		t.Error("expected an event after pricing the review")
+	}
 }
 
 func TestTokenCostReconcilerPreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {
