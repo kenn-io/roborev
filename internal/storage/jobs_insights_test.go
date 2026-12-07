@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -105,27 +104,13 @@ func TestListJobsFailedReviewsInWindow(t *testing.T) {
 		assert.Equal(t, wantIDs[i], job.ID)
 	}
 
-	// Verify the window query still uses an index on review_jobs.
+	// Verify the production query seeks the completion window via idx_review_jobs_analytics.
 	var listOpts listJobsOptions
 	for _, opt := range opts {
 		opt(&listOpts)
 	}
-	whereClause, args := buildJobFilterClause(string(JobStatusDone), repo.RootPath, listOpts, true)
-	planRows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN
-		SELECT j.id FROM review_jobs j
-		JOIN repos r ON r.id = j.repo_id
-		LEFT JOIN reviews rv ON rv.job_id = j.id
-		`+whereClause+` ORDER BY j.enqueued_at DESC, j.id DESC`, args...)
+	query, args, _, err := listJobsQuery(string(JobStatusDone), repo.RootPath, 0, 0, listOpts)
 	require.NoError(t, err)
-	defer planRows.Close()
-	var plan strings.Builder
-	for planRows.Next() {
-		var id, parent, notUsed int
-		var detail string
-		require.NoError(t, planRows.Scan(&id, &parent, &notUsed, &detail))
-		plan.WriteString(detail + "\n")
-	}
-	require.NoError(t, planRows.Err())
-	assert.Contains(t, plan.String(), "SEARCH j USING INDEX", "review_jobs must use an index: %s", plan.String())
-	assert.NotContains(t, plan.String(), "SCAN j", "review_jobs must not full-scan: %s", plan.String())
+	plan := queryPlan(t, db, query, args...)
+	assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_analytics (<expr>>? AND <expr><?)")
 }
