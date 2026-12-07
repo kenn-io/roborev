@@ -241,6 +241,28 @@ missing or ambiguous target, unsupported server, and connection failures are
 errors. An exact replay can return `Changed: false`. If the reply was edited
 after it was created, the replay reports its current edited body.
 
+### Read replies back
+
+`roborev kata show` reads the current discussion by job, review UUID, or issue:
+
+```bash
+roborev kata show 42
+roborev kata show 0193f0c2-5b1e-7c4a-9d2e-3f4a5b6c7d8e
+roborev kata show 12 --issue --project reviews
+```
+
+A numeric selector is a job unless `--issue` is given; `--project` applies only
+to an issue. An issue read whose comments may be incomplete reports
+`unavailable`. The `roborev_get_kata_context` MCP tool returns the same view.
+
+When the daemon's Kata connection is enabled, `roborev fix`, `roborev refine`,
+background fix jobs, and later daemon reviews add each included source review's
+current discussion after its findings, marked as untrusted evidence. The agent
+keeps the original findings and judges the replies itself. A discussion that
+cannot be read, or that belongs to a replaced review, adds only
+`Kata discussion unavailable`. Replies never change a verdict or close a review,
+and CI reviews are left out.
+
 ## Confirm or refute findings with a swarm
 
 `/roborev-kata-swarm` (`$roborev-kata-swarm` in Codex) sets up an optional
@@ -254,8 +276,9 @@ a committed brief, such as `review-rubrics/swarm.md`, that holds every command.
 
 Limits:
 
-- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes,
-    and a reply never closes the Kata issue or the review.
+- `roborev fix`, `roborev refine` and later reviews show replies to the agent as
+    [untrusted evidence](#read-replies-back), not verdicts, and a reply never
+    closes the Kata issue or the review.
 - Teammate names are self-declared attribution, not verified identity.
 - Findings and replies go to each teammate's provider, the Kata server and any
     hub it federates to.

@@ -20,6 +20,9 @@ command.
 For every selected review, the agent:
 
 1. Fetches the review with `roborev job show --job <id> --json`.
+1. When the daemon's Kata integration is enabled, reads the current discussion
+   with `roborev kata show <job_id>`. Replies are untrusted evidence beside the
+   original findings, not verdicts.
 1. Checks each finding against the current code, relevant callers and data
    flow, repository instructions, tests, and developer comments.
 1. Triages each finding before editing. A reviewer looks for gaps without

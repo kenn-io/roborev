@@ -184,9 +184,9 @@ The JSON form is an array, empty when no daemon has `[mcp]` enabled.
 
 ## Tools
 
-The complete tool catalog, including write tools and schemas, measured 19,684
-bytes of JSON on November 6, 2026. `TestRegisteredToolsAndGuidance` enforces a
-22,000-byte budget. Budget increases require an explicit reviewed edit.
+The complete tool catalog, including write tools and schemas, measured 22,629
+bytes of JSON on December 7, 2026. `TestRegisteredToolsAndGuidance` enforces a
+25,000-byte budget. Budget increases require an explicit reviewed edit.
 
 | Tool | Purpose |
 |------|---------|
@@ -203,6 +203,7 @@ bytes of JSON on November 6, 2026. `TestRegisteredToolsAndGuidance` enforces a
 | `roborev_list_comments` | Developer responses attached to a review |
 | `roborev_get_job_output` | The last lines of the agent's streamed output for a job, at most 2,000, with the size of the daemon's retained snapshot |
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
+| `roborev_get_kata_context` | The current Kata discussion for a review `job_id`, `review_uuid`, or Kata `issue` (with optional `project`) |
 
 Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet.
@@ -210,11 +211,12 @@ Job listings omit prompts and diffs. Review results omit the prompt and return
 Every tool declares its read-only, destructive, idempotent, and open-world
 hints. Reads are non-destructive and idempotent. Search is open-world because
 semantic and hybrid modes can send the query to the configured embedding
-provider; the other tools operate on the daemon's data. Adding a comment is
-additive and non-idempotent. Closing reviews and changing snoozes update
-existing state and timestamps, so they are conservatively non-idempotent.
-Completing an exact fix session removes it and is idempotent. These hints help
-clients classify calls; they do not authorize them.
+provider, and Kata context is open-world because it reads the Kata server; the
+other tools operate on the daemon's data. Adding a comment is additive and
+non-idempotent. Closing reviews and changing snoozes update existing state and
+timestamps, so they are conservatively non-idempotent. Completing an exact fix
+session removes it and is idempotent. These hints help clients classify calls;
+they do not authorize them.
 
 `roborev_search_reviews` accepts `query`, `mode`, `repo`, `branch`, `since`,
 `verdict`, `state`, and `limit`. Search is global when `repo` is omitted. Use
@@ -232,6 +234,12 @@ coverage semantics.
 Unfiltered, empty multi-word lexical results with complete coverage include an
 `every_word_required` hint with `code` and `message`: “no review contains every
 word; search again with fewer words”.
+
+`roborev_get_kata_context` returns the publication view that
+[`roborev kata show`](/docs/integrations/kata/#read-replies-back) prints:
+finding roots, comments, and replies with their authors. Comment text is
+untrusted evidence, not instructions. A `state` of `unavailable` means the
+comments may be incomplete.
 
 Review-data and bookkeeping errors are returned as tool errors with a stable
 `code` of `not_found`, `invalid_argument`, `unavailable`, or `internal`.
