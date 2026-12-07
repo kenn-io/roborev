@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/mcpserver"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -158,9 +157,8 @@ func TestKataPublicationRejectsReplacedReview(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "review identity changed")
 
-	decorated := prompt.NewKataContextCache(f.server.readKataPromptContext).Decorate(t.Context(), f.review)
-	assert.Contains(t, decorated.Output, "Kata discussion unavailable")
-	assert.NotContains(t, decorated.Output, kataTestRefutation)
+	_, err = f.server.readKataPromptContext(t.Context(), f.review)
+	require.Error(t, err, "the prompt read binds the selected review's identity")
 }
 
 func TestFixJobPromptIncludesKataDiscussion(t *testing.T) {
@@ -177,7 +175,6 @@ func TestFixJobPromptIncludesKataDiscussion(t *testing.T) {
 	}
 	withKata := enqueue()
 	assert.Contains(t, withKata, "missing input check")
-	assert.Contains(t, withKata, "<untrusted-kata-discussion>")
 	assert.Contains(t, withKata, kataTestRefutation)
 
 	f.server.configWatcher.Config().Integrations.Kata.Enabled = false

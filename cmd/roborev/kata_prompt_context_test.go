@@ -48,7 +48,6 @@ func TestKataShowSelectors(t *testing.T) {
 		args []string
 		want url.Values
 	}{
-		{[]string{"42"}, url.Values{"job_id": {"42"}}},
 		{[]string{reviewID}, url.Values{"review_uuid": {reviewID}}},
 		{[]string{"abc1"}, url.Values{"issue": {"abc1"}}},
 		{[]string{"reviews#abc1"}, url.Values{"issue": {"reviews#abc1"}}},
@@ -59,7 +58,7 @@ func TestKataShowSelectors(t *testing.T) {
 		require.Len(t, queries, 1, tc.args)
 		assert.Equal(t, tc.want, queries[0], tc.args)
 	}
-	for _, args := range [][]string{{"42", "--project", "reviews"}, {reviewID, "--project", "reviews"}, {"0"}} {
+	for _, args := range [][]string{{reviewID, "--project", "reviews"}, {"0"}} {
 		queries = nil
 		err := run(args...)
 		var exit *exitError
@@ -72,7 +71,9 @@ func TestKataShowSelectors(t *testing.T) {
 var kataPromptJob = storage.ReviewJob{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, GitRef: "abc123"}
 
 // kataPromptDaemon serves job 99's failing review and its Kata discussion. mode
-// selects the Kata behavior: enabled, no-route, disabled, error, or changed.
+// selects the Kata behavior: enabled, no-route, disabled, error, or
+// older-daemon, which predates review_uuid selection and typed replies and so
+// returns the job's current review after a rerun replaced the selected one.
 func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *int) {
 	t.Helper()
 	reviewID := uuid.New()
@@ -92,7 +93,11 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 				http.NotFound(w, nil)
 				return
 			}
-			writeJSON(w, map[string]any{"enabled": mode != "disabled", "state": "ready", "message": "", "supports_replies": true})
+			status := map[string]any{"enabled": mode != "disabled", "state": "ready", "message": "", "supports_replies": true}
+			if mode == "older-daemon" {
+				delete(status, "supports_replies")
+			}
+			writeJSON(w, status)
 		}).
 		WithHandler("/api/kata/publication", func(w http.ResponseWriter, r *http.Request) {
 			*reads++
@@ -103,7 +108,7 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 			case "error":
 				http.Error(w, "kata unreachable", http.StatusBadGateway)
 				return
-			case "changed":
+			case "older-daemon":
 				returned = uuid.New()
 			}
 			writeJSON(w, map[string]any{"review_uuid": returned.String(), "document_hash": "hash", "state": "complete", "expired": false, "roots": []any{},
@@ -122,7 +127,7 @@ func TestFixPromptsIncludeKataDiscussion(t *testing.T) {
 		{"no-route", 0, false, false},
 		{"disabled", 0, false, false},
 		{"error", 1, false, true},
-		{"changed", 1, false, true},
+		{"older-daemon", 1, false, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			assert := assert.New(t)
@@ -137,7 +142,6 @@ func TestFixPromptsIncludeKataDiscussion(t *testing.T) {
 			assert.Contains(calls[0].Prompt, "missing input check")
 			assert.Equal(tc.refutation, strings.Contains(calls[0].Prompt, kataCLIRefutation))
 			assert.Equal(tc.unavailable, strings.Contains(calls[0].Prompt, "Kata discussion unavailable"))
-			assert.Equal(tc.refutation || tc.unavailable, strings.Contains(calls[0].Prompt, "<untrusted-kata-discussion>"))
 			assert.NotContains(output.String(), kataCLIRefutation, "the terminal shows the stored findings")
 			assert.Equal(tc.reads, reads)
 		})

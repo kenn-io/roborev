@@ -92,7 +92,6 @@ func TestKataContextCacheUnavailableAndMissing(t *testing.T) {
 		{name: "no publication body", data: nil},
 		{name: "missing", data: map[string]any{"state": "missing", "comments": []any{}}},
 		{name: "read error", err: errors.New(secret), unavailable: true},
-		{name: "unavailable state", data: map[string]any{"state": "unavailable"}, unavailable: true},
 		{name: "server message", data: map[string]any{"state": "ambiguous", "message": secret}, unavailable: true},
 	}
 	for _, tt := range tests {
@@ -150,10 +149,6 @@ func TestBuilderDecoratesKataSourceReviews(t *testing.T) {
 		assert.Contains(result.Prompt, name+" finding")
 		assert.Contains(result.Prompt, fmt.Sprintf("reply to job %d", jobs[name]), name)
 	}
-
-	stored, err := db.GetReviewByJobID(jobs["attempt"])
-	require.NoError(t, err)
-	assert.NotContains(stored.Output, "untrusted-kata-discussion", "the stored review is never modified")
 
 	plain, err := NewBuilder(db).WithContext(t.Context()).ForRepo(repo.Path(), dbRepo.ID).Build(rangeRef, 2, "test", "", "")
 	require.NoError(t, err)

@@ -82,7 +82,7 @@ func (c *KataContextCache) evidence(ctx context.Context, review *storage.Review)
 	if state == "missing" {
 		return ""
 	}
-	if state == "unavailable" || message != "" {
+	if message != "" {
 		log.Printf("Kata discussion for job %d unavailable: state %q: %s", review.JobID, state, message)
 		return kataDiscussionUnavailable
 	}
