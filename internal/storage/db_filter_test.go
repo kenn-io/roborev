@@ -1511,6 +1511,9 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 					require.NoError(t, err)
 					plan := queryPlan(t, db, query, args...)
 					assert.Regexp(t, "USING INDEX "+regexp.QuoteMeta(page.index)+`(?:\s|$)`, plan)
+					if page.name == "elapsed sort" {
+						assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_sort_elapsed_from")
+					}
 					if page.status != "failed" && page.name != "elapsed sort" {
 						assert.NotContains(t, plan, "USE TEMP B-TREE FOR ORDER BY")
 					}

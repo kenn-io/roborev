@@ -105,6 +105,7 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 		if includeFindings {
 			return []string{"j.sort_verdict"}, nil
 		}
+		// Without finding counts, legacy jobs do not load their diff, which can change their verdict.
 		return []string{jobVerdictSortExpr(false)}, nil
 	case JobSortClosed:
 		return []string{"j.sort_closed"}, nil

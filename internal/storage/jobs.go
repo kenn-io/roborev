@@ -2613,6 +2613,7 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 // listJobsQuery builds the ListJobs query. It returns the query, its
 // arguments, and how many sort key columns follow the job columns.
 func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options listJobsOptions) (string, []any, int, error) {
+	// Without a limit there are no bounded candidate pages to merge, so calculate elapsed for the full listing.
 	if options.sort.Column != JobSortElapsed || limit <= 0 {
 		return listJobsQueryArm(statusFilter, repoFilter, limit, offset, options, 0)
 	}
