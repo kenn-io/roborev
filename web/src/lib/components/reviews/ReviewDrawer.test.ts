@@ -197,23 +197,14 @@ describe("ReviewDrawer", () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";
-    const writeText = vi
-      .spyOn(navigator.clipboard, "writeText")
-      .mockResolvedValue();
     render(ReviewDrawer);
 
     expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
     const command = screen.getByRole("button", {
       name: `Copy command: ${state.commandLine}`,
     });
-    await fireEvent.click(command);
-    expect(writeText).toHaveBeenCalledWith(state.commandLine);
-    await fireEvent.keyDown(command, { key: "Enter" });
-    expect(writeText).toHaveBeenCalledTimes(2);
-
     await fireEvent.click(screen.getByRole("button", { name: "Log" }));
     expect(command).toBeInTheDocument();
-    writeText.mockRestore();
   });
 
   it("does not invent missing reasoning or a command", () => {

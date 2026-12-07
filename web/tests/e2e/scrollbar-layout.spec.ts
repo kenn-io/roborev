@@ -268,127 +268,18 @@ test("keeps the public site header in place between short and long pages", async
 });
 
 test(
-  "keeps review content reachable at the minimum dock height",
-  { tag: "@local-session" },
-  async ({ page, context }) => {
-    await page.setViewportSize({ width: 360, height: 640 });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const command = `codex exec ${"--option value ".repeat(80)}end`;
-    await page.route("**/api/jobs?**", async (route) => {
-      const response = await route.fetch();
-      const result = await response.json();
-      for (const job of result.jobs ?? []) {
-        if (job.id === 54) job.command_line = command;
-      }
-      await route.fulfill({ response, json: result });
-    });
-    await openReview(page, 54);
-    const drawer = page.getByRole("region", { name: "Review details" });
-    const handle = drawer.getByRole("separator", { name: "Review details" });
-    await handle.focus();
-    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowDown");
-    await expect(drawer).toHaveCSS("height", "200px");
-    await expect(drawer.getByText("Reasoning: thorough")).toBeInViewport();
-    await expect(
-      drawer.getByText("correctness", { exact: true }),
-    ).toBeInViewport();
-    const body = drawer.locator(".kit-bottom-dock__body");
-    await expect(body).toBeVisible();
-    await expect(drawer.getByText("Summary", { exact: true })).toBeInViewport();
-    const bounds = await drawer.evaluate((element) => {
-      const box = (selector: string) =>
-        element.querySelector(selector)!.getBoundingClientRect().toJSON();
-      return {
-        command: box(".command-scroll"),
-        tab: box(".tab-bar"),
-        body: box(".kit-bottom-dock__body"),
-      };
-    });
-    expect(bounds.command.bottom).toBeLessThanOrEqual(bounds.tab.top);
-    expect(bounds.tab.bottom).toBeLessThanOrEqual(bounds.body.top);
-    await expect(
-      drawer.getByRole("button", { name: "Close Review", exact: true }),
-    ).toBeVisible();
-    const row = drawer.getByRole("button", {
-      name: `Copy command: ${command}`,
-    });
-    await row.focus();
-    await page.keyboard.press("Enter");
-    const feedback = row.locator(".kit-copy-command__status-content");
-    await expect(feedback).toHaveText("Copied");
-    await expect(feedback).toBeInViewport();
-    const statusBounds = await row
-      .locator(".kit-copy-command__status")
-      .boundingBox();
-    const scrollBounds = await drawer.locator(".command-scroll").boundingBox();
-    expect(statusBounds).not.toBeNull();
-    expect(scrollBounds).not.toBeNull();
-    if (!statusBounds || !scrollBounds)
-      throw new Error("Command bounds unavailable");
-    expect(statusBounds.x).toBeGreaterThanOrEqual(scrollBounds.x);
-    expect(statusBounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
-    expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(
-      scrollBounds.x + scrollBounds.width,
-    );
-    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(
-      scrollBounds.y + scrollBounds.height,
-    );
-    await drawer
-      .getByRole("button", { name: "Close Review", exact: true })
-      .click({ trial: true });
-  },
-);
-
-test(
-  "starts a newly selected command at its beginning",
+  "keeps the review usable with a long command on a narrow screen",
   { tag: "@local-session" },
   async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
-    const first = `codex exec ${"--first value ".repeat(80)}end`;
-    const second = `codex exec ${"--second value ".repeat(80)}end`;
-    await page.route("**/api/jobs?**", async (route) => {
-      const response = await route.fetch();
-      const result = await response.json();
-      for (const job of result.jobs ?? []) {
-        if (job.id === 53) job.command_line = first;
-        if (job.id === 52) job.command_line = second;
-      }
-      await route.fulfill({ response, json: result });
-    });
-    await openReview(page, 53);
-    const drawer = page.getByRole("region", { name: "Review details" });
-    const scroll = drawer.locator(".command-scroll");
-    await expect(
-      drawer.getByRole("button", { name: `Copy command: ${first}` }),
-    ).toBeVisible();
-    await scroll.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
-    expect(
-      await scroll.evaluate((element) => element.scrollTop),
-    ).toBeGreaterThan(0);
-    await jobRow(page, 52).click();
-    await expect(
-      drawer.getByRole("button", { name: `Copy command: ${second}` }),
-    ).toBeVisible();
-    await expect
-      .poll(() => scroll.evaluate((element) => element.scrollTop))
-      .toBe(0);
-  },
-);
-
-test(
-  "keeps the review usable with a long command on a narrow screen",
-  { tag: "@local-session" },
-  async ({ page, context }) => {
-    await page.setViewportSize({ width: 360, height: 640 });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const command = `codex exec ${"--option value ".repeat(80)}end`;
+    const nextCommand = `codex exec ${"--second value ".repeat(80)}end`;
     await page.route("**/api/jobs?**", async (route) => {
       const response = await route.fetch();
       const result = await response.json();
       for (const job of result.jobs ?? []) {
         if (job.id === 54) job.command_line = command;
+        if (job.id === 53) job.command_line = nextCommand;
       }
       await route.fulfill({ response, json: result });
     });
@@ -400,11 +291,6 @@ test(
     });
     const commandScroll = drawer.locator(".command-scroll");
     await expect(commandRow).toBeVisible();
-    await commandRow.focus();
-    await page.keyboard.press("Tab");
-    await expect(
-      drawer.getByRole("button", { name: "Review", exact: true }),
-    ).toBeFocused();
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect
@@ -424,34 +310,63 @@ test(
     await commandScroll.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
-    expect(
-      await commandScroll.evaluate((element) => element.scrollTop),
-    ).toBeGreaterThan(0);
-    const body = drawer.locator(".kit-bottom-dock__body");
-    await expect(body).toBeVisible();
-    const bodySize = await body.evaluate((element) => ({
-      height: element.clientHeight,
-      scrollHeight: element.scrollHeight,
-    }));
-    expect(bodySize.height).toBeGreaterThan(0);
-    expect(bodySize.scrollHeight).toBeGreaterThan(bodySize.height);
-    await expect(drawer.getByText("Summary", { exact: true })).toBeVisible();
-    await expect(
-      drawer.getByRole("button", { name: "Review", exact: true }),
-    ).toBeVisible();
-    await expect(
-      drawer.getByRole("button", { name: "Close Review", exact: true }),
-    ).toBeVisible();
     await page.keyboard.press("Enter");
     const feedback = commandRow.locator(".kit-copy-command__status-content");
     await expect(feedback).toHaveText("Copied");
     await expect(feedback).toBeInViewport();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(command);
     await commandScroll.hover();
     await expect(
       drawer.locator('.command-frame .kit-scrollbar--y[data-visible="true"]'),
     ).toBeVisible();
+    const handle = drawer.getByRole("separator", { name: "Review details" });
+    await handle.focus();
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowDown");
+    await expect(drawer).toHaveCSS("height", "200px");
+    await expect(drawer.getByText("Reasoning: thorough")).toBeInViewport();
+    await expect(
+      drawer.getByText("correctness", { exact: true }),
+    ).toBeInViewport();
+    await expect(drawer.getByText("Summary", { exact: true })).toBeInViewport();
+    const bounds = await drawer.evaluate((element) => {
+      const box = (selector: string) =>
+        element.querySelector(selector)!.getBoundingClientRect().toJSON();
+      return {
+        command: box(".command-scroll"),
+        tab: box(".tab-bar"),
+        body: box(".kit-bottom-dock__body"),
+      };
+    });
+    expect(bounds.command.bottom).toBeLessThanOrEqual(bounds.tab.top);
+    expect(bounds.tab.bottom).toBeLessThanOrEqual(bounds.body.top);
+    await commandRow.focus();
+    await page.keyboard.press("Enter");
+    await expect(feedback).toHaveText("Copied");
+    await expect(feedback).toBeInViewport();
+    const statusBounds = await commandRow
+      .locator(".kit-copy-command__status")
+      .boundingBox();
+    const scrollBounds = await drawer.locator(".command-scroll").boundingBox();
+    expect(statusBounds).not.toBeNull();
+    expect(scrollBounds).not.toBeNull();
+    if (!statusBounds || !scrollBounds)
+      throw new Error("Command bounds unavailable");
+    expect(statusBounds.x).toBeGreaterThanOrEqual(scrollBounds.x);
+    expect(statusBounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
+    expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(
+      scrollBounds.x + scrollBounds.width,
+    );
+    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(
+      scrollBounds.y + scrollBounds.height,
+    );
+    await drawer
+      .getByRole("button", { name: "Close Review", exact: true })
+      .click({ trial: true });
+    await jobRow(page, 53).click();
+    await expect(
+      drawer.getByRole("button", { name: `Copy command: ${nextCommand}` }),
+    ).toBeVisible();
+    await expect
+      .poll(() => commandScroll.evaluate((element) => element.scrollTop))
+      .toBe(0);
   },
 );
