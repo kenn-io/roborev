@@ -566,16 +566,16 @@ func TestSystemdRestartThroughUnit(t *testing.T) {
 
 func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 	for _, tc := range []struct {
-		name, unit, wantError    string
-		wrapper, forking, noHint bool
-		lookupErr                error
-		wantCalls                []string
+		name, unit, wantError string
+		wrapper, forking      bool
+		lookupErr             error
+		wantCalls             []string
 	}{
 		{name: "child of another unit restarts detached", unit: "terminal.service", wrapper: true, wantCalls: []string{"drain", "ensure"}},
 		{name: "roborev wrapper child is refused", unit: "roborev.service", wrapper: true, wantError: "child process; run systemctl --user restart roborev.service"},
 		{name: "unsupported type names the command once", unit: "roborev.service", forking: true, wantError: "Type=forking; run systemctl --user restart roborev.service"},
-		{name: "unreadable unit names the command", unit: "roborev.service", lookupErr: &managedRecoveryError{"roborev.service", errors.New("show failed")}, wantError: "show failed; run systemctl --user restart roborev.service"},
-		{name: "unreadable unrelated unit is not named for restart", unit: "terminal.service", lookupErr: &managedRecoveryError{"terminal.service", errors.New("show failed")}, wantError: "terminal.service: show failed", noHint: true},
+		{name: "unreadable roborev unit is refused", unit: "roborev.service", lookupErr: &managedRecoveryError{"roborev.service", errors.New("show failed")}, wantError: "systemd service roborev.service: show failed"},
+		{name: "unreadable unrelated unit restarts detached", unit: "terminal.service", lookupErr: &managedRecoveryError{"terminal.service", errors.New("show failed")}, wantCalls: []string{"drain", "ensure"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)
@@ -612,11 +612,7 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.wantError)
-				hints := 1
-				if tc.noHint {
-					hints = 0
-				}
-				assert.Equal(t, hints, strings.Count(err.Error(), "systemctl --user restart"))
+				assert.Equal(t, strings.Count(tc.wantError, "systemctl --user restart"), strings.Count(err.Error(), "systemctl --user restart"))
 			}
 			assert.Equal(t, tc.wantCalls, calls)
 		})

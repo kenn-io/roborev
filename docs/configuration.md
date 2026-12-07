@@ -2309,11 +2309,11 @@ service through its unit too. Once the daemon shuts down, they run
 `systemctl --user start` and wait until the new daemon is the unit's `MainPID`,
 so the daemon keeps running after the command's terminal or agent session ends.
 They stop before shutdown and print the `systemctl --user restart` command for a
-wrapper child of `roborev.service`, another installation, an unsupported unit,
-or an unreadable unit. A daemon that runs outside every user service, or below
-another unit's main process (a terminal server, an agent harness), restarts as a
-detached process. Use `roborev update --no-restart` to install without
-restarting.
+wrapper child of `roborev.service`, another installation, or an unsupported
+unit, and stop with the lookup error when `roborev.service` cannot be read. A
+daemon that runs outside every user service, or below another unit's main
+process (a terminal server, an agent harness), restarts as a detached process.
+Use `roborev update --no-restart` to install without restarting.
 
 For on-demand startup via socket activation, enable the socket unit instead. The
 daemon starts automatically when a client connects and uses `Type=notify` to
