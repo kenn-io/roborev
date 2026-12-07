@@ -20,10 +20,6 @@
   --verdict-fail: var(--accent-red);
 }
 
-:root.dark {
-  color-scheme: dark;
-}
-
 ::selection {
   background: color-mix(in srgb, var(--accent-blue) 24%, transparent);
 }
