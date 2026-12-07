@@ -161,7 +161,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
-	project, err := resolveKataSeed(ctx, client, selection.seed)
+	project, err := resolveKataSeed(ctx, client, kataDestinationSeed(record, selection.seed))
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
@@ -562,6 +562,16 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		}
 	}
 	return status, nil
+}
+
+// kataDestinationSeed prefers the saved authorization, which inspection also
+// resolves. An unregistered alias then keeps its saved project name instead of
+// following later .kata.toml edits.
+func kataDestinationSeed(record *storage.KataPublicationRecord, fresh storage.KataPublicationSeed) storage.KataPublicationSeed {
+	if record.Marker != nil {
+		return record.Marker.KataPublicationSeed
+	}
+	return fresh
 }
 
 // kataDestinationID identifies the configured service and project without exposing the endpoint.

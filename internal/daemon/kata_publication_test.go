@@ -1277,3 +1277,71 @@ func TestKataPublicationRejectsRerunAtEntry(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrReviewChanged)
 	assert.Empty(t, fake.AllRequests())
 }
+
+// Before the first write pins a project UID, an unregistered alias falls back
+// to the saved project name. Renaming the .kata.toml project must not move the
+// issue, so publication and inspection agree on the destination.
+func TestKataPublicationUnregisteredAliasKeepsSavedProject(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "unregistered-alias", "worker")
+	tc.GitRepo.RunGit("remote", "add", "origin", "https://example.test/org/unregistered.git")
+	writeName := func(name string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".kata.toml"), []byte("version = 1\n[project]\nname = \""+name+"\"\n"), 0o600))
+	}
+	writeName("reviews")
+	project, alias, err := kata.PublicationWorkspace(t.Context(), tc.TmpDir)
+	require.NoError(t, err)
+	require.Equal(t, "reviews", project)
+	require.NotEmpty(t, alias.Kind)
+	_, registered := fake.AliasProject(alias.Identity)
+	require.False(t, registered, "the alias must be unknown to Kata")
+	cfg := kataConnectionConfig(fake)
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments"}}
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: project, AliasKind: alias.Kind, AliasIdentity: alias.Identity, Policy: "comments"}
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+	var issue *katafake.Issue
+	var issueProject int64
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path == "/api/v1/projects/resolve" {
+			return false
+		}
+		if strings.HasSuffix(r.URL.Path, "/issues") {
+			var req gen.CreateIssueRequestBody
+			if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+				fake.Fail(w, 400, "bad_request", "bad issue")
+				return true
+			}
+			_, err := fmt.Sscanf(r.URL.Path, "/api/v1/projects/%d/issues", &issueProject)
+			assert.NoError(t, err)
+			issue = fake.AddIssue(issueProject, "published", req.Title, *req.Body, req.Labels...)
+			issue.Out.Metadata = req.Metadata
+			fake.Reply(w, gen.MutationResponseBody{Changed: true, Issue: gen.Issue{UID: issue.Out.UID, ID: issue.Out.ID, ProjectID: issueProject, Metadata: req.Metadata}})
+			return true
+		}
+		var req gen.CommentRequestBody
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+			fake.Fail(w, 400, "bad_request", "bad comment")
+			return true
+		}
+		uid := fmt.Sprintf("root-%d", len(issue.Comments)+1)
+		issue.Comments = append(issue.Comments, gen.CommentOut{UID: uid, Handle: &uid, Body: req.Body, Author: "service"})
+		fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": uid, "body": req.Body}})
+		return true
+	}
+	writeName("other")
+	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+	status, err := publisher.Publish(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "complete", status.State)
+	require.NotNil(t, issue)
+	assert.Equal(t, int64(7), issueProject, "the issue belongs in the saved project")
+	inspected, err := publisher.Inspect(t.Context(), job.ID)
+	require.NoError(t, err, "inspection must resolve the destination publication used")
+	assert.Equal(t, status.DestinationID, inspected.DestinationID)
+	assert.Equal(t, "complete", inspected.State)
+}
