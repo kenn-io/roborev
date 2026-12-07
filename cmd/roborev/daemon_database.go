@@ -17,6 +17,49 @@ type daemonDatabaseOwner struct {
 	path string
 }
 
+func checkDaemonDatabasePath(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("database path %s is a directory", path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("database parent %s is not a directory", dir)
+			}
+			return checkDatabaseDirectoryWritable(dir)
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			return err
+		}
+	}
+}
+
+func checkDatabaseDirectoryWritable(dir string) error {
+	// Probe effective write access without opening the database or creating its directories.
+	probe, err := os.CreateTemp(dir, ".roborev-db-write-check-*")
+	if err != nil {
+		return fmt.Errorf("database parent %s is not writable: %w", dir, err)
+	}
+	probePath := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probePath)
+	if err := errors.Join(closeErr, removeErr); err != nil {
+		return fmt.Errorf("check database parent %s: %w", dir, err)
+	}
+	return nil
+}
+
 // lockDaemonDatabase excludes other daemon processes before SQLite is opened
 // or migrated. The owner holds the lock until its database is closed.
 func lockDaemonDatabase(dbPath string) (*daemonDatabaseOwner, error) {

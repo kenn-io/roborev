@@ -26,6 +26,8 @@ All notable changes to roborev, grouped by minor release.
 
 **Improvements**
 
+- Starting roborev as a systemd user service stops a manually started daemon
+    using the same data directory, after its running reviews finish.
 - Agent Hook reminders use the same triage diagram for Stop, commit,
     failed-review, and injected reminders. Custom instructions still replace the
     built-in flow, and saved copies of shipped defaults follow its current

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -145,4 +148,100 @@ func TestRecoverDaemonLockFilesystemFailure(t *testing.T) {
 	require.ErrorAs(t, err, &pathErr)
 	assert.NotContains(t, err.Error(), "running reviews")
 	assert.NotContains(t, err.Error(), "2m0s")
+}
+
+func TestTakeOverUnmanagedDaemonsSelfGate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		owner     func(*testing.T) *daemonService
+		wantDrain bool
+		holder    *daemonService
+		lookupErr error
+	}{
+		{name: "service", owner: ownedDaemonService, wantDrain: true},
+		{name: "manual", owner: func(*testing.T) *daemonService { return nil }},
+		{name: "exec wrapper service", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit = "roborev.service"
+			s.executable = os.DevNull
+			return s
+		}, wantDrain: true},
+		{name: "service child", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit = "roborev.service"
+			s.mainPID = -1
+			s.executable = os.DevNull
+			return s
+		}, wantDrain: true},
+		{name: "unrelated service child", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit = "terminal.service"
+			s.mainPID = -1
+			return s
+		}},
+		{name: "unsupported service child", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit = "roborev.service"
+			s.mainPID = -1
+			s.transient = true
+			return s
+		}},
+		{name: "unsupported service main process", owner: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.transient = true
+			return s
+		}},
+		{name: "service-owned holder", owner: ownedDaemonService, holder: &daemonService{unit: "other.service", mainPID: os.Getppid()}},
+		{name: "roborev service child holder", owner: ownedDaemonService, holder: &daemonService{unit: "roborev.service", mainPID: -1}},
+		{name: "holder started from terminal service", owner: ownedDaemonService, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
+		{name: "lookup error", owner: ownedDaemonService, lookupErr: errors.New("lookup failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stubServiceRecovery(t)
+				oldList := listAllRuntimes
+				t.Cleanup(func() { listAllRuntimes = oldList })
+				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil }
+				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+					if pid == os.Getpid() {
+						return tc.owner(t), nil
+					}
+					return tc.holder, tc.lookupErr
+				}
+				drained := false
+				drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+					drained = true
+					return nil
+				}
+				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+				if (tc.holder != nil && !tc.wantDrain) || tc.lookupErr != nil {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), fmt.Sprint(os.Getppid()))
+					if tc.holder != nil {
+						assert.Contains(t, err.Error(), tc.holder.unit)
+					}
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.wantDrain, drained)
+			})
+		})
+	}
+}
+
+func TestExtendServiceStartTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldNotify, oldEvery, oldTimeout := notifyService, takeoverExtendEvery, takeoverExtendTimeout
+		t.Cleanup(func() { notifyService, takeoverExtendEvery, takeoverExtendTimeout = oldNotify, oldEvery, oldTimeout })
+		takeoverExtendEvery = time.Second
+		takeoverExtendTimeout = 2 * time.Second
+		notifications := make(chan string, 3)
+		notifyService = func(state string) { notifications <- state }
+		stop := extendServiceStartTimeout()
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", <-notifications)
+		assert.Equal(t, "EXTEND_TIMEOUT_USEC=2000000", <-notifications)
+		stop()
+		time.Sleep(time.Second)
+		assert.Empty(t, notifications)
+	})
 }
