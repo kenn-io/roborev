@@ -3586,6 +3586,7 @@ type PanelSummary struct {
 	FirstStartedAt      *time.Time `json:"first_started_at,omitempty"`
 	MembersCanceled     int64      `json:"members_canceled"`
 	MembersCostComplete *bool      `json:"members_cost_complete,omitempty"`
+	MembersCostKnown    *bool      `json:"members_cost_known,omitempty"`
 	MembersCostUsd      *float64   `json:"members_cost_usd,omitempty"`
 	MembersFailed       int64      `json:"members_failed"`
 	MembersSkipped      int64      `json:"members_skipped"`

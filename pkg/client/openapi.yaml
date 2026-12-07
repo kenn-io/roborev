@@ -3835,6 +3835,8 @@ components:
           type: integer
         members_cost_complete:
           type: boolean
+        members_cost_known:
+          type: boolean
         members_cost_usd:
           format: double
           type: number

@@ -3501,6 +3501,7 @@ type PanelSummary struct {
 	MembersSkipped      int        `json:"members_skipped"`
 	MembersWithCost     int        `json:"members_with_cost,omitempty"`
 	MembersCostUSD      float64    `json:"members_cost_usd,omitempty"`
+	MembersCostKnown    bool       `json:"members_cost_known,omitempty"`
 	MembersCostComplete bool       `json:"members_cost_complete,omitempty"`
 	FirstStartedAt      *time.Time `json:"first_started_at,omitempty"`
 }
@@ -3534,6 +3535,7 @@ func (db *DB) GetPanelSummaries(runUUIDs []uuid.UUID) (map[uuid.UUID]PanelSummar
 		       COALESCE(SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN `+memberHasCost+` AND COALESCE(json_extract(token_usage, '$.expected_provider_sessions'), 0) <= COALESCE(json_array_length(token_usage, '$.provider_session_ids'), 0) THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN `+memberHasCost+` THEN json_extract(token_usage, '$.cost_usd') ELSE 0 END), 0),
+		       MAX(CASE WHEN `+memberHasCost+` THEN 1 ELSE 0 END),
 		       MIN(started_at)
 		FROM review_jobs
 		WHERE panel_role = 'member' AND panel_run_uuid IN (%s)
@@ -3553,7 +3555,7 @@ func (db *DB) GetPanelSummaries(runUUIDs []uuid.UUID) (map[uuid.UUID]PanelSummar
 		var firstStartedAt sql.NullString
 		if err := rows.Scan(&s.PanelRunUUID, &s.MembersTotal, &s.MembersTerminal,
 			&s.MembersSucceeded, &s.MembersFailed, &s.MembersCanceled, &s.MembersSkipped,
-			&membersWithCost, &s.MembersCostUSD, &firstStartedAt); err != nil {
+			&membersWithCost, &s.MembersCostUSD, &s.MembersCostKnown, &firstStartedAt); err != nil {
 			return nil, fmt.Errorf("scan panel summary: %w", err)
 		}
 		s.MembersWithCost = membersWithCost

@@ -1949,6 +1949,7 @@ describe("createJobsStore panel expansion", () => {
                       panel_summary: {
                         ...parent.panel_summary!,
                         members_with_cost: 1,
+                        members_cost_known: true,
                         members_cost_usd: 0.17,
                       },
                     }
@@ -1992,6 +1993,7 @@ describe("createJobsStore panel expansion", () => {
                       panel_summary: {
                         ...parent.panel_summary!,
                         members_with_cost: 1,
+                        members_cost_known: true,
                         members_cost_usd: 0.17,
                       },
                     }
@@ -2047,7 +2049,8 @@ describe("createJobsStore panel expansion", () => {
                       ...parent,
                       panel_summary: {
                         ...parent.panel_summary!,
-                        members_with_cost: 1,
+                        members_with_cost: 0,
+                        members_cost_known: true,
                         members_cost_usd: 0.17,
                       },
                     }

@@ -88,11 +88,7 @@ export function panelCostUsd(
   let hasAnyCost = ownCost !== null;
 
   const summary = job.panel_summary;
-  if (
-    summary &&
-    ((summary.members_with_cost ?? 0) > 0 ||
-      summary.members_cost_complete === true)
-  ) {
+  if (summary?.members_cost_known) {
     return total + (summary.members_cost_usd ?? 0);
   }
   for (const member of members ?? []) {

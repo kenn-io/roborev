@@ -185,12 +185,18 @@ describe("panelCostUsd", () => {
     const parent = makeParent(
       {
         members_with_cost: 2,
+        members_cost_known: true,
         members_cost_usd: 0.3,
         members_cost_complete: false,
       },
       { token_usage: priced(0.05) },
     );
     expect(panelCostUsd(parent, undefined)).toBeCloseTo(0.35);
+  });
+
+  it("distinguishes a known zero member cost from an unknown cost", () => {
+    expect(panelCostUsd(makeParent({ members_cost_known: true }), undefined)).toBe(0);
+    expect(panelCostUsd(makeParent(), undefined)).toBeNull();
   });
 
   it("returns null when nothing is priced", () => {
