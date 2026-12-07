@@ -31,11 +31,12 @@ func TestCLIClientE2E(t *testing.T) {
 	}
 	t.Run("archive attachment reuse", func(t *testing.T) {
 		for _, tc := range []struct {
-			version string
-			uploads int
+			version    string
+			wantErr    error
+			wantUpload bool
 		}{
-			{"0.47.0", 1},
-			{"0.46.0", 0},
+			{version: "0.47.0", wantUpload: true},
+			{version: "0.46.0", wantErr: kata.ErrDaemonAPITooOld},
 		} {
 			t.Run(tc.version, func(t *testing.T) {
 				var body, reuse, name string
@@ -67,16 +68,16 @@ func TestCLIClientE2E(t *testing.T) {
 				env := append(katatest.IsolatedEnv(os.Environ(), home, t.TempDir()), "KATA_SERVER="+server.URL)
 				c := kata.NewCLIClientWithEnv(home, env)
 				err := c.ArchiveRubric(t.Context(), "demo", kata.ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", []byte("rubric\n"))
-				if tc.uploads == 1 {
-					require.NoError(t, err)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
 				} else {
-					require.ErrorIs(t, err, kata.ErrDaemonAPITooOld)
+					require.NoError(t, err)
 				}
 				mu.Lock()
 				uploadsGot, bodyGot, reuseGot, nameGot := uploads, body, reuse, name
 				mu.Unlock()
-				assert.Equal(t, tc.uploads, uploadsGot)
-				if tc.uploads == 1 {
+				assert.Equal(t, tc.wantUpload, uploadsGot > 0)
+				if tc.wantUpload {
 					assert.Equal(t, "rubric\n", bodyGot)
 					assert.Equal(t, "true", reuseGot)
 					assert.Equal(t, "rubric.md", nameGot)

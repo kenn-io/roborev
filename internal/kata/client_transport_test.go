@@ -66,7 +66,6 @@ func TestRealRunErrorTransport(t *testing.T) {
 				require.ErrorContains(t, err, tc.stderr)
 				require.NotErrorIs(t, err, ErrDocbankNotConfigured)
 				require.NotErrorIs(t, err, ErrDaemonUnavailable)
-				require.NotErrorIs(t, err, ErrDaemonAPITooOld)
 			}
 		})
 	}

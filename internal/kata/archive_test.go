@@ -179,6 +179,8 @@ func TestArchiveRubricCancelWaitingForLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- firstClient.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
 	<-started
+	_, err := secondClient.supportsAttachmentReuse(t.Context())
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, secondClient.ArchiveRubric(ctx, "demo", issue, "rubric.md", []byte("rubric\n")), context.Canceled)
@@ -214,26 +216,48 @@ func TestAttachmentReuseDetection(t *testing.T) {
 	}
 }
 
-func TestAttachmentReuseProbeFailureRetries(t *testing.T) {
-	c := NewCLIClient(t.TempDir())
-	calls := 0
-	c.run = func(_ context.Context, _ *CLIClient, _ []string, _ io.Reader) ([]byte, error) {
-		calls++
-		if calls == 1 {
-			return nil, ErrUnavailable
+func TestAttachmentReuseProbeFailure(t *testing.T) {
+	t.Run("retries after failure", func(t *testing.T) {
+		c := NewCLIClient(t.TempDir())
+		calls := 0
+		c.run = func(_ context.Context, _ *CLIClient, _ []string, _ io.Reader) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return nil, ErrUnavailable
+			}
+			return []byte("  --reuse-existing[=true|false]  reuse\n"), nil
 		}
-		return []byte("  --reuse-existing[=true|false]  reuse\n"), nil
-	}
-	_, err := c.supportsAttachmentReuse(t.Context())
-	require.ErrorIs(t, err, ErrUnavailable)
-	got, err := c.supportsAttachmentReuse(t.Context())
-	require.NoError(t, err)
-	assert.True(t, got)
-	assert.Equal(t, 2, calls)
+		_, err := c.supportsAttachmentReuse(t.Context())
+		require.ErrorIs(t, err, ErrUnavailable)
+		got, err := c.supportsAttachmentReuse(t.Context())
+		require.NoError(t, err)
+		assert.True(t, got)
+		assert.Equal(t, 2, calls)
+	})
+
+	t.Run("archive probes with caller context", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := NewCLIClient(t.TempDir())
+			var calls []string
+			c.run = func(ctx context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+				calls = append(calls, args[0])
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			err := c.ArchiveRubric(ctx, "demo", ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", nil)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, []string{"docbank"}, calls)
+		})
+	})
 }
 
 func TestArchiveRubricAtomicConcurrentClients(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		prev := archiveSem
+		archiveSem = make(chan struct{}, 1)
+		defer func() { archiveSem = prev }()
 		entered := make(chan []string, 2)
 		release := make(chan struct{})
 		results := make(chan error, 2)
@@ -263,22 +287,5 @@ func TestArchiveRubricAtomicConcurrentClients(t *testing.T) {
 			require.Len(t, args, 10)
 			assert.Equal(t, []string{"docbank", "attachments", "add", "--json", "--project", "demo", "--reuse-existing", "--", "abc4", args[9]}, args)
 		}
-	})
-}
-
-func TestArchiveRubricProbeUsesCallerDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := NewCLIClient(t.TempDir())
-		var calls []string
-		c.run = func(ctx context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
-			calls = append(calls, args[0])
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
-		err := c.ArchiveRubric(ctx, "demo", ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", nil)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, []string{"docbank"}, calls)
 	})
 }
