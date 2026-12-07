@@ -104,16 +104,19 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 	case JobSortStatus:
 		return []string{"j.status"}, nil
 	case JobSortVerdict:
-		return []string{jobVerdictSortExpr(includeFindings)}, nil
+		if includeFindings {
+			return []string{"j.sort_verdict"}, nil
+		}
+		return []string{jobVerdictSortExpr(false)}, nil
 	case JobSortClosed:
-		return []string{"COALESCE(rv.closed, -1)"}, nil
+		return []string{"j.sort_closed"}, nil
 	case JobSortElapsed:
 		asOf := preciseTimestampAt(sort.AsOf)
 		return []string{jobElapsedSortExpr}, slices.Repeat([]any{asOf}, strings.Count(jobElapsedSortExpr, "?"))
 	case JobSortCost:
-		return []string{jobCostSortExpr}, nil
+		return []string{"j.sort_cost"}, nil
 	case JobSortFindings:
-		return []string{jobFindingsSortExpr}, nil
+		return []string{"j.sort_findings"}, nil
 	default:
 		return []string{sqliteNormalizedTimestampExpr("j.enqueued_at")}, nil
 	}
@@ -167,16 +170,20 @@ func jobVerdictSortExpr(includeFindings bool) string {
 // and out of every later page. Times keep their fractional seconds, so a job
 // that starts later in the same second as AsOf still counts as not started.
 // A panel synthesis row starts with its earliest member.
-var jobElapsedSortExpr = func() string {
+func jobElapsedStartExpr(asOf string) string {
 	startOf := func(column string) string {
 		started := sqlitePreciseJulianExpr(column)
-		return "CASE WHEN " + started + " <= julianday(?) THEN " + started + " END"
+		return "CASE WHEN " + started + " <= julianday(" + asOf + ") THEN " + started + " END"
 	}
 	ownStart := startOf("j.started_at")
 	memberStart := "(SELECT MIN(" + startOf("m.started_at") + ") " + jobPanelMembersFrom + ")"
-	start := "CASE WHEN " + jobPanelParentCond +
+	return "CASE WHEN " + jobPanelParentCond +
 		" THEN COALESCE(MIN(" + ownStart + ", " + memberStart + "), " + ownStart + ", " + memberStart + ")" +
 		" ELSE " + ownStart + " END"
+}
+
+var jobElapsedSortExpr = func() string {
+	start := jobElapsedStartExpr("?")
 	end := "MIN(COALESCE(" + sqlitePreciseJulianExpr("j.finished_at") + ", julianday(?)), julianday(?))"
 	// Julian days are floating point, so round to the millisecond before
 	// dropping the fraction; 100 seconds can otherwise come out as 99.
@@ -250,4 +257,18 @@ func sqlParseVerdict(_ *sqlite.FunctionContext, args []driver.Value) (driver.Val
 	default:
 		return nil, fmt.Errorf("roborev_parse_verdict: unsupported argument type %T", v)
 	}
+}
+
+// jobSortRefreshSQL uses the listing expressions for both the migration and
+// triggers. Changes to these expressions require a migration to rebuild the keys.
+func jobSortRefreshSQL(where string) string {
+	asOf := "'9999-12-31'"
+	elapsed := strings.ReplaceAll(jobElapsedSortExpr, "?", asOf)
+	start := jobElapsedStartExpr(asOf)
+	finish := sqlitePreciseJulianExpr("j.finished_at")
+	from := "CASE WHEN " + finish + " IS NOT NULL THEN COALESCE(MAX(" + finish + ", " + start + "), " + finish + ") END"
+	return `UPDATE review_jobs SET (sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, sort_elapsed_from) =
+  (SELECT ` + jobVerdictSortExpr(true) + `, COALESCE(rv.closed, -1), ` + jobCostSortExpr + `, ` + jobFindingsSortExpr + `, ` + elapsed + `, ` + from + `
+   FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE j.id = review_jobs.id)
+  WHERE ` + where + `;`
 }

@@ -353,3 +353,68 @@ func TestListJobsElapsedPagesKeepJobCompletedInTheSameSecondAsReference(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, []int64{jobs[0].ID}, jobIDs(rest))
 }
+
+func TestJobSortKeysFollowWrites(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	check := func() {
+		t.Helper()
+		query := `SELECT COUNT(*) FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE ` +
+			`j.sort_verdict IS NOT (` + jobVerdictSortExpr(true) + `) OR j.sort_closed IS NOT COALESCE(rv.closed, -1) OR ` +
+			`j.sort_cost IS NOT (` + jobCostSortExpr + `) OR j.sort_findings IS NOT (` + jobFindingsSortExpr + `) OR ` +
+			`j.sort_elapsed IS NOT (` + strings.ReplaceAll(jobElapsedSortExpr, "?", "'9999-12-31'") + `)`
+		var mismatches int
+		require.NoError(t, db.QueryRowContext(t.Context(), query).Scan(&mismatches))
+		assert.Zero(t, mismatches)
+	}
+	check()
+	for _, update := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE reviews SET closed = 0, verdict_bool = NULL, output = 'No issues found.', structured_output = ? WHERE job_id = ?`, []any{sortDoc("low"), ids[0]}},
+		{`DELETE FROM reviews WHERE job_id = ?`, []any{ids[1]}},
+		{`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":1.5}', started_at = '2025-12-31 23:59:00', finished_at = '2026-01-01 00:03:00' WHERE panel_role = 'member'`, nil},
+		{`UPDATE review_jobs SET panel_run_uuid = NULL WHERE panel_role = 'member'`, nil},
+		{`DELETE FROM review_jobs WHERE panel_role = 'member'`, nil},
+	} {
+		_, err := db.ExecContext(t.Context(), update.query, update.args...)
+		require.NoError(t, err)
+		check()
+	}
+}
+
+func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ids := seedSortJobs(t, db, base)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = NULL, finished_at = ? WHERE id = ?`, preciseTimestampAt(base.Add(time.Minute)), ids[5])
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE panel_role = 'member'`, preciseTimestampAt(base.Add(3*time.Minute)))
+	require.NoError(t, err)
+	for _, ascending := range []bool{true, false} {
+		for _, asOf := range []time.Time{base.Add(2 * time.Minute), base.Add(4 * time.Minute)} {
+			sort := WithSort(JobSort{Column: JobSortElapsed, Ascending: ascending, AsOf: asOf})
+			members := WithExcludePanelRole(PanelRoleMember)
+			all, err := db.ListJobs("", "", 0, 0, sort, members)
+			require.NoError(t, err)
+			var paged []int64
+			opts := []ListJobsOption{sort, members}
+			for range len(all) {
+				page, err := db.ListJobs("", "", 2, 0, opts...)
+				require.NoError(t, err)
+				if len(page) == 0 {
+					break
+				}
+				paged = append(paged, jobIDs(page)...)
+				last := page[len(page)-1]
+				opts = []ListJobsOption{sort, members, WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID})}
+			}
+			assert.Equal(t, jobIDs(all), paged)
+		}
+	}
+}

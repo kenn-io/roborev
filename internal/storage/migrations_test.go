@@ -455,3 +455,28 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.False(t, parseSQLiteTime(next).After(time.Now()))
 	}
 }
+
+func TestJobSortKeysMigrationBackfill(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, registerContentFunctions())
+	db := openUnmigratedDB(t)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort", 1)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', started_at = '2026-01-01 00:00:00', finished_at = '2026-01-01 00:01:00', token_usage = '{"has_cost":true,"cost_usd":1.5}' WHERE id = ?`, jobs[0].ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, jobs[0].ID, sortDoc("high"))
+	require.NoError(t, err)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	for range 2 {
+		var verdict string
+		var closed, findings, elapsed int
+		var cost float64
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed FROM review_jobs WHERE id = ?`, jobs[0].ID).Scan(&verdict, &closed, &cost, &findings, &elapsed))
+		assert.Equal(t, "F", verdict)
+		assert.Equal(t, 1, closed)
+		assert.InDelta(t, 1.5, cost, 0.00001)
+		assert.Equal(t, findingsSortWeightHigh, findings)
+		assert.Equal(t, 60, elapsed)
+		require.NoError(t, migrateJobSortKeys(t.Context(), db))
+	}
+}

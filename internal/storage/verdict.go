@@ -187,7 +187,8 @@ func verdictBoolFromOutput(output string) any {
 	return verdictToBool(verdict)
 }
 
-// ParseVerdict extracts P (pass) or F (fail) from review output. Output that
+// ParseVerdict extracts P (pass) or F (fail) from review output. Changes to its
+// result require a migration to refresh the stored job sort keys. Output that
 // ClassifyOutput does not consider a review returns VerdictUnknown so the
 // caller can treat the job as never reviewed instead of clean or failed.
 // It intentionally uses a small set of deterministic signals:

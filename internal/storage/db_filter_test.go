@@ -1477,6 +1477,9 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			db := test.open(t)
+			query, args, _, err := listJobsQuery("", "", 51, 0, collectListJobsOptions(WithSort(JobSort{Column: JobSortElapsed, AsOf: time.Now()})))
+			require.NoError(t, err)
+			assert.Contains(t, queryPlan(t, db, query, args...), "USING INDEX idx_review_jobs_sort_elapsed")
 			// The web table's first page, a page resumed from a cursor, and a
 			// status sort, which reads idx_review_jobs_status in order.
 			for _, page := range []struct {
@@ -1495,6 +1498,11 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 					Keys: []any{"2026-01-01 00:00:00"}, JobID: 10,
 				})}},
 				{"status sort", "idx_review_jobs_status", "", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
+				{"verdict sort", "idx_review_jobs_sort_verdict", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict})}},
+				{"closed sort", "idx_review_jobs_sort_closed", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortClosed})}},
+				{"cost sort", "idx_review_jobs_sort_cost", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortCost})}},
+				{"findings sort", "idx_review_jobs_sort_findings", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings})}},
+
 				{"done status sort", "idx_review_jobs_status (status=?)", "done", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
 			} {
 				t.Run(page.name, func(t *testing.T) {

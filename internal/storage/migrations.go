@@ -62,6 +62,7 @@ var schemaMigrations = []schemaMigration{
 	{23, "repository identity source", migrateRepoIdentitySource},
 	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
 	{25, "rubric digest", migrateRubricDigest},
+	{26, "job sort keys", migrateJobSortKeys},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -423,4 +424,49 @@ func migrateRubricDigest(ctx context.Context, db *DB) error {
 	}
 	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN rubric_sha256 TEXT`)
 	return err
+}
+
+// migrateJobSortKeys stores local listing keys and keeps them current on every writer.
+func migrateJobSortKeys(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "sort_verdict")
+	if err != nil || exists {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, column := range []string{"sort_verdict TEXT NOT NULL DEFAULT ''", "sort_closed INTEGER NOT NULL DEFAULT -1", "sort_cost REAL NOT NULL DEFAULT -1", "sort_findings INTEGER NOT NULL DEFAULT -1", "sort_elapsed INTEGER NOT NULL DEFAULT -1", "sort_elapsed_from REAL"} {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+column); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, jobSortRefreshSQL("1")); err != nil {
+		return err
+	}
+	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX idx_review_jobs_sort_"+column+" ON review_jobs(sort_"+column+")"); err != nil {
+			return err
+		}
+	}
+	parent := func(ref string) string {
+		return "panel_role = 'synthesis' AND panel_run_uuid = " + ref + ".panel_run_uuid AND NULLIF(" + ref + ".panel_run_uuid, '') IS NOT NULL"
+	}
+	for _, trigger := range []struct{ name, event, body string }{
+		{"jobs_insert", "INSERT ON review_jobs", jobSortRefreshSQL("id = NEW.id OR (" + parent("NEW") + ")")},
+		{"jobs_delete", "DELETE ON review_jobs", jobSortRefreshSQL(parent("OLD"))},
+		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", jobSortRefreshSQL("id = NEW.id OR (" + parent("OLD") + ") OR (" + parent("NEW") + ")")},
+		{"reviews_insert", "INSERT ON reviews", jobSortRefreshSQL("id = NEW.job_id")},
+		{"reviews_delete", "DELETE ON reviews", jobSortRefreshSQL("id = OLD.job_id")},
+		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", jobSortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
+		{"content_insert", "INSERT ON job_content", jobSortRefreshSQL("id = NEW.job_id")},
+		{"content_delete", "DELETE ON job_content", jobSortRefreshSQL("id = OLD.job_id")},
+		{"content_update", "UPDATE OF job_id, diff_content ON job_content", jobSortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
+	} {
+		if _, err := tx.ExecContext(ctx, "CREATE TRIGGER job_sort_"+trigger.name+" AFTER "+trigger.event+" BEGIN "+trigger.body+" END"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

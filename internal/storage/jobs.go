@@ -2613,6 +2613,31 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 // listJobsQuery builds the ListJobs query. It returns the query, its
 // arguments, and how many sort key columns follow the job columns.
 func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options listJobsOptions) (string, []any, int, error) {
+	if options.sort.Column != JobSortElapsed || limit <= 0 {
+		return listJobsQueryArm(statusFilter, repoFilter, limit, offset, options, 0)
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	first, firstArgs, count, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 1)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	second, secondArgs, _, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 2)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	direction := " DESC"
+	if options.sort.Ascending {
+		direction = " ASC"
+	}
+	query := "SELECT * FROM (" + first + ") UNION ALL SELECT * FROM (" + second + ") ORDER BY sort_key_0" + direction + ", id" + direction + " LIMIT ? OFFSET ?"
+	args := append(firstArgs, secondArgs...)
+	args = append(args, limit, offset)
+	return query, args, count, nil
+}
+
+func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, options listJobsOptions, elapsedArm int) (string, []any, int, error) {
 	// Metadata-only listings skip the prompt column for terminal jobs; the
 	// scan still binds the same positional field, it just never touches the
 	// large TEXT payload. Queued/running rows keep their prompt: the active
@@ -2629,6 +2654,9 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	// Each row also selects its sort keys, so the caller can resume after the
 	// last row from the values this query ordered by.
 	sortKeys, sortKeyArgs := jobSortKeys(options.sort, options.includeFindings)
+	if elapsedArm == 1 {
+		sortKeys, sortKeyArgs = []string{"j.sort_elapsed"}, nil
+	}
 	if options.sortAfter != nil && len(options.sortAfter.Keys) != len(sortKeys) {
 		return "", nil, 0, fmt.Errorf("%w: %s sort takes %d keys, got %d",
 			ErrInvalidSortPosition, options.sort.Column, len(sortKeys), len(options.sortAfter.Keys))
@@ -2639,6 +2667,18 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	}
 	enqueueOrder := options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt
 	queryFilters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, options, enqueueOrder)
+	if elapsedArm != 0 {
+		condition := "j.sort_elapsed_from <= julianday(?)"
+		if elapsedArm == 2 {
+			condition = "(j.sort_elapsed_from IS NULL OR j.sort_elapsed_from > julianday(?))"
+		}
+		if queryFilters == "" {
+			queryFilters = " WHERE " + condition
+		} else {
+			queryFilters += " AND " + condition
+		}
+		filterArgs = append(filterArgs, preciseTimestampAt(options.sort.AsOf))
+	}
 	jobsTable := "review_jobs j"
 	if options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
 		!options.selective(statusFilter, repoFilter) {
@@ -2646,6 +2686,10 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 		// their own repo, branch, ref, panel, status, or finished-time index.
 		jobsTable += " INDEXED BY idx_review_jobs_closed_position"
 		queryFilters += " AND j.review_closed = 1"
+	} else if elapsedArm == 1 && !options.selective(statusFilter, repoFilter) {
+		jobsTable += " INDEXED BY idx_review_jobs_sort_elapsed"
+	} else if limit > 0 && !options.selective(statusFilter, repoFilter) && (options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost || options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings)) {
+		jobsTable += " INDEXED BY idx_review_jobs_sort_" + string(options.sort.Column)
 	} else if options.openFailedReviews {
 		// Without statistics, SQLite otherwise scans the repo's job index.
 		// NOT INDEXED keeps rowid lookups driven by the failed-review IN list.
