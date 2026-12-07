@@ -1,0 +1,255 @@
+package daemon
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	katagen "go.kenn.io/kata/pkg/client/generated"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/kata/katafake"
+	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
+)
+
+const kataTestCredential = "synthetic-kata-credential"
+
+func kataGet(t *testing.T, server *Server, path string, query url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	target := path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
+	return w
+}
+
+func kataPost(t *testing.T, server *Server, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, path, body))
+	return w
+}
+
+func decodeKata[T any](t *testing.T, w *httptest.ResponseRecorder) T {
+	t.Helper()
+	var out T
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out), w.Body.String())
+	return out
+}
+
+func TestKataIssueShowsOneIssue(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.AddIssue(7, "aaa1", "In reviews", "the body", "bug")
+	fake.AddIssue(8, "bbb2", "In other", "")
+
+	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"aaa1"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	issue := decodeKata[KataIssue](t, w)
+	assert.Equal(t, "reviews#aaa1", issue.QualifiedID)
+	assert.Equal(t, "the body", issue.Body)
+	var reads int
+	for _, request := range fake.AllRequests() {
+		if request.Method == http.MethodGet && request.Path == "/api/v1/projects/7/issues/aaa1" {
+			reads++
+		}
+	}
+	assert.Equal(t, 1, reads)
+
+	issue = decodeKata[KataIssue](t, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"bbb2"}, "project": {"other"}}))
+	assert.Equal(t, "other#bbb2", issue.QualifiedID)
+
+	issue = decodeKata[KataIssue](t, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}}))
+	assert.Equal(t, "other#bbb2", issue.QualifiedID, "a qualified ref selects its own project")
+	issue = decodeKata[KataIssue](t, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}, "project": {"other"}}))
+	assert.Equal(t, "other#bbb2", issue.QualifiedID)
+	before := len(fake.AllRequests())
+	w = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"other#bbb2"}, "project": {"reviews"}})
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Len(t, fake.AllRequests(), before)
+
+	assert.Equal(t, http.StatusNotFound, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"zzzz"}}).Code)
+	for _, ref := range []string{"a/b", "../x", "other#", "#abc4"} {
+		assert.Equal(t, http.StatusBadRequest, kataGet(t, server, "/api/kata/issue", url.Values{"ref": {ref}}).Code, ref)
+	}
+	assert.Equal(t, http.StatusUnprocessableEntity, kataGet(t, server, "/api/kata/issue", nil).Code, "ref is required")
+	moved := fake.AddIssue(8, "def5", "Moved", "")
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/v1/projects/7/issues/abc4":
+			fake.Reply(w, katagen.ShowIssueResponseBody{Issue: katagen.ShowIssueOut{ProjectID: moved.Out.ProjectID, UID: moved.Out.UID, ShortID: moved.Out.ShortID, Title: moved.Out.Title, Status: moved.Out.Status}})
+		case "/api/v1/projects/8":
+			fake.Reply(w, katagen.ShowProjectResponseBody{Project: fake.Projects[1]})
+		default:
+			return false
+		}
+		return true
+	}
+	w = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"reviews#abc4"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "other#def5", decodeKata[KataIssue](t, w).QualifiedID)
+}
+
+func TestKataPublicationRoutesRejectMissingReview(t *testing.T) {
+	server, _ := kataAPIServer(t)
+	get := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {"12345"}})
+	assert.Equal(t, http.StatusNotFound, get.Code)
+	post := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: 12345, Findings: "comments"})
+	assert.Equal(t, http.StatusNotFound, post.Code)
+	invalid := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: 12345, Findings: "unknown"})
+	assert.Equal(t, http.StatusBadRequest, invalid.Code)
+}
+
+func TestKataIssueFullCommentsAndAttribution(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	issue := fake.AddIssue(7, "abc1", "title", "body")
+	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: "root text", Author: "actual-author"}, {UID: "reply-uid", Handle: new("c:reply"), Body: "reply text", Author: "responder", ReplyToUID: new("root-uid"), ReplyKind: new("reply")}}
+	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc1"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := decodeKata[KataIssue](t, w)
+	assert.Equal(t, issue.Out.UID, got.UID)
+	assert.NotEmpty(t, got.ProjectUID)
+	require.NotNil(t, got.CommentsComplete)
+	assert.True(t, *got.CommentsComplete)
+	require.Len(t, got.Comments, 2)
+	assert.Equal(t, "actual-author", got.Comments[0].Author)
+	assert.Equal(t, "reply text", got.Comments[1].Body)
+	assert.Equal(t, "responder", got.Comments[1].Author)
+	require.NotNil(t, got.Comments[1].ReplyToUID)
+	assert.Equal(t, "root-uid", *got.Comments[1].ReplyToUID)
+	require.NotNil(t, got.Comments[1].ReplyKind)
+	assert.Equal(t, "reply", *got.Comments[1].ReplyKind)
+}
+
+func TestKataIssueHugeUntrustedFindingCount(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	issue := fake.AddIssue(7, "large-count", "title", "body")
+	count := 3
+	issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": testUUID("remote-review").String(), "roborev.document_hash": strings.Repeat("a", 64), "roborev.policy": "comments", "roborev.completed_at": time.Now().UTC().Format(time.RFC3339Nano), "roborev.finding_count": count}
+	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"large-count"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := decodeKata[KataIssue](t, w)
+	require.NotNil(t, got.Envelope)
+	assert.Equal(t, count, got.Envelope.FindingCount)
+	require.Len(t, got.Roots, 1)
+	assert.Equal(t, "missing", got.Roots[0].State)
+	require.NotNil(t, got.Roots[0].EndPosition)
+	assert.Equal(t, count-1, *got.Roots[0].EndPosition)
+}
+
+func TestKataPublicationDiscoversUnmarkedReview(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "synced-review", "worker")
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail}))
+	review, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Nil(t, record.Marker)
+	issue := fake.AddIssue(7, "synthetic", "findings", "body", "roborev")
+	issue.Out.Metadata = map[string]any{"roborev.version": 1, "roborev.review_uuid": record.ReviewUUID.String(), "roborev.document_hash": record.DocumentHash, "roborev.policy": "summary", "roborev.completed_at": review.CreatedAt.UTC().Format(time.RFC3339Nano), "roborev.finding_count": 1}
+	text := "Finding 1 from a roborev review."
+	digest := sha256.Sum256([]byte(text))
+	marker := fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, record.ReviewUUID, digest)
+	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: marker, Author: "service"}}
+	// Other complete publications in the same project must not make this
+	// review ambiguous when the server applies the metadata selector.
+	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+		other := fake.AddIssue(7, id, "findings", "body", "roborev")
+		other.Out.Metadata = make(map[string]any, len(issue.Out.Metadata))
+		maps.Copy(other.Out.Metadata, issue.Out.Metadata)
+		other.Out.Metadata["roborev.review_uuid"] = id
+		other.Comments = []katagen.CommentOut{{UID: id, Handle: new("c:other"), Body: fmt.Sprintf("%s\n\n<!-- roborev:v1 review=%s position=0 digest=%x -->", text, id, digest), Author: "service"}}
+	}
+	cfg := kataConnectionConfig(fake)
+	// A synced machine has no local publication hook or marker.
+	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { _ = server.Close() })
+	w := kataGet(t, server, "/api/kata/publication", url.Values{"job_id": {fmt.Sprint(job.ID)}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := decodeKata[KataPublicationBody](t, w)
+	assert.Equal(t, "complete", got.State)
+	assert.Equal(t, "summary", got.Policy)
+	require.Len(t, got.Roots, 1)
+	assert.Equal(t, "service", got.Roots[0].Comment.Author)
+	// Expired manual create still performs read-only discovery, even with no hook.
+	completed := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Second)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE reviews SET created_at = ? WHERE job_id = ?`, completed.Format(time.RFC3339), job.ID)
+	require.NoError(t, err)
+	issue.Out.Metadata["roborev.completed_at"] = completed.Format(time.RFC3339Nano)
+	before := len(fake.AllRequests())
+	expired := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, expired.Code, expired.Body.String())
+	expiredBody := decodeKata[KataPublicationBody](t, expired)
+	assert.True(t, expiredBody.Expired)
+	assert.Equal(t, "complete", expiredBody.State)
+	assert.Empty(t, expiredBody.Message)
+	issue.Comments = nil
+	partial := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, partial.Code, partial.Body.String())
+	partialBody := decodeKata[KataPublicationBody](t, partial)
+	assert.Equal(t, "partial", partialBody.State)
+	assert.Contains(t, partialBody.Message, "expired")
+	issue.Out.Metadata["roborev.version"] = 2
+	invalid := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
+	invalidBody := decodeKata[KataPublicationBody](t, invalid)
+	assert.NotContains(t, invalidBody.Message, "expired")
+	assert.NotEmpty(t, invalidBody.Message)
+	for _, request := range fake.AllRequests()[before:] {
+		assert.NotEqual(t, http.MethodPost, request.Method)
+	}
+	after, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, after.Marker)
+	require.NoError(t, tc.DB.AuthorizeKataPublication(t.Context(), after, storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "summary"}))
+	issue.Out.Metadata["roborev.version"] = 1
+	mismatch := kataPost(t, server, "/api/kata/publication", KataPublicationRequest{JobID: job.ID, Findings: "comments"})
+	assert.Equal(t, http.StatusConflict, mismatch.Code, mismatch.Body.String())
+	assert.Contains(t, mismatch.Body.String(), "saved publication policy cannot be changed")
+	for _, req := range fake.AllRequests() {
+		assert.NotEqual(t, http.MethodPost, req.Method)
+	}
+}
+
+func TestKataIssueRejectsFuturePublicationEnvelope(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	issue := fake.AddIssue(7, "future", "title", "body")
+	query := url.Values{"ref": {"future"}}
+
+	issue.Out.Metadata = map[string]any{"roborev.version": 2, "roborev.review_uuid": testUUID("future-review").String()}
+	future := kataGet(t, server, "/api/kata/issue", query)
+	assert.Equal(t, http.StatusBadGateway, future.Code, future.Body.String())
+}
+
+func TestKataIssueRefusesWhenTheConnectionIsOffOrBroken(t *testing.T) {
+	marker := kataOnPathMarker(t)
+	server, _, _ := newTestServer(t)
+	w := kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
+	assert.Equal(t, http.StatusConflict, w.Code, "disabled: %s", w.Body.String())
+
+	credentialPath := filepath.Join(t.TempDir(), "missing")
+	server.configWatcher.Config().Integrations.Kata = config.KataIntegrationConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKeyFile: credentialPath}
+	w = kataGet(t, server, "/api/kata/issue", url.Values{"ref": {"abc4"}})
+	assert.Equal(t, http.StatusBadGateway, w.Code, "broken: %s", w.Body.String())
+	assert.NotContains(t, w.Body.String(), kataTestCredential)
+	assert.NotContains(t, w.Body.String(), credentialPath)
+	assert.NoFileExists(t, marker, "the daemon never falls back to the kata CLI")
+}

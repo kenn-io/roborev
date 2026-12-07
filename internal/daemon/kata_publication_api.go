@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -161,4 +163,167 @@ func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*Ka
 	}
 	status, err := s.hookRunner.publishKataManual(ctx, req.JobID, policy)
 	return s.publicationResult(ctx, req.JobID, status, err)
+}
+
+// KataLinkPeer identifies a related Kata issue.
+type KataLinkPeer struct {
+	ShortID     string `json:"short_id"`
+	Project     string `json:"project,omitempty"`
+	QualifiedID string `json:"qualified_id,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
+// KataIssue is a Kata issue read back through the daemon's connection,
+// including the publication envelope and finding comments it carries.
+type KataIssue struct {
+	UID              string                    `json:"uid,omitempty"`
+	Author           string                    `json:"author,omitempty"`
+	Teammate         *string                   `json:"teammate,omitempty"`
+	ProjectUID       string                    `json:"project_uid,omitempty"`
+	DestinationID    string                    `json:"destination_id,omitempty"`
+	Metadata         map[string]any            `json:"metadata,omitempty"`
+	Comments         []KataComment             `json:"comments,omitempty"`
+	CommentsComplete *bool                     `json:"comments_complete,omitempty"`
+	Envelope         *kata.PublicationEnvelope `json:"publication_envelope,omitempty"`
+	Roots            []KataRoot                `json:"roots,omitempty"`
+	ShortID          string                    `json:"short_id"`
+	QualifiedID      string                    `json:"qualified_id"`
+	Title            string                    `json:"title"`
+	Body             string                    `json:"body"`
+	Status           string                    `json:"status"`
+	Labels           []string                  `json:"labels"`
+	Parent           *KataLinkPeer             `json:"parent,omitempty"`
+	Blocks           []KataLinkPeer            `json:"blocks,omitempty"`
+	BlockedBy        []KataLinkPeer            `json:"blocked_by,omitempty"`
+	Related          []KataLinkPeer            `json:"related,omitempty"`
+}
+
+// KataIssueInput holds query parameters for GET /api/kata/issue.
+type KataIssueInput struct {
+	Ref     string `query:"ref" required:"true" doc:"Issue short ID, UID, or project#short ID"`
+	Project string `query:"project" doc:"Project for a bare ref; empty selects the default project"`
+}
+
+// KataIssueOutput is the response for GET /api/kata/issue.
+type KataIssueOutput struct{ Body KataIssue }
+
+// kataProxyError turns a Kata failure into the daemon's response.
+func kataProxyError(err error) error {
+	switch {
+	case errors.Is(err, kata.ErrNoBinding):
+		return huma.Error404NotFound("no Kata project is selected: name one, or set integrations.kata.default_project")
+	case errors.Is(err, kata.ErrProjectNotFound), errors.Is(err, kata.ErrNotFound):
+		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, kata.ErrRequestRejected):
+		return huma.Error400BadRequest(err.Error())
+	}
+	return huma.NewError(http.StatusBadGateway, "the daemon could not complete the Kata request: "+err.Error())
+}
+
+func kataIssueFromClient(issue kata.Issue) KataIssue {
+	return KataIssue{
+		ShortID: issue.ShortID, QualifiedID: issue.QualifiedID, Title: issue.Title, Body: issue.Body,
+		Status: issue.Status, Labels: issue.Labels, Parent: kataPeer(issue.Parent),
+		Blocks: kataPeers(issue.Blocks), BlockedBy: kataPeers(issue.BlockedBy), Related: kataPeers(issue.Related),
+	}
+}
+
+func kataPeer(peer *kata.LinkPeer) *KataLinkPeer {
+	if peer == nil {
+		return nil
+	}
+	return &KataLinkPeer{ShortID: peer.ShortID, Project: peer.Project, QualifiedID: peer.QualifiedID, Status: peer.Status}
+}
+
+func kataPeers(peers []kata.LinkPeer) []KataLinkPeer {
+	var out []KataLinkPeer
+	for i := range peers {
+		out = append(out, *kataPeer(&peers[i]))
+	}
+	return out
+}
+
+// humaKataIssue reads one issue back through the daemon's connection. The
+// daemon's own directory names no workspace, so a bare ref uses the named
+// project or the configured default project.
+func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIssueOutput, error) {
+	ref := strings.TrimSpace(in.Ref)
+	project := strings.TrimSpace(in.Project)
+	if refProject, _, qualified := strings.Cut(ref, "#"); qualified && project != "" && refProject != project {
+		return nil, huma.Error400BadRequest("qualified issue ref and project disagree")
+	}
+	cfg := s.configWatcher.Config().Integrations.Kata
+	if !cfg.Enabled {
+		return nil, huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
+	}
+	if project == "" && !strings.Contains(ref, "#") {
+		project = strings.TrimSpace(cfg.DefaultProject)
+	}
+	if project != "" && !strings.Contains(ref, "#") {
+		ref = project + "#" + ref
+	}
+	client, err := kata.NewAPIClient("", cfg)
+	if err != nil {
+		return nil, huma.NewError(http.StatusBadGateway, "the Kata connection is misconfigured: "+err.Error())
+	}
+	projectName := project
+	issueRef := ref
+	if named, rest, qualified := strings.Cut(ref, "#"); qualified {
+		if named == "" {
+			return nil, huma.Error400BadRequest("empty project in issue reference")
+		}
+		projectName, issueRef = named, rest
+	}
+	destination, err := client.ResolvePublicationProject(ctx, projectName)
+	var full kata.PublicationIssue
+	if err == nil {
+		full, err = client.ShowPublicationIssue(ctx, destination, issueRef)
+	}
+	if errors.Is(err, kata.ErrIncompatible) || errors.Is(err, kata.ErrProjectNotFound) || errors.Is(err, kata.ErrPublicationIdentityMismatch) {
+		issue, showErr := client.Show(ctx, ref)
+		if showErr != nil {
+			return nil, kataProxyError(showErr)
+		}
+		return &KataIssueOutput{Body: kataIssueFromClient(issue)}, nil
+	}
+	if err != nil {
+		return nil, kataProxyError(err)
+	}
+	result := kataIssueFromClient(full.Legacy)
+	result.UID = full.Issue.UID
+	result.Author, result.Teammate = full.Issue.Author, full.Issue.Teammate
+	result.ProjectUID = destination.UID
+	result.DestinationID = kataDestinationID(client.PublicationEndpoint(), destination.UID)
+	result.Metadata = full.Issue.Metadata
+	result.CommentsComplete = new(!full.Truncated)
+	for _, comment := range full.Comments {
+		result.Comments = append(result.Comments, kataComment(comment))
+	}
+	if err := presentKataEnvelope(&result, full); err != nil {
+		return nil, kataProxyError(err)
+	}
+	return &KataIssueOutput{Body: result}, nil
+}
+
+// presentKataEnvelope adds a readable v1 envelope and its roots to the issue.
+// Ordinary or malformed metadata leaves the issue unannotated, but a
+// recognized future version is refused so its roots are not misreported.
+func presentKataEnvelope(result *KataIssue, full kata.PublicationIssue) error {
+	envelope, err := kata.ReadPublicationEnvelope(full.Issue.Metadata)
+	if errors.Is(err, kata.ErrUnsupportedPublicationVersion) {
+		return err
+	}
+	if err != nil {
+		return nil
+	}
+	result.Envelope = &envelope
+	for _, root := range kata.ReadPublicationRoots(envelope, full) {
+		item := KataRoot{Position: root.Position, EndPosition: root.EndPosition, State: root.State}
+		if root.Comment != nil {
+			comment := kataComment(*root.Comment)
+			item.Comment = &comment
+		}
+		result.Roots = append(result.Roots, item)
+	}
+	return nil
 }

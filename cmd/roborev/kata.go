@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/pkg/client/generated"
@@ -41,11 +42,10 @@ func kataCmd() *cobra.Command {
 				response, err = api.KataPublication(cmd.Context(), &generated.KataPublicationRequestOptions{Query: &generated.KataPublicationQuery{JobID: id}})
 			}
 			if err != nil {
-				status, answered := daemonAnswerStatus(err)
-				if answered && status == http.StatusNotFound {
-					if _, structured := errors.AsType[generated.ErrorModel](err); !structured {
-						return fmt.Errorf("daemon does not support Kata publication; restart it")
-					}
+				// A daemon without the route answers with a plain 404 the
+				// client cannot decode; a structured 404 is a missing review.
+				if decode, ok := errors.AsType[*runtime.ResponseDecodeError](err); ok && decode.StatusCode == http.StatusNotFound {
+					return fmt.Errorf("daemon does not support Kata publication; restart it")
 				}
 				if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Detail != nil {
 					detail := sanitizeSearchSingleLine(*problem.Detail)

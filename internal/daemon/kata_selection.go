@@ -78,16 +78,14 @@ func collectKataSelection(ctx context.Context, cfg *config.Config, job *storage.
 		slices.Sort(candidate.options.Labels)
 		candidate.options.Labels = slices.Compact(candidate.options.Labels)
 		if candidate.seed.Project == "" {
-			binding, bindErr := kata.WorkspaceBinding(ctx, checkout)
+			project, alias, bindErr := kata.PublicationWorkspace(ctx, checkout)
 			if errors.Is(bindErr, kata.ErrNoBinding) {
 				candidate.seed.Project = strings.TrimSpace(cfg.Integrations.Kata.DefaultProject)
 			} else if bindErr != nil {
 				return nil, bindErr
 			} else {
-				candidate.seed.Project = binding.Project
-				if binding.Alias != nil {
-					candidate.seed.AliasKind, candidate.seed.AliasIdentity = binding.Alias.Kind, binding.Alias.Identity
-				}
+				candidate.seed.Project = project
+				candidate.seed.AliasKind, candidate.seed.AliasIdentity = alias.Kind, alias.Identity
 			}
 		}
 		if candidate.seed.Project == "" && candidate.seed.AliasKind == "" {
@@ -148,26 +146,31 @@ func selectKataPublication(ctx context.Context, cfg *config.Config, job *storage
 }
 
 func resolveKataSelection(ctx context.Context, cfg config.KataIntegrationConfig, seed storage.KataPublicationSeed) (string, error) {
-	client, name, err := kataSelectionClient(cfg, seed)
+	client, err := kataSelectionClient(cfg)
 	if err != nil {
 		return "", err
 	}
-	project, err := client.ResolvePublicationProject(ctx, name)
+	project, err := resolveKataSeed(ctx, client, seed)
 	if err != nil {
 		return "", err
 	}
 	return project.UID, nil
 }
 
-func kataSelectionClient(cfg config.KataIntegrationConfig, seed storage.KataPublicationSeed) (*kata.APIClient, string, error) {
-	opts := []kata.APIOption{kata.WithProxyWorkspace(nil)}
-	name := seed.Project
+// kataSelectionClient names no workspace: the daemon's own directory says
+// nothing about the reviewed repository, so the seed alone selects a project.
+func kataSelectionClient(cfg config.KataIntegrationConfig) (*kata.APIClient, error) {
+	return kata.NewAPIClient("", cfg)
+}
+
+// resolveKataSeed resolves a saved selection. A committed alias is the
+// selector; its saved project name only stands in for an alias Kata has not
+// initialized, as it does for a bound checkout.
+func resolveKataSeed(ctx context.Context, client *kata.APIClient, seed storage.KataPublicationSeed) (kata.PublicationProject, error) {
 	if seed.AliasKind != "" {
-		opts = []kata.APIOption{kata.WithProxyWorkspace(&kata.ProjectAlias{Kind: seed.AliasKind, Identity: seed.AliasIdentity})}
-		name = ""
+		return client.ResolvePublicationAlias(ctx, kata.PublicationAlias{Kind: seed.AliasKind, Identity: seed.AliasIdentity}, seed.Project)
 	}
-	client, err := kata.NewAPIClient("", cfg, opts...)
-	return client, name, err
+	return client.ResolvePublicationProject(ctx, seed.Project)
 }
 
 // kataPublicationHooks applies the same supplied-review suppression to reads

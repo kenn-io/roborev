@@ -99,7 +99,7 @@ func NewAPIClient(workdir string, cfg config.KataIntegrationConfig, opts ...APIO
 	return &APIClient{
 		tr: tr, workdir: workdir,
 		defaultProject: strings.TrimSpace(cfg.DefaultProject),
-		endpoint: normalizedPublicationEndpoint(endpoint),
+		endpoint:       normalizedPublicationEndpoint(endpoint),
 	}, nil
 }
 
@@ -207,6 +207,10 @@ func (c *APIClient) projectByName(ctx context.Context, name string) (gen.Project
 	return gen.ProjectOut{}, fmt.Errorf("%w: %q", ErrProjectNotFound, name)
 }
 
+// selectProject resolves the project for a call. A named project wins, then
+// the workspace binding. useDefault adds the configured default project for an
+// unbound workspace; reads leave it off so an unbound repository gets no Kata
+// context or goal-review issues from an unrelated project.
 func (c *APIClient) selectProject(ctx context.Context, project string, useDefault bool) (int64, string, ServerInfo, error) {
 	selected, info, err := c.selectProjectObject(ctx, project, useDefault)
 	return selected.ID, selected.Name, info, err
@@ -246,31 +250,49 @@ func (c *APIClient) selectProjectObject(ctx context.Context, project string, use
 		if err != nil {
 			return gen.ProjectOut{}, info, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
-		var resolved gen.ProjectResolveBody
-		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
-			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
-		if ErrorCode(err) == "project_not_initialized" {
-			project, err := c.projectByName(ctx, selected.name)
-			return project, info, err
-		}
-		if errors.Is(err, ErrNotFound) {
-			err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
-		} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
-			err = &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: apiErr.Message, Class: ErrProjectNotFound}
-		}
-		if err != nil {
-			return gen.ProjectOut{}, info, err
-		}
-		if resolved.Project.ID <= 0 || resolved.Project.Name == "" {
-			return gen.ProjectOut{}, info, ErrInvalidResponse
-		}
-		return resolved.Project, info, nil
+		resolved, err := c.resolveAliasProject(ctx, alias, selected.name)
+		return resolved, info, err
 	}
 	selectedProject, err := c.projectByName(ctx, project)
 	if err != nil {
 		return gen.ProjectOut{Name: project}, info, err
 	}
 	return selectedProject, info, nil
+}
+
+// resolveAliasProject selects the project Kata registered for a workspace
+// alias. name is the project named in the workspace's .kata.toml.
+func (c *APIClient) resolveAliasProject(ctx context.Context, alias *gen.AliasInput, name string) (gen.ProjectOut, error) {
+	var resolved gen.ProjectResolveBody
+	_, err := c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
+		gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
+	if ErrorCode(err) == "project_not_initialized" {
+		// Kata has no record of this workspace's alias: a fork has a
+		// different remote, and a repository with no remote is keyed by its
+		// path. The kata CLI then selects the project named in .kata.toml
+		// and registers the alias for it. Select the same project, but
+		// leave registration to `kata init`. Kata answers with the same
+		// code for an alias whose project is archived; the name lookup
+		// below only selects an active project.
+		return c.projectByName(ctx, name)
+	}
+	if errors.Is(err, ErrNotFound) {
+		// Any other 404, such as a project this credential may not see,
+		// is a refusal. The name in .kata.toml must not route around it.
+		err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
+	} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
+		// Kata returns 403 scoped_operation_forbidden when an issue-scoped
+		// credential calls alias-only resolve without a project name. The
+		// credential is valid; project selection needs an explicit project.
+		err = &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: apiErr.Message, Class: ErrProjectNotFound}
+	}
+	if err != nil {
+		return gen.ProjectOut{}, err
+	}
+	if resolved.Project.ID <= 0 || resolved.Project.Name == "" {
+		return gen.ProjectOut{}, ErrInvalidResponse
+	}
+	return resolved.Project, nil
 }
 
 func (c *APIClient) issuesPath(ctx context.Context, project string, useDefault bool) (string, string, ServerInfo, error) {

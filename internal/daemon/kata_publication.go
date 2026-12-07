@@ -157,11 +157,11 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, fmt.Errorf("%w: %w", kata.ErrAuthenticationRequired, err)
 	}
-	client, name, err := kataSelectionClient(selection.inputs.connection, selection.seed)
+	client, err := kataSelectionClient(selection.inputs.connection)
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
-	project, err := client.ResolvePublicationProject(ctx, name)
+	project, err := resolveKataSeed(ctx, client, selection.seed)
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
@@ -495,18 +495,20 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 		}
 	}
 	var client *kata.APIClient
-	var name string
-	if seed == nil && missingCheckout {
-		client, err = kata.NewAPIClient("", cfg.Integrations.Kata, kata.WithProxyWorkspace(nil))
-	} else if seed == nil {
+	if seed == nil && !missingCheckout {
 		client, err = kata.NewAPIClient(checkout, cfg.Integrations.Kata)
 	} else {
-		client, name, err = kataSelectionClient(cfg.Integrations.Kata, *seed)
+		client, err = kataSelectionClient(cfg.Integrations.Kata)
 	}
 	if err != nil {
 		return nil, err
 	}
-	project, err := client.ResolvePublicationProject(ctx, name)
+	var project kata.PublicationProject
+	if seed == nil {
+		project, err = client.ResolvePublicationProject(ctx, "")
+	} else {
+		project, err = resolveKataSeed(ctx, client, *seed)
+	}
 	if err != nil {
 		return nil, err
 	}

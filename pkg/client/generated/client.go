@@ -79,6 +79,10 @@ type ClientInterface interface {
 	EnqueueJob(ctx context.Context, options *EnqueueJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*EnqueueJobResponseJSON, error)
 	EnqueueJobWithResponse(ctx context.Context, options *EnqueueJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*EnqueueJobResp, error)
 
+	// GetExperimentReport Compare enrolled experiment arms
+	GetExperimentReport(ctx context.Context, options *GetExperimentReportRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetExperimentReportResponse, error)
+	GetExperimentReportWithResponse(ctx context.Context, options *GetExperimentReportRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetExperimentReportResp, error)
+
 	// ExportCiCosts Export job-level CI costs
 	ExportCiCosts(ctx context.Context, options *ExportCiCostsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExportCiCostsResponse, error)
 	ExportCiCostsWithResponse(ctx context.Context, options *ExportCiCostsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExportCiCostsResp, error)
@@ -151,10 +155,6 @@ type ClientInterface interface {
 	KataShowIssue(ctx context.Context, options *KataShowIssueRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataShowIssueResponse, error)
 	KataShowIssueWithResponse(ctx context.Context, options *KataShowIssueRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataShowIssueResp, error)
 
-	// KataListIssues List Kata issues through the daemon's connection
-	KataListIssues(ctx context.Context, options *KataListIssuesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataListIssuesResponse, error)
-	KataListIssuesWithResponse(ctx context.Context, options *KataListIssuesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataListIssuesResp, error)
-
 	// KataPublication Inspect finding publication
 	KataPublication(ctx context.Context, options *KataPublicationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataPublicationResponse, error)
 	KataPublicationWithResponse(ctx context.Context, options *KataPublicationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataPublicationResp, error)
@@ -162,10 +162,6 @@ type ClientInterface interface {
 	// KataPublish Create or resume finding publication
 	KataPublish(ctx context.Context, options *KataPublishRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataPublishResponse, error)
 	KataPublishWithResponse(ctx context.Context, options *KataPublishRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataPublishResp, error)
-
-	// KataStatus Report the daemon's Kata connection
-	KataStatus(ctx context.Context, options *KataStatusRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataStatusResponse, error)
-	KataStatusWithResponse(ctx context.Context, options *KataStatusRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataStatusResp, error)
 
 	// CleanJobLogs Remove old daemon job logs
 	CleanJobLogs(ctx context.Context, options *CleanJobLogsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CleanJobLogsResponse, error)
@@ -310,6 +306,26 @@ type ClientInterface interface {
 	// GetWebAnalytics Get a coherent SQLite analytics snapshot
 	GetWebAnalytics(ctx context.Context, options *GetWebAnalyticsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetWebAnalyticsResponse, error)
 	GetWebAnalyticsWithResponse(ctx context.Context, options *GetWebAnalyticsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetWebAnalyticsResp, error)
+
+	// GetWebRepositories List repositories and whether their automatic reviews are paused
+	GetWebRepositories(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetWebRepositoriesResponse, error)
+	GetWebRepositoriesWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetWebRepositoriesResp, error)
+
+	// AddWebRepository Install hooks in a checkout and add it for automatic reviews
+	AddWebRepository(ctx context.Context, options *AddWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*AddWebRepositoryResponse, error)
+	AddWebRepositoryWithResponse(ctx context.Context, options *AddWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*AddWebRepositoryResp, error)
+
+	// SetWebRepositoryPaused Pause or resume automatic reviews for a repository
+	SetWebRepositoryPaused(ctx context.Context, options *SetWebRepositoryPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetWebRepositoryPausedResponse, error)
+	SetWebRepositoryPausedWithResponse(ctx context.Context, options *SetWebRepositoryPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetWebRepositoryPausedResp, error)
+
+	// RemoveWebRepository Stop automatic reviews for a repository and hide it, keeping its reviews
+	RemoveWebRepository(ctx context.Context, options *RemoveWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RemoveWebRepositoryResponse, error)
+	RemoveWebRepositoryWithResponse(ctx context.Context, options *RemoveWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RemoveWebRepositoryResp, error)
+
+	// ReviewWebRepository Review the latest commit in a watched repository
+	ReviewWebRepository(ctx context.Context, options *ReviewWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReviewWebRepositoryResponse, error)
+	ReviewWebRepositoryWithResponse(ctx context.Context, options *ReviewWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReviewWebRepositoryResp, error)
 
 	// GetReviewProjection Get a versioned read-only review projection
 	GetReviewProjection(ctx context.Context, options *GetReviewProjectionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetReviewProjectionResponse, error)
@@ -1131,6 +1147,76 @@ func (c *Client) EnqueueJob(ctx context.Context, options *EnqueueJobRequestOptio
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/enqueue")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetExperimentReport Compare enrolled experiment arms
+func (c *Client) GetExperimentReport(ctx context.Context, options *GetExperimentReportRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetExperimentReportResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"min_subjects": {Style: "form", Explode: &[]bool{false}[0]},
+		"since":        {Style: "form", Explode: &[]bool{false}[0]},
+		"until":        {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/experiments/{id}/report",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetExperimentReportResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(GetExperimentReportErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "GetExperimentReportErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(GetExperimentReportResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "GetExperimentReportResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/experiments/{id}/report")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -2308,10 +2394,8 @@ func (c *Client) KataShowIssue(ctx context.Context, options *KataShowIssueReques
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"project":                  {Style: "form", Explode: &[]bool{false}[0]},
-		"ref":                      {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_identity": {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_kind":     {Style: "form", Explode: &[]bool{false}[0]},
+		"project": {Style: "form", Explode: &[]bool{false}[0]},
+		"ref":     {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/kata/issue",
@@ -2368,78 +2452,6 @@ func (c *Client) KataShowIssue(ctx context.Context, options *KataShowIssueReques
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/kata/issue")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// KataListIssues List Kata issues through the daemon's connection
-func (c *Client) KataListIssues(ctx context.Context, options *KataListIssuesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataListIssuesResponse, error) {
-	var err error
-
-	queryEncoding := map[string]runtime.QueryEncoding{
-		"project":                  {Style: "form", Explode: &[]bool{false}[0]},
-		"status":                   {Style: "form", Explode: &[]bool{false}[0]},
-		"unlimited":                {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_identity": {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_kind":     {Style: "form", Explode: &[]bool{false}[0]},
-	}
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:    c.apiClient.GetBaseURL() + "/api/kata/issues",
-		Method:        "GET",
-		Options:       options,
-		QueryEncoding: queryEncoding,
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*KataListIssuesResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(KataListIssuesErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "KataListIssuesErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(KataListIssuesResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "KataListIssuesResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/kata/issues")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -2572,77 +2584,6 @@ func (c *Client) KataPublish(ctx context.Context, options *KataPublishRequestOpt
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/kata/publication")
-	if err != nil {
-		return nil, fmt.Errorf("error executing request: %w", err)
-	}
-	return responseParser(ctx, resp)
-}
-
-// KataStatus Report the daemon's Kata connection
-func (c *Client) KataStatus(ctx context.Context, options *KataStatusRequestOptions, reqEditors ...runtime.RequestEditorFn) (*KataStatusResponse, error) {
-	var err error
-
-	queryEncoding := map[string]runtime.QueryEncoding{
-		"connection_only":          {Style: "form", Explode: &[]bool{false}[0]},
-		"project":                  {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_identity": {Style: "form", Explode: &[]bool{false}[0]},
-		"workspace_alias_kind":     {Style: "form", Explode: &[]bool{false}[0]},
-	}
-	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:    c.apiClient.GetBaseURL() + "/api/kata/status",
-		Method:        "GET",
-		Options:       options,
-		QueryEncoding: queryEncoding,
-	}
-
-	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*KataStatusResponse, error) {
-		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
-			target := new(KataStatusErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "KataStatusErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
-				runtime.WithStatusCode(resp.StatusCode))
-		}
-		target := new(KataStatusResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "KataStatusResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
-	}
-
-	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/kata/status")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -3574,8 +3515,9 @@ func (c *Client) ListRepos(ctx context.Context, options *ListReposRequestOptions
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"branch": {Style: "form", Explode: &[]bool{false}[0]},
-		"prefix": {Style: "form", Explode: &[]bool{false}[0]},
+		"branch":        {Style: "form", Explode: &[]bool{false}[0]},
+		"prefix":        {Style: "form", Explode: &[]bool{false}[0]},
+		"review_counts": {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/repos",
@@ -4597,10 +4539,13 @@ func (c *Client) GetSummary(ctx context.Context, options *GetSummaryRequestOptio
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"all":    {Style: "form", Explode: &[]bool{false}[0]},
-		"branch": {Style: "form", Explode: &[]bool{false}[0]},
-		"repo":   {Style: "form", Explode: &[]bool{false}[0]},
-		"since":  {Style: "form", Explode: &[]bool{false}[0]},
+		"all":         {Style: "form", Explode: &[]bool{false}[0]},
+		"branch":      {Style: "form", Explode: &[]bool{false}[0]},
+		"by":          {Style: "form", Explode: &[]bool{false}[0]},
+		"findings":    {Style: "form", Explode: &[]bool{false}[0]},
+		"min_samples": {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":        {Style: "form", Explode: &[]bool{false}[0]},
+		"since":       {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/summary",
@@ -4924,6 +4869,324 @@ func (c *Client) GetWebAnalytics(ctx context.Context, options *GetWebAnalyticsRe
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/analytics")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetWebRepositories List repositories and whether their automatic reviews are paused
+func (c *Client) GetWebRepositories(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetWebRepositoriesResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetWebRepositoriesResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(GetWebRepositoriesErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "GetWebRepositoriesErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(GetWebRepositoriesResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "GetWebRepositoriesResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/repositories")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// AddWebRepository Install hooks in a checkout and add it for automatic reviews
+func (c *Client) AddWebRepository(ctx context.Context, options *AddWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*AddWebRepositoryResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*AddWebRepositoryResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(AddWebRepositoryErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "AddWebRepositoryErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(AddWebRepositoryResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "AddWebRepositoryResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/repositories")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// SetWebRepositoryPaused Pause or resume automatic reviews for a repository
+func (c *Client) SetWebRepositoryPaused(ctx context.Context, options *SetWebRepositoryPausedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetWebRepositoryPausedResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/paused",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*SetWebRepositoryPausedResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(SetWebRepositoryPausedErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "SetWebRepositoryPausedErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(SetWebRepositoryPausedResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "SetWebRepositoryPausedResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/repositories/paused")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RemoveWebRepository Stop automatic reviews for a repository and hide it, keeping its reviews
+func (c *Client) RemoveWebRepository(ctx context.Context, options *RemoveWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RemoveWebRepositoryResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/remove",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RemoveWebRepositoryResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(RemoveWebRepositoryErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "RemoveWebRepositoryErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(RemoveWebRepositoryResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "RemoveWebRepositoryResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/repositories/remove")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ReviewWebRepository Review the latest commit in a watched repository
+func (c *Client) ReviewWebRepository(ctx context.Context, options *ReviewWebRepositoryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReviewWebRepositoryResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/ui/repositories/review",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*ReviewWebRepositoryResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(ReviewWebRepositoryErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "ReviewWebRepositoryErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(ReviewWebRepositoryResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "ReviewWebRepositoryResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/repositories/review")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

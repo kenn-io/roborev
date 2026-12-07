@@ -682,12 +682,12 @@ func TestKataPreparedAttemptChecksInputs(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
 		job := tc.createAndClaimJob(t, "mixed-selection", "worker")
 		require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".kata.toml"), []byte("version = 1\n[project]\nname = \"reviews\"\n"), 0o600))
-		binding, err := kata.WorkspaceBinding(t.Context(), tc.TmpDir)
+		boundProject, alias, err := kata.PublicationWorkspace(t.Context(), tc.TmpDir)
 		require.NoError(t, err)
-		require.NotNil(t, binding.Alias)
+		require.NotEmpty(t, alias.Kind)
 		cfg := kataConnectionConfig(fake)
 		cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}, {Type: "kata", Event: "review.completed", Findings: "comments"}}
-		seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: binding.Project, AliasKind: binding.Alias.Kind, AliasIdentity: binding.Alias.Identity, Policy: "comments"}
+		seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: boundProject, AliasKind: alias.Kind, AliasIdentity: alias.Identity, Policy: "comments"}
 		require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
 		started, release := make(chan struct{}), make(chan struct{})
 		var block atomic.Bool
@@ -990,12 +990,12 @@ func TestKataPublicationAliasHintDoesNotChangeAuthorization(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(tc.TmpDir, ".kata.toml"), []byte("version = 1\n[project]\nname = \""+name+"\"\n"), 0o600))
 			}
 			writeHint("old-name")
-			binding, err := kata.WorkspaceBinding(t.Context(), tc.TmpDir)
+			_, alias, err := kata.PublicationWorkspace(t.Context(), tc.TmpDir)
 			require.NoError(t, err)
-			require.NotNil(t, binding.Alias)
+			require.NotEmpty(t, alias.Kind)
 			cfg := kataConnectionConfig(fake)
 			cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments"}}
-			seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: savedHint, AliasKind: binding.Alias.Kind, AliasIdentity: binding.Alias.Identity, Policy: "comments"}
+			seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: savedHint, AliasKind: alias.Kind, AliasIdentity: alias.Identity, Policy: "comments"}
 			doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
 			raw, err := json.Marshal(doc)
 			require.NoError(t, err)

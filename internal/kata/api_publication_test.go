@@ -427,22 +427,24 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 				return true
 			}
 			cfg := config.KataIntegrationConfig{Enabled: true, Endpoint: f.URL(), APIKey: testAPIKey, DefaultProject: "reviews"}
-			opts := []APIOption{WithProxyWorkspace(nil)}
-			if alias {
-				opts = []APIOption{WithProxyWorkspace(&ProjectAlias{Kind: "local", Identity: "synthetic"})}
-			}
-			c, err := NewAPIClient("", cfg, opts...)
+			c, err := NewAPIClient("", cfg)
 			require.NoError(t, err)
-			first, err := c.ResolvePublicationProject(t.Context(), "")
+			resolve := func() (PublicationProject, error) {
+				if alias {
+					return c.ResolvePublicationAlias(t.Context(), PublicationAlias{Kind: "local", Identity: "synthetic"}, "")
+				}
+				return c.ResolvePublicationProject(t.Context(), "")
+			}
+			first, err := resolve()
 			require.NoError(t, err)
 			assert.Equal(t, f.Projects[0].UID, first.UID)
 			mode.Store(1)
-			second, err := c.ResolvePublicationProject(t.Context(), "")
+			second, err := resolve()
 			require.NoError(t, err)
 			assert.Equal(t, "changed-uid", second.UID)
 			for _, value := range []int32{2, 3, 4} {
 				mode.Store(value)
-				_, err = c.ResolvePublicationProject(t.Context(), "")
+				_, err = resolve()
 				require.ErrorIs(t, err, ErrProjectNotFound)
 			}
 			var lists, resolves int

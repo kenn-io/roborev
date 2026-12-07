@@ -3,14 +3,10 @@
  */
 import type {
   KataIssue,
-  KataIssuesOutputBody,
-  KataListIssuesParams,
   KataPublicationBody,
   KataPublicationParams,
   KataPublicationRequest,
   KataShowIssueParams,
-  KataStatusBody,
-  KataStatusParams,
 } from "../models";
 
 import { roborevFetch } from "../../generated-fetch";
@@ -67,35 +63,6 @@ export const kataShowIssue = async (
   options?: RequestInit,
 ): Promise<KataIssue> => {
   return roborevFetch<KataIssue>(getKataShowIssueUrl(params), {
-    ...options,
-    method: "GET",
-  });
-};
-
-export const getKataListIssuesUrl = (params?: KataListIssuesParams) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : String(value));
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/kata/issues?${stringifiedParams}`
-    : `/api/kata/issues`;
-};
-
-/**
- * @summary List Kata issues through the daemon's connection
- */
-export const kataListIssues = async (
-  params?: KataListIssuesParams,
-  options?: RequestInit,
-): Promise<KataIssuesOutputBody> => {
-  return roborevFetch<KataIssuesOutputBody>(getKataListIssuesUrl(params), {
     ...options,
     method: "GET",
   });
@@ -170,34 +137,5 @@ export const kataPublish = async (
       ...getHeaders(options?.headers),
     },
     body: JSON.stringify(kataPublicationRequest),
-  });
-};
-
-export const getKataStatusUrl = (params?: KataStatusParams) => {
-  const normalizedParams = new URLSearchParams();
-
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined) {
-      normalizedParams.append(key, value === null ? "null" : String(value));
-    }
-  });
-
-  const stringifiedParams = normalizedParams.toString();
-
-  return stringifiedParams.length > 0
-    ? `/api/kata/status?${stringifiedParams}`
-    : `/api/kata/status`;
-};
-
-/**
- * @summary Report the daemon's Kata connection
- */
-export const kataStatus = async (
-  params?: KataStatusParams,
-  options?: RequestInit,
-): Promise<KataStatusBody> => {
-  return roborevFetch<KataStatusBody>(getKataStatusUrl(params), {
-    ...options,
-    method: "GET",
   });
 };

@@ -704,7 +704,7 @@ teammate = "review-bot"
 | `integrations.kata.api_key` | string | empty | Inline bearer credential; masked in config output and omitted from JSON |
 | `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
 | `integrations.kata.default_project` | string | empty | Exact project name that receives hook issues from a repo with no binding. It is not used for review context or goal reviews |
-| `integrations.kata.teammate` | string | `roborev` | Configured teammate handle; does not set issue-write attribution |
+| `integrations.kata.teammate` | string | `roborev` | Teammate name included in root finding comments roborev publishes, including generic notices under the `summary` policy. Kata records the actual author separately; it does not set issue-write attribution |
 
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
 plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
@@ -718,9 +718,10 @@ from another project. An enabled connection that cannot be built fails Kata
 calls for bound repos and hooks with the reason and never falls back to the CLI.
 `roborev doctor` reports its state.
 
-The teammate value is stored with the connection settings. Issue creation
-records the authenticated principal, or the requested actor `roborev`, under
-Kata's attribution rules, so give roborev its own credential. See the
+The teammate value is stored with the connection settings and included in
+published finding comments. Issue creation records the authenticated principal,
+or the requested actor `roborev`, under Kata's attribution rules, so give
+roborev its own credential. See the
 [Kata integration overview](/docs/integrations/kata/#explicit-api-connection)
 for project selection and compatibility behavior.
 
