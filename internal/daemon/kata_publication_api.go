@@ -166,13 +166,7 @@ func (s *Server) kataIssueDiscussion(ctx context.Context, ref, project string) (
 	body := KataPublicationBody{
 		State: "complete", Project: issue.Project, ProjectUID: issue.ProjectUID, DestinationID: issue.DestinationID,
 		IssueUID: issue.UID, IssueShortID: issue.ShortID, IssueAuthor: issue.Author, IssueTeammate: issue.Teammate,
-		Roots: issue.Roots, Comments: issue.Comments,
-	}
-	if body.Roots == nil {
-		body.Roots = []KataRoot{}
-	}
-	if body.Comments == nil {
-		body.Comments = []KataComment{}
+		Roots: append([]KataRoot{}, issue.Roots...), Comments: append([]KataComment{}, issue.Comments...),
 	}
 	if issue.Envelope != nil {
 		body.ReviewUUID = issue.Envelope.ReviewUUID.String() //nolint:forbidigo // JSON response text boundary.
