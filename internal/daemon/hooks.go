@@ -159,17 +159,10 @@ func (hr *HookRunner) Stop() {
 // Shutdown drains queued hooks, giving shell hooks and Kata publications a
 // grace period to finish. A cancelled publication stays pending for recovery.
 func (hr *HookRunner) Shutdown() {
-	timer := time.AfterFunc(hr.shutdownGrace, hr.cancelInFlight)
+	timer := time.AfterFunc(hr.shutdownGrace, func() { hr.cancelShell(); hr.cancelPublications() })
 	defer timer.Stop()
 	hr.WaitUntilIdle()
 	hr.Stop()
-}
-
-// cancelInFlight ends shell hooks and Kata publications that outlast the
-// shutdown grace period.
-func (hr *HookRunner) cancelInFlight() {
-	hr.cancelShell()
-	hr.cancelPublications()
 }
 
 // handleEvent checks all configured hooks against the event and fires matches.
