@@ -39,7 +39,20 @@ func TestRealRunErrorTransport(t *testing.T) {
 			dir := t.TempDir()
 			c := NewCLIClient(dir)
 			c.bin = binary
-			c.env = []string{"ROBOREV_KATA_TRANSPORT_CHILD=1", "ROBOREV_KATA_TRANSPORT_STDERR=" + tc.stderr, "ROBOREV_KATA_TRANSPORT_STDOUT=" + tc.stdout, "HOME=" + dir, "USERPROFILE=" + dir, "KATA_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "PI_CODING_AGENT_DIR="}
+			c.env = append(
+				os.Environ(),
+				"GOCOVERDIR="+t.TempDir(),
+				"ROBOREV_KATA_TRANSPORT_CHILD=1",
+				"ROBOREV_KATA_TRANSPORT_STDERR="+tc.stderr,
+				"ROBOREV_KATA_TRANSPORT_STDOUT="+tc.stdout,
+				"HOME="+dir,
+				"USERPROFILE="+dir,
+				"KATA_HOME="+dir,
+				"XDG_CONFIG_HOME="+dir,
+				"CODEX_HOME=",
+				"CLAUDE_CONFIG_DIR=",
+				"PI_CODING_AGENT_DIR=",
+			)
 			out, err := c.run(t.Context(), c, []string{"-test.run=^TestKataTransportChild$"}, nil)
 			require.Error(t, err)
 			assert.Nil(t, out)
