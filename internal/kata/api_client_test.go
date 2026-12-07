@@ -626,7 +626,7 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(tc.code, ErrorCode(err))
 			if tc.code == "scoped_operation_forbidden" {
-				assert.NotErrorIs(err, ErrAuthenticationRequired)
+				require.NotErrorIs(t, err, ErrAuthenticationRequired)
 				assert.Equal(StateProjectNotFound, statusForError(err, "").State)
 			}
 			if errors.Is(tc.wantErr, ErrInvalidBinding) {
