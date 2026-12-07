@@ -185,6 +185,20 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenUsageLogScanInterval:    tokenUsageLogScanInterval,
 		tokenUsageLogPageSize:        tokenUsageLogPageSize,
 	}
+	if db != nil && broadcaster != nil {
+		db.SetUsageStoredListener(func(jobID int64) {
+			// The write has committed and has no caller context to retain.
+			job, err := db.GetJobMetadataContext(context.Background(), jobID)
+			if err != nil {
+				log.Printf("read job metadata after usage update: %v", err)
+				return
+			}
+			event := eventForJob("review.updated", job, jobID)
+			event.SuppressHooks = true
+			event.StreamOnly = true
+			broadcaster.Broadcast(event)
+		})
+	}
 	pool.budgetRouter = NewBudgetRouter(db, pool.isAgentCoolingDown)
 	return pool
 }

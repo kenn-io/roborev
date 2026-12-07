@@ -6,6 +6,7 @@ export interface PanelSummary {
   first_started_at?: string;
   members_canceled: number;
   members_cost_complete?: boolean;
+  members_cost_known?: boolean;
   members_cost_usd?: number;
   members_failed: number;
   members_skipped: number;

@@ -93,9 +93,44 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 }
 
+func TestUsageBurstKeepsLifecycleEvent(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := seedTokenCostCandidate(t, tc, "burst-session", `{}`)
+	id, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
+	streamID, stream := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(streamID) })
+	previous := `{}`
+	for i := range 12 {
+		next := fmt.Sprintf(`{"total_output_tokens":%d}`, i+1)
+		updated, err := tc.DB.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{JobID: job.ID, SessionID: "burst-session", ExpectedTokenUsage: previous, TokenUsageJSON: next})
+		require.NoError(t, err)
+		require.True(t, updated)
+		previous = next
+	}
+	select {
+	case event := <-stream:
+		assert.Equal(t, "review.updated", event.Type)
+	default:
+		t.Fatal("missing stream event")
+	}
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath})
+	select {
+	case event := <-events:
+		assert.Equal(t, "review.completed", event.Type)
+	default:
+		t.Fatal("missing lifecycle event")
+	}
+}
+
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
+	marker := filepath.Join(t.TempDir(), "hook-fired")
+	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
+	t.Cleanup(hooks.Stop)
+	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
@@ -119,6 +154,55 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	assert.Equal(t, []string{"planner-session", "implementation-session"}, usage.ProviderSessionIDs)
 	assert.True(t, usage.HasCost)
 	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
+	select {
+	case event := <-events:
+		assert.Equal(t, "review.updated", event.Type)
+		assert.Equal(t, job.ID, event.JobID)
+		assert.Equal(t, job.RepoPath, event.Repo)
+		assert.True(t, event.SuppressHooks)
+	default:
+		t.Error("expected an event after pricing the review")
+	}
+	hooks.WaitUntilIdle()
+	assert.NoFileExists(t, marker)
+}
+
+func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
+	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
+	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, candidate)
+
+	updated, err := tc.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, func(context.Context, string) (*tokens.Usage, error) {
+		return nil, fmt.Errorf("provider unavailable")
+	})
+	require.Error(t, err)
+	assert.False(t, updated)
+	select {
+	case event := <-events:
+		t.Fatalf("unexpected event: %+v", event)
+	default:
+	}
+	_, err = tc.DB.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt) VALUES (?, x'00010203') ON CONFLICT(job_id) DO UPDATE SET prompt = x'00010203'`, job.ID)
+	require.NoError(t, err)
+	_, err = tc.DB.GetJobByID(job.ID)
+	require.Error(t, err)
+	updated, err = tc.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, func(context.Context, string) (*tokens.Usage, error) {
+		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
+	})
+	require.NoError(t, err)
+	require.True(t, updated)
+	select {
+	case event := <-events:
+		assert.Equal(t, "review.updated", event.Type)
+		assert.Equal(t, job.ID, event.JobID)
+		assert.True(t, event.SuppressHooks)
+	default:
+		t.Fatal("missing cost update event")
+	}
 }
 
 func TestTokenCostReconcilerPreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {

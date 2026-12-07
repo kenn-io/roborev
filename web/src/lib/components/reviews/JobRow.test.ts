@@ -202,6 +202,7 @@ describe("JobRow", () => {
           members_canceled: 0,
           members_skipped: 0,
           members_with_cost: 3,
+          members_cost_known: true,
           members_cost_usd: 0.3,
           members_cost_complete: true,
         },

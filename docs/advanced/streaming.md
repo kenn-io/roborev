@@ -258,6 +258,7 @@ Events are emitted as newline-delimited JSON (JSONL):
 |------|-------------|
 | `review.started` | Review job started processing |
 | `review.completed` | Review finished successfully |
+| `review.updated` | A finished review's token usage or cost was recorded. Stream only; hooks don't run. |
 | `review.failed` | Review failed (includes `error` field) |
 | `review.canceled` | Review was canceled |
 | `review.closed` | Review was marked closed |

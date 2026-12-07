@@ -5017,7 +5017,7 @@ func (s *Server) humaStreamEvents(
 			return
 		}
 
-		subID, eventCh := s.broadcaster.Subscribe(input.Repo)
+		subID, eventCh := s.broadcaster.SubscribeStream(input.Repo)
 		defer s.broadcaster.Unsubscribe(subID)
 		flusher.Flush()
 

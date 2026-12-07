@@ -355,6 +355,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
       if (interestedPanelRun) runs.add(interestedPanelRun);
+      for (const runUuid of Object.keys(panelMembers)) {
+        if (!runs.has(runUuid)) delete panelMembers[runUuid];
+      }
       adjustHiddenHighlight();
       return Array.from(runs);
     });

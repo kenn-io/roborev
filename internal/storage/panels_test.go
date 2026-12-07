@@ -1256,3 +1256,35 @@ func TestJobReadPathsReturnNonVoting(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(batch[observer.ID].Job.NonVoting, "GetJobsWithReviewsByIDs")
 }
+
+func TestPanelSummaryKnownPartialAndZeroCosts(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	repo := createRepo(t, db, "/tmp/panel-known-costs")
+	_, members := enqueuePanelRun(t, db, repo.ID, "partial-known", 2)
+	for _, member := range members {
+		setStatus(t, db, member.ID, JobStatusDone)
+	}
+	seedCost(t, db, members[0].ID, `{"has_cost":true,"cost_usd":0.3,"expected_provider_sessions":2,"provider_session_ids":["a"]}`)
+	seedCost(t, db, members[1].ID, `{"has_cost":true,"cost_usd":0.2,"expected_provider_sessions":2,"provider_session_ids":["b"]}`)
+	summaries, err := db.GetPanelSummaries([]uuid.UUID{testUUID("partial-known")})
+	require.NoError(t, err)
+	sum := summaries[testUUID("partial-known")]
+	assert.Zero(t, sum.MembersWithCost)
+	assert.False(t, sum.MembersCostComplete)
+	assert.True(t, sum.MembersCostKnown)
+	assert.InDelta(t, 0.5, sum.MembersCostUSD, 0.000001)
+	seedCost(t, db, members[0].ID, `{"has_cost":true,"cost_usd":0,"expected_provider_sessions":2,"provider_session_ids":["a"]}`)
+	seedCost(t, db, members[1].ID, `{}`)
+	summaries, err = db.GetPanelSummaries([]uuid.UUID{testUUID("partial-known")})
+	require.NoError(t, err)
+	sum = summaries[testUUID("partial-known")]
+	assert.True(t, sum.MembersCostKnown)
+	assert.Zero(t, sum.MembersCostUSD)
+	assert.False(t, sum.MembersCostComplete)
+	seedCost(t, db, members[0].ID, `{"has_cost":true}`)
+	summaries, err = db.GetPanelSummaries([]uuid.UUID{testUUID("partial-known")})
+	require.NoError(t, err)
+	assert.False(t, summaries[testUUID("partial-known")].MembersCostKnown)
+}
