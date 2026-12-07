@@ -148,9 +148,6 @@ func PublicationWorkspace(ctx context.Context, checkout string) (string, *gen.Al
 // checkout selects its project. name is the saved .kata.toml project name; it
 // is used only when Kata has not initialized the alias.
 func (c *APIClient) ResolvePublicationAlias(ctx context.Context, alias *gen.AliasInput, name string) (PublicationProject, error) {
-	if alias.Kind == "" || alias.Identity == "" {
-		return PublicationProject{}, fmt.Errorf("%w: incomplete workspace alias", ErrRequestRejected)
-	}
 	info, err := c.Info(ctx)
 	if err != nil {
 		return PublicationProject{}, err
