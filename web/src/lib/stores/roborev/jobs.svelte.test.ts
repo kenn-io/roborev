@@ -9,6 +9,7 @@ import {
   type JobsStoreOptions,
 } from "./jobs.svelte";
 import type { ReviewJob } from "../../api/generated/models";
+import { panelCostUsd } from "../../utils/roborev-panel";
 const actionReports = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/app-opened", () => ({ reportCoreAction: actionReports }));
 
@@ -819,7 +820,7 @@ describe("createJobsStore event stream", () => {
     const eventOwner = store.connectEventStream("/api/roborev");
     await vi.waitFor(() => expect(store.getJobs()).toEqual([job]));
     emitChunk(
-      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"example","repo_name":"example","sha":"abc"}\n',
     );
     await vi.waitFor(() => expect(store.getJobs()).toEqual([priced]));
     store.disconnectEventStream(eventOwner);
@@ -1958,6 +1959,58 @@ describe("createJobsStore panel expansion", () => {
       panel_member_name: index === 0 ? "default" : "security",
     };
   }
+
+  it("refreshes a collapsed panel when a member is priced", async () => {
+    const emitEvent = stubEventStream();
+    const parent = makePanelParent(10);
+    let priced = false;
+    const api = {
+      listJobs: vi.fn().mockImplementation((query: Record<string, unknown>) =>
+        Promise.resolve({
+          jobs: query.panel_run
+            ? [
+                parent,
+                {
+                  ...makeMember(11, "run-10", 0),
+                  ...(priced
+                    ? { token_usage: '{"has_cost":true,"cost_usd":0.17}' }
+                    : {}),
+                },
+                makeMember(12, "run-10", 1),
+              ]
+            : [parent],
+        }),
+      ),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    const owner = store.connectEventStream("/api/roborev");
+    await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
+    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(1));
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(2),
+    );
+    store.togglePanel(parent);
+    expect(panelCostUsd(parent, store.getPanelMembers("run-10"))).toBeNull();
+    priced = true;
+    emitEvent(
+      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":11,"repo":"example","repo_name":"example","sha":"abc"}\n',
+    );
+    await vi.waitFor(() =>
+      expect(
+        api.listJobs.mock.calls.filter(([q]) => q.panel_run).length,
+      ).toBeGreaterThan(1),
+    );
+    await vi.waitFor(() =>
+      expect(panelCostUsd(parent, store.getPanelMembers("run-10"))).toBe(0.17),
+    );
+    store.togglePanel(parent);
+    expect(
+      store.getVisibleJobs().find((job) => job.id === 11)?.token_usage,
+    ).toContain("0.17");
+    store.disconnectEventStream(owner);
+    globalThis.fetch = originalFetch;
+  });
 
   it("recovers panel members after a lost request", async () => {
     const parent = makePanelParent(10);

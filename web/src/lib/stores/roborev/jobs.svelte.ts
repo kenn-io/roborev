@@ -1002,6 +1002,14 @@ export function createJobsStore(opts: JobsStoreOptions) {
           Effect.sync(() => {
             if (
               activeEventOwner === eventOwner &&
+              event.type === "review.updated"
+            ) {
+              const parent = getPanelParentForMemberId(event.job_id);
+              const runUuid = parent?.panel_run_uuid;
+              if (runUuid) fetchPanelMembers(runUuid);
+            }
+            if (
+              activeEventOwner === eventOwner &&
               selectedJobId !== undefined &&
               (selectedJobId === event.job_id ||
                 event.type === "review.commented")

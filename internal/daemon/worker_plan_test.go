@@ -137,6 +137,8 @@ func TestWorkerPlanPhases(t *testing.T) {
 func TestWorkerPlanUsageIncludesBothSessions(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	tc := newWorkerTestContext(t, 1)
+	subscriber, events := tc.Broadcaster.Subscribe("")
+	defer tc.Broadcaster.Unsubscribe(subscriber)
 	name := "worker-plan-usage-accounting"
 	calls := 0
 	var jobID int64
@@ -162,6 +164,14 @@ func TestWorkerPlanUsageIncludesBothSessions(t *testing.T) {
 		assert.Equal(t, []string{"planner-session", "implementation-session"}, queuedUsage.ProviderSessionIDs)
 		assert.Equal(t, 2, queuedUsage.ExpectedProviderSessions)
 		assert.False(t, queuedUsage.HasCost)
+		if len(fetchedSessions) == 0 {
+			started, ok := waitForEvent(t, events, time.Second)
+			require.True(t, ok)
+			assert.Equal(t, "review.started", started.Type)
+			completed, ok := waitForEvent(t, events, time.Second)
+			require.True(t, ok)
+			assert.Equal(t, "review.completed", completed.Type)
+		}
 		fetchedSessions = append(fetchedSessions, sessionID)
 		costs := map[string]float64{
 			"planner-session":        0.13,
@@ -173,6 +183,12 @@ func TestWorkerPlanUsageIncludesBothSessions(t *testing.T) {
 	jobID = job.ID
 
 	tc.Pool.processJob(testWorkerID, job)
+	update, ok := waitForEvent(t, events, time.Second)
+	require.True(t, ok)
+	assert.Equal(t, "review.updated", update.Type)
+	assert.Equal(t, job.ID, update.JobID)
+	assert.Equal(t, tc.TmpDir, update.Repo)
+	assert.True(t, update.SuppressHooks)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 	usage := tokens.ParseJSON(updated.TokenUsage)

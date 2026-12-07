@@ -536,11 +536,15 @@ func ApplyTokenUsage(
 		aggregate.ExpectedProviderSessions = expected
 		merged := MergeTokenUsage(group.candidate.TokenUsage, aggregate)
 		if !dryRun {
-			job, err := db.GetJobMetadataContext(ctx, group.candidate.JobID)
-			if err != nil {
-				markImportGroup(summary.Results, group.indexes, ResultFailed, err.Error(), "")
-				summary.Failed += len(group.indexes)
-				continue
+			var job *storage.ReviewJob
+			if onCostChanged != nil && TokenCostChanged(group.candidate.TokenUsage, merged) {
+				var err error
+				job, err = db.GetJobMetadataContext(ctx, group.candidate.JobID)
+				if err != nil {
+					markImportGroup(summary.Results, group.indexes, ResultFailed, err.Error(), "")
+					summary.Failed += len(group.indexes)
+					continue
+				}
 			}
 			stored, updated, err := StoreMergedTokenUsage(
 				db, CapturedUsage{
@@ -561,7 +565,7 @@ func ApplyTokenUsage(
 				summary.Skipped += len(group.indexes)
 				continue
 			}
-			if onCostChanged != nil && TokenCostChanged(group.candidate.TokenUsage, stored) {
+			if job != nil && TokenCostChanged(group.candidate.TokenUsage, stored) {
 				onCostChanged(job)
 			}
 			merged = stored

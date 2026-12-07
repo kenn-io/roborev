@@ -423,6 +423,36 @@ func TestApplyTokenUsageMetadataFailureLeavesCostUnchanged(t *testing.T) {
 	assert.InDelta(t, 0.17, tokens.ParseJSON(updated.TokenUsage).CostUSD, 1e-9)
 }
 
+func TestApplyTokenUsageSkipsUnneededMetadataRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		priced   bool
+		callback bool
+	}{
+		{name: "no callback", priced: true},
+		{name: "counts only", callback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, job := newPlanTokenCostCandidate(t)
+			_, err := db.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = 'invalid' WHERE job_uuid = ?`, job.UUID.String())
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
+			require.NoError(t, err)
+			var callback func(*storage.ReviewJob)
+			if tc.callback {
+				callback = func(*storage.ReviewJob) { t.Error("unexpected cost event") }
+			}
+			summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
+				{SessionID: "planner-session", Usage: &tokens.Usage{InputTokens: 110, HasCost: tc.priced, CostUSD: 0.13}},
+				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 220, HasCost: tc.priced, CostUSD: 0.29}},
+			}, false, callback)
+			require.NoError(t, err)
+			assert.Equal(t, 2, summary.Updated)
+			assert.Zero(t, summary.Failed)
+		})
+	}
+}
+
 func TestApplyTokenUsagePreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {
 	db, job := newPlanTokenCostCandidate(t)
 
