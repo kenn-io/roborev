@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -155,10 +156,19 @@ func resolveOmpDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-// ompDataDir is the directory holding omp's sessions directory.
+// ompDataDir is the directory holding the sessions directory of omp's default
+// profile: PI_CODING_AGENT_DIR when set, otherwise $XDG_DATA_HOME/omp on Linux
+// and macOS once that directory exists (omp config migrate moves the data
+// there), otherwise ~/.omp/agent (omp 19.4.6 packages/utils/src/dirs.ts,
+// DirResolver).
 func ompDataDir() string {
 	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
 		return dir
+	}
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+		if _, err := os.Stat(filepath.Join(xdg, "omp")); err == nil {
+			return filepath.Join(xdg, "omp")
+		}
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".omp", "agent")
@@ -280,8 +290,8 @@ func ompRunError(result streamingCLIResult, stream ompStream) error {
 	switch {
 	case exited && exitErr.ExitCode() == ompCostCapExit:
 		// The cost cap's exit status outranks a provider error earlier in the
-		// stream. A retry starts a new session that can spend up to the cap
-		// again, so the error must classify as permanent.
+		// stream. A retry can spend up to the cap again, so the error must
+		// classify as permanent.
 		return fmt.Errorf("%s (%w)%s\nstderr: %s", ompCostCapStopped, result.WaitErr, reason, result.Stderr)
 	case stream.Error != "":
 		return fmt.Errorf("omp provider error: %s", stream.Error)

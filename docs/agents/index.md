@@ -552,9 +552,10 @@ instead of resuming when either of these holds:
 - The session was recorded in another checkout. omp resumes a session in the
     directory where it was recorded and ignores `--cwd`, so resuming would run
     omp in that other directory.
-- The session file is not in omp's default session store, `~/.omp/agent` or
-    `PI_CODING_AGENT_DIR` when set. This happens when omp keeps its sessions
-    elsewhere, such as with an omp profile or `PI_CONFIG_DIR`.
+- The session file is not in omp's default session store: `PI_CODING_AGENT_DIR`
+    when set, otherwise `$XDG_DATA_HOME/omp` on Linux and macOS once omp has
+    moved its data there, otherwise `~/.omp/agent`. This happens when omp keeps
+    its sessions elsewhere, such as with an omp profile or `PI_CONFIG_DIR`.
 
 A rebuttal fails in either case, because it must continue the review's own
 session.

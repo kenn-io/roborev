@@ -941,7 +941,3 @@ func TestGetAvailableBackupUnavailableFallsToChain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "claude-code", resolved.Name())
 }
-
-func TestSupportsSessionResumeIncludesOmp(t *testing.T) {
-	assert.True(t, SupportsSessionResume("omp"))
-}

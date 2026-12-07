@@ -333,6 +333,7 @@ func TestOmpResumeArgs(t *testing.T) {
 		cwd       *string // recorded cwd of session "sess-1"; nil writes no session file
 		symlink   bool    // run from a symlink to workDir
 		wrongID   bool    // header id differs from the file name
+		store     string  // "" for PI_CODING_AGENT_DIR, "xdg" for a migrated XDG store, "home" for ~/.omp/agent with XDG_DATA_HOME set
 		resume    bool
 	}{
 		{name: "no session id"},
@@ -343,14 +344,29 @@ func TestOmpResumeArgs(t *testing.T) {
 		{name: "header without cwd", sessionID: "sess-1", cwd: new("")},
 		{name: "header id differs", sessionID: "sess-1", cwd: &workDir, wrongID: true},
 		{name: "symlinked run directory", sessionID: "sess-1", cwd: &workDir, symlink: true, resume: true},
+		{name: "migrated XDG store", sessionID: "sess-1", cwd: &workDir, store: "xdg", resume: true},
+		{name: "home store with unmigrated XDG", sessionID: "sess-1", cwd: &workDir, store: "home", resume: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.symlink && runtime.GOOS == "windows" {
 				t.Skip("creating symlinks needs privileges on Windows")
 			}
+			if tt.store != "" && runtime.GOOS == "windows" {
+				t.Skip("omp uses XDG_DATA_HOME only on Linux and macOS")
+			}
 			root := t.TempDir()
 			t.Setenv("PI_CODING_AGENT_DIR", root)
+			if tt.store != "" {
+				home, xdg := t.TempDir(), t.TempDir()
+				t.Setenv("PI_CODING_AGENT_DIR", "")
+				t.Setenv("HOME", home)
+				t.Setenv("XDG_DATA_HOME", xdg)
+				root = filepath.Join(home, ".omp", "agent")
+				if tt.store == "xdg" {
+					root = filepath.Join(xdg, "omp")
+				}
+			}
 			var path string
 			if tt.cwd != nil {
 				path = writeOmpSession(t, root, "sess-1", *tt.cwd)
