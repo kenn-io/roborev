@@ -446,7 +446,7 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, jobSortRefreshSQL("1")); err != nil {
+	if _, err := tx.ExecContext(ctx, v26SortRefreshSQL("1")); err != nil {
 		return err
 	}
 	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
@@ -458,15 +458,15 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 		return "panel_role = 'synthesis' AND panel_run_uuid = " + ref + ".panel_run_uuid AND NULLIF(" + ref + ".panel_run_uuid, '') IS NOT NULL"
 	}
 	for _, trigger := range []struct{ name, event, body string }{
-		{"jobs_insert", "INSERT ON review_jobs", jobSortRefreshSQL("id = NEW.id OR (" + parent("NEW") + ")")},
-		{"jobs_delete", "DELETE ON review_jobs", jobSortRefreshSQL(parent("OLD"))},
-		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", jobSortRefreshSQL("id = NEW.id OR (" + parent("OLD") + ") OR (" + parent("NEW") + ")")},
-		{"reviews_insert", "INSERT ON reviews", jobSortRefreshSQL("id = NEW.job_id")},
-		{"reviews_delete", "DELETE ON reviews", jobSortRefreshSQL("id = OLD.job_id")},
-		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", jobSortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
-		{"content_insert", "INSERT ON job_content", jobSortRefreshSQL("id = NEW.job_id")},
-		{"content_delete", "DELETE ON job_content", jobSortRefreshSQL("id = OLD.job_id")},
-		{"content_update", "UPDATE OF job_id, diff_content ON job_content", jobSortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
+		{"jobs_insert", "INSERT ON review_jobs", v26SortRefreshSQL("id = NEW.id OR (" + parent("NEW") + ")")},
+		{"jobs_delete", "DELETE ON review_jobs", v26SortRefreshSQL(parent("OLD"))},
+		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", v26SortRefreshSQL("id = NEW.id OR (" + parent("OLD") + ") OR (" + parent("NEW") + ")")},
+		{"reviews_insert", "INSERT ON reviews", v26SortRefreshSQL("id = NEW.job_id")},
+		{"reviews_delete", "DELETE ON reviews", v26SortRefreshSQL("id = OLD.job_id")},
+		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", v26SortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
+		{"content_insert", "INSERT ON job_content", v26SortRefreshSQL("id = NEW.job_id")},
+		{"content_delete", "DELETE ON job_content", v26SortRefreshSQL("id = OLD.job_id")},
+		{"content_update", "UPDATE OF job_id, diff_content ON job_content", v26SortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
 	} {
 		if _, err := tx.ExecContext(ctx, "CREATE TRIGGER IF NOT EXISTS job_sort_"+trigger.name+" AFTER "+trigger.event+" BEGIN "+trigger.body+" END"); err != nil {
 			return err

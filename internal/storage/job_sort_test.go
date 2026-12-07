@@ -457,3 +457,29 @@ func TestJobSortKeysFollowLegacyDiff(t *testing.T) {
 	require.NoError(t, err)
 	check("", -1)
 }
+
+func TestJobSortKeysFreeFormVerdictRefresh(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, jobs := seedJobs(t, db, "/tmp/sort-free-form", 1)
+	id := jobs[0].ID
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='fix', status='done' WHERE id=?`, id)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
+	require.NoError(t, err)
+	var initial string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
+	assert.Equal(t, "P", initial)
+	for _, tc := range []struct{ output, want string }{
+		{"No issues found.", "P"},
+		{"High: token written to the log", "F"},
+		{"", ""},
+	} {
+		_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, tc.output, id)
+		require.NoError(t, err)
+		var key string
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
+		assert.Equal(t, tc.want, key)
+	}
+}

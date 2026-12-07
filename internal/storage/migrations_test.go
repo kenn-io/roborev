@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -509,6 +510,23 @@ func TestJobSortKeysMigrationRepairsCopiedSchema(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), "CREATE INDEX idx_review_jobs_sort_"+column+" ON review_jobs(sort_"+column+")")
 		require.NoError(t, err)
 	}
+	// A copied database has neither trigger definitions nor migration records.
+	rows, err := db.QueryContext(t.Context(), `SELECT name FROM sqlite_schema WHERE type='trigger'`)
+	require.NoError(t, err)
+	var triggers []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		triggers = append(triggers, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	for _, name := range triggers {
+		_, err = db.ExecContext(t.Context(), `DROP TRIGGER "`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(t.Context(), `DELETE FROM schema_migrations`)
+	require.NoError(t, err)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 	var verdict string
 	var closed, findings, elapsed int
