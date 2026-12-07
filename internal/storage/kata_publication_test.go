@@ -36,13 +36,13 @@ func TestKataPublicationSeedSupportsAliasWithoutProjectName(t *testing.T) {
 func TestKataPublicationMigrationIsRepeatable(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:21]))
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
 	for range 2 {
 		require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 		var count int
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM pragma_table_info('reviews') WHERE name = 'kata_publication' AND type = 'TEXT'`).Scan(&count))
 		assert.Equal(t, 1, count)
-		_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 22`)
+		_, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE version = 26`)
 		require.NoError(t, err)
 	}
 }
@@ -167,7 +167,7 @@ func TestKataPublicationAuthorizationAndCompareAndSwap(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
 
-func TestKataPublicationGateKeepsJobRegistrationLive(t *testing.T) {
+func TestKataPublicationGuardBlocksMutationsButNotJobRegistration(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		env := setupJobEnv(t, t.TempDir(), "source")
@@ -179,6 +179,7 @@ func TestKataPublicationGateKeepsJobRegistrationLive(t *testing.T) {
 		_, err = env.db.EnqueueJob(EnqueueOpts{RepoID: env.repo.ID, GitRef: "other", Agent: "test"})
 		require.NoError(t, err)
 		other := claimJob(t, env.db, "other-worker")
+		unrelated := createRepo(t, env.db, t.TempDir())
 		entered, release := make(chan struct{}), make(chan struct{})
 		released := false
 		defer func() {
@@ -188,17 +189,24 @@ func TestKataPublicationGateKeepsJobRegistrationLive(t *testing.T) {
 		}()
 		guardDone := make(chan error, 1)
 		go func() {
-			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error {
+			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(ctx context.Context, locked *KataPublicationRecord) error {
+				assert.Equal(t, record, locked)
 				close(entered)
 				<-release
-				return nil
+				// No nested attempt reader: a waiting writer must not deadlock this update.
+				next := *record.Marker
+				next.ProjectUID, next.RequestFingerprint = "uid", "hash"
+				return env.db.UpdateKataPublication(ctx, record, next)
 			})
 		}()
 		<-entered
 		rerunDone := make(chan error, 1)
 		go func() { rerunDone <- env.db.ReenqueueJob(env.job.ID, ReenqueueOpts{}) }()
+		deleteDone := make(chan error, 1)
+		go func() { deleteDone <- env.db.DeleteRepoContext(t.Context(), unrelated.ID, true) }()
 		synctest.Wait()
 		assert.Empty(t, rerunDone, "rerun must wait for publication")
+		assert.Empty(t, deleteDone, "repository deletion must wait for publication")
 		registered := make(chan error, 1)
 		go func() {
 			stop, err := env.db.StartJobAttempt(t.Context(), other, "other-worker", func() {})
@@ -214,134 +222,77 @@ func TestKataPublicationGateKeepsJobRegistrationLive(t *testing.T) {
 		require.NoError(t, <-registered)
 		require.NoError(t, <-guardDone)
 		require.NoError(t, <-rerunDone)
-		err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil })
-		require.ErrorIs(t, err, ErrReviewChanged)
-	})
-}
-
-func TestKataPublicationGuardBlocksMutationsAndAllowsMarkerUpdate(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		env := setupJobEnv(t, "/tmp/kata-guard", "kata-guard")
-		claimJob(t, env.db, "worker")
-		seed := kataTestSeed()
-		require.NoError(t, env.db.CompleteJobResult(env.job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: finding"), KataPublication: &seed}))
-		record, err := env.db.GetKataPublication(t.Context(), env.job.ID)
-		require.NoError(t, err)
-		entered, release := make(chan struct{}), make(chan struct{})
-		guardDone := make(chan error, 1)
-		go func() {
-			guardDone <- env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(ctx context.Context, locked *KataPublicationRecord) error {
-				assert.Equal(t, record, locked)
-				close(entered)
-				<-release
-				// No nested attempt reader: a waiting writer must not deadlock this update.
-				next := *record.Marker
-				next.ProjectUID, next.RequestFingerprint = "uid", "hash"
-				return env.db.UpdateKataPublication(ctx, record, next)
-			})
-		}()
-		<-entered
-		deleteDone := make(chan error, 1)
-		go func() { deleteDone <- env.db.DeleteRepoContext(t.Context(), env.repo.ID, true) }()
-		synctest.Wait()
-		assert.Empty(t, deleteDone)
-		close(release)
-		require.NoError(t, <-guardDone)
 		require.NoError(t, <-deleteDone)
 		err = env.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return errors.New("unexpected callback") })
 		require.ErrorIs(t, err, ErrReviewChanged)
 	})
 }
 
-func TestKataPublicationPullKeepsAuthorizationLocalAndGuardsEdits(t *testing.T) {
-	t.Parallel()
-	for _, batched := range []bool{false, true} {
-		t.Run(map[bool]string{false: "single", true: "batched"}[batched], func(t *testing.T) {
-			h := newSyncTestHelper(t)
-			job := h.createPendingJob("publication-pull")
-			setJobStatus(t, h.db, job.ID, JobStatusRunning)
-			seed := kataTestSeed()
-			require.NoError(t, h.db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: first"), KataPublication: &seed}))
-			record, err := h.db.GetKataPublication(t.Context(), job.ID)
-			require.NoError(t, err)
-			peer := testUUID("publication-peer")
-			_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, peer, job.ID)
-			require.NoError(t, err)
-			_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = '2020-01-01T00:00:00Z', updated_at = '2020-01-01T00:00:00Z' WHERE job_id = ?`, job.ID)
-			require.NoError(t, err)
-			now := time.Now().UTC().Add(time.Hour)
-			pulled := PulledReview{UUID: record.ReviewUUID, JobUUID: *job.UUID, Agent: "test", JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: peer, StructuredOutput: reviewFixtureJSON("FAIL: changed"), UpdatedByMachineID: peer, CreatedAt: now, UpdatedAt: now}
-			pull := func(r PulledReview) {
-				t.Helper()
-				if !batched {
-					require.NoError(t, h.db.UpsertPulledReview(r))
-					return
-				}
-				s, err := h.db.newPullSession(t.Context())
-				require.NoError(t, err)
-				defer s.close()
-				require.NoError(t, NewSyncWorker(h.db, testSyncConfig()).pullReview(t.Context(), s, r))
-				require.NoError(t, s.commit(t.Context()))
-			}
-			pull(pulled)
-			edited, err := h.db.GetKataPublication(t.Context(), job.ID)
-			require.NoError(t, err)
-			require.NotNil(t, edited.Marker)
-			assert.NotEqual(t, edited.DocumentHash, edited.Marker.DocumentHash)
-			require.ErrorIs(t, h.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil }), ErrReviewChanged)
-			// A replacement review never inherits the old local authorization.
-			pulled.UUID = testUUID("replacement-review")
-			pulled.CreatedAt = now.Add(time.Hour)
-			pulled.UpdatedAt = pulled.CreatedAt
-			pull(pulled)
-			replacement, err := h.db.GetKataPublication(t.Context(), job.ID)
-			require.NoError(t, err)
-			assert.Equal(t, pulled.UUID, replacement.ReviewUUID)
-			assert.Nil(t, replacement.Marker)
-		})
-	}
-}
-
-func TestKataBothReviewPullPathsWaitForPublication(t *testing.T) {
+func TestKataReviewPullWaitsForPublicationAndKeepsAuthorizationLocal(t *testing.T) {
 	t.Parallel()
 	for _, batched := range []bool{false, true} {
 		t.Run(map[bool]string{false: "single", true: "batched"}[batched], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newSyncTestHelper(t)
-				job := h.createPendingJob("guarded-publication-pull")
+				job := h.createPendingJob("publication-pull")
 				setJobStatus(t, h.db, job.ID, JobStatusRunning)
 				seed := kataTestSeed()
 				require.NoError(t, h.db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: reviewFixtureJSON("FAIL: first"), KataPublication: &seed}))
 				record, err := h.db.GetKataPublication(t.Context(), job.ID)
 				require.NoError(t, err)
-				peer := testUUID("guarded-publication-peer")
+				peer := testUUID("publication-peer")
 				_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET source_machine_id = ? WHERE id = ?`, peer, job.ID)
 				require.NoError(t, err)
 				_, err = h.db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = '2020-01-01T00:00:00Z', updated_at = '2020-01-01T00:00:00Z' WHERE job_id = ?`, job.ID)
 				require.NoError(t, err)
 				now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 				pulled := PulledReview{UUID: record.ReviewUUID, JobUUID: *job.UUID, Agent: "test", JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: peer, StructuredOutput: reviewFixtureJSON("FAIL: changed"), UpdatedByMachineID: peer, CreatedAt: now, UpdatedAt: now}
-				s, err := h.db.newPullSession(t.Context())
-				require.NoError(t, err)
-				defer s.close()
+				session := func() *pullSession {
+					t.Helper()
+					if !batched {
+						return nil
+					}
+					s, err := h.db.newPullSession(t.Context())
+					require.NoError(t, err)
+					return s
+				}
+				pull := func(s *pullSession, r PulledReview) error {
+					if s == nil {
+						return h.db.UpsertPulledReview(r)
+					}
+					defer s.close()
+					if err := NewSyncWorker(h.db, testSyncConfig()).pullReview(t.Context(), s, r); err != nil {
+						return err
+					}
+					return s.commit(t.Context())
+				}
+				s := session()
 				h.db.sourceGate.RLock()
 				done := make(chan error, 1)
-				go func() {
-					if batched {
-						done <- NewSyncWorker(h.db, testSyncConfig()).pullReview(t.Context(), s, pulled)
-						return
-					}
-					done <- h.db.UpsertPulledReview(pulled)
-				}()
+				go func() { done <- pull(s, pulled) }()
 				synctest.Wait()
 				assert.Empty(t, done, "review pull must wait for the publication guard")
-				assert.True(t, s.started.IsZero(), "transaction must not start before the source gate")
+				if s != nil {
+					assert.True(t, s.started.IsZero(), "transaction must not start before the source gate")
+				}
 				require.NoError(t, h.db.attempts.mu.LockContext(t.Context()))
 				h.db.attempts.mu.Unlock()
 				h.db.sourceGate.RUnlock()
 				require.NoError(t, <-done)
-				require.NoError(t, s.commit(t.Context()))
+				edited, err := h.db.GetKataPublication(t.Context(), job.ID)
+				require.NoError(t, err)
+				require.NotNil(t, edited.Marker)
+				assert.NotEqual(t, edited.DocumentHash, edited.Marker.DocumentHash)
+				require.ErrorIs(t, h.db.RunKataPublication(t.Context(), record.ReviewUUID, record.DocumentHash, func(context.Context, *KataPublicationRecord) error { return nil }), ErrReviewChanged)
+				// A replacement review never inherits the old local authorization.
+				pulled.UUID = testUUID("replacement-review")
+				pulled.CreatedAt = now.Add(time.Hour)
+				pulled.UpdatedAt = pulled.CreatedAt
+				require.NoError(t, pull(session(), pulled))
+				replacement, err := h.db.GetKataPublication(t.Context(), job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, pulled.UUID, replacement.ReviewUUID)
+				assert.Nil(t, replacement.Marker)
 			})
 		})
 	}

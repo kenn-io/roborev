@@ -11,6 +11,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPullSessionEscalatesLocksWithinBatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newSyncTestHelper(t)
+		s, err := h.db.newPullSession(t.Context())
+		require.NoError(t, err)
+		defer s.close()
+		held := func(l *attemptLock) bool {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if l.RLockContext(ctx) != nil {
+				return true
+			}
+			l.RUnlock()
+			return false
+		}
+		require.NoError(t, s.begin(t.Context(), pullLockNone))
+		assert.False(t, held(&h.db.sourceGate))
+		require.NoError(t, s.begin(t.Context(), pullLockReview))
+		assert.True(t, held(&h.db.sourceGate), "a review row must take the source gate inside an open batch")
+		assert.False(t, held(&h.db.attempts.mu))
+		require.NoError(t, s.begin(t.Context(), pullLockJob))
+		assert.True(t, held(&h.db.sourceGate))
+		assert.True(t, held(&h.db.attempts.mu), "a job row must take the attempt lock inside an open batch")
+		require.NoError(t, s.commit(t.Context()))
+		assert.False(t, held(&h.db.sourceGate))
+		assert.False(t, held(&h.db.attempts.mu))
+	})
+}
+
 func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	t.Parallel()
 	h := newSyncTestHelper(t)
@@ -19,13 +49,6 @@ func TestPullSessionParentsCommitAndRollbackWithJobs(t *testing.T) {
 	require.NoError(t, err)
 	defer s.close()
 	s.budget = time.Hour
-	require.NoError(t, s.begin(t.Context(), pullLockNone))
-	require.NoError(t, s.begin(t.Context(), pullLockReview))
-	assert.Equal(t, pullLockReview, s.lock)
-	require.NoError(t, s.begin(t.Context(), pullLockJob))
-	assert.Equal(t, pullLockJob, s.lock)
-	require.NoError(t, s.commit(t.Context()))
-
 	var notifications int
 	s.notify = func() { notifications++ }
 	now := time.Now().UTC()
