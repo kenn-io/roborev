@@ -182,10 +182,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 			return nil, nil, nil, nil, zero, nil, err
 		}
 		teammate := cfg.Integrations.Kata.ResolvedTeammate()
-		// Name the review's repository and revision in the published issue body.
-		options := selection.options
-		options.Repository, options.Revision = review.Job.RepoName, review.Job.GitRef
-		publication, err := kata.PreparePublicationWithOptions(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, selection.seed.Policy, teammate, options)
+		publication, err := kata.PreparePublicationWithOptions(record.ReviewUUID, record.DocumentHash, review.CreatedAt, doc, selection.seed.Policy, teammate, selection.options)
 		if err != nil {
 			return nil, nil, nil, nil, zero, nil, err
 		}

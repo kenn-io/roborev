@@ -187,54 +187,6 @@ func TestKataPublicationEntryPathsAllowLongSequences(t *testing.T) {
 	}
 }
 
-func TestKataPublicationIssueNamesRepositoryAndRevision(t *testing.T) {
-	fake := katafake.New(t)
-	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJob(t, "sourced-review", "worker")
-	cfg := kataConnectionConfig(fake)
-	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
-	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
-	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{{Severity: "high", Problem: "problem", Fix: "fix"}}}
-	raw, err := json.Marshal(doc)
-	require.NoError(t, err)
-	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
-	review, err := tc.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	require.NotEmpty(t, review.Job.RepoName)
-	var issue *katafake.Issue
-	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost {
-			return false
-		}
-		if issue == nil {
-			var req gen.CreateIssueRequestBody
-			if err := json.UnmarshalRead(r.Body, &req); err != nil {
-				fake.Fail(w, 400, "bad_request", "bad issue")
-				return true
-			}
-			issue = fake.AddIssue(7, "sourced", req.Title, *req.Body, req.Labels...)
-			issue.Out.Metadata = req.Metadata
-			fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID, "project_id": 7, "metadata": req.Metadata}})
-			return true
-		}
-		var req gen.CommentRequestBody
-		if err := json.UnmarshalRead(r.Body, &req); err != nil {
-			fake.Fail(w, 400, "bad_request", "bad comment")
-			return true
-		}
-		uid := fmt.Sprintf("root-%d", len(issue.Comments)+1)
-		issue.Comments = append(issue.Comments, gen.CommentOut{UID: uid, Handle: &uid, Body: req.Body, Author: "service"})
-		fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": uid, "body": req.Body}})
-		return true
-	}
-	status, err := newKataPublisher(tc.DB, NewStaticConfig(cfg)).Publish(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "complete", status.State)
-	require.NotNil(t, issue)
-	assert.Contains(t, issue.Out.Body, review.Job.RepoName, "the issue names the job's repository")
-	assert.Contains(t, issue.Out.Body, "sourced-review", "the issue names the job's revision")
-}
-
 func TestKataPublicationExpiredNeverCreatesIssue(t *testing.T) {
 	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -472,6 +424,72 @@ func TestKataPublicationRecoversLostResponses(t *testing.T) {
 	for _, req := range fake.AllRequests()[before:] {
 		assert.NotEqual(t, http.MethodPost, req.Method)
 	}
+}
+
+func TestKataPublicationRecoversAcrossRepoRenameAndRemap(t *testing.T) {
+	fake := katafake.New(t)
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJob(t, "renamed-review", "worker")
+	cfg := kataConnectionConfig(fake)
+	cfg.Hooks = []config.HookConfig{{Type: "kata", Event: "review.completed", Findings: "comments", Project: "reviews"}}
+	seed := storage.KataPublicationSeed{Endpoint: fake.URL(), Project: "reviews", Policy: "comments"}
+	findings := []structuredreview.Finding{{Severity: "high", Problem: "first", Fix: "fix"}, {Severity: "low", Problem: "second", Fix: "fix"}}
+	doc := structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictFail, Findings: findings}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictFail, KataPublication: &seed}))
+	var issue *katafake.Issue
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		if issue == nil {
+			var req gen.CreateIssueRequestBody
+			if err := json.UnmarshalRead(r.Body, &req); err != nil {
+				fake.Fail(w, 400, "bad_request", "bad issue")
+				return true
+			}
+			issue = fake.AddIssue(7, "renamed", req.Title, *req.Body, req.Labels...)
+			issue.Out.Metadata = req.Metadata
+			fake.Fail(w, 503, "unavailable", "lost issue response")
+			return true
+		}
+		var req gen.CommentRequestBody
+		if err := json.UnmarshalRead(r.Body, &req); err != nil {
+			fake.Fail(w, 400, "bad_request", "bad comment")
+			return true
+		}
+		uid := fmt.Sprintf("root-%d", len(issue.Comments)+1)
+		issue.Comments = append(issue.Comments, gen.CommentOut{UID: uid, Handle: &uid, Body: req.Body, Author: "service"})
+		fake.Reply(w, map[string]any{"issue": map[string]any{"uid": issue.Out.UID}, "comment": map[string]any{"uid": uid, "body": req.Body}})
+		return true
+	}
+	publisher := newKataPublisher(tc.DB, NewStaticConfig(cfg))
+	_, err = publisher.Publish(t.Context(), job.ID)
+	require.Error(t, err)
+	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, record.Marker.RequestFingerprint, "the lost response leaves the fingerprint in the marker")
+	// A repo rename and a rebase remap rewrite the job's name and revision.
+	_, err = tc.DB.RenameRepo(tc.Repo.RootPath, "renamed-repo")
+	require.NoError(t, err)
+	commit, err := tc.DB.GetOrCreateCommit(job.RepoID, "rebased-review", "Author", "subject", time.Now())
+	require.NoError(t, err)
+	remapped, err := tc.DB.RemapJobGitRef(job.RepoID, "renamed-review", "rebased-review", "", commit.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, remapped)
+	moved, err := tc.DB.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "renamed-repo", moved.Job.RepoName)
+	require.Equal(t, "rebased-review", moved.Job.GitRef)
+	status, err := publisher.Publish(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "complete", status.State)
+	require.Len(t, status.Roots, len(findings))
+	for _, root := range status.Roots {
+		assert.Equal(t, "complete", root.State)
+	}
+	require.Len(t, issue.Comments, len(findings))
 }
 
 func TestKataStartupRecoversDroppedWriteResponses(t *testing.T) {

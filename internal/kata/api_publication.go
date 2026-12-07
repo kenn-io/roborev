@@ -241,10 +241,6 @@ func publicationMarker(id uuid.UUID, position int, digest string) string {
 type PublicationOptions struct {
 	Labels   []string
 	Priority *int
-	// Repository and Revision name the review's source in a comments-policy
-	// issue body. Summary publications omit them.
-	Repository string
-	Revision   string
 }
 
 // PreparePublicationWithOptions renders and preflights every issue and root
@@ -258,7 +254,7 @@ func PreparePublicationWithOptions(id uuid.UUID, hash string, completed time.Tim
 	if err := config.ValidateKataTeammate(teammate); err != nil {
 		return nil, fmt.Errorf("%w: invalid teammate", ErrRequestRejected)
 	}
-	p.issue.Actor, p.issue.Body = new(WriteActor), publicationIssueBody(p.issue.Body, policy, options)
+	p.issue.Actor = new(WriteActor)
 	labels := append([]string{RoborevLabel}, options.Labels...)
 	slices.Sort(labels)
 	p.issue.Labels = slices.Compact(labels)
@@ -288,17 +284,6 @@ func PreparePublicationWithOptions(id uuid.UUID, hash string, completed time.Tim
 	p.Fingerprint = hex.EncodeToString(h.Sum(nil))
 	p.fingerprint = p.Fingerprint
 	return p, nil
-}
-
-// publicationIssueBody appends the review's repository and revision to a
-// comments-policy issue body, each collapsed to one line.
-func publicationIssueBody(body *string, policy string, options PublicationOptions) *string {
-	if policy != "comments" || (options.Repository == "" && options.Revision == "") {
-		return body
-	}
-	oneLine := func(value string) string { return strings.Join(strings.Fields(value), " ") }
-	text := *body + "\n\nRepository: " + oneLine(options.Repository) + "\nRevision: " + oneLine(options.Revision)
-	return &text
 }
 
 // PublicationFromSource constructs expected roots for inspection without
