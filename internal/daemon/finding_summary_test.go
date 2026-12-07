@@ -35,4 +35,14 @@ func TestHumaFindingSummaryOptions(t *testing.T) {
 	assert.Equal(t, "agent", s.Findings.GroupBy)
 	assert.Equal(t, 1, s.Findings.MinSamples)
 	assert.Equal(t, 1, s.Findings.LogicalReviews)
+
+	memberResp := serveHuma(t, srv, http.MethodGet, "/api/summary?findings=true&by=member", nil)
+	require.Equal(t, http.StatusOK, memberResp.Code, memberResp.Body.String())
+	var memberSummary storage.Summary
+	require.NoError(t, json.Unmarshal(memberResp.Body.Bytes(), &memberSummary))
+	require.NotNil(t, memberSummary.Findings)
+	assert.Equal(t, "member", memberSummary.Findings.GroupBy)
+	assert.Empty(t, memberSummary.Findings.Rows)
+	require.NotNil(t, memberSummary.Findings.Members)
+	assert.Empty(t, memberSummary.Findings.Members.Rows)
 }

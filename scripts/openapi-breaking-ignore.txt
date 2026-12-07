@@ -25,3 +25,7 @@ PUT /api/ui/settings added the new required request property `job_log_retention_
 PUT /api/ui/settings added the new required request property `job_timeout_minutes`
 PUT /api/ui/settings added the new required request property `max_workers`
 PUT /api/ui/settings added the new required request property `prompt_retention_days`
+
+# Finding outcomes entered main after v0.77.0 (#1530) and are unreleased;
+# group_by only returns "member" when callers explicitly pass by=member.
+GET /api/summary added the new `member` enum value to the `findings/group_by` response property for the response status `200`

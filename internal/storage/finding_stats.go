@@ -82,7 +82,7 @@ type RebuttalCoverage struct {
 // Evidence is reusable by insights without exporting full review text in summary.
 type FindingStats struct {
 	AsOf              time.Time            `json:"as_of"`
-	GroupBy           string               `json:"group_by" enum:"severity,review-type,agent,model,arm"`
+	GroupBy           string               `json:"group_by" enum:"severity,review-type,agent,model,arm,member"`
 	MinSamples        int                  `json:"min_samples"`
 	LogicalReviews    int                  `json:"logical_reviews"`
 	StructuredReviews int                  `json:"structured_reviews"`
@@ -95,6 +95,7 @@ type FindingStats struct {
 	Total             FindingOutcomeCounts `json:"total"`
 	Cost              CostAggregate        `json:"cost"`
 	Rows              []FindingStatsRow    `json:"rows"`
+	Members           *MemberStats         `json:"members,omitempty"`
 	Evidence          []FindingEvidence    `json:"-"`
 }
 
@@ -107,7 +108,7 @@ func ValidateFindingOptions(enabled bool, group string, minimum int) error {
 		return fmt.Errorf("min_samples must be a positive integer")
 	}
 	switch group {
-	case "", "severity", "review-type", "agent", "model", "arm":
+	case "", "severity", "review-type", "agent", "model", "arm", "member":
 		return nil
 	}
 	return fmt.Errorf("invalid findings grouping %q", group)
@@ -126,14 +127,16 @@ func (db *DB) GetFindingStats(ctx context.Context, opts SummaryOptions, groupBy 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return findingStats(tx, opts, groupBy)
+	return findingStats(ctx, tx, opts, groupBy)
 }
 
 type findingReview struct {
 	id         int64
 	repoID     int64
+	repoPath   string
 	uuid       string
 	run        string
+	panelName  string
 	reviewUUID string
 	kind       string
 	agent      string
@@ -171,8 +174,7 @@ func findingReviewsQuery(opts SummaryOptions) (string, []any) {
 	// Seek the finished window through idx_review_jobs_analytics with whole-second
 	// datetime bounds (a superset of the exact subsecond bounds checked in Go).
 	conditions := `j.status='done' AND j.finished_at IS NOT NULL AND COALESCE(j.panel_role,'')!='member'
- AND (j.job_type IN ('review','range','dirty','synthesis') OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
- OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))
+ AND ` + logicalCodeReviewJobSQL + `
  AND datetime(j.finished_at)>=datetime(?) AND datetime(j.finished_at)<=datetime(?)
  AND julianday(j.finished_at)>=julianday(?) AND julianday(j.finished_at)<=julianday(?)`
 	args := []any{since, asOf, since, asOf}
@@ -184,16 +186,16 @@ func findingReviewsQuery(opts SummaryOptions) (string, []any) {
 		conditions += " AND j.branch=?"
 		args = append(args, opts.Branch)
 	}
-	query := `SELECT j.id, j.repo_id, COALESCE(j.uuid,''), COALESCE(j.panel_run_uuid,''),
- COALESCE(rv.uuid,''), j.job_type, j.agent, COALESCE(j.model,''),
+	query := `SELECT j.id, j.repo_id, r.root_path, COALESCE(j.uuid,''), COALESCE(j.panel_run_uuid,''),
+ COALESCE(j.panel_name,''), COALESCE(rv.uuid,''), j.job_type, j.agent, COALESCE(j.model,''),
  COALESCE(j.review_type,''), COALESCE(j.source,''), COALESCE(j.ci_base_branch,''),
  j.finished_at, j.enqueued_at, COALESCE(rv.closed,0),
- COALESCE(rv.verdict_bool=0,0), rv.structured_output
+ COALESCE(rv.verdict_bool=0 AND COALESCE(j.error,'')='',0), rv.structured_output
  FROM review_jobs j INDEXED BY idx_review_jobs_analytics JOIN repos r ON r.id=j.repo_id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE ` + conditions + ` ORDER BY j.id`
 	return query, args
 }
 
-func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats, error) {
+func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy string) (*FindingStats, error) {
 	if err := ValidateFindingOptions(true, groupBy, opts.MinSamples); err != nil {
 		return nil, err
 	}
@@ -217,7 +219,7 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 	for rows.Next() {
 		r := &findingReview{}
 		var finished, enqueued string
-		if err = rows.Scan(&r.id, &r.repoID, &r.uuid, &r.run, &r.reviewUUID, &r.kind, &r.agent, &r.model, &r.reviewType, &r.source, &r.ciBase, &finished, &enqueued, &r.closed, &r.failed, &r.document); err != nil {
+		if err = rows.Scan(&r.id, &r.repoID, &r.repoPath, &r.uuid, &r.run, &r.panelName, &r.reviewUUID, &r.kind, &r.agent, &r.model, &r.reviewType, &r.source, &r.ciBase, &finished, &enqueued, &r.closed, &r.failed, &r.document); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -353,6 +355,12 @@ func findingStats(q querier, opts SummaryOptions, groupBy string) (*FindingStats
 			c.CostPerConfirmed = &v
 		}
 		f.Rows = append(f.Rows, *c)
+	}
+	if groupBy == "member" {
+		f.Members, err = findingMemberStats(ctx, q, reviews, opts.AsOf)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return f, nil
 }

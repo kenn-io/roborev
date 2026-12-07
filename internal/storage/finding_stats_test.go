@@ -127,7 +127,7 @@ func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
 	require.NoError(t, err)
 	defer tx.Rollback()
 	q := &findingAssessmentQueryCounter{querier: tx}
-	stats, err := findingStats(q, SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
+	stats, err := findingStats(t.Context(), q, SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 	require.NoError(t, err)
 	assert.Equal(t, 3, stats.Total.Confirmed)
 	assert.Equal(t, 1, q.queries, "selected reviews share one assessment scan")

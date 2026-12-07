@@ -1471,12 +1471,16 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			return
 		}
 	} else if job.UsesStoredPrompt() && job.Prompt != "" {
-		// Prompt-native job (task, compact) — prepend agent-specific preamble
+		// Prompt-native job (task, compact, insights) — prepend agent-specific preamble
+		body := storedPromptValue
+		if job.JobType == storage.JobTypeInsights {
+			body = prompt.InsightsPromptBody(body)
+		}
 		preamble := prompt.GetSystemPrompt(job.Agent, "run")
 		if preamble != "" {
-			reviewPrompt = preamble + "\n" + storedPromptValue
+			reviewPrompt = preamble + "\n" + body
 		} else {
-			reviewPrompt = storedPromptValue
+			reviewPrompt = body
 		}
 		promptToPersist = job.Prompt
 	} else if job.UsesStoredPrompt() {

@@ -1176,6 +1176,7 @@ roborev report summary --repo /path/to/repo
 roborev report summary --json              # Structured output for scripting
 roborev report summary --findings          # Finding outcomes by severity
 roborev report summary --findings --by agent --min-samples 5
+roborev report summary --findings --by member
 ```
 
 | Flag | Description |
@@ -1295,6 +1296,20 @@ Agent and model groups describe the logical parent's configuration, including
 panels that passed through one member's output. Arm groups use experiment ID,
 definition hash and arm; unassigned reviews have an explicit bucket.
 Non-severity groups retain zero-finding and unavailable-document reviews.
+
+`--by member` adds a `members` block attributing synthesized findings back to
+voting panel members (`non_voting` advisory members are excluded). Each row
+groups by repository, panel and member name, reporting total, attributed,
+structured and skipped runs, findings raised, synthesis citations (`cited`),
+multi-member agreements (`agreed`) and solo citations (`solo`). Citation counts
+measure volume, not confirmed outcomes (panel parents do not receive rebuttal
+labels), and multi-member findings count under each citing member. Single-input
+passthrough runs increment `cited` without incrementing `agreed` or `solo`.
+Panel runs whose stored `source_labels`, member documents, or completion times
+cannot be attributed cleanly are skipped and counted in `skipped_panel_runs`.
+`--min-samples` does not apply to `--by member`. `members.cost` and per-row
+member spend cover attributed voting members only; whole-panel spend (including
+synthesis and non-voting members) remains in `findings.cost`.
 
 Cost is approximate spend on distinct retained eligible execution rows of the
 completed logical reviews in the window, not all historical retries. Failed,
@@ -1517,25 +1532,32 @@ roborev report insights --json                  # Output as JSON
 | `--wait` | Wait for completion and display result (default: true) |
 | `--json` | Output job info as JSON |
 
-Analyzes failing code reviews to identify recurring patterns and suggest
-improvements to review guidelines. The command queries completed reviews
-(focusing on failures) within the time window, includes the currently resolved
-`review_guidelines` from global and repo config as context, and sends the batch
-to an agent for structured analysis.
+Analyzes failing code reviews together with measured finding outcomes for the
+same completion-time window to identify recurring patterns and recommend at most
+one concrete improvement to review guidelines. The command loads the currently
+resolved `review_guidelines` from global and repo config, full-window finding
+counts, validated rebuttal labels (including labels on passing reviews), and any
+prior completed insights run for the same repository and branch scope.
 
 Each review panel contributes its synthesis review once; individual panel
 members are excluded. Panel entries include the panel name and configured member
 count, including advisory members. Closed reviews and trusted comments remain
-available as context.
+available as context, while closure itself is treated as resolution rather than
+a finding label.
 
-The agent produces:
+The agent produces five numbered sections:
 
-- Recurring finding patterns across reviews
-- Hotspot areas (files/packages with concentrated failures)
-- Noise candidates (findings consistently dismissed without code changes)
-- Guideline gaps (patterns flagged by reviews but not covered by guidelines)
-- Suggested guideline additions (concrete text for `.roborev.toml` or
-    `~/.roborev/config.toml`)
+- **Recurring finding patterns** across distinct review job IDs
+- **Hotspot areas** (files/packages with concentrated failures)
+- **Noise candidates** backed by validated refuted rebuttal assessments
+- **Guideline gaps** (patterns flagged by reviews but not covered by guidelines)
+- **Suggested guideline additions**: at most one concrete guideline line in a
+    ```` ```guideline ```` block backed by at least three distinct review job
+    IDs and checked against confirmed or open counterexamples in the supplied
+    evidence, or `"No guideline change recommended"` with a reason. When a prior
+    completed insights run exists for the same scope, the analysis checks exact
+    inclusion against the complete current guidelines and compares before/after
+    counts only where denominators and windows are comparable.
 
 If no failing reviews match the time window and branch filter, the command exits
 with a message instead of queuing a job.

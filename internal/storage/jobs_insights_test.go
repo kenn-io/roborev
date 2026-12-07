@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestListJobsFailedReviewsSince(t *testing.T) {
+func TestListJobsFailedReviewsInWindow(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -16,6 +16,7 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 	other := createRepo(t, db, "/synthetic/other")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	since := time.Date(2026, time.January, 1, 12, 0, 0, 500_000_000, time.UTC)
+	asOf := since.Add(2 * time.Hour)
 	cases := []struct {
 		name, jobType string
 		ref           string
@@ -24,6 +25,8 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 		panelRole     string
 		branch        string
 		finished      string
+		errText       string
+		legacyDiff    bool
 		repoID        int64
 		want          bool
 	}{
@@ -34,6 +37,7 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 		{name: "legacy commit", commitID: commit.ID, want: true},
 		{name: "legacy dirty", ref: "dirty", want: true},
 		{name: "legacy range", ref: "base..head", want: true},
+		{name: "legacy diff", ref: "custom", legacyDiff: true, want: true},
 		{name: "legacy task", ref: "task"},
 		{name: "goal", jobType: JobTypeGoalReview},
 		{name: "compact", jobType: JobTypeCompact},
@@ -41,12 +45,14 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 		{name: "insights", jobType: JobTypeInsights},
 		{name: "null verdict", jobType: JobTypeReview},
 		{name: "passing", jobType: JobTypeReview, verdict: 1},
+		{name: "with error", jobType: JobTypeReview, errText: "boom"},
 		{name: "panel member", jobType: JobTypeReview, panelRole: PanelRoleMember},
 		{name: "other branch", jobType: JobTypeReview, branch: "feature"},
 		{name: "other repo", jobType: JobTypeReview, repoID: other.ID},
 		{name: "before window", jobType: JobTypeReview, finished: since.Add(-time.Millisecond).Format(time.RFC3339Nano)},
-		{name: "at window", jobType: JobTypeReview, finished: since.Format(time.RFC3339Nano), want: true},
-		{name: "after window", jobType: JobTypeReview, finished: since.Add(time.Millisecond).Format(time.RFC3339Nano), want: true},
+		{name: "at window start", jobType: JobTypeReview, finished: since.Format(time.RFC3339Nano), want: true},
+		{name: "at window end", jobType: JobTypeReview, finished: asOf.Format(time.RFC3339Nano), want: true},
+		{name: "after window end", jobType: JobTypeReview, finished: asOf.Add(time.Millisecond).Format(time.RFC3339Nano)},
 		{name: "offset at window", jobType: JobTypeReview, finished: "2026-01-01T07:00:00.500-05:00", want: true},
 	}
 	var wantIDs []int64
@@ -67,11 +73,15 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 			tc.verdict = 0
 		}
 		_, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs
-			(id, repo_id, commit_id, git_ref, branch, agent, status, job_type, panel_role, finished_at, enqueued_at)
-			VALUES (?, ?, ?, ?, ?, 'test', 'done', ?, ?, ?, ?)`,
-			i+1, tc.repoID, tc.commitID, tc.ref, tc.branch, tc.jobType, tc.panelRole, tc.finished,
+			(id, repo_id, commit_id, git_ref, branch, agent, status, job_type, panel_role, error, finished_at, enqueued_at)
+			VALUES (?, ?, ?, ?, ?, 'test', 'done', ?, ?, ?, ?, ?)`,
+			i+1, tc.repoID, tc.commitID, tc.ref, tc.branch, tc.jobType, tc.panelRole, tc.errText, tc.finished,
 			since.Add(time.Duration(i)*time.Second).Format(time.RFC3339Nano))
 		require.NoError(t, err)
+		if tc.legacyDiff {
+			_, err = db.ExecContext(t.Context(), `INSERT INTO job_content (job_id, diff_content) VALUES (?, 'diff')`, i+1)
+			require.NoError(t, err)
+		}
 		_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, verdict_bool)
 			VALUES (?, 'test', 'Synthetic review', ?)`, i+1, tc.verdict)
 		require.NoError(t, err)
@@ -79,7 +89,7 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 			wantIDs = append([]int64{int64(i + 1)}, wantIDs...)
 		}
 	}
-	opts := []ListJobsOption{WithoutPrompt(), WithBranch("main"), WithExcludePanelRole(PanelRoleMember), WithFailedReviewsSince(since)}
+	opts := []ListJobsOption{WithoutPrompt(), WithBranch("main"), WithExcludePanelRole(PanelRoleMember), WithFailedReviewsInWindow(since, asOf)}
 	jobs, err := db.ListJobs(string(JobStatusDone), repo.RootPath, 0, 0, opts...)
 	require.NoError(t, err)
 	var gotIDs []int64
@@ -93,4 +103,14 @@ func TestListJobsFailedReviewsSince(t *testing.T) {
 	for i, job := range limited {
 		assert.Equal(t, wantIDs[i], job.ID)
 	}
+
+	// Verify the production query seeks the completion window via idx_review_jobs_analytics.
+	var listOpts listJobsOptions
+	for _, opt := range opts {
+		opt(&listOpts)
+	}
+	query, args, _, err := listJobsQuery(string(JobStatusDone), repo.RootPath, 0, 0, listOpts)
+	require.NoError(t, err)
+	plan := queryPlan(t, db, query, args...)
+	assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_analytics (<expr>>? AND <expr><?)")
 }
