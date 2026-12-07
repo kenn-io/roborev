@@ -459,7 +459,7 @@ func TestPublicationProjectSelectionUsesFreshObject(t *testing.T) {
 			require.NoError(t, err)
 			resolve := func() (PublicationProject, error) {
 				if alias {
-					return c.ResolvePublicationAlias(t.Context(), PublicationAlias{Kind: "local", Identity: "synthetic"}, "")
+					return c.ResolvePublicationAlias(t.Context(), &gen.AliasInput{Kind: "local", Identity: "synthetic"}, "")
 				}
 				return c.ResolvePublicationProject(t.Context(), "")
 			}

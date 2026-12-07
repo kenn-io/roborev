@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	gen "go.kenn.io/kata/pkg/client/generated"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
@@ -168,7 +170,7 @@ func kataSelectionClient(cfg config.KataIntegrationConfig) (*kata.APIClient, err
 // initialized, as it does for a bound checkout.
 func resolveKataSeed(ctx context.Context, client *kata.APIClient, seed storage.KataPublicationSeed) (kata.PublicationProject, error) {
 	if seed.AliasKind != "" {
-		return client.ResolvePublicationAlias(ctx, kata.PublicationAlias{Kind: seed.AliasKind, Identity: seed.AliasIdentity}, seed.Project)
+		return client.ResolvePublicationAlias(ctx, &gen.AliasInput{Kind: seed.AliasKind, Identity: seed.AliasIdentity}, seed.Project)
 	}
 	return client.ResolvePublicationProject(ctx, seed.Project)
 }

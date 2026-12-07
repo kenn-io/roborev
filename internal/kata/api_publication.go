@@ -125,35 +125,29 @@ func (c *APIClient) ResolvePublicationProject(ctx context.Context, name string) 
 	return publicationProject(project, info)
 }
 
-// PublicationAlias is the alias Kata registers for a bound workspace. A saved
-// alias selects the registered project after a rename, without the checkout.
-type PublicationAlias struct {
-	Kind     string
-	Identity string
-}
-
 // PublicationWorkspace reads a checkout's committed Kata binding offline: the
-// project named in .kata.toml and the workspace's alias. An empty checkout
-// names no workspace.
-func PublicationWorkspace(ctx context.Context, checkout string) (string, PublicationAlias, error) {
+// project named in .kata.toml and the workspace's alias. A saved alias selects
+// the registered project after a rename, without the checkout. An empty
+// checkout names no workspace.
+func PublicationWorkspace(ctx context.Context, checkout string) (string, *gen.AliasInput, error) {
 	if checkout == "" {
-		return "", PublicationAlias{}, ErrNoBinding
+		return "", nil, ErrNoBinding
 	}
 	selected, err := discoverWorkspace(checkout)
 	if err != nil {
-		return "", PublicationAlias{}, err
+		return "", nil, err
 	}
 	alias, err := workspaceAlias(ctx, selected)
 	if err != nil {
-		return "", PublicationAlias{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+		return "", nil, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 	}
-	return selected.name, PublicationAlias{Kind: alias.Kind, Identity: alias.Identity}, nil
+	return selected.name, alias, nil
 }
 
 // ResolvePublicationAlias selects a saved workspace alias the way a bound
 // checkout selects its project. name is the saved .kata.toml project name; it
 // is used only when Kata has not initialized the alias.
-func (c *APIClient) ResolvePublicationAlias(ctx context.Context, alias PublicationAlias, name string) (PublicationProject, error) {
+func (c *APIClient) ResolvePublicationAlias(ctx context.Context, alias *gen.AliasInput, name string) (PublicationProject, error) {
 	if alias.Kind == "" || alias.Identity == "" {
 		return PublicationProject{}, fmt.Errorf("%w: incomplete workspace alias", ErrRequestRejected)
 	}
@@ -161,7 +155,7 @@ func (c *APIClient) ResolvePublicationAlias(ctx context.Context, alias Publicati
 	if err != nil {
 		return PublicationProject{}, err
 	}
-	project, err := c.resolveAliasProject(ctx, &gen.AliasInput{Kind: alias.Kind, Identity: alias.Identity}, name)
+	project, err := c.resolveAliasProject(ctx, alias, name)
 	if err != nil {
 		return PublicationProject{}, err
 	}
