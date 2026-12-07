@@ -82,12 +82,8 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 		}
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr := strings.TrimSpace(string(ee.Stderr))
-			// The CLI may print warnings before its JSON error, which is the
-			// final line.
+			// The CLI may print warnings before or after its JSON error.
 			final := stderr
-			if i := strings.LastIndexByte(final, '\n'); i >= 0 {
-				final = strings.TrimSpace(final[i+1:])
-			}
 			var envelope struct {
 				Error struct {
 					Code string `json:"code"`
