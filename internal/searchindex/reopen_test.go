@@ -46,6 +46,7 @@ func TestReopenPreservesExistingGenerationAndVectors(t *testing.T) {
 		Fingerprint: model.Fingerprint(),
 		Dimension:   model.Dimensions,
 		State:       sqlitevec.StateActive,
+		Metric:      vector.MetricCosine,
 	}, active)
 	resolved, err := index.ResolveGeneration(ctx, space)
 	require.NoError(t, err)

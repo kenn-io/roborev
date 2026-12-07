@@ -12,7 +12,11 @@ import (
 )
 
 func Installed(agent kitagenthook.Agent, path string) (bool, error) {
-	result, err := kitagenthook.PlanUninstall(agent, path, agentHookMarker)
+	result, err := kitagenthook.PlanUninstall(agent, kitagenthook.InstallOptions{
+		ConfigPath:     path,
+		Marker:         agentHookMarker,
+		ReplaceForeign: true,
+	})
 	if err != nil {
 		return false, err
 	}
