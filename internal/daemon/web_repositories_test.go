@@ -36,7 +36,12 @@ func repositoriesTestServer(t *testing.T) (*Server, context.Context) {
 func addWebRepository(ctx context.Context, server *Server, path string) (*WebRepositoriesOutput, error) {
 	input := &WebRepositoryAddInput{}
 	input.Body.Path = path
-	return server.humaAddWebRepository(ctx, input)
+	out, err := server.humaAddWebRepository(ctx, input)
+	// Drain the async agentHealth refresh started by humaAddWebRepository so
+	// callers can remove hook files and t.TempDir cleanup can remove checkouts
+	// without racing open file handles on Windows.
+	server.agentHealth.wait()
+	return out, err
 }
 
 func setWebRepositoryPaused(t *testing.T, ctx context.Context, server *Server, root string, paused bool) *WebRepositoriesOutput {
@@ -45,8 +50,17 @@ func setWebRepositoryPaused(t *testing.T, ctx context.Context, server *Server, r
 	input.Body.RootPath = root
 	input.Body.Paused = paused
 	out, err := server.humaSetWebRepositoryPaused(ctx, input)
+	server.agentHealth.wait()
 	require.NoError(t, err)
 	return out
+}
+
+func removeWebRepository(ctx context.Context, server *Server, root string) (*WebRepositoriesOutput, error) {
+	input := &WebRepositoryRemoveInput{}
+	input.Body.RootPath = root
+	out, err := server.humaRemoveWebRepository(ctx, input)
+	server.agentHealth.wait()
+	return out, err
 }
 
 func listedWebRepository(out *WebRepositoriesOutput, root string) (WebRepository, bool) {
@@ -137,9 +151,7 @@ func TestWebRepositoriesAddPauseRemove(t *testing.T) {
 	response = postCommitEnqueue(t, server, repo, second)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 
-	remove := &WebRepositoryRemoveInput{}
-	remove.Body.RootPath = repo.Path()
-	out, err = server.humaRemoveWebRepository(ctx, remove)
+	out, err = removeWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	_, ok = listedWebRepository(out, repo.Path())
 	assert.False(ok)
@@ -220,10 +232,8 @@ func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "roborev post-commit\nexisting-commit\n", string(data))
 
-	remove := &WebRepositoryRemoveInput{}
-	remove.Body.RootPath = repo.Path()
 	hooks := checkoutFiles(t, repo.Path())
-	_, err = server.humaRemoveWebRepository(ctx, remove)
+	_, err = removeWebRepository(ctx, server, repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, hooks, checkoutFiles(t, repo.Path()))
 }
@@ -244,6 +254,7 @@ func TestWebRepositoryResumeExternalHooks(t *testing.T) {
 	input := &WebRepositoryPausedInput{}
 	input.Body.RootPath = repo.Path()
 	_, err = server.humaSetWebRepositoryPaused(ctx, input)
+	server.agentHealth.wait()
 	require.NoError(t, err)
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
@@ -308,6 +319,7 @@ func TestWebRepositoryStateMovesWithRepository(t *testing.T) {
 			released = true
 			require.NoError(t, testutil.ReceiveWithTimeout(t, stateDone, workerStartTimeout))
 			err = testutil.ReceiveWithTimeout(t, moveDone, workerStartTimeout)
+			server.agentHealth.wait()
 			require.NoError(t, err)
 			oldState, err := server.db.RepoReviewState(ctx, repo.RootPath)
 			require.NoError(t, err)
@@ -415,6 +427,7 @@ func TestWebRepositoriesExactRoot(t *testing.T) {
 		input.Body.Path = repo.Path()
 		input.Body.ExactRoot = true
 		out, err := server.humaAddWebRepository(ctx, input)
+		server.agentHealth.wait()
 		require.NoError(t, err)
 		row, ok := listedWebRepository(out, repo.Path())
 		require.True(t, ok)
@@ -541,6 +554,7 @@ func TestWebRepositoriesRefuseNonExecutableHook(t *testing.T) {
 	input := &WebRepositoryPausedInput{}
 	input.Body.RootPath = repo.Path()
 	_, err = server.humaSetWebRepositoryPaused(ctx, input)
+	server.agentHealth.wait()
 	require.NoError(t, err)
 	assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 }
@@ -622,9 +636,7 @@ func TestWebRepositoryReview(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if outcome == "removed" {
-				remove := &WebRepositoryRemoveInput{}
-				remove.Body.RootPath = path
-				_, err := server.humaRemoveWebRepository(ctx, remove)
+				_, err := removeWebRepository(ctx, server, path)
 				require.NoError(t, err)
 			}
 			if outcome == "missing nested checkout" {
@@ -909,6 +921,7 @@ members = ["one"]
 			require.NoError(t, err)
 			server.agentHealth.wait()
 			status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+			server.agentHealth.wait()
 			require.NoError(t, err)
 			assert.Equal(t, tc.manual, status.Body.ReviewAgentsAvailable)
 			assert.Equal(t, tc.automatic, status.Body.AutomaticReviewAgentsAvailable)
