@@ -323,16 +323,11 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			return false
 		}
 		if probeConfig {
-			// A config reload must not wait on the handler during the producer call.
-			reloaded := make(chan struct{})
-			go func() {
-				server.configWatcher.cfgMu.Lock()
+			// A config reload takes the write lock, so it must be free while the
+			// handler waits on the producer. TryLock fails if any reader holds it.
+			if server.configWatcher.cfgMu.TryLock() {
 				server.configWatcher.cfgMu.Unlock()
-				close(reloaded)
-			}()
-			select {
-			case <-reloaded:
-			case <-time.After(kata.DefaultRequestTimeout / 2):
+			} else {
 				t.Error("the handler holds the config lock across the producer call")
 			}
 		}
