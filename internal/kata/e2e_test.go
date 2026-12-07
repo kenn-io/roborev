@@ -4,8 +4,16 @@ package kata_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,9 +28,81 @@ import (
 // KATA_SERVER pointing at a closed port and a token and identity in the
 // environment, the full client flow still reaches only the disposable daemon.
 func TestCLIClientE2E(t *testing.T) {
-	if _, err := exec.LookPath("kata"); err != nil {
+	bin, err := exec.LookPath("kata")
+	if err != nil {
 		t.Skip("kata not on PATH")
 	}
+	t.Run("archive attachment reuse", func(t *testing.T) {
+		for _, tc := range []struct {
+			version string
+			uploads int
+		}{
+			{"0.47.0", 1},
+			{"0.46.0", 0},
+		} {
+			t.Run(tc.version, func(t *testing.T) {
+				var project, body, reuse, name string
+				uploads := 0
+				var mu sync.Mutex
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v1/health":
+						fmt.Fprintf(w, `{"ok":true,"api_schema_version":%q}`, tc.version)
+					case "/api/v1/projects/resolve":
+						var req struct {
+							Name string `json:"name"`
+						}
+						_ = json.NewDecoder(r.Body).Decode(&req)
+						mu.Lock()
+						project = req.Name
+						mu.Unlock()
+						_, _ = io.WriteString(w, `{"project":{"id":1,"name":"demo"}}`)
+					case "/api/v1/projects/1/issues/abc4/attachments":
+						data, _ := io.ReadAll(r.Body)
+						mu.Lock()
+						uploads++
+						body = string(data)
+						reuse = r.URL.Query().Get("reuse_existing")
+						name = r.URL.Query().Get("name")
+						mu.Unlock()
+						_, _ = io.WriteString(w, `{"attachment_id":"attachment.test"}`)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+
+				home := t.TempDir()
+				env := []string{
+					"HOME=" + home,
+					"XDG_CONFIG_HOME=" + home + "/config",
+					"XDG_CACHE_HOME=" + home + "/cache",
+					"KATA_SERVER=" + server.URL,
+					"USER=fixture",
+					"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
+				}
+				c := kata.NewCLIClientWithEnv(home, env)
+				err := c.ArchiveRubric(t.Context(), "demo", kata.ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", []byte("rubric\n"))
+				if tc.uploads == 1 {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, kata.ErrDaemonAPITooOld)
+				}
+				mu.Lock()
+				projectGot, uploadsGot := project, uploads
+				bodyGot, reuseGot, nameGot := body, reuse, name
+				mu.Unlock()
+				assert.Equal(t, "demo", projectGot)
+				assert.Equal(t, tc.uploads, uploadsGot)
+				if tc.uploads == 1 {
+					assert.Equal(t, "rubric\n", bodyGot)
+					assert.Equal(t, "true", reuseGot)
+					assert.Equal(t, "rubric.md", nameGot)
+				}
+			})
+		}
+	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	closedAddr := listener.Addr().String()
