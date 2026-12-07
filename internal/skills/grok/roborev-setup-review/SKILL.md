@@ -175,6 +175,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Silence on clean synthesized GitHub daemon reviews | `[ci] comment_when_clean = false`; default `true` posts clean comments. With `false`, filtering can suppress a new comment even when the stored review has findings. |
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
+| Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
 | An agent that handles findings through the Agent Hook knows the sources and what it may change | `review_flow` under `[agent_hook]` in `.roborev.toml`: one DOT `graph` or `digraph` in the user's terms. It covers reviews after commits and reviews run by hand. See <https://roborev.io/docs/agent-hook/#repository-review-flow> |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"` |
