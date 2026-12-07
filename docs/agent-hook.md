@@ -82,6 +82,11 @@ If the default branch has no `.roborev.toml`, guideline loading falls back to
 the working tree's file. This lets a repository keep local review guidance
 without committing it to the default branch.
 
+When the repository has no guidelines of its own, `roborev doctor` adds a note
+to its guidelines check that reminders stay off there. Like the daemon, it looks
+for them at the main checkout, even from a linked worktree. Global guidelines
+alone keep that check OK, because reviews still use them.
+
 The rule exists because the agent fixes what the reviewer flags. A reviewer
 without project guidance flags generic concerns, such as defensive checks, extra
 abstraction, and unlikely edge cases, and a hook-driven agent that fixes all of
@@ -142,6 +147,72 @@ earlier built-in instruction: older versions wrote the default into
 preamble. A reminder separates the preamble, instruction, and trigger facts with
 blank lines. When it starts a fix session, roborev adds the completion command
 after those facts.
+
+### Repository review flow
+
+A repository can add its own DOT flow to reminders that use the built-in
+instruction. Use it to tell the agent handling findings what each reviewer
+checks against and what it may change. Set `review_flow` under `[agent_hook]` in
+`.roborev.toml`:
+
+```toml
+[agent_hook]
+review_flow = '''
+digraph {
+  finding -> "Cites a file in exhibits/?";
+  "Cites a file in exhibits/?" -> "Correct the draft. Never edit exhibits/." [label="yes"];
+  "Cites a file in exhibits/?" -> "Triage as usual" [label="no"];
+}
+'''
+```
+
+The value is a bare DOT `graph` or `digraph`. Node names, labels, and shapes are
+yours, and the flow does not need to copy the built-in diagram. Roborev trims
+surrounding whitespace and passes the text through as written; it does not check
+DOT syntax. To check a flow yourself, run `dot -Tnull` on it when Graphviz is
+installed.
+
+How reminders use it:
+
+- Stop, commit, failed-review, deferred, and injected reminders append the flow
+    after their trigger facts, labeled with the branch or working tree it came
+    from. It refines the disposition step of the built-in flow. A fix-session
+    continuation does not repeat it.
+- The flow covers every review that counts toward a reminder, whether a hook
+    queued it after a commit or someone ran `roborev review` by hand.
+- A custom `instruction` replaces the built-in workflow, so reminders for that
+    profile omit the repository flow. This applies to a custom instruction from
+    `[agent_hook]`, `[droid_hook]`, an environment variable, or `--instruction`.
+    Empty values and saved copies of a shipped default still count as the
+    built-in instruction.
+- Reminders still require
+    [repository review guidelines](#review-guidelines-are-required). A flow
+    alone does not enable them.
+
+Where the flow comes from:
+
+- Roborev reads `.roborev.toml` from the default branch each time it builds a
+    reminder, so a flow takes effect once it is pushed there. A default branch
+    config without `review_flow` means no flow, even if the working tree has
+    one.
+- It reads the working tree's own `.roborev.toml` instead only when no default
+    branch resolves or the default branch has no `.roborev.toml`. The working
+    tree is the one that triggered the reminder; deferred reminders use the
+    worktree they recorded. A linked worktree does not inherit the main
+    checkout's file.
+- When the default branch `.roborev.toml` cannot be read or parsed, reminders
+    omit the flow. Roborev never substitutes the working tree's copy.
+
+A `review_flow` that is not a string does not block ordinary reviews. Reminders
+arrive without a repository flow, and the daemon log records why.
+
+`roborev doctor` reports which flow reminders include when they are on, and
+whether it comes from the default branch or the working tree. It warns when the
+flow cannot be loaded, when the working tree value is not a string, and when the
+working tree flow differs from the default branch or waits to be merged there.
+It also warns when global config or doctor's own environment sets a custom
+`agent_hook` or `droid_hook` instruction. Doctor does not read installed hooks,
+so it cannot see an `--instruction` flag passed there.
 
 ### Coordinating hook-triggered fixes
 

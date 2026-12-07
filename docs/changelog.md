@@ -33,6 +33,10 @@ All notable changes to roborev, grouped by minor release.
     built-in flow, and saved copies of shipped defaults follow its current
     version. When the user paused or asked to see findings first, the flow ends
     waiting for their decision instead of returning to other work.
+- A repository can add its own DOT flow to Agent Hook reminders with
+    `[agent_hook] review_flow` in `.roborev.toml`, for example to say which
+    sources each reviewer checks and what the fixing agent may change. See
+    [Repository review flow](/docs/agent-hook/#repository-review-flow).
 
 ## 0.77.0
 
