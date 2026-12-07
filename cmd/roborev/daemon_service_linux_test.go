@@ -563,3 +563,57 @@ func TestSystemdRestartThroughUnit(t *testing.T) {
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	assert.Equal(t, []string{"drain", "start"}, calls)
 }
+
+func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit, wantError string
+		wrapper, forking      bool
+		lookupErr             error
+		wantCalls             []string
+	}{
+		{name: "child of another unit restarts detached", unit: "terminal.service", wrapper: true, wantCalls: []string{"drain", "ensure"}},
+		{name: "roborev wrapper child is refused", unit: "roborev.service", wrapper: true, wantError: "child process; run systemctl --user restart roborev.service"},
+		{name: "unsupported type names the command once", unit: "roborev.service", forking: true, wantError: "Type=forking; run systemctl --user restart roborev.service"},
+		{name: "unreadable unit names the command", unit: "roborev.service", lookupErr: &managedRecoveryError{"roborev.service", errors.New("show failed")}, wantError: "show failed; run systemctl --user restart roborev.service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			info := &daemon.RuntimeInfo{PID: os.Getpid()}
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{info}, nil }
+			owner := ownedDaemonService(t)
+			owner.unit = tc.unit
+			if tc.wrapper {
+				owner.mainPID = os.Getppid()
+			}
+			if tc.forking {
+				owner.serviceType = "forking"
+			}
+			findDaemonService = func(context.Context, int) (*daemonService, error) {
+				if tc.lookupErr != nil {
+					return nil, tc.lookupErr
+				}
+				return owner, nil
+			}
+			var calls []string
+			drainManagedDaemon = func(*daemon.RuntimeInfo) error { calls = append(calls, "drain"); return nil }
+			startDaemonService = func(context.Context, string) error { calls = append(calls, "start"); return nil }
+			withDaemonCommandDependencies(t,
+				func() error { calls = append(calls, "ensure"); return nil },
+				func() error { calls = append(calls, "detached stop"); return nil },
+				func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist },
+			)
+			cmd := daemonCmd()
+			cmd.SetArgs([]string{"restart"})
+			err := cmd.ExecuteContext(t.Context())
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantError)
+				assert.Equal(t, 1, strings.Count(err.Error(), "systemctl --user restart"))
+			}
+			assert.Equal(t, tc.wantCalls, calls)
+		})
+	}
+}

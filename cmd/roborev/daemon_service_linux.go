@@ -22,7 +22,14 @@ var (
 // detached copy would run outside the unit and die with the calling session.
 // cliExecutableInfo stats /proc/self/exe, which keeps naming the running
 // binary after an update replaces the installed file.
-func init() { restartThroughService = true }
+//
+// A daemon below another unit's main process (a terminal server, an agent
+// harness) was started by hand or by a client, so restart leaves it
+// unmanaged, as takeOverUnmanagedDaemons does.
+func init() {
+	restartThroughService = true
+	wrapperChildOwned = func(s *daemonService) bool { return s.unit == "roborev.service" }
+}
 
 // runUserSystemctl runs a user-manager command bounded by ctx.
 func runUserSystemctl(ctx context.Context, args ...string) ([]byte, error) {

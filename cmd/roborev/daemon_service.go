@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -116,6 +117,9 @@ var (
 	serviceRestartCommand = "systemctl --user restart"
 	serviceStartCommand   = "systemctl --user start"
 	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
+	// wrapperChildOwned reports whether an explicit restart treats a daemon
+	// below the unit's main process as the unit's own wrapper child.
+	wrapperChildOwned = func(*daemonService) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")
 
@@ -426,19 +430,26 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 			return nil, nil, release, fmt.Errorf("daemon exited during restart; run it again: %w", err)
 		}
 		if err != nil {
+			var managed *managedRecoveryError
+			if errors.As(err, &managed) && managed.unit != "unknown" {
+				err = fmt.Errorf("%w; run %s %s", err, serviceRestartCommand, managed.unit)
+			}
 			return nil, nil, release, err
 		}
-		if candidate == nil {
+		if candidate == nil || (candidate.mainPID != info.PID && !wrapperChildOwned(candidate)) {
 			continue
 		}
 		if reason := candidate.keepReason(info.PID); reason != "" {
 			hint := fmt.Sprintf("run %s %s", serviceRestartCommand, candidate.unit)
+			if strings.HasSuffix(reason, hint) {
+				return nil, nil, release, errors.New(reason)
+			}
 			return nil, nil, release, fmt.Errorf("%s; %s", reason, hint)
 		}
 		owner = candidate
 	}
 	if liveCount > 1 && owner != nil {
-		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each job", liveCount)
+		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each %s", liveCount, serviceDescription)
 	}
 	return owner, runtimes, release, nil
 }
