@@ -138,11 +138,7 @@ func kataResponseError(action string, err error) error {
 	if decode, ok := errors.AsType[*oapiruntime.ResponseDecodeError](err); ok && decode.StatusCode == http.StatusNotFound {
 		return errors.New("daemon does not support Kata replies; restart it")
 	}
-	wrapped := daemonRequestError(action, err)
-	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Status != nil && *problem.Status == http.StatusNotFound {
-		wrapped = fmt.Errorf("%w: %w", kata.ErrNotFound, wrapped)
-	}
-	return kataTerminalError{wrapped}
+	return kataTerminalError{daemonRequestError(action, err)}
 }
 
 // kataTerminalError retains error identity while removing producer terminal controls.
