@@ -1284,7 +1284,7 @@ func GetRepoRootCtx(ctx context.Context, path string) (string, error) {
 	// --show-toplevel: a shared core.worktree setting can make Git report a
 	// sibling checkout even while HEAD and --git-dir still belong to the
 	// worktree containing path.
-	if root, found, err := linkedWorktreeRoot(path); found {
+	if root, found, err := linkedWorktreeRoot(ctx, path); found {
 		if err != nil {
 			return "", err
 		}
@@ -1304,7 +1304,7 @@ func GetRepoRootCtx(ctx context.Context, path string) (string, error) {
 	return normalizeMSYSPath(string(out)), nil
 }
 
-func linkedWorktreeRoot(path string) (string, bool, error) {
+func linkedWorktreeRoot(ctx context.Context, path string) (string, bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", false, nil
@@ -1330,7 +1330,7 @@ func linkedWorktreeRoot(path string) (string, bool, error) {
 				gitDir = filepath.Join(dir, gitDir)
 			}
 
-			resolved, resolveErr := ResolveGitDir(path)
+			resolved, resolveErr := resolveGitDirContext(ctx, path)
 			if resolveErr != nil {
 				return "", true, resolveErr
 			}
@@ -1358,8 +1358,13 @@ func linkedWorktreeRoot(path string) (string, bool, error) {
 // if the path doesn't exist, isn't a git repo, or belongs to a
 // different repository.
 func ValidateWorktreeForRepo(worktreePath, repoRoot string) bool {
+	return ValidateWorktreeForRepoContext(context.Background(), worktreePath, repoRoot)
+}
+
+// ValidateWorktreeForRepoContext applies the same checkout rule with caller cancellation.
+func ValidateWorktreeForRepoContext(ctx context.Context, worktreePath, repoRoot string) bool {
 	// Verify the path is itself a checkout root (not a subdirectory).
-	toplevel, err := GetRepoRoot(worktreePath)
+	toplevel, err := GetRepoRootCtx(ctx, worktreePath)
 	if err != nil {
 		return false
 	}
@@ -1367,7 +1372,7 @@ func ValidateWorktreeForRepo(worktreePath, repoRoot string) bool {
 		return false
 	}
 	// Verify the checkout belongs to the same main repository.
-	mainRoot, err := GetMainRepoRoot(worktreePath)
+	mainRoot, err := GetMainRepoRootCtx(ctx, worktreePath)
 	if err != nil {
 		return false
 	}
@@ -1387,7 +1392,11 @@ func cleanEvalPath(p string) string {
 // repository, correctly handling worktrees and MSYS-style paths on
 // Windows.
 func ResolveGitDir(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-dir")
+	return resolveGitDirContext(context.Background(), repoPath)
+}
+
+func resolveGitDirContext(ctx context.Context, repoPath string) (string, error) {
+	cmd := newGitCmdContext(ctx, "rev-parse", "--git-dir")
 	cmd.Dir = repoPath
 	out, err := gitOutput(cmd)
 	if err != nil {
