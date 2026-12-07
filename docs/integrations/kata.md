@@ -15,7 +15,9 @@ failed reviews and review findings back into Kata as issues.
 - The `kata` CLI must be on `PATH`, unless you
     [connect roborev to Kata's API](#explicit-api-connection). If the CLI is
     missing, both directions are skipped without failing the review.
-- The repo must be bound to a Kata project with a committed `.kata.toml`.
+- The repo must be bound to a Kata project with a committed `.kata.toml`. With
+    the API connection, hooks can also file issues from an unbound repo into its
+    `default_project`.
 
 ## Explicit API connection
 

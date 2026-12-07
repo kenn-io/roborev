@@ -232,14 +232,21 @@ func (c *APIClient) selectProject(ctx context.Context, project string, useDefaul
 		var resolved gen.ProjectResolveBody
 		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
 			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
-		if errors.Is(err, ErrNotFound) {
+		if ErrorCode(err) == "project_not_initialized" {
 			// Kata has no record of this workspace's alias: a fork has a
 			// different remote, and a repository with no remote is keyed by its
 			// path. The kata CLI then selects the project named in .kata.toml
 			// and registers the alias for it. Select the same project, but
-			// leave registration to `kata init`.
+			// leave registration to `kata init`. Kata answers with the same
+			// code for an alias whose project is archived; the name lookup
+			// below only selects an active project.
 			id, err := c.projectID(ctx, selected.name)
 			return id, selected.name, info, err
+		}
+		if errors.Is(err, ErrNotFound) {
+			// Any other 404, such as a project this credential may not see,
+			// is a refusal. The name in .kata.toml must not route around it.
+			err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
 		} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
 			// Kata returns 403 scoped_operation_forbidden when an issue-scoped
 			// credential calls alias-only resolve without a project name. The

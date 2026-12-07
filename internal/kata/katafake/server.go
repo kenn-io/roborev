@@ -169,7 +169,8 @@ func (f *Server) AliasProject(identity string) (int64, bool) {
 // forms (Kata v0.25.0 internal/daemon/handlers_projects.go, resolveProject and
 // resolveByAliasInput). A registered alias selects its project. An unknown
 // alias sent with a project name selects that project and attaches the alias
-// to it. An unknown alias or name is 404 project_not_initialized.
+// to it. An unknown alias or name, or an alias whose project is archived, is
+// 404 project_not_initialized.
 func (f *Server) resolveProject(w http.ResponseWriter, r *http.Request) {
 	var req gen.ResolveProjectRequestBody
 	if err := json.UnmarshalRead(r.Body, &req); err != nil {
@@ -190,6 +191,10 @@ func (f *Server) resolveProject(w http.ResponseWriter, r *http.Request) {
 	if req.Alias != nil {
 		if id, ok := f.aliases[req.Alias.Identity]; ok {
 			if project := byID(id); project != nil {
+				if project.DeletedAt != nil {
+					f.Fail(w, http.StatusNotFound, "project_not_initialized", "alias "+req.Alias.Identity+" points at an archived project")
+					return
+				}
 				f.Reply(w, gen.ProjectResolveBody{Project: *project, Alias: gen.ProjectAlias{
 					AliasIdentity: req.Alias.Identity, AliasKind: req.Alias.Kind, ProjectID: id, CreatedAt: time.Unix(0, 0).UTC(),
 				}})

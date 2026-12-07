@@ -300,10 +300,13 @@ func TestKataHookProjectPrecedence(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bound, ".kata.toml"), []byte("version = 1\n[project]\nname = \"other\"\n"), 0o600))
 	tests := []struct {
 		name, workdir, hookProject, wantPath string
+		// byName marks the case that selects its project by name, so the
+		// request it sends can be checked without an alias lookup first.
+		byName bool
 	}{
-		{"unbound uses default project", t.TempDir(), "", "/api/v1/projects/7/issues"},
-		{"hook project wins over a binding", bound, "reviews", "/api/v1/projects/7/issues"},
-		{"binding wins over the default project", bound, "", "/api/v1/projects/8/issues"},
+		{"unbound uses default project", t.TempDir(), "", "/api/v1/projects/7/issues", true},
+		{"hook project wins over a binding", bound, "reviews", "/api/v1/projects/7/issues", false},
+		{"binding wins over the default project", bound, "", "/api/v1/projects/8/issues", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,7 +343,7 @@ func TestKataHookProjectPrecedence(t *testing.T) {
 				}
 			}
 			require.NotEmpty(t, posts)
-			if tt.name == "unbound uses default project" {
+			if tt.byName {
 				assert.Equal(t, 1, projectReads, "create resolves the project once")
 				require.Len(t, issuePosts, 1)
 				body := issuePosts[0].JSON(t)

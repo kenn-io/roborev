@@ -625,6 +625,7 @@ func TestAPIClientRegisteredAliasSelection(t *testing.T) {
 		{name: "default", project: "other"},
 		{name: "named override", binding: other, override: "reviews", project: "reviews"},
 		{name: "issue-scoped credential", binding: reviews, status: 403, code: "scoped_operation_forbidden", wantErr: ErrProjectNotFound, alias: true},
+		{name: "project hidden from the credential", binding: reviews, status: 404, code: "not_found", wantErr: ErrProjectNotFound, alias: true},
 		{name: "bootstrap refused", binding: reviews, status: 403, code: "bootstrap_token_write_forbidden", wantErr: ErrAuthenticationRequired, alias: true},
 		{name: "committed legacy identity", binding: project + "identity = \"code.example/team/reviews\"\n", project: "reviews", alias: true},
 		{name: "invalid syntax", binding: "not = = toml", wantErr: ErrInvalidBinding},
@@ -721,6 +722,17 @@ func TestAPIClientUsesTheBindingNameForAnUnregisteredAlias(t *testing.T) {
 	b, err = c.Binding(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "reviews", b.Project)
+
+	// An alias registered to an archived project is refused by Kata, and the
+	// name cannot select the archived project either.
+	archivedAt := time.Unix(1, 0).UTC()
+	f.Projects = append(f.Projects, gen.ProjectOut{ID: 9, Name: "retired", Active: true, DeletedAt: &archivedAt, UID: "P9"})
+	archived := testutil.NewTestRepo(t)
+	archived.RunGit("remote", "add", "origin", "https://code.example/team/retired.git")
+	archived.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"retired\"\n")
+	f.RegisterAlias("code.example/team/retired", 9)
+	_, err = apiClientFor(t, f, archived.Root).Binding(ctx)
+	require.ErrorIs(t, err, ErrProjectNotFound)
 
 	// A name Kata does not know is still an error.
 	stale := testutil.NewTestRepo(t)
