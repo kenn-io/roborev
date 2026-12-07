@@ -469,8 +469,9 @@ type ListCommentsOutput struct {
 
 // ListReposInput holds query parameters for listing repos.
 type ListReposInput struct {
-	Branch string `query:"branch" doc:"Filter to repos with jobs on this branch"`
-	Prefix string `query:"prefix" doc:"Filter repos by path prefix"`
+	Branch       string `query:"branch" doc:"Filter to repos with jobs on this branch"`
+	Prefix       string `query:"prefix" doc:"Filter repos by path prefix"`
+	ReviewCounts bool   `query:"review_counts" doc:"Include completed review counts"`
 }
 
 // ListReposOutput is the response for GET /api/repos.
@@ -658,10 +659,13 @@ type QueuePauseOutput struct {
 
 // GetSummaryInput holds query parameters for the summary endpoint.
 type GetSummaryInput struct {
-	Since  string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
-	Repo   string `query:"repo" doc:"Filter by repo root path"`
-	Branch string `query:"branch" doc:"Filter by branch name"`
-	All    string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
+	Findings   string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
+	By         string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm"`
+	MinSamples int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
+	Since      string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
+	Repo       string `query:"repo" doc:"Filter by repo root path"`
+	Branch     string `query:"branch" doc:"Filter by branch name"`
+	All        string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
 }
 
 // GetSummaryOutput is the response for GET /api/summary.
@@ -902,12 +906,21 @@ type DoctorAgentsOutput struct {
 		PathEnv         string               `json:"path_env" doc:"PATH environment variable of the daemon process"`
 		Agents          []agent.Diagnosis    `json:"agents" doc:"Every agent the daemon knows"`
 		Requested       []agent.Diagnosis    `json:"requested" doc:"The requested agent names, resolved by the daemon; unknown names report an error"`
-		HookTools       []agent.Diagnosis    `json:"hook_tools" doc:"CLI tools that configured kata and beads hooks run, resolved on the daemon PATH"`
+		HookTools       []agent.Diagnosis    `json:"hook_tools" doc:"CLI tools used by configured kata and beads hooks or enabled rubric transport, resolved on the daemon PATH"`
 		Panels          []DoctorPanel        `json:"panels" doc:"Review panels selected for this repository, resolved the way the daemon resolves them when queueing a panel review"`
+		RubricSetup     *DoctorRubricSetup   `json:"rubric_setup,omitempty" doc:"Rubric archiving diagnosis from the daemon process"`
 		UsageProvider   *DoctorUsageProvider `json:"usage_provider,omitempty" doc:"Usage provider and authenticated probe result from the daemon process"`
 		PanelsError     string               `json:"panels_error,omitempty" doc:"Why the review experiment configuration could not be applied; panels were not checked"`
 		RepoConfigError string               `json:"repo_config_error,omitempty" doc:"Why the repository config could not be loaded; results use global config only"`
 	}
+}
+
+// DoctorRubricSetup is a secret-free diagnosis of rubric archiving.
+type DoctorRubricSetup struct {
+	Mode    string `json:"mode" doc:"Resolved rubric archiving mode"`
+	State   string `json:"state" doc:"Diagnostic state"`
+	Project string `json:"project,omitempty" doc:"Bound Kata project"`
+	Error   string `json:"error,omitempty" doc:"Safe binding or health error"`
 }
 
 // DoctorUsageProvider is the daemon's secret-free usage provider diagnosis.

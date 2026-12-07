@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -25,6 +26,9 @@ func summaryCmd() *cobra.Command {
 		branch     string
 		since      string
 		allRepos   bool
+		findings   bool
+		groupBy    string
+		minSamples int
 		jsonOutput bool
 	)
 
@@ -42,8 +46,18 @@ Examples:
   roborev summary --since 30d         # Last 30 days
   roborev summary --branch main       # Filter by branch
   roborev summary --repo /path/to/repo
-  roborev summary --json              # Structured output for scripting`,
+  roborev summary --json              # Structured output for scripting
+  roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
+				return fmt.Errorf("--by and --min-samples require --findings")
+			}
+			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
+				return err
+			}
+			if minSamples < 1 {
+				return fmt.Errorf("--min-samples must be a positive integer")
+			}
 			ctx := cmd.Context()
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -65,6 +79,13 @@ Examples:
 			}
 
 			params := generated.GetSummaryQuery{}
+			if findings {
+				params.Findings = new(generated.GetSummaryQueryFindings("true"))
+				if groupBy != "" {
+					params.By = new(generated.GetSummaryQueryBy(groupBy))
+				}
+				params.MinSamples = new(int64(minSamples))
+			}
 			if repoPath != "" {
 				params.Repo = new(repoPath)
 			}
@@ -104,6 +125,9 @@ Examples:
 		},
 	}
 
+	cmd.Flags().BoolVar(&findings, "findings", false, "show version-bound finding outcomes")
+	cmd.Flags().StringVar(&groupBy, "by", "", "group findings by severity, review-type, agent, model, or arm (default severity)")
+	cmd.Flags().IntVar(&minSamples, "min-samples", storage.DefaultFindingMinSamples, "minimum labeled findings for displaying a rate")
 	cmd.Flags().StringVar(&repoPath, "repo", "", "scope to a single repo (default: current repo)")
 	cmd.Flags().StringVar(&branch, "branch", "", "scope to a single branch")
 	cmd.Flags().StringVar(&since, "since", "7d", "time window (e.g. 24h, 7d, 30d)")
@@ -245,7 +269,10 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		printCISummary(cmd, *s.CI)
 	}
 
-	if s.Overview.Total == 0 && (s.CI == nil || s.CI.TotalPanels == 0) {
+	if s.Findings != nil {
+		printFindingSummary(cmd, s.Findings)
+	}
+	if s.Overview.Total == 0 && (s.CI == nil || s.CI.TotalPanels == 0) && s.Findings == nil {
 		cmd.Println("No review data for this time window.")
 	}
 }
@@ -401,4 +428,121 @@ func formatSince(since time.Time) string {
 		return fmt.Sprintf("%.0fd", days)
 	}
 	return fmt.Sprintf("%.0fw", days/7)
+}
+
+type findingCountPart struct {
+	count int
+	label string
+}
+
+func nonZeroFindingCounts(items []findingCountPart) []string {
+	var parts []string
+	for _, item := range items {
+		if item.count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
+		}
+	}
+	return parts
+}
+
+// printFindingSummary keeps unavailable rates separate from raw counts.
+func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
+	cmd.Printf("Finding outcomes by %s (as of %s)\n", f.GroupBy, f.AsOf.UTC().Format(time.RFC3339))
+	labeled := fmt.Sprintf("%d/%d", f.Total.Labeled, f.Total.Findings)
+	if f.EligibleFindings != f.Total.Findings {
+		labeled += fmt.Sprintf(" (%d/%d rebuttal-eligible)", f.Total.Labeled, f.EligibleFindings)
+	}
+	cmd.Printf("  Structured reviews: %d/%d | Labeled findings: %s\n", f.StructuredReviews, f.LogicalReviews, labeled)
+	if parts := nonZeroFindingCounts([]findingCountPart{
+		{f.MissingDocuments, "missing"},
+		{f.InvalidDocuments, "invalid"},
+		{f.LegacyDocuments, "legacy"},
+		{f.UnableDocuments, "unable to review"},
+	}); len(parts) > 0 {
+		cmd.Printf("  Documents unavailable: %s\n", strings.Join(parts, ", "))
+	}
+	if parts := nonZeroFindingCounts([]findingCountPart{
+		{f.Rebuttals.Valid, "valid"},
+		{f.Rebuttals.Unbound, "unbound"},
+		{f.Rebuttals.Stale, "stale"},
+		{f.Rebuttals.Ambiguous, "unmatched/ambiguous"},
+		{f.Rebuttals.Invalid, "invalid"},
+		{f.Rebuttals.Ineligible, "ineligible"},
+	}); len(parts) > 0 {
+		cmd.Printf("  Rebuttals: %s\n", strings.Join(parts, ", "))
+	}
+	if f.Cost.JobsTotal > 0 {
+		// The total covers every logical review, including clean ones that
+		// produce no severity row, so it stays visible when the table is empty.
+		spend := "unavailable"
+		if f.Cost.HasUsableSpend() {
+			spend = formatFindingSpend(f.Cost, f.Cost.TotalUSD)
+		}
+		if f.Cost.Complete || !f.Cost.HasUsableSpend() {
+			// Partial lower bounds already carry their coverage.
+			spend += fmt.Sprintf(" (%d/%d priced)", f.Cost.JobsWithCost, f.Cost.JobsTotal)
+		}
+		cmd.Printf("  Total retained spend: %s (completed reviews only)\n", spend)
+	}
+	if len(f.Rows) == 0 {
+		cmd.Println()
+		return
+	}
+	showSpend := false
+	for _, r := range f.Rows {
+		if r.Cost.HasUsableSpend() {
+			showSpend = true
+			break
+		}
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled\tConfirmed%\tResolution")
+	if showSpend {
+		fmt.Fprint(w, "\tRetained spend\tCost/confirmed")
+	}
+	fmt.Fprintln(w)
+	for _, r := range f.Rows {
+		rate := "-"
+		if r.RateState == "below_minimum" {
+			rate = fmt.Sprintf("n<%d", f.MinSamples)
+		} else if r.ConfirmedRate != nil {
+			rate = fmt.Sprintf("%.0f%%", 100**r.ConfirmedRate)
+		}
+		resolution := fmt.Sprintf("%d/%d", r.ClosedReviews, r.FailingReviews)
+		if r.ResolutionRate != nil {
+			resolution += fmt.Sprintf(" (%.0f%%)", 100**r.ResolutionRate)
+		}
+		key := r.Key
+		if key == "" {
+			key = "(unspecified)"
+		}
+		fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s", key, r.Findings, r.Labeled, r.Confirmed, r.Refuted, r.Superseded, r.Unlabeled, rate, resolution)
+		if showSpend {
+			spend, per := "-", "-"
+			if r.Cost.HasUsableSpend() {
+				spend = formatFindingSpend(r.Cost, r.Cost.TotalUSD)
+				if r.CostPerConfirmed != nil {
+					per = formatFindingSpend(r.Cost, *r.CostPerConfirmed)
+				}
+			}
+			fmt.Fprintf(w, "\t%s\t%s", spend, per)
+		}
+		fmt.Fprintln(w)
+	}
+	_ = w.Flush()
+	if f.GroupBy == "severity" {
+		counted := "resolution counts"
+		if showSpend {
+			counted = "resolution and spend count"
+		}
+		cmd.Printf("  A review can appear in several severity cells; each review's %s once per cell, so cells do not add up to the total.\n", counted)
+	}
+	cmd.Println()
+}
+
+func formatFindingSpend(cost storage.CostAggregate, amount float64) string {
+	if cost.Complete {
+		return fmt.Sprintf("~$%.2f", amount)
+	}
+	return fmt.Sprintf("≥$%.2f (%d/%d priced)", amount, cost.JobsWithCost, cost.JobsTotal)
 }

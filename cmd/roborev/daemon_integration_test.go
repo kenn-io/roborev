@@ -442,6 +442,7 @@ type isolatedUpdateDaemon struct {
 	endpoint daemon.DaemonEndpoint
 	done     chan error
 	output   *syncBuffer
+	waited   bool
 }
 
 func TestUpdateDrainCutoverIntegration(t *testing.T) {
@@ -462,7 +463,7 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			require.NoError(t, os.WriteFile(configPath, []byte(configBody), 0o600))
 			dbPath := filepath.Join(dataDir, "reviews.db")
 
-			old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, dbPath, configPath)
+			old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, dbPath, configPath, "127.0.0.1:0")
 			assertDaemonUpdateVersion(t, old.endpoint, "v-old")
 			active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
 			waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
@@ -485,7 +486,7 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			require.NoError(t, session.shutdown(t.Context()))
 			waitForIsolatedUpdateDaemonExit(t, old, 10*time.Second)
 
-			replacement := startIsolatedUpdateDaemon(t, newBinary, dataDir, dbPath, configPath)
+			replacement := startIsolatedUpdateDaemon(t, newBinary, dataDir, dbPath, configPath, "127.0.0.1:0")
 			assertDaemonUpdateVersion(t, replacement.endpoint, "v-new")
 			waitForUpdateJobStatus(t, replacement.endpoint, active.ID, storage.JobStatusDone, 15*time.Second)
 			waitForUpdateJobStatus(t, replacement.endpoint, queued.ID, storage.JobStatusDone, 15*time.Second)
@@ -501,6 +502,43 @@ var updateDaemonBinaries struct {
 	oldBinary string
 	newBinary string
 	err       error
+}
+
+func TestPostCommitKeepsBusyOldDaemon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the synthetic review agent is a POSIX shell script")
+	}
+	oldBinary, newBinary := versionedUpdateDaemonBinaries(t)
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	t.Setenv("ROBOREV_SKIP_VERSION_CHECK", "")
+	repo := testutil.NewGitRepo(t)
+	firstSHA := repo.CommitFile("first.txt", "first\n", "first")
+	release := filepath.Join(dataDir, "release")
+	script := writeSlowUpdateAgent(t, dataDir)
+	holdUpdateAgent(t, script, release)
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("max_workers = 1\ncodex_cmd = %s\n", strconv.Quote(script))), 0o600))
+	old := startIsolatedUpdateDaemon(t, oldBinary, dataDir, filepath.Join(dataDir, "reviews.db"), configPath, "127.0.0.1:0")
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+	})
+	active := enqueueUpdateJob(t, old.endpoint, repo.Path(), firstSHA)
+	waitForUpdateJobStatus(t, old.endpoint, active.ID, storage.JobStatusRunning, 10*time.Second)
+	repo.WriteHook("#!/bin/sh\nexec " + strconv.Quote(newBinary) + " post-commit\n")
+	repo.WriteFile("busy.txt", "busy\n")
+	repo.Run("add", "busy.txt")
+	repo.Run("commit", "-m", "busy")
+	busySHA := repo.HeadSHA()
+	assertDaemonUpdateVersion(t, old.endpoint, "v-old")
+	// Job IDs are sequential in the fresh database: the hook's job follows active.
+	busy := getUpdateJob(t, old.endpoint, active.ID+1)
+	assert.Equal(t, busySHA, busy.GitRef)
+	assert.Equal(t, storage.JobStatusQueued, busy.Status)
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	for _, id := range []int64{active.ID, busy.ID} {
+		waitForUpdateJobStatus(t, old.endpoint, id, storage.JobStatusDone, 15*time.Second)
+	}
 }
 
 func versionedUpdateDaemonBinaries(t *testing.T) (string, string) {
@@ -551,14 +589,23 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
 	return path
 }
 
+func holdUpdateAgent(t *testing.T, script, release string) {
+	t.Helper()
+	body, err := os.ReadFile(script)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "sleep 2")
+	body = bytes.Replace(body, []byte("sleep 2"), []byte("while [ ! -f "+strconv.Quote(release)+" ]; do sleep 0.05; done"), 1)
+	require.NoError(t, os.WriteFile(script, body, 0o755))
+}
+
 func startIsolatedUpdateDaemon(
-	t *testing.T, binary, dataDir, dbPath, configPath string,
+	t *testing.T, binary, dataDir, dbPath, configPath, addr string,
 ) *isolatedUpdateDaemon {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), binary, "daemon", "run",
 		"--db", dbPath,
 		"--config", configPath,
-		"--addr", "127.0.0.1:0",
+		"--addr", addr,
 	)
 	cmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
 	output := new(syncBuffer)
@@ -570,7 +617,7 @@ func startIsolatedUpdateDaemon(
 	}
 	go func() { instance.done <- cmd.Wait() }()
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+		if !instance.waited {
 			_ = cmd.Process.Kill()
 			select {
 			case <-instance.done:
@@ -599,6 +646,7 @@ func waitForIsolatedUpdateDaemonExit(
 	select {
 	case exitErr = <-instance.done:
 		exited = true
+		instance.waited = true
 	case <-time.After(timeout):
 	}
 	require.True(t, exited, "daemon exit timed out; output:\n%s", instance.output.String())

@@ -165,9 +165,41 @@ bash docs/assets/update-static-assets-branch.sh --push
 This branch is separate from `docs-generated-assets` so normal screenshot
 regeneration cannot accidentally overwrite curated media.
 
+## Writing and Style
+
+Write documentation for humans and agents in plain language: name who does what,
+use short sentences, and explain unfamiliar terms where the reader first needs
+them.
+
+- **Organize around reader questions:** Lead with purpose, current capabilities,
+  responsibilities, how it works, rules and failure behavior, and open
+  decisions. Use only the sections the topic needs, and keep detailed protocol
+  definitions below the overview or in focused linked documents.
+- **Make the opening useful on its own:** State the purpose briefly and list
+  current capabilities and gaps separately; do not pack status, ownership,
+  restrictions, and future work into one paragraph.
+- **Keep structure scannable:** Give each bullet one main idea. Prefer bullets
+  for independent facts, numbered steps for sequences, and paragraphs for
+  rationale. Use a small table for repeated comparisons and a diagram when it
+  clarifies a relationship or sequence.
+- **Preserve technical contracts:** State rules directly, then explain
+  non-obvious reasons. Keep exact commands, field names, authorization checks,
+  failure conditions, and protocol requirements intact when simplifying wording.
+- **Maintain living architecture:** Describe the current system rather than
+  implementation history. Separate implemented behavior, approved-but-unbuilt
+  work, proposals, and historical decisions. Update the relevant section in
+  place instead of appending a narrative of the latest change.
+- **Give each fact one owner:** Link to the owning document instead of
+  duplicating details elsewhere. Indexes should route readers rather than repeat
+  detailed implementation status.
+- **Quarantine superseded designs:** Keep superseded designs outside the normal
+  reading path in clearly marked historical sections or linked documents,
+  preserving rationale, approvals, and active exceptions with their removal
+  conditions.
+
 ## Release Documentation
 
-Use the plain-language rules in [AGENTS.md](../AGENTS.md#documentation-style).
+Follow the plain-language rules in [Writing and Style](#writing-and-style).
 
 1. Compare the new release tag with the previous release tag. Check release
    notes against shipped changes; do not describe proposals as available.

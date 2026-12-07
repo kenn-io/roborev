@@ -34,7 +34,7 @@ export async function openAnalytics(
   ).toBeVisible();
 }
 
-async function authenticateIfNeeded(
+export async function authenticateIfNeeded(
   page: Page,
   workspace: Locator,
 ): Promise<void> {

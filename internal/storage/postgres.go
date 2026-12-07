@@ -22,12 +22,18 @@ import (
 )
 
 // PostgreSQL schema version - increment when schema changes
-const pgSchemaVersion = 25
+const pgSchemaVersion = 27
+
+type pgSchemaTooNewError struct{ current int }
+
+func (e *pgSchemaTooNewError) Error() string {
+	return fmt.Sprintf("database schema version %d is newer than supported version %d; upgrade RoboRev", e.current, pgSchemaVersion)
+}
 
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
-//go:embed schemas/postgres_v25.sql
+//go:embed schemas/postgres_v27.sql
 var pgSchemaSQL string
 
 // pgSchemaStatements returns the individual DDL statements for schema creation.
@@ -200,7 +206,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return fmt.Errorf("create panel index: %w", err)
 		}
 	} else if currentVersion > pgSchemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", currentVersion, pgSchemaVersion)
+		return &pgSchemaTooNewError{current: currentVersion}
 	} else if currentVersion < 23 {
 		// Run migrations
 		if currentVersion < 2 {
@@ -554,6 +560,22 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			return fmt.Errorf("record v25 migration: %w", err)
 		}
 	}
+	if currentVersion < 26 {
+		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS repo_identity_source TEXT`); err != nil {
+			return fmt.Errorf("v26 migration (add repo identity source): %w", err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (26) ON CONFLICT (version) DO NOTHING`); err != nil {
+			return fmt.Errorf("record v26 migration: %w", err)
+		}
+	}
+	if currentVersion < 27 {
+		if _, err := p.pool.Exec(ctx, `ALTER TABLE review_jobs ADD COLUMN IF NOT EXISTS rubric_sha256 TEXT`); err != nil {
+			return fmt.Errorf("v27 migration (rubric digest): %w", err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (27) ON CONFLICT (version) DO NOTHING`); err != nil {
+			return fmt.Errorf("v27 schema version: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -841,9 +863,7 @@ func (p *PgPool) GetOrCreateCommits(ctx context.Context, commits []commitLookup)
 	for i, c := range commits {
 		id, err := p.GetOrCreateCommit(ctx, c.repoID, c.sha, c.author, c.subject, c.timestamp)
 		if err != nil {
-			if firstErr == nil || !syncDataError(err) {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		ids[i], success[i] = id, true
@@ -891,8 +911,8 @@ func (p *PgPool) UpsertJob(ctx context.Context, j SyncableJob, pgRepoID int64, p
 			enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
 			worktree_path, source, min_severity,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-			source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, clock_timestamp())
+			source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, clock_timestamp())
 		ON CONFLICT (uuid) DO UPDATE SET
 			status = EXCLUDED.status,
 			agent = EXCLUDED.agent,
@@ -920,6 +940,7 @@ func (p *PgPool) UpsertJob(ctx context.Context, j SyncableJob, pgRepoID int64, p
 			agent_invoked = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.agent_invoked ELSE (review_jobs.agent_invoked OR EXCLUDED.agent_invoked) END,
 			worktree_path = COALESCE(EXCLUDED.worktree_path, review_jobs.worktree_path),
 			source = COALESCE(EXCLUDED.source, review_jobs.source),
+			repo_identity_source = CASE WHEN review_jobs.repo_id = EXCLUDED.repo_id THEN COALESCE(EXCLUDED.repo_identity_source, review_jobs.repo_identity_source) ELSE review_jobs.repo_identity_source END,
 			min_severity = EXCLUDED.min_severity,
 			backup_agent = EXCLUDED.backup_agent,
 			backup_model = EXCLUDED.backup_model,
@@ -930,13 +951,14 @@ func (p *PgPool) UpsertJob(ctx context.Context, j SyncableJob, pgRepoID int64, p
 			panel_member_index = EXCLUDED.panel_member_index,
 			panel_member_config_json = EXCLUDED.panel_member_config_json,
 			non_voting = EXCLUDED.non_voting,
+			rubric_sha256 = EXCLUDED.rubric_sha256,
 			updated_at = clock_timestamp()
 		WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
 	`, j.UUID, pgRepoID, pgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
 		defaultStr(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(j.Prompt), j.DiffContent, nullString(dirtyFilesJSON), nullString(j.Error), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting)
+		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256)
 	return err
 }
 
@@ -1263,6 +1285,7 @@ type PulledJob struct {
 	CurrentReviewUUID     *uuid.UUID
 	UUID                  uuid.UUID
 	RepoIdentity          string
+	RepoIdentitySource    string
 	CommitSHA             string
 	CommitAuthor          string
 	CommitSubject         string
@@ -1280,6 +1303,7 @@ type PulledJob struct {
 	Reasoning             string
 	JobType               string
 	ReviewType            string
+	RubricSHA256          *string
 	PatchID               string
 	Status                string
 	Agentic               bool
@@ -1334,8 +1358,8 @@ func pgNewestReviewPrompt(filter string) string {
 // OFFSET 0 keeps the generic plan from sorting every remaining job before LIMIT.
 var pgPullJobsQuery = `
 		SELECT
-			j.uuid, parent.identity, COALESCE(parent.sha, ''), COALESCE(parent.author, ''), COALESCE(parent.subject, ''), COALESCE(parent.timestamp, '1970-01-01'::timestamptz),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE),
+			j.uuid, parent.identity, COALESCE(j.repo_identity_source, ''), COALESCE(parent.sha, ''), COALESCE(parent.author, ''), COALESCE(parent.subject, ''), COALESCE(parent.timestamp, '1970-01-01'::timestamptz),
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE),
 			j.enqueued_at, j.started_at, j.finished_at,
 			` + pgPulledJobPromptExpr + `,
 			j.diff_content, j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
@@ -1390,8 +1414,8 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 		var dirtyFiles *string
 
 		err := rows.Scan(
-			&j.UUID, &j.RepoIdentity, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &j.CommitTimestamp,
-			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
+			&j.UUID, &j.RepoIdentity, &j.RepoIdentitySource, &j.CommitSHA, &j.CommitAuthor, &j.CommitSubject, &j.CommitTimestamp,
+			&j.GitRef, &j.Branch, &j.SessionID, &j.SessionCLI, &j.ResumeSourceJobUUID, &j.Agent, &j.Model, &j.Provider, &j.RequestedModel, &j.RequestedProvider, &j.Reasoning, &j.JobType, &j.ReviewType, &j.RubricSHA256, &j.PatchID, &j.Status, &j.Agentic, &j.AgentInvoked,
 			&j.EnqueuedAt, &j.StartedAt, &j.FinishedAt,
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
@@ -1772,22 +1796,37 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
 
-	br := p.pool.SendBatch(ctx, batch)
-	defer br.Close()
+	success := make([]bool, len(responses))
+	err := p.pool.SendBatch(ctx, batch).Close()
+	if err == nil {
+		for i := range success {
+			success[i] = true
+		}
+		return success, nil
+	}
+	if len(responses) == 1 {
+		return success, err
+	}
+	return p.insertResponsesIndividually(ctx, responses)
+}
 
+func preferredSyncError(first, next error) error {
+	if first == nil || (syncDataError(first) && !syncDataError(next)) {
+		return next
+	}
+	return first
+}
+
+func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []SyncableResponse) ([]bool, error) {
 	success := make([]bool, len(responses))
 	var firstErr error
-	for i := range responses {
-		_, err := br.Exec()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+	for i, response := range responses {
+		if err := p.InsertResponse(ctx, response); err != nil {
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		success[i] = true
 	}
-
 	return success, firstErr
 }
 
@@ -1848,24 +1887,18 @@ func (p *PgPool) upsertJobsIndividually(ctx context.Context, jobs []JobWithPgIDs
 	for i, jw := range jobs {
 		batch := &pgx.Batch{}
 		if err := queueJobUpsert(batch, jw); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+			firstErr = preferredSyncError(firstErr, err)
 			continue
 		}
 		br := p.pool.SendBatch(ctx, batch)
 		_, execErr := br.Exec()
 		closeErr := br.Close()
 		if execErr != nil {
-			if firstErr == nil {
-				firstErr = execErr
-			}
+			firstErr = preferredSyncError(firstErr, execErr)
 			continue
 		}
 		if closeErr != nil {
-			if firstErr == nil {
-				firstErr = closeErr
-			}
+			firstErr = preferredSyncError(firstErr, closeErr)
 			continue
 		}
 		success[i] = true
@@ -1885,8 +1918,8 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
 				worktree_path, source, min_severity,
 				panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, clock_timestamp())
+				source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, clock_timestamp())
 			ON CONFLICT (uuid) DO UPDATE SET
 				status = EXCLUDED.status,
 			agent = EXCLUDED.agent,
@@ -1914,6 +1947,7 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				agent_invoked = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.agent_invoked ELSE (review_jobs.agent_invoked OR EXCLUDED.agent_invoked) END,
 				worktree_path = COALESCE(EXCLUDED.worktree_path, review_jobs.worktree_path),
 				source = COALESCE(EXCLUDED.source, review_jobs.source),
+				repo_identity_source = CASE WHEN review_jobs.repo_id = EXCLUDED.repo_id THEN COALESCE(EXCLUDED.repo_identity_source, review_jobs.repo_identity_source) ELSE review_jobs.repo_identity_source END,
 				min_severity = EXCLUDED.min_severity,
 				backup_agent = EXCLUDED.backup_agent,
 				backup_model = EXCLUDED.backup_model,
@@ -1923,13 +1957,14 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				panel_member_name = EXCLUDED.panel_member_name,
 				panel_member_index = EXCLUDED.panel_member_index,
 				panel_member_config_json = EXCLUDED.panel_member_config_json,
-			non_voting = EXCLUDED.non_voting,
+				non_voting = EXCLUDED.non_voting,
+				rubric_sha256 = EXCLUDED.rubric_sha256,
 				updated_at = clock_timestamp()
 			WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
 		`, j.UUID, jw.PgRepoID, jw.PgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
 		defaultStr(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), nullString(dirtyFilesJSON), nullString(sanitizePostgresText(j.Error)), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting)
+		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256)
 	return nil
 }

@@ -39,6 +39,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/mcpserver"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
@@ -51,9 +52,13 @@ import (
 
 // Server is the HTTP API server for the daemon
 type Server struct {
-	settingsMu              sync.Mutex
+	settingsMu                sync.Mutex
+	testBeforePostCommitCheck func()
+	testBeforeWebRepoStateSet func()
+
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
+	preparedStartup         *PreparedStartup       // Resources prepared before takeover.
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
@@ -92,6 +97,7 @@ type Server struct {
 	activityLog             *ActivityLog
 	releaseNotesClient      *github.Client
 	releaseNotesNow         func() time.Time
+	doctorKataHealth        func(ctx context.Context, repo string) (kata.DocbankHealth, error)
 	telemetry               telemetry.Client
 	telemetryOnce           sync.Once
 	telemetryStop           chan struct{}
@@ -134,6 +140,7 @@ type Server struct {
 	goalWatchDone           chan struct{}
 	postCommitScheduler     *postCommitScheduler
 	goalGate                *goalGate
+	hookBinary              func() (string, error) // roborev path baked into hooks; tests replace it
 }
 
 const dailyTelemetryInterval = 24 * time.Hour
@@ -229,6 +236,7 @@ func newServerWithLogs(
 		authKey:            cfg.AuthKey,
 		syncEnabledAtStart: cfg.Sync.Enabled,
 		goalGate:           newGoalGate(),
+		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
@@ -249,6 +257,7 @@ func newServerWithLogs(
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
 	}
+	s.agentHealth.repos = s.watchedRepos
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
@@ -288,31 +297,24 @@ func newServerWithLogs(
 // Start begins the server and worker pool
 func (s *Server) Start(ctx context.Context) error {
 	cfg := s.configWatcher.Config()
-	if err := config.ValidateRemote(cfg.Remote); err != nil {
-		return err
-	}
-
-	// Check for socket activation before falling back to the config
-	listener, ep, err := getSystemdListenerForServer()
-	if err != nil {
-		return err
-	}
-	if listener != nil {
-		s.socketActivated = true
-		log.Printf("Using systemd socket activation on %s", ep)
-	} else {
-		ep, err = ParseEndpoint(cfg.ServerAddr)
+	prepared := s.preparedStartup
+	if prepared == nil {
+		var err error
+		prepared, err = PrepareStartup(cfg)
 		if err != nil {
 			return err
 		}
 	}
-
-	listenerTLS, err := s.listenerTLSConfig(ep)
+	s.preparedStartup = nil
+	defer prepared.Close()
+	listener, ep := prepared.listener, prepared.endpoint
+	listenerTLS, err := prepareListenerTLS(ep, cfg.DaemonTLS)
 	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
 		return err
+	}
+	s.socketActivated = prepared.socketActivated
+	if s.socketActivated {
+		log.Printf("Using systemd socket activation on %s", ep)
 	}
 
 	// Clean up any zombie daemons first (there can be only one)
@@ -2239,10 +2241,7 @@ func (s *Server) humaExportReviews(
 		Limit:        limit,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	databaseID, err := s.db.GetDatabaseID()
 	if err != nil {
@@ -2273,6 +2272,16 @@ func (s *Server) humaExportReviews(
 	return resp, nil
 }
 
+func exportCursorError(err error) error {
+	if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
+		return huma.Error409Conflict(err.Error())
+	}
+	if errors.Is(err, storage.ErrExportCursorNotFound) {
+		return huma.Error410Gone(err.Error())
+	}
+	return huma.Error400BadRequest(err.Error())
+}
+
 func (s *Server) humaExportCIMetrics(
 	ctx context.Context, input *ExportCIMetricsInput,
 ) (*ExportCIMetricsOutput, error) {
@@ -2299,10 +2308,7 @@ func (s *Server) humaExportCIMetrics(
 		Legacy: input.Legacy,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	databaseID, err := s.db.GetDatabaseID()
 	if err != nil {
@@ -2351,10 +2357,7 @@ func (s *Server) humaExportCICosts(
 		Limit: input.Limit, Legacy: input.Legacy,
 	})
 	if err != nil {
-		if errors.Is(err, storage.ErrExportCursorDatabaseMismatch) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, exportCursorError(err)
 	}
 	if sinceOut == nil && !page.EffectiveSince.IsZero() {
 		value := page.EffectiveSince.UTC().Format(time.RFC3339)
@@ -2464,6 +2467,9 @@ func (s *Server) humaListRepos(
 		repoOpts = append(
 			repoOpts, storage.WithRepoBranch(input.Branch),
 		)
+	}
+	if input.ReviewCounts {
+		repoOpts = append(repoOpts, storage.WithRepoReviewCounts())
 	}
 
 	repos, totalCount, err := s.db.ListReposWithReviewCounts(
@@ -2646,6 +2652,9 @@ func (s *Server) humaGetStatus(
 		ConfigReloadCounter: configReloadCounter,
 		WebCapabilities:     []string{"review-projection-v1", "analytics-v1"},
 	}
+	availability := s.agentHealth.observeAvailability(s.configWatcher.Config())
+	resp.Body.ReviewAgentsAvailable = availability.manual
+	resp.Body.AutomaticReviewAgentsAvailable = availability.automatic
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -2695,6 +2704,9 @@ func (s *Server) humaUnpauseQueue(
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
+	if err := storage.ValidateFindingOptions(input.Findings == "true", input.By, input.MinSamples); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
 		d, err := parseDuration(input.Since)
@@ -2707,10 +2719,13 @@ func (s *Server) humaGetSummary(
 	}
 
 	opts := storage.SummaryOptions{
-		RepoPath: input.Repo,
-		Branch:   input.Branch,
-		Since:    since,
-		AllRepos: input.All == "true",
+		RepoPath:   input.Repo,
+		Branch:     input.Branch,
+		Since:      since,
+		AllRepos:   input.All == "true",
+		Findings:   input.Findings == "true",
+		GroupBy:    input.By,
+		MinSamples: input.MinSamples,
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2802,6 +2817,9 @@ func (s *Server) humaCancelJob(
 			return nil, err
 		}
 	}
+	// Publish cancellation ownership before workers finish a canceled attempt.
+	s.workerPool.attemptTransitionsMu.Lock()
+	defer s.workerPool.attemptTransitionsMu.Unlock()
 	if err := s.db.CancelJob(input.Body.JobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
@@ -2811,6 +2829,11 @@ func (s *Server) humaCancelJob(
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("cancel job: %v", err),
 		)
+	}
+	if current, err := s.db.GetJobMetadataContext(lookupCtx, input.Body.JobID); err != nil {
+		log.Printf("cancel job %d: refresh snapshot failed: %v", input.Body.JobID, err)
+	} else {
+		job = current
 	}
 	s.workerPool.cancelJob(input.Body.JobID, true)
 
@@ -2822,12 +2845,9 @@ func (s *Server) humaCancelJob(
 	// complete the synthesis despite the user's cancel. Canceling the parent
 	// first makes the later MaybeReleasePanelSynthesis a no-op on an
 	// already-terminal row.
-	canceledMembers := s.cascadeCancelPanelMembers(job, true)
+	canceledMembers := s.cascadeCancelPanelMembers(lookupCtx, job, true)
 	s.releaseSynthesisIfCanceledMember(job)
 
-	if job == nil {
-		job, _ = s.db.GetJobByIDContext(lookupCtx, input.Body.JobID)
-	}
 	s.broadcaster.Broadcast(eventForMutationPrincipal(
 		ctx, eventForJob(jobEventType(job, "canceled"), job, input.Body.JobID),
 	))
@@ -2952,6 +2972,9 @@ func (s *Server) humaRerunJob(
 		input.Body.JobID, rerunOpts, requestID,
 	)
 	if err != nil {
+		if errors.Is(err, storage.ErrAccountableCompactRerun) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"job not found or not rerunnable",
@@ -3287,12 +3310,12 @@ func (s *Server) humaEnqueue(
 		})
 	}
 
-	if req.Branch == "" && req.JobType != storage.JobTypeInsights {
+	if req.Branch == "" && req.JobType != storage.JobTypeInsights && req.JobType != storage.JobTypeCompact {
 		req.Branch = currentBranch
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
-	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
+	repoIdentity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity, source)
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError(
@@ -3445,6 +3468,24 @@ func (s *Server) humaEnqueue(
 	if req.HoldSynthesis && panelName == "" {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
 	}
+	if req.Source == storage.JobSourcePostCommit {
+		if s.testBeforePostCommitCheck != nil {
+			s.testBeforePostCommitCheck()
+		}
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+		state, err := s.db.RepoReviewState(ctx, repoRoot)
+		if err != nil {
+			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		}
+		if state != "" {
+			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
+				Skipped: true,
+				Reason:  "reviews are paused for this repository",
+			})
+		}
+	}
+
 	if panelName != "" {
 		return s.enqueuePanelRun(ctx, panelRunInputs{
 			descriptor:     descriptor,
@@ -3816,22 +3857,40 @@ func (s *Server) humaRegisterRepo(
 		)
 	}
 
-	repoIdentity := config.ResolveRepoIdentity(repoRoot, nil)
-	repo, err := s.db.GetOrCreateRepo(repoRoot, repoIdentity)
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	repo, err := s.registerRepoPath(ctx, repoRoot)
 	if err != nil {
-		if s.errorLog != nil {
-			s.errorLog.LogError(
-				"server",
-				fmt.Sprintf("register repo: %v", err),
-				0,
-			)
-		}
-		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("register repo: %v", err),
-		)
+		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
 	return &RegisterRepoOutput{Body: repo}, nil
+}
+
+// registerRepoPath records a main checkout and turns its automatic reviews
+// back on, since registering is an explicit opt-in. A failed create leaves
+// the stored review state as it was.
+func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storage.Repo, error) {
+	state, err := s.db.RepoReviewState(ctx, repoRoot)
+	if err == nil {
+		err = s.db.SetRepoReviewState(ctx, repoRoot, "")
+	}
+	var repo *storage.Repo
+	if err == nil {
+		identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+		repo, err = s.db.GetOrCreateRepo(repoRoot, identity, source)
+		if err != nil && state != "" {
+			err = errors.Join(err, s.db.SetRepoReviewState(context.WithoutCancel(ctx), repoRoot, state))
+		}
+	}
+	if err != nil {
+		err = fmt.Errorf("register repo: %w", err)
+		if s.errorLog != nil {
+			s.errorLog.LogError("server", err.Error(), 0)
+		}
+		return nil, err
+	}
+	return repo, nil
 }
 
 func (s *Server) humaUpdateJobBranch(
@@ -4408,15 +4467,6 @@ func (s *Server) startupAuth() config.ClientAuth {
 	return config.ClientAuth{Key: s.authKey, TLS: s.daemonTLS}
 }
 
-// listenerTLSConfig returns mutual TLS settings for a TCP API listener, or
-// nil when the listener serves plain HTTP.
-func (s *Server) listenerTLSConfig(ep DaemonEndpoint) (*tls.Config, error) {
-	if ep.IsUnix() || !s.daemonTLS.Enabled() {
-		return nil, nil
-	}
-	return serverTLSConfig(s.daemonTLS)
-}
-
 // humaShutdown requests a graceful daemon shutdown. This is the only
 // graceful stop path on Windows, where the daemon cannot receive SIGTERM;
 // without it every stop is a hard TerminateProcess that can interrupt
@@ -4967,7 +5017,7 @@ func (s *Server) humaStreamEvents(
 			return
 		}
 
-		subID, eventCh := s.broadcaster.Subscribe(input.Repo)
+		subID, eventCh := s.broadcaster.SubscribeStream(input.Repo)
 		defer s.broadcaster.Unsubscribe(subID)
 		flusher.Flush()
 
@@ -5035,8 +5085,12 @@ func writeHumaNDJSON(writer io.Writer, v any) bool {
 }
 
 func syncCompletePayload(stats *storage.SyncStats, includeType bool) map[string]any {
+	message := "Sync completed"
+	if stats.UploadsRemaining {
+		message = "Sync incomplete: more work is waiting. Run `roborev sync now` again or wait for the next background sync"
+	}
 	payload := map[string]any{
-		"message": "Sync completed",
+		"message": message,
 		"pushed": map[string]int{
 			"jobs":      stats.PushedJobs,
 			"reviews":   stats.PushedReviews,

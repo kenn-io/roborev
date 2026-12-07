@@ -22,9 +22,20 @@ const context = vi.hoisted(() => ({
 }));
 
 vi.mock("../../stores/context", () => ({
-  getReviewStores: () => ({ roborevJobs: context.jobs }),
+  getReviewStores: () => ({
+    roborevJobs: context.jobs,
+    getCapabilities: () => ({ rerunJob: true }),
+  }),
 }));
 
+vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
+const loadRepositories = vi.hoisted(() => vi.fn());
+vi.mock("../../api/generated/web-ui/web-ui", () => ({
+  addWebRepository: vi.fn(),
+  getWebRepositories: loadRepositories,
+  reviewWebRepository: vi.fn(),
+  setWebRepositoryPaused: vi.fn(),
+}));
 // jsdom has no layout, so this observer models the table's scroll area: the
 // end sentinel is in view while fewer rows than `rowsThatFit` are rendered, or
 // when the user has scrolled to the end and no rows have been added since.
@@ -179,6 +190,18 @@ describe("JobTable infinite scroll", () => {
     localStorage.clear();
     rowsThatFit = 0;
     rowsAtScrollEnd = -1;
+    loadRepositories.mockReset().mockResolvedValue({
+      repositories: [
+        {
+          name: "project",
+          root_path: "/project",
+          paused: false,
+          post_commit_hook: true,
+          head_sha: "abc123456789",
+          head_subject: "latest change",
+        },
+      ],
+    });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
     runtime = makeTestAppRuntime();
   });
@@ -209,9 +232,21 @@ describe("JobTable infinite scroll", () => {
     expect(pageRequests(api)[0]?.cursor).toBe("1");
   });
 
-  it("shows the first review command after loading and replaces it with a job", async () => {
+  it("removes first review actions after a job appears", async () => {
     let pending = Promise.resolve();
     let jobs: ReviewJob[] = [];
+    loadRepositories.mockResolvedValue({
+      repositories: [
+        {
+          name: "project",
+          root_path: "/project",
+          paused: false,
+          post_commit_hook: true,
+          head_sha: "abc123456789",
+          head_subject: "latest change",
+        },
+      ],
+    });
     mountTable(async () => {
       await pending;
       return {
@@ -221,18 +256,51 @@ describe("JobTable infinite scroll", () => {
         stats: { done: 0, closed: 0, open: 0 },
       };
     });
-    await screen.findByText("No reviews yet");
-    expect(
-      screen.getByText(/Your next commit starts a review/),
-    ).toHaveTextContent("To review the current commit now, run");
+    await screen.findByRole("button", { name: "Review latest commit" });
+    expect(screen.queryByRole("table")).toBeNull();
     jobs = [makeJob(1)];
     const reload = Promise.withResolvers<void>();
     pending = reload.promise;
     context.jobs?.loadJobs();
     await vi.waitFor(() => expect(context.jobs?.isLoading()).toBe(true));
-    expect(screen.queryByText("No reviews yet")).toBeNull();
+    // Stay mounted across in-flight background reloads until a job arrives.
+    expect(screen.getByText("No reviews yet")).toBeTruthy();
     reload.resolve();
     await vi.waitFor(() => expect(renderedRows()).toBe(1));
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+  });
+
+  it("keeps typed repository path intact across an empty jobs reload", async () => {
+    let pending = Promise.resolve();
+    loadRepositories.mockResolvedValue({ repositories: [] });
+    mountTable(async () => {
+      await pending;
+      return {
+        jobs: [],
+        has_more: false,
+        next_cursor: null,
+        stats: { done: 0, closed: 0, open: 0 },
+      };
+    });
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    await fireEvent.input(input, { target: { value: "/work/my-repo" } });
+    const reload = Promise.withResolvers<void>();
+    pending = reload.promise;
+    context.jobs?.loadJobs();
+    await vi.waitFor(() => expect(context.jobs?.isLoading()).toBe(true));
+    expect(
+      screen.getByRole("textbox", { name: "Repository path" }),
+    ).toHaveValue("/work/my-repo");
+    reload.resolve();
+    await vi.waitFor(() => expect(context.jobs?.isLoading()).toBe(false));
+    expect(
+      screen.getByRole("textbox", { name: "Repository path" }),
+    ).toHaveValue("/work/my-repo");
   });
 
   it("hides first-review guidance before the first load", () => {
@@ -482,6 +550,18 @@ describe("JobTable sort reload", () => {
     localStorage.clear();
     rowsThatFit = 0;
     rowsAtScrollEnd = -1;
+    loadRepositories.mockReset().mockResolvedValue({
+      repositories: [
+        {
+          name: "project",
+          root_path: "/project",
+          paused: false,
+          post_commit_hook: true,
+          head_sha: "abc123456789",
+          head_subject: "latest change",
+        },
+      ],
+    });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
     runtime = makeTestAppRuntime();
   });

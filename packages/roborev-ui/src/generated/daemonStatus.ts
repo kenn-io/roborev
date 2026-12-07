@@ -12,6 +12,7 @@ export interface DaemonStatus {
   address?: string;
   applied_jobs: number;
   auto_design?: AutoDesignStatus;
+  automatic_review_agents_available: boolean;
   canceled_jobs: number;
   completed_jobs: number;
   /** @minimum 0 */
@@ -25,6 +26,7 @@ export interface DaemonStatus {
   queue_paused: boolean;
   queued_jobs: number;
   rebased_jobs: number;
+  review_agents_available: boolean;
   running_jobs: number;
   skipped_jobs: number;
   update_drain_expires_at?: string;

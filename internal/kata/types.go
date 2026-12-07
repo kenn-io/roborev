@@ -17,6 +17,12 @@ var (
 	ErrUnavailable = errors.New("kata: binary not found on PATH")
 	// ErrNoBinding means no .kata.toml binding was found for the workdir.
 	ErrNoBinding = errors.New("kata: no .kata.toml binding for workdir")
+	// ErrDaemonUnavailable means the Kata daemon could not be reached.
+	ErrDaemonUnavailable = errors.New("kata: daemon unavailable; check the Kata daemon")
+	// ErrDocbankNotConfigured means the Kata daemon has no Docbank configured.
+	ErrDocbankNotConfigured = errors.New("kata: Docbank not configured; run kata docbank setup")
+	// ErrInvalidBinding means a workspace binding cannot select a project.
+	ErrInvalidBinding = errors.New("kata: invalid workspace binding")
 )
 
 // Issue is the subset of a kata issue roborev consumes. Field names match the
@@ -48,6 +54,12 @@ type Binding struct {
 	Project string
 }
 
+// ArchiveIssue identifies the current issue within the selected project.
+type ArchiveIssue struct {
+	UID     string
+	ShortID string
+}
+
 // ListOpts controls a List call.
 type ListOpts struct {
 	Status    string // "open" (default) | "closed" | "all"
@@ -69,6 +81,16 @@ type CreateReq struct {
 type CreateResult struct {
 	ShortID string
 	Reused  bool
+	// Attribution is who Kata says wrote the issue. The kata CLI client leaves
+	// it empty; the API client records what the server returned.
+	Attribution Attribution
+}
+
+// Attribution is who Kata says wrote an issue. An authenticated credential can
+// override the actor a request names, so callers record this, never what they
+// asked for.
+type Attribution struct {
+	Author string
 }
 
 // Client is the kata interface roborev depends on.
@@ -77,4 +99,12 @@ type Client interface {
 	List(ctx context.Context, opts ListOpts) ([]Issue, error)
 	Show(ctx context.Context, ref string) (Issue, error)
 	Create(ctx context.Context, req CreateReq) (CreateResult, error)
+}
+
+// RubricArchiver archives rendered rubrics onto referenced Kata issues.
+type RubricArchiver interface {
+	Binding(ctx context.Context) (Binding, error)
+	ResolveArchiveIssue(ctx context.Context, project, ref string) (ArchiveIssue, error)
+	// ArchiveRubric attaches data under name to a resolved issue within project.
+	ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ type doctorDaemonAgents struct {
 	HookTools       []agent.Diagnosis           `json:"hook_tools"`
 	Panels          []daemon.DoctorPanel        `json:"panels"`
 	PanelsError     string                      `json:"panels_error,omitempty"`
+	RubricSetup     *daemon.DoctorRubricSetup   `json:"rubric_setup,omitempty"`
 	UsageProvider   *daemon.DoctorUsageProvider `json:"usage_provider,omitempty"`
 	RepoConfigError string                      `json:"repo_config_error,omitempty"`
 }
@@ -80,6 +82,7 @@ type doctorDaemon interface {
 	FailedJobs(ctx context.Context, since time.Time) ([]generated.ReviewJob, error)
 	Summary(ctx context.Context) (*generated.Summary, error)
 	RepoTracked(ctx context.Context, repo string) (bool, error)
+	RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error)
 }
 
 func doctorCmd() *cobra.Command {
@@ -289,6 +292,9 @@ func doctorAgentsFromAPI(resp *generated.DoctorAgentsResponse) *doctorDaemonAgen
 		RepoConfigError: deref(resp.RepoConfigError),
 		PanelsError:     deref(resp.PanelsError),
 	}
+	if p := resp.RubricSetup; p != nil {
+		out.RubricSetup = &daemon.DoctorRubricSetup{Mode: p.Mode, State: p.State, Project: deref(p.Project), Error: deref(p.ErrorData)}
+	}
 	if p := resp.UsageProvider; p != nil {
 		out.UsageProvider = &daemon.DoctorUsageProvider{
 			Provider: p.Provider, URL: deref(p.URL), Error: deref(p.ErrorData),
@@ -413,4 +419,18 @@ func (d liveDoctorDaemon) RepoTracked(ctx context.Context, repo string) (bool, e
 		return false, daemonRequestError("resolve repository", err)
 	}
 	return resp.Tracked, nil
+}
+
+func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*generated.Repo, error) {
+	resp, err := d.client().GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
+	})
+	if err != nil {
+		var status interface{ StatusCode() int }
+		if errors.As(err, &status) && status.StatusCode() == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, daemonRequestError("get repository", err)
+	}
+	return &resp.Repo, nil
 }

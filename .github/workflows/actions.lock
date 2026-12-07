@@ -22,8 +22,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'github/codeql-action@v4.39.1'
-    '.github/workflows/delete-waiting-runs.yml':
-        - 'kenn-io/actions@main'
     '.github/workflows/release-commands.yml':
         - 'actions/checkout@v7.0.1'
         - 'kenn-io/actions@main'

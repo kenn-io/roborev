@@ -128,9 +128,11 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires PowerShell on Windows")
 	}
-	marker := filepath.Join(t.TempDir(), "started")
-	script := filepath.Join(t.TempDir(), "child.ps1")
-	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 5"
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	finished := filepath.Join(dir, "finished")
+	script := filepath.Join(dir, "child.ps1")
+	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 30; [IO.File]::WriteAllText(" + ShellEscape(finished) + ", 'done')"
 	require.NoError(t, os.WriteFile(script, []byte(childScript), 0o600))
 	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
@@ -148,7 +150,6 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
 	done := make(chan struct{})
-	started := time.Now()
 	go func() { hr.Shutdown(); close(done) }()
 	require.Eventually(t, func() bool {
 		select {
@@ -158,7 +159,7 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 			return false
 		}
 	}, 5*time.Second, 10*time.Millisecond)
-	assert.GreaterOrEqual(t, time.Since(started), hookOutputWaitDelay)
+	assert.NoFileExists(t, finished)
 	assert.Contains(t, logs.String(), fmt.Sprintf("Hook stopped at shutdown (cmd=%q", command))
 	assert.Contains(t, logs.String(), "shell killed; child processes may continue")
 	assert.Contains(t, logs.String(), "child-ready")

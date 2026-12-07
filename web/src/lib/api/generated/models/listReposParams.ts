@@ -11,4 +11,8 @@ export type ListReposParams = {
    * Filter repos by path prefix
    */
   prefix?: string;
+  /**
+   * Include completed review counts
+   */
+  review_counts?: boolean;
 };

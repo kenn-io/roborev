@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -699,22 +700,45 @@ func TestCodexReviewWithSessionResumePassesResumeArgs(t *testing.T) {
 func TestCodexReviewTimeoutClosesStdoutPipe(t *testing.T) {
 	skipIfWindows(t)
 
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "descendant.pid")
+	finishedFile := filepath.Join(dir, "descendant.done")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			if proc, err := os.FindProcess(pid); err == nil {
+				_ = proc.Kill()
+			}
+		}
+	})
+
+	cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
 case "$*" in *--help*) echo "usage --sandbox"; exit 0;; esac
-(sleep 0.2) &
-printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}'
-sleep 0.2
+(
+	sleep 30 &
+	child=$!
+	printf '%%s\n' "$child" > %q
+	if wait "$child"; then
+		: > %q
+	fi
+) &
+while [ ! -s %q ]; do sleep 0.01; done
+printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}'
+sleep 30
 exit 0
-`)
+`, pidFile, finishedFile, pidFile))
 
 	a := NewCodexAgent(cmdPath)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the fake codex runs for 200ms, past it
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the fake codex sleeps 30s, past it
 	defer cancel()
 
-	start := time.Now()
 	_, err := a.Review(ctx, t.TempDir(), "deadbeef", "prompt", nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.LessOrEqual(t, time.Since(start), time.Second, "Review hung after timeout")
+	assert.NoFileExists(t, finishedFile, "Review hung waiting for descendant-held stdout after timeout")
 }
 
 func TestCodexParseStreamJSON(t *testing.T) {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"net/url"
 	"strings"
 
@@ -49,11 +50,16 @@ func (c *Config) ProjectSynthesisReasoning() string {
 // Callers resolving from already-loaded configs should scope their global
 // config here before passing it to the FromConfig helpers.
 func (c *Config) ForRepo(repoPath string) *Config {
+	return c.ForRepoCtx(context.Background(), repoPath)
+}
+
+// ForRepoCtx scopes configuration to the repository using ctx for the remote lookup.
+func (c *Config) ForRepoCtx(ctx context.Context, repoPath string) *Config {
 	if c == nil || len(c.Projects) == 0 || repoPath == "" {
 		return c
 	}
 	scoped := *c
-	scoped.project = c.Projects[projectRemoteIdentity(git.GetRemoteURL(repoPath, ""))]
+	scoped.project = c.Projects[projectRemoteIdentity(git.GetRemoteURLCtx(ctx, repoPath, ""))]
 	return &scoped
 }
 
@@ -69,13 +75,9 @@ func projectRemoteIdentity(remote string) string {
 		}
 		host, repo = u.Host, u.Path
 	} else {
-		// SCP-style remotes: [user@]host:owner/repository.git.
-		if _, after, ok := strings.Cut(remote, "@"); ok {
-			remote = after
-		}
 		var ok bool
-		host, repo, ok = strings.Cut(remote, ":")
-		if !ok || strings.ContainsAny(host, `/\`) {
+		host, repo, ok = scpHostPath(remote)
+		if !ok {
 			return ""
 		}
 	}

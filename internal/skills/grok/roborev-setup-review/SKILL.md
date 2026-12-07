@@ -54,8 +54,9 @@ git config --show-origin --get core.hooksPath
 Doctor reports which agents are installed, which agent runs reviews here, and
 whether the Git hooks are installed. `core.hooksPath` shows whether the
 repository's hooks come from somewhere else. Also read `.roborev.toml`,
-`REVIEW.md`, existing rubric files, `.kata.toml`, and agent instruction files
-such as AGENTS.md. A `.kata.toml` means the repository tracks its work in Kata.
+`REVIEW.md`, existing rubric files, `.kata.toml` or `.kata.local.toml`, and
+agent instruction files such as AGENTS.md. A non-empty `[project]` `name` in
+`.kata.local.toml` or `.kata.toml` means the repository is bound to Kata.
 List the layout, file types, headings, and recent commit subjects. Reading the
 material itself, or comparing drafts against sources, is recon that the user
 approves first.
@@ -148,6 +149,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | They want | Configure |
 |-----------|-----------|
 | One kind of check | One `[review.types.<name>]` with a rubric `template` |
+| Keep rubrics with Kata issues | Global `[kata_rubrics] mode = "current"`; repositories may opt out |
 | Several checks | One type per check, one `[review.subagents.<name>]` per type, and a `[review.panels.<name>]` listing them |
 | Context every reviewer needs | `review_guidelines` in `.roborev.toml`, or `REVIEW.md` |
 | A source reviewers compare against | Commit its text and name the path in the rubric |
@@ -171,6 +173,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"` |
+| Several agents check each finding in Kata before anyone acts | A `type = "kata"` hook, then run `/roborev-kata-swarm` |
 | Reviewers that read changed PDFs, scans, or images | `[review] binary_evidence = true` for built-in reviews or `binary_evidence = true` on a custom type; see <https://roborev.io/docs/advanced/custom-review-types/#binary-evidence> |
 | A reviewer that looks things up through an outside service | A strict `tools` policy on the type that grants exact MCP tools; see <https://roborev.io/docs/advanced/custom-review-types/#granting-mcp-tools> |
 | Files reviewers should skip | `exclude_patterns` |
@@ -191,6 +194,26 @@ Rules that matter:
 - Put the setup in the repository's `.roborev.toml`. Use the global
     `~/.roborev/config.toml` only when the user wants the same review in every
     repository, and only with their approval.
+- When setting up a custom type, offer to archive its rendered rubric on the
+    Kata issues referenced by local commit or range reviews. This is off by
+    default. Explain that every issue reader and metadata writer served by the
+    Kata daemon can read the vault rubric. If the user wants it, identify the
+    Kata daemon selected by the roborev daemon's environment and repository
+    binding before configuring Docbank. For a locally selected daemon, use
+    `kata docbank setup` in its `KATA_HOME`; it edits that local home and
+    restarts its local daemons. For a remote-selected daemon,
+    direct configuration to the machine and home serving it, or its operator;
+    a local setup command does not configure that remote daemon. Propose
+    `[kata_rubrics] mode = "current"` in global `~/.roborev/config.toml`.
+    This enables all eligible repositories. A repository may opt out with
+    `[kata_rubrics] mode = "off"` in `.roborev.toml`.
+    Kata issue attachments are named `roborev-rubric.<type>.<sha16>.md`;
+    `roborev show` identifies the rubric as `<type>@<sha16>`. Use
+    `roborev doctor --from-skill --json` to check or recheck the setup. An
+    unknown Docbank state covers an unconfigured Docbank, a local Docbank, a
+    stopped Kata daemon, older daemons, or restricted diagnostics, and leaves
+    archiving and connectivity unverified; run `kata doctor` in the repository
+    on the daemon host to check Docbank without starting the daemon.
 - Custom types need an agent with JSON Schema output: `codex`, `claude-code`,
     `pi`, `grok`, or `gemini` running `agy` 1.1.8 or later. ACP agents and the
     legacy `gemini` CLI cannot run them, and validation rejects a custom type
@@ -315,6 +338,64 @@ review_type = "quotes"
 [review.panels.brief]
 members = ["facts", "quotes"]
 ```
+
+## Compare review configurations
+
+When the user wants to compare a proposed review setup, offer a branch-scoped
+experiment with a success bar declared before enrollment. A review unit is one
+standalone review or an entire panel; the same source branch stays in one arm.
+The default arm uses normal settings and the experimental arm applies `config`.
+
+```toml
+# Experiment with an immutable success bar
+[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.session-v1.config]
+reuse_review_session = true
+
+[experiments.session-v1.success]
+metric = "cost_per_review"
+direction = "lower"
+min_effect = "20%"
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
+```
+
+Use `higher` or `lower` for the objective. `min_effect` is a nonnegative
+absolute number in metric units (for example `min_effect = 0.2`) or a percent
+string. Guards are change bounds: `<metric> <= <signed number>` or
+`<metric> >= <signed number>`, optionally followed by `%`. Changes are
+experiment minus default; percentages scale by `abs(default)` using the default
+arm's point estimate. Zero baselines make relative conditions unavailable, so
+prefer absolute tolerances such as `+0.05` when the default may be zero.
+
+The primary must show detected improvement (even with a zero minimum) and its
+conservative endpoint from the 95% bootstrap interval (one-sided 97.5%) must
+meet `min_effect`. Each guard's conservative interval endpoint must meet its
+bound. Rate guards and positive-minimum rate primaries widen all-zero or
+all-100% arms and hold near-extreme arms to the exact-extreme bound (`<= +0.05`
+needs 72 subjects in the widened arm when both arms are zero or 100%). On other
+metrics, an all-zero endpoint-setting arm gives `not enough data`. Any failing
+requirement yields `bar not met` even when other evidence is unavailable; the
+bar is `not enough data` only when nothing fails. The implicit reliability gate
+only checks for a detectable job-failure or off-plan regression.
+
+Accepted metrics are `cost_per_review`, `duration_p50_seconds`,
+`duration_p90_seconds`, `job_failure_rate`, `off_plan_rate`,
+`fail_verdict_rate`, `findings_critical_per_review`, `findings_high_per_review`,
+`findings_medium_per_review`, and `findings_low_per_review`. More findings or
+fail verdicts do not establish correctness; never use review closure as a
+finding label.
+
+The bar is optional. Read it with
+`roborev report experiment --from-skill session-v1`: it returns `bar met`,
+`bar not met`, or `not enough data`, plus per-guard results. Each report is an
+exploratory, unadjusted look at its `as_of` cohort, not a guarantee across
+repeated looks or evidence of causality. Changing the ratio, workflows, overlay,
+or bar after enrollment requires a new experiment ID; repository overrides of
+global definitions may change only `enabled`.
 
 ## Write the rubrics
 

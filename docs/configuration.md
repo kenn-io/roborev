@@ -334,6 +334,7 @@ max_chars = 50000
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
 | `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
+| `kata_rubrics.mode` | string | Set `off` to opt out of global rubric archiving. Repositories cannot turn it on. See [Kata integration](/docs/integrations/kata/#archiving-custom-rubrics) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |
 | `kata_context.max_chars` | int | Maximum bytes of Kata issue context to include (default: `50000`) |
 | `goal_review.enabled` | bool | Automatically review Superpowers spec/plan and Kata changes (default: `false`; repo only) |
@@ -673,6 +674,44 @@ To file failed reviews and review findings back into Kata, configure a
 `type = "kata"` review hook. See
 [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration).
 
+#### Explicit Kata Connection
+
+The global `[integrations.kata]` settings configure an explicit API endpoint and
+credential. These settings are accepted only in `~/.roborev/config.toml`; a
+repository cannot choose where the credential is sent. The API client is
+available, but existing review, hook, and goal workflows still use the Kata CLI.
+Enabling these settings does not redirect those workflows yet.
+
+```toml
+# ~/.roborev/config.toml
+[integrations.kata]
+enabled = true
+endpoint = "https://kata.example.com"
+api_key_file = "~/.config/roborev/kata-token"
+default_project = "reviews"
+teammate = "review-bot"
+```
+
+| Global key | Type | Default | Meaning |
+|------------|------|---------|---------|
+| `integrations.kata.enabled` | bool | `false` | Enable the explicit API connection settings |
+| `integrations.kata.endpoint` | string | empty | HTTPS URL, loopback HTTP URL, or absolute `unix:///path/to/socket` URL |
+| `integrations.kata.api_key` | string | empty | Inline bearer credential; masked in config output and omitted from JSON |
+| `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
+| `integrations.kata.default_project` | string | empty | Exact project name used when the workspace has no binding |
+| `integrations.kata.teammate` | string | `roborev` | Configured teammate handle; does not set issue-write attribution |
+
+Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
+plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
+authenticates the connection another way. Endpoint URLs cannot contain userinfo,
+a query, or a fragment.
+
+The teammate value is stored with the connection settings. Issue creation
+records the authenticated principal, or the requested actor `roborev`, under
+Kata's attribution rules. See the
+[Kata integration overview](/docs/integrations/kata/#explicit-api-connection)
+for project selection and compatibility behavior.
+
 ### Workflow-Specific Agent and Model
 
 Use different agents or models depending on the workflow and reasoning level:
@@ -810,10 +849,10 @@ keep looking for eligible files. Skipped files stay due and do not count toward
 complete prompt can exceed `max_prompt_size` and uses the usual file handoff in
 that case.
 
-A type that fails to queue, for example when its agent is unavailable, or whose
-job fails, retries at the next check, including after a daemon restart.
-Successfully queued types keep their normal interval. Disabling a schedule or
-removing a type clears its retries.
+A type that fails to queue, for example when its agent is unavailable, retries
+at the next check, including after a daemon restart. A failed job retries at the
+next scheduled interval. Successfully queued types keep their normal interval.
+Disabling a schedule or removing a type clears its retries.
 
 ### Binary Evidence
 
@@ -975,9 +1014,9 @@ runtime settings are rejected because workers resolve those after enqueue.
 Database, sync, credential, hook, browser, and comment-posting settings are also
 rejected.
 
-An experiment ID is immutable. To change its ratio, workflows, or overlay,
-create a new versioned ID. A repository can enable or disable a definition from
-global config by overriding only `enabled`:
+An experiment ID is immutable. To change its ratio, workflows, overlay, or
+success bar, create a new versioned ID. A repository can enable or disable a
+definition from global config by overriding only `enabled`:
 
 ```toml
 # .roborev.toml
@@ -987,6 +1026,100 @@ enabled = false
 
 At most one enabled experiment may apply to a workflow. Disabled experiments do
 not record assignments.
+
+Read an enrolled experiment with
+`roborev report experiment review-session-resumption-v1`. Reporting does not
+change enrollment. The
+[experiment report contract](/docs/commands/#experiment-reports) explains UTC
+assignment cohorts, equally weighted branch subjects, full panel spend,
+latest-retained-attempt limits, metric coverage, and exploratory comparisons.
+Finding-level correctness labels remain out of scope. Free comparisons declare
+no overall winner. An optional success bar evaluates a declared objective:
+
+```toml
+[experiments.review-session-resumption-v1.success]
+metric = "cost_per_review"
+direction = "lower"
+min_effect = "20%"
+guards = ["job_failure_rate <= +0.05", "off_plan_rate <= +0.05"]
+```
+
+Declare the bar before enrollment. `metric` must be one of the report's exact
+metric names. `direction` is `higher` or `lower`, including for descriptive
+metrics such as finding counts. `min_effect` is a nonnegative absolute number in
+metric units, such as `0.2`, or a percent string, such as `"20%"`. Quoted
+absolute numbers also work. A zero minimum still requires detected improvement.
+Guards accept only `<metric> <= <signed number>` or
+`<metric> >= <signed number>`, with an optional `%` after the number. They bound
+experiment-minus-default changes; they do not execute expressions.
+
+Percentages use `abs(default)` (the default arm's point estimate, without
+propagating baseline uncertainty). A zero baseline makes a relative primary
+effect or guard unavailable, even when both arms are zero. When you expect a
+zero default, use an absolute tolerance: `job_failure_rate <= +0.05` can be
+evaluated against a zero default, but `job_failure_rate <= +5%` cannot. The
+report reads the stored definition, so editing current configuration cannot
+change an enrolled bar. Adding or changing a success bar requires a new
+experiment ID; definitions without a bar keep their existing hashes. Success
+settings belong beside `config`, not inside the review overlay.
+
+The primary must show improvement with both p \<= 0.05 and a 95% interval
+excluding zero in the declared direction. Its conservative improvement endpoint
+(one-sided 97.5%) must also meet `min_effect`; each guard's conservative
+interval endpoint must meet its bound. A `<=` guard uses the upper endpoint and
+a `>=` guard uses the lower endpoint. Integrity and allocation-ratio checks come
+first. Requested metrics with missing observations, incomplete coverage in
+either arm, or insufficient subjects yield `not enough data`. Otherwise the
+report prints `bar met` or `bar not met`.
+
+After the integrity and ratio checks, any requirement that fails on available
+evidence makes the bar `bar not met`, even when other requirements are
+`not enough data`:
+
+- A job-failure or off-plan regression is detectable.
+- The primary has no detected improvement, or its raw improvement bound misses
+    `min_effect`. This holds even when a relative `min_effect` is unavailable
+    for a zero baseline. A detected improvement then gives `not enough data`
+    unless another requirement fails.
+- A guard's raw endpoint misses its bound.
+
+The bar's reason names the first failure in that order. The bar is
+`not enough data` only when nothing fails and some required evidence is
+unavailable. Each guard keeps its own state and reason, so every failure and
+every unknown stays visible.
+
+An explicit guard, and a primary with a positive `min_effect`, needs evidence
+that the change is bounded. The bootstrap cannot provide it when an arm's values
+are all at one extreme, because resampling identical values always yields the
+same value. For the bounded rates `job_failure_rate`, `off_plan_rate`, and
+`fail_verdict_rate`, an all-zero arm's true rate could be above zero, and an
+all-100% arm's true rate could be below 100%. The report widens the endpoint for
+each arm whose extreme could hide an adverse change (`<=` or `lower` widens an
+all-zero experiment arm or all-100% default arm; `>=` or `higher` widens an
+all-100% experiment arm or all-zero default arm). An arm near an extreme clears
+no more easily than the same cohort with that arm exactly at the extreme; this
+orders results and is not a coverage guarantee. For other metrics, an all-zero
+arm in the endpoint-setting position cannot bound the change, so the guard or
+positive-minimum primary reports `not enough data`.
+
+A guard or primary that meets its bound only before widening reports
+`not enough data`, with a reason naming the arm, subject count, one-sided level,
+and bound. A zero `min_effect` asks only for detected improvement, so the
+primary is not widened. With both arms at zero (or both at 100%), clearing a
+tolerance of `+0.20` needs 17 subjects in the widened arm, `+0.10` needs 36, and
+`+0.05` needs 72. A zero or negative tolerance (such as
+`job_failure_rate <= +0`) never clears when both arms sit at the same extreme;
+it clears only when the interval shows a favorable change larger than the
+widening.
+
+The implicit reliability gate is separate from explicit guards. It asks only
+whether a job-failure or off-plan regression is detectable, so an all-zero or
+all-100% cohort passes it. Use that gate, or a positive tolerance with enough
+subjects, when you expect few failures.
+
+Each report is an exploratory, unadjusted look at its selected assignment cohort
+at `as_of`. `bar met` does not control error across repeated looks, promise the
+bar will stay met, or establish causality.
 
 Review, CI metrics, and CI cost exports include an `experiments` field. It is an
 array of assignments when an experiment applies and `null` otherwise. Each
@@ -1006,6 +1139,10 @@ heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
+
+A job that reaches `job_timeout_minutes` also moves to the backup at once,
+without rerunning on the same agent, and the backup gets its own full timeout.
+If the backup also times out, or no backup is available, the job fails.
 
 ```toml
 # ~/.roborev/config.toml
@@ -1077,6 +1214,7 @@ opencode_cmd = "/usr/local/bin/opencode-wrapper"
 pi_cmd = "~/bin/pi"
 grok_cmd = "/opt/bin/grok"
 muse_cmd = "/opt/bin/muse"
+omp_cmd = "/opt/bin/omp"
 droid_cmd = "/opt/bin/droid-wrapper"
 ```
 
@@ -1090,6 +1228,7 @@ droid_cmd = "/opt/bin/droid-wrapper"
 | `pi_cmd` | `pi` |
 | `grok_cmd` | `grok` |
 | `muse_cmd` | `muse` |
+| `omp_cmd` | `omp` |
 | `droid_cmd` | `droid` |
 
 These overrides affect both agent execution and availability detection. Without
@@ -1425,7 +1564,7 @@ split_list_width = 72             # Split queue pane width in columns; 0 = autom
 | `web.auth_token_file` | string | - | Host-local file containing the browser token; mutually exclusive with `web.auth_token` | No |
 | `max_workers` | int | 4 | Number of parallel review workers. On reload, the daemon starts new workers right away; when the number drops, busy workers finish their current job before stopping. Starting the daemon with `--workers` fixes the count until restart | Yes |
 | `agent_memory_max_mb` | int | 0 | Fail a job when the resident memory (RSS) of its processes, added together, exceeds this many MiB. The daemon samples every 2 seconds, stops the job's processes, and fails the job without retry or backup agent; a breach in the CI checker keeps the finished review and marks its check failed. Shared pages count once per process, so the sum can read well above actual use. A job can overshoot between samples; wrap the daemon in a cgroup limit for a hard cap. A change applies to the next job. 0 disables the limit. Linux and macOS only | Yes |
-| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget | Yes |
+| `job_timeout_minutes` | int | 30 | Per-job timeout in minutes of wall-clock time, so time the machine spends asleep counts against it. Plan-first background fixes add an equal planning budget. A job that times out moves to its backup agent without rerunning, and the backup gets a full timeout of its own; a timeout on the backup, or with no backup, fails the job | Yes |
 | `isolate_reviews` | bool | false | Run committed reviews in daemon-owned detached checkouts; see [Isolated Review Checkouts](#isolated-review-checkouts) | Yes |
 | `hook_timeout_seconds` | int | `3` (`30` on Windows) | Post-commit hook request timeout, in seconds. Raise it on Windows or large repos where the daemon's enqueue git calls are slow. Zero or negative values are ignored and fall back to the platform default | Yes |
 | `post_commit_batch_size` | int | `1` | Number of commits to accumulate before an automatic post-commit review. Values below `2` disable the count threshold. A repo `.roborev.toml` value overrides it. See [Post-commit review batching](#post-commit-review-batching) | Yes |
@@ -1443,8 +1582,10 @@ split_list_width = 72             # Split queue pane width in columns; 0 = autom
 | `reuse_review_session_lookback` | int | 0 | Max recent session candidates to consider (0 = unlimited) | Yes |
 | `auto_close_passing_reviews` | bool | false | Automatically close reviews that pass, including reviews whose findings all fall below `review_min_severity` | Yes |
 | `session_context.mode` | string | `off` | Agent session context in local commit and range reviews: `off` or `on`. See [Agent session context](#agent-session-context) | Yes |
+| `kata_rubrics.mode` | string | `off` | Archive rubrics to referenced Kata issues; repository may only opt out | Yes (off only) |
 | `kata_context.mode` | string | `off` | Kata task context in review prompts: `off`, `current`, or `open` | Yes |
 | `kata_context.max_chars` | int | `50000` | Maximum bytes of Kata issue context to include | Yes |
+| `integrations.kata.*` | table | disabled | Global-only explicit connection settings; see [Explicit Kata Connection](#explicit-kata-connection) | N/A |
 | `goal_review.kata_gate.default` | string | `block` | Global candidate-gate policy: `block`, `warn`, or `off`; see [Engineering with Superpowers and Kata](/docs/integrations/goal-review/) | Yes |
 | `review_min_severity` | string | - | Default lowest severity that fails a review: `critical`, `high`, `medium`, or `low`. Lower findings are still reported | Yes |
 | `fix_min_severity` | string | - | Default minimum severity for `fix`: `critical`, `high`, `medium`, or `low` | Yes |
@@ -1467,6 +1608,7 @@ split_list_width = 72             # Split queue pane width in columns; 0 = autom
 | `pi_cmd` | string | `pi` | Custom path or name for the Pi binary | Yes |
 | `grok_cmd` | string | `grok` | Custom path or name for the Grok Build binary | Yes |
 | `muse_cmd` | string | `muse` | Custom path or name for the Muse Code binary | Yes |
+| `omp_cmd` | string | `omp` | Custom path or name for the omp binary | Yes |
 | `droid_cmd` | string | `droid` | Custom path or name for the Factory Droid binary | Yes |
 | `exclude_patterns` | array | `[]` | Filenames or glob patterns to exclude from review diffs globally | Yes |
 | `default_max_prompt_size` | int | 204800 | Default inline prompt budget in bytes before file handoff | Yes |
@@ -2039,7 +2181,7 @@ retrying.
 
     If you manage the daemon with systemd or launchd, use `roborev init --no-daemon`
     when registering repos. Otherwise, `roborev init` auto-starts a background
-    daemon that conflicts with the service-managed one.
+    daemon that the service must stop before it can start.
 
 **macOS (launchd):**
 
@@ -2346,26 +2488,19 @@ provider's reachability or authentication.
 Usage indexing can lag behind job completion. The daemon retries fresh misses
 and periodically revisits terminal jobs from the past week that still lack a
 recorded price. With AgentsView v0.47.0 or later, a successful periodic page
-uses one `session usage-batch` process. A failed batch falls back to individual
-lookups. Fresh retries, older CLIs, and configured HTTP endpoints also use
-individual lookups. A job that stays unpriced is rechecked with backoff: the
-wait starts at one minute and doubles after each miss. The daemon stores the
-backoff in SQLite, so it continues after a restart.
-
-The daemon stops looking up a job when the provider reports the same session
-with no token or cost data on two lookups in a row, and the later lookup comes
-at least 15 minutes after the job finished. A job with several phase sessions,
-such as a planner and an implementation session, keeps its lookups when the
-empty report moves from one session to another. That report is an HTTP `200`
-with `has_token_data` and `has_cost` false (or no nonzero counts), or exit code
-`3` from the `agentsview` CLI. A session the provider has not indexed (`404` or
-exit code `2`) keeps the backoff and is never treated as final. Rerunning a job
-starts its lookups over. For rows without a stored session ID, the daemon
-recovers the ID and token counts from the per-job JSONL log before retrying the
-provider. Provider failures do not change the completed job result. Deleted
-sessions and sessions reused by multiple started jobs can remain unpriced; jobs
-older than the one-week scan window are reachable with
-`roborev storage backfill-tokens`.
+uses one `session usage-batch` process. A failed batch, an older CLI, and HTTP
+providers and fresh retries use up to one page (20) of concurrent lookups. The
+daemon processes full pages back to back. It retries unpriced jobs with a wait
+that starts at one minute and doubles after each miss, up to 30 minutes during
+the first day after the job started and 12 hours afterward. The daemon stores
+the schedule in SQLite across restarts. Larger or slower backlogs can take
+longer to price. The daemon keeps retrying when a session has no usage or has
+not yet been indexed. Rerunning a job starts its lookups over. For rows without
+a stored session ID, the daemon recovers the ID and token counts from the
+per-job JSONL log before retrying the provider. Provider failures do not change
+the completed job result. Deleted sessions and sessions reused by multiple
+started jobs can remain unpriced. Use `roborev storage backfill-tokens` for jobs
+older than the one-week scan window.
 
 The endpoint should return JSON compatible with
 `agentsview session usage --format json`:
@@ -2933,16 +3068,16 @@ agent-specific behavior.
 
 The legacy values keep their established per-agent behavior:
 
-| Legacy value | Codex | Claude | Grok | Muse | Droid | Kilo | Pi |
-|--------------|-------|--------|------|------|-------|------|----|
-| `fast` | `low` | `low` | `low` | `low` | `low` | `minimal` | `low` |
-| `standard` | default | default | default | default | default | default | `medium` |
-| `thorough` | `high` | `high` | `high` | `high` | `high` | `high` | `high` |
-| `maximum` | GPT-5.6 `sol`/`terra`/`luna`: `max`; otherwise `xhigh` | `max` | `max` | `max` | `high` | `high` | `high` |
+| Legacy value | Codex | Claude | Grok | Muse | Droid | Kilo | Pi | omp |
+|--------------|-------|--------|------|------|-------|------|----|-----|
+| `fast` | `low` | `low` | `low` | `low` | `low` | `minimal` | `low` | `low` |
+| `standard` | default | default | default | default | default | default | `medium` | default |
+| `thorough` | `high` | `high` | `high` | `high` | `high` | `high` | `high` | `high` |
+| `maximum` | GPT-5.6 `sol`/`terra`/`luna`: `max`; otherwise `xhigh` | `max` | `max` | `max` | `high` | `high` | `high` | `max` |
 
-Native support is agent-specific. Codex, Claude, Grok, Muse, and Pi accept all
-five exact values. Droid accepts `low`, `medium`, and `high`. Kilo passes exact
-values through as model variants, so availability depends on the selected
+Native support is agent-specific. Codex, Claude, Grok, Muse, Pi, and omp accept
+all five exact values. Droid accepts `low`, `medium`, and `high`. Kilo passes
+exact values through as model variants, so availability depends on the selected
 provider and model. Agents without a reasoning flag ignore the level while
 workflow-specific agent and model routing still uses its exact name.
 

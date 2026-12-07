@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -146,10 +147,16 @@ func (s *Server) humaRenameRepo(_ context.Context, input *RenameRepoInput) (*Ren
 func (s *Server) humaMoveRepo(_ context.Context, input *MoveRepoInput) (*struct{}, error) {
 	s.scheduledRepoMu.Lock()
 	defer s.scheduledRepoMu.Unlock()
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	if _, err := s.db.GetRepoByID(input.Body.RepoID); err != nil {
 		return nil, repoManagementError(err)
 	}
-	if err := s.db.MoveRepo(input.Body.RepoID, input.Body.Path, input.Body.Identity); err != nil {
+	identity, source := config.ResolveRepoIdentitySource(input.Body.Path, nil)
+	if identity != input.Body.Identity {
+		source = ""
+	}
+	if err := s.db.MoveRepo(input.Body.RepoID, input.Body.Path, input.Body.Identity, source); err != nil {
 		if errors.Is(err, storage.ErrRepoPathConflict) {
 			return nil, huma.Error409Conflict(fmt.Sprintf("another repository is already at %s; consider 'roborev repo merge' to combine them", input.Body.Path))
 		}

@@ -28,6 +28,8 @@ type DaemonEndpoint struct {
 	accessErr error  // A terminal discovery error; never persisted.
 	guessed   bool   // A default address no running daemon published.
 	Address   string // "127.0.0.1:7373" or "/tmp/roborev-1000/daemon.sock"
+
+	startupAuth *config.ClientAuth
 }
 
 func (e DaemonEndpoint) kitEndpoint() kitdaemon.Endpoint {
@@ -112,6 +114,9 @@ func (e DaemonEndpoint) AsGuess() DaemonEndpoint {
 func (e DaemonEndpoint) HTTPClient(timeout time.Duration) *http.Client {
 	if e.IsRemote() {
 		return e.remoteHTTPClient(timeout)
+	}
+	if e.startupAuth != nil {
+		return e.authClient(timeout, e.startupAuth.TLS, func() (string, error) { return e.startupAuth.Key, nil })
 	}
 	// A load error here reappears from the per-request key load below.
 	settings, _ := loadClientAuth()

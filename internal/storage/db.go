@@ -237,8 +237,9 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	analytics statementCache
-	attempts  jobAttempts
+	analytics     statementCache
+	attempts      jobAttempts
+	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
@@ -278,10 +279,6 @@ func Open(dbPath string) (*DB, error) {
 	if err := wrapped.runSchemaMigrations(context.Background(), schemaMigrations); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
-	}
-	if err := wrapped.widenAutoDesignDedupRefIndex(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("widen auto-design dedup index: %w", err)
 	}
 	if _, err := wrapped.GetDatabaseID(); err != nil {
 		db.Close()
@@ -2395,7 +2392,8 @@ func (db *DB) ResetStaleJobs() error {
 		    session_id = CASE WHEN source = ? THEN session_id ELSE NULL END,
 		    session_resumed = CASE WHEN source = ? THEN session_resumed ELSE 0 END,
 		    resume_source_job_uuid = NULL,
-		    token_usage = NULL, command_line = NULL, agent_invoked = 0, synced_at = NULL
+		    token_usage = NULL, command_line = NULL, agent_invoked = 0,
+		    rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL
 		WHERE status = 'running'
 	`, JobSourceRebuttal, JobSourceRebuttal)
 	return err
@@ -2579,21 +2577,6 @@ func (db *DB) migrateReviewJobsConstraintsForAutoDesign() error {
 		return err
 	}
 
-	return tx.Commit()
-}
-
-// widenAutoDesignDedupRefIndex runs on every start. The baseline migration
-// keeps the narrow dedup_ref index while duplicates exist and never runs
-// again, so this step installs the wider index once they are gone.
-func (db *DB) widenAutoDesignDedupRefIndex() error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := ensureAutoDesignDedupRefIndex(tx); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 

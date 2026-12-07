@@ -2,17 +2,28 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 	"uuid"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
+
+// doctorKataHealthTimeout bounds the optional `kata health --json` subprocess
+// inside humaDoctorAgents so an unreachable remote Kata daemon cannot stall
+// the rest of the doctor response (liveDoctorDaemon.Agents sets no total HTTP
+// timeout). 10s matches ResolveDoctorUsageProvider's ProbeAgentsView budget
+// in the same handler.
+const doctorKataHealthTimeout = 10 * time.Second
 
 // hookTools maps a [[hooks]] type to the CLI the daemon runs for it.
 var hookTools = map[string]string{
@@ -54,11 +65,11 @@ func (s *Server) humaDoctorAgents(
 	if repoCfg != nil {
 		hooks = append(hooks, repoCfg.Hooks...)
 	}
+	mode := config.ResolveKataRubricsMode(repoCfg, cfg)
 	seen := map[string]bool{}
-	for _, h := range hooks {
-		tool, ok := hookTools[h.Type]
-		if !ok || seen[tool] {
-			continue
+	addTool := func(tool string) {
+		if seen[tool] {
+			return
 		}
 		seen[tool] = true
 		d := agent.Diagnosis{Name: tool, Command: tool}
@@ -69,6 +80,53 @@ func (s *Server) humaDoctorAgents(
 			d.Path = path
 		}
 		resp.Body.HookTools = append(resp.Body.HookTools, d)
+	}
+	for _, h := range hooks {
+		if tool, ok := hookTools[h.Type]; ok {
+			addTool(tool)
+		}
+	}
+	if repo != "" {
+		result := &DoctorRubricSetup{Mode: mode, State: "off"}
+		resp.Body.RubricSetup = result
+		if result.Mode == "current" {
+			c := kata.NewCLIClient(repo)
+			binding, err := c.Binding(ctx)
+			switch {
+			case errors.Is(err, kata.ErrNoBinding):
+				result.State = "binding_missing"
+			case err != nil:
+				result.State, result.Error = "binding_error", err.Error()
+			default:
+				result.Project = binding.Project
+				addTool("kata")
+				result.State = "kata_missing"
+				for _, d := range resp.Body.HookTools {
+					if d.Name == "kata" && d.Available {
+						result.State = "unknown"
+						probeCtx, cancel := context.WithTimeout(ctx, doctorKataHealthTimeout)
+						readHealth := c.DocbankHealth
+						if s.doctorKataHealth != nil {
+							readHealth = func(probeCtx context.Context) (kata.DocbankHealth, error) {
+								return s.doctorKataHealth(probeCtx, repo)
+							}
+						}
+						health, err := readHealth(probeCtx)
+						cancel()
+						switch {
+						case err == nil && (health.Credential == "ok" || health.Credential == "missing"):
+							result.State = health.Credential
+						case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+							result.Error = fmt.Sprintf("Kata health timed out after %s", doctorKataHealthTimeout)
+						case err != nil:
+							// Kata stderr may contain credentials; do not return it.
+							result.Error = "Kata health could not be read"
+						}
+						break
+					}
+				}
+			}
+		}
 	}
 	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
 	if err != nil {
@@ -109,7 +167,7 @@ func ResolveDoctorPanels(
 			if name == "" {
 				continue
 			}
-			p := planDoctorPanel(repo, name, arm.RepoConfig, cfg)
+			p := planDoctorPanel(context.Background(), repo, name, arm.RepoConfig, cfg)
 			if arm.Arm == config.ExperimentArmExperimental {
 				p.Experiment = arm.ExperimentID
 			}
@@ -121,7 +179,7 @@ func ResolveDoctorPanels(
 
 // planDoctorPanel plans one panel with planPanelRun and resolves its
 // synthesis agent with the worker's resolution.
-func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
+func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) DoctorPanel {
 	p := DoctorPanel{Name: name}
 	plan, err := planPanelRun(targetDescriptor{}, name, uuid.UUID{}, repoCfg, cfg)
 	if err != nil {
@@ -137,14 +195,23 @@ func planDoctorPanel(repo, name string, repoCfg *config.RepoConfig, cfg *config.
 			voting++
 		}
 	}
+	// A lone voter passes through unless synthesis instructions ask for a
+	// synthesis agent's pass over it.
 	if voting <= 1 {
-		// The worker passes a lone voting member's result through, so this
-		// panel never runs a synthesis agent. An empty name says so.
-		return p
+		instructions, err := synthesisInstructions(&storage.ReviewJob{
+			JobType: storage.JobTypeSynthesis, PanelMemberConfigJSON: plan.synthOpts.PanelMemberConfigJSON,
+		})
+		if err == nil && instructions == "" {
+			return p
+		}
 	}
 	job := &storage.ReviewJob{RepoPath: repo, Agent: plan.synthOpts.Agent, BackupAgent: plan.synthOpts.BackupAgent}
 	p.Synthesis = agent.Diagnosis{Name: plan.synthOpts.Agent}
-	if a, err := resolveConfiguredJobAgent(job, cfg, job.BackupAgent); err != nil {
+	var synthRepoCfg *config.RepoConfig
+	if strings.TrimSpace(repo) != "" {
+		synthRepoCfg, _, _ = config.LoadRepoConfigWithRawCtx(ctx, repo)
+	}
+	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, job.Agent, cfg, job.BackupAgent); err != nil {
 		p.Synthesis.Error = err.Error()
 	} else {
 		p.Synthesis.Available = true

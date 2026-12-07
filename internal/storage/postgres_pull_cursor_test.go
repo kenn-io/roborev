@@ -18,7 +18,7 @@ import (
 )
 
 // seedPullHistory gives each cursor a distinct timestamp and every job a review.
-func seedPullHistory(t *testing.T, pool *PgPool, n int) uuid.UUID {
+func seedPullHistory(t testing.TB, pool *PgPool, n int) uuid.UUID {
 	t.Helper()
 	ctx := t.Context()
 	machineID := uuid.New()

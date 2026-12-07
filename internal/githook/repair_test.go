@@ -3,6 +3,7 @@ package githook
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -17,6 +18,32 @@ func writeExecutableFile(t *testing.T, path string) string {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
 	return path
+}
+
+func TestRepairTestsLeaveEnclosingHooksUnchanged(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	hooks := map[string]string{
+		hookPostCommit:  GeneratePostCommitWithBinary("old-roborev"),
+		hookPostRewrite: GeneratePostRewriteWithBinary("old-roborev"),
+		hookPrePush:     GeneratePrePushWithBinary("old-roborev"),
+	}
+	for name, hook := range hooks {
+		repo.WriteNamedHook(name, hook)
+	}
+	tmpDir := filepath.Join(repo.Root, "tmp")
+	require.NoError(t, os.Mkdir(tmpDir, 0o755))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^TestRepairRepoHooks$")
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
+	output, err := cmd.CombinedOutput()
+	assert.Regexp(t, `--- (PASS|FAIL): TestRepairRepoHooks/not_a_git_repo`, string(output))
+	for name, hook := range hooks {
+		content, err := os.ReadFile(repo.GetHookPath(name))
+		require.NoError(t, err)
+		assert.Equal(t, hook, string(content), name)
+	}
+	require.NoError(t, err, "%s", output)
 }
 
 func TestRepairRepoHooks(t *testing.T) {
@@ -71,7 +98,9 @@ func TestRepairRepoHooks(t *testing.T) {
 
 	t.Run("not a git repo", func(t *testing.T) {
 		t.Parallel()
-		found, err := RepairRepoHooks(t.Context(), t.TempDir(), writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
+		dir := t.TempDir()
+		testutil.NonGitDir(t, dir)
+		found, err := RepairRepoHooks(t.Context(), dir, writeExecutableFile(t, filepath.Join(t.TempDir(), "roborev")))
 		require.NoError(t, err)
 		assert.False(t, found)
 	})
@@ -209,7 +238,9 @@ func TestHooksInsideGitDir(t *testing.T) {
 
 	t.Run("not a git repo returns error", func(t *testing.T) {
 		t.Parallel()
-		_, err := HooksInsideGitDir(t.Context(), t.TempDir())
+		dir := t.TempDir()
+		testutil.NonGitDir(t, dir)
+		_, err := HooksInsideGitDir(t.Context(), dir)
 		assert.Error(t, err)
 	})
 }

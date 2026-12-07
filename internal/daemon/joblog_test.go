@@ -726,4 +726,23 @@ func TestPiJobLogSink(t *testing.T) {
 		assert.Equal(t, start+first+repeated+withoutUsage+`{"type":"unfinished"`, stored.String())
 		assert.Equal(t, 2, stored.writes)
 	})
+	t.Run("invocation log writer compacts pi and omp only", func(t *testing.T) {
+		input := start + first + repeated
+		for _, tc := range []struct {
+			agent string
+			want  string
+		}{
+			{"pi", start + first + withoutUsage},
+			{"omp", start + first + withoutUsage},
+			{"codex", input},
+		} {
+			t.Run(tc.agent, func(t *testing.T) {
+				var stored bytes.Buffer
+				w := newPiInvocationLogWriter(tc.agent, &stored)
+				_, err := io.WriteString(w, input)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, stored.String())
+			})
+		}
+	})
 }

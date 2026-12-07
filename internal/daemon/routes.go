@@ -169,6 +169,38 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Tags = []string{"web-ui"}
 		})
 
+	huma.Get(api, "/api/ui/repositories", s.humaGetWebRepositories,
+		func(o *huma.Operation) {
+			o.OperationID = "get-web-repositories"
+			o.Summary = "List repositories and whether their automatic reviews are paused"
+			o.Tags = []string{"web-ui"}
+		})
+	huma.Post(api, "/api/ui/repositories", s.humaAddWebRepository,
+		func(o *huma.Operation) {
+			o.OperationID = "add-web-repository"
+			o.Summary = "Install hooks in a checkout and add it for automatic reviews"
+			o.Tags = []string{"web-ui"}
+		})
+	huma.Post(api, "/api/ui/repositories/paused", s.humaSetWebRepositoryPaused,
+		func(o *huma.Operation) {
+			o.OperationID = "set-web-repository-paused"
+			o.Summary = "Pause or resume automatic reviews for a repository"
+			o.Tags = []string{"web-ui"}
+		})
+	huma.Post(api, "/api/ui/repositories/remove", s.humaRemoveWebRepository,
+		func(o *huma.Operation) {
+			o.OperationID = "remove-web-repository"
+			o.Summary = "Stop automatic reviews for a repository and hide it, keeping its reviews"
+			o.Tags = []string{"web-ui"}
+		})
+
+	huma.Post(api, "/api/ui/repositories/review", s.humaReviewWebRepository,
+		func(o *huma.Operation) {
+			o.OperationID = "review-web-repository"
+			o.Summary = "Review the latest commit in a watched repository"
+			o.Tags = []string{"web-ui"}
+		})
+
 	huma.Get(api, "/api/ui/settings", s.humaGetWebSettings, func(o *huma.Operation) {
 		o.OperationID = "get-web-settings"
 		o.Summary = "Get global review settings"
@@ -356,6 +388,22 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Summary = "Get aggregate review cost"
 			o.Tags = []string{"daemon"}
 		})
+
+	huma.Get(api, "/api/experiments/{id}/report", s.humaGetExperimentReport,
+		func(o *huma.Operation) {
+			o.OperationID = "get-experiment-report"
+			o.Summary = "Compare enrolled experiment arms"
+			o.Tags = []string{"experiments"}
+			o.Errors = []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError}
+		})
+	// Huma does not infer nullable object pointers and rejects nullable tags on
+	// object references. Unavailable inference emits a null interval, so express
+	// that union explicitly for generated clients.
+	comparisonSchema := api.OpenAPI().Components.Schemas.Map()["ExperimentMetricComparison"]
+	comparisonSchema.Properties["interval"] = &huma.Schema{
+		Type: huma.TypeObject, Nullable: true,
+		OneOf: []*huma.Schema{comparisonSchema.Properties["interval"], {Type: "null"}},
+	}
 
 	huma.Get(api, "/api/health", s.humaGetHealth,
 		func(o *huma.Operation) {

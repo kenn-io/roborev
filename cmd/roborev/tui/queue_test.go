@@ -561,6 +561,17 @@ func TestTUIJobCellsContent(t *testing.T) {
 	t.Parallel()
 	m := model{width: 200}
 
+	t.Run("remote auto design", func(t *testing.T) {
+		local, remote := uuid.New(), uuid.New()
+		m := model{width: 200, status: storage.DaemonStatus{MachineID: &local}}
+		job := makeJob(1, withRepoName("project"))
+		job.Source = storage.JobSourceAutoDesign
+		job.SourceMachineID = &local
+		assert.Equal(t, "project", m.jobCells(job)[colRepo-colRef])
+		job.SourceMachineID = &remote
+		assert.Equal(t, "project [R]", m.jobCells(job)[colRepo-colRef])
+	})
+
 	t.Run("basic cell values", func(t *testing.T) {
 		job := makeJob(1,
 			withRef("abc1234"),

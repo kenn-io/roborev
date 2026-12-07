@@ -59,14 +59,14 @@ echo $! > %q
 echo '{"type":"result","result":"{\"findings\":[]}"}'
 `, pidFile)
 	a := NewClaudeAgent(writeTempCommand(t, script))
-	ctx, scope := proctrack.New(t.Context(), 0)
+	reviewCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx, scope := proctrack.New(reviewCtx, 0)
 	defer scope.Close()
 
-	began := time.Now()
 	value, err := a.ReviewWithSchema(ctx, t.TempDir(), "HEAD", "review", jsontext.Value(`{"type":"object"}`), nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"findings":[]}`, string(value))
-	assert.Less(t, time.Since(began), 10*time.Second)
 	requireProcessGone(t, readPIDFile(t, pidFile))
 }
 

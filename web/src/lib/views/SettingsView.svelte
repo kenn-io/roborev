@@ -27,6 +27,7 @@
     putWebSettings,
   } from "../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../runtime/context";
+  import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
     editable: boolean;
@@ -66,6 +67,7 @@
     { id: "agents", label: "Agents" },
     { id: "reviews", label: "Reviews" },
     { id: "limits", label: "Limits" },
+    { id: "repositories", label: "Repositories" },
   ];
   const workflows: { key: WorkflowKey; label: string }[] = [
     { key: "review", label: "Reviews" },
@@ -88,7 +90,18 @@
     { value: "critical", label: "Critical" },
   ];
 
-  let active = $state("agents");
+  const categoryIds = new Set(categories.map((category) => category.id));
+  function hashCategory(): string | null {
+    const hash = globalThis.location.hash.replace(/^#/, "");
+    return categoryIds.has(hash) ? hash : null;
+  }
+
+  let active = $state(hashCategory() ?? "agents");
+  const syncHash = () => {
+    const next = hashCategory();
+    if (next !== null) active = next;
+  };
+  globalThis.addEventListener("hashchange", syncHash);
   let newAgent = $state("");
   let settings = $state<WebSettings | null>(null);
   let draft = $state<Draft | null>(null);
@@ -135,6 +148,7 @@
   load();
 
   onDestroy(() => {
+    globalThis.removeEventListener("hashchange", syncHash);
     request?.interrupt();
     clearTimeout(savedTimer);
   });
@@ -333,7 +347,41 @@
 {#snippet days()}<span class="unit">days</span>{/snippet}
 
 {#if draft !== null && settings !== null}
-  <SettingsLayout {categories} bind:active>
+  {#snippet settingsFooter()}
+    <div class="footer">
+      <div class="footer__status">
+        {#if saveError}
+          <Notice
+            tone="error"
+            variant="inline"
+            message={saveError}
+            actionLabel={conflict ? "Reload settings" : undefined}
+            onaction={load}
+          />
+        {:else if saved}
+          <span class="saved" role="status">Saved</span>
+        {/if}
+      </div>
+      <Button
+        label="Discard"
+        disabled={!(dirty || addedRows) || locked}
+        onclick={discard}
+      />
+      <Button
+        label="Save"
+        surface="solid"
+        tone="info"
+        busy={saving}
+        disabled={!dirty || !editable}
+        onclick={save}
+      />
+    </div>
+  {/snippet}
+  <SettingsLayout
+    {categories}
+    bind:active
+    footer={active === "repositories" ? undefined : settingsFooter}
+  >
     {#snippet panel(id)}
       {#if !editable}
         <Notice
@@ -667,6 +715,8 @@
             />
           </div>
         </SettingsSection>
+      {:else if id === "repositories"}
+        <RepositoriesSettings {editable} />
       {:else if draft !== null}
         <SettingsSection title="Reviews">
           <div class="field">
@@ -733,36 +783,6 @@
           </div>
         </SettingsSection>
       {/if}
-    {/snippet}
-    {#snippet footer()}
-      <div class="footer">
-        <div class="footer__status">
-          {#if saveError}
-            <Notice
-              tone="error"
-              variant="inline"
-              message={saveError}
-              actionLabel={conflict ? "Reload settings" : undefined}
-              onaction={load}
-            />
-          {:else if saved}
-            <span class="saved" role="status">Saved</span>
-          {/if}
-        </div>
-        <Button
-          label="Discard"
-          disabled={!(dirty || addedRows) || locked}
-          onclick={discard}
-        />
-        <Button
-          label="Save"
-          surface="solid"
-          tone="info"
-          busy={saving}
-          disabled={!dirty || !editable}
-          onclick={save}
-        />
-      </div>
     {/snippet}
   </SettingsLayout>
 {:else if loadError}

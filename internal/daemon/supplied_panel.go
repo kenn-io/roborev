@@ -88,7 +88,8 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	if err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
-	repo, err := s.db.GetOrCreateRepo(repoRoot, config.ResolveRepoIdentity(repoRoot, nil))
+	identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(repoRoot, identity, source)
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}

@@ -39,13 +39,15 @@ The application has three workspaces:
     output, comments, and review actions.
 - **Analytics** summarizes cost, latency, failures, outcomes, and agent attempts
     from the daemon's SQLite history.
-- **Settings** chooses agents and review instructions for every repository.
+- **Settings** chooses agents and review instructions for every repository, and
+    adds, pauses, or removes the repositories roborev reviews.
 
 Browser tabs name the current workspace. An open review shows its commit subject
 and job ID, or `Review (#ID) · Roborev` when the subject is unavailable.
 
 The theme button in the application header switches between light, dark, and the
-operating system's setting. The browser remembers the choice.
+operating system's setting. The browser remembers the choice. Dark mode uses
+shared colors, and an embedding host can supply its own theme.
 
 Use the book icon in the application header to read recent Roborev release
 notes. Select a version from the list to view its rendered Markdown without
@@ -60,6 +62,17 @@ but the native browser application requires a release package or a source build
 made with `make build`.
 
 ## Reviews Workspace
+
+When no manual review agent can run, the status reads **No review agent**. Until
+the first review exists, the Reviews page shows **Set up automatic reviews**
+while either step is missing: an automatic review agent, or an unpaused
+repository with an active post-commit hook. Local users can add a repository by
+its full path or install a missing post-commit hook there; anyone can copy
+`roborev init` or a setup prompt for their coding agent. When an agent is ready
+but every repository is paused, the page shows **Reviews paused** so local users
+can resume one directly. Once both steps are done, local users can select
+**Review latest commit** beside each watched repository when a manual review
+agent is available.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review
@@ -263,6 +276,33 @@ message.
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
 tools to the agents that run reviews.
+
+### Repositories
+
+**Settings > Repositories** lists the repositories roborev tracks. Paste a
+checkout path and press **Add repository** to install the Git hooks and review
+each new commit. Adding a checkout that is already listed reinstalls any missing
+hooks. If setup fails, fix the reported problem and press **Add repository**
+again.
+
+- **Pause reviews** skips automatic reviews of new commits. If
+    `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
+    waiting in a batch when you resume are reviewed with that batch.
+    `roborev review` still works. The switch shows the saved choice; it doesn't
+    check that the hooks are installed.
+- **Remove** hides the repository and stops future automatic reviews of new
+    commits, scheduled analysis, and goal reviews. Queued work may still finish.
+    Manual reviews and CI polling remain available. Past reviews stay in
+    **Reviews**, and your files and commits don't change. Adding the repository
+    again brings it back.
+
+Pause and Remove are available only in Settings.
+
+The window can't add a checkout whose Git hooks folder is outside its `.git`
+folder, such as one set by a hook manager or shared by several checkouts, or one
+with a `post-commit`, `post-rewrite`, or `pre-push` hook that isn't a shell
+script. Run `roborev init` in those checkouts instead. As with the other
+settings, only a session on the daemon's own computer can make these changes.
 
 ## Private Network Access
 
