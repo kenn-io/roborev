@@ -627,30 +627,29 @@ test.describe.serial("native review workspace", () => {
       const commandRow = drawer.getByRole("button", {
         name: `Copy command: ${command}`,
       });
-      const commandText = commandRow.locator(".kit-copy-command__text");
+      const commandScroll = drawer.locator(".command-scroll");
       await expect(commandRow).toBeVisible();
       await commandRow.focus();
       await page.keyboard.press("Tab");
-      await expect(commandText).not.toBeFocused();
       await expect(
         drawer.getByRole("button", { name: "Review", exact: true }),
       ).toBeFocused();
       await commandRow.focus();
       await page.keyboard.press("ArrowDown");
       await expect
-        .poll(() => commandRow.evaluate((element) => element.scrollTop))
+        .poll(() => commandScroll.evaluate((element) => element.scrollTop))
         .toBeGreaterThan(0);
-      const size = await commandRow.evaluate((element) => ({
+      const size = await commandScroll.evaluate((element) => ({
         height: element.clientHeight,
         scrollHeight: element.scrollHeight,
       }));
       expect(size.height).toBeLessThanOrEqual(96);
       expect(size.scrollHeight).toBeGreaterThan(size.height);
-      await commandRow.evaluate((element) => {
+      await commandScroll.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
       expect(
-        await commandRow.evaluate((element) => element.scrollTop),
+        await commandScroll.evaluate((element) => element.scrollTop),
       ).toBeGreaterThan(0);
       const body = drawer.locator(".kit-bottom-dock__body");
       await expect(body).toBeVisible();

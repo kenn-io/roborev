@@ -6,6 +6,7 @@
     CopyCommand,
     FitStages,
     IconButton,
+    overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import BanIcon from "@lucide/svelte/icons/ban";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
@@ -54,6 +55,7 @@
   const readable = $derived(selectedJob?.readable ?? false);
   let visibleJobId = $state<number>();
   let activity = $state(0);
+  let commandFrame = $state<HTMLDivElement>();
   onMount(() => {
     function returned(): void {
       if (!document.hidden) activity++;
@@ -249,7 +251,14 @@
       {#if selectedJob?.command_line}
         <div class="command-line">
           <span>Command</span>
-          <CopyCommand command={selectedJob.command_line} width="fill" />
+          <div class="command-frame" bind:this={commandFrame}>
+            <div
+              class="command-scroll"
+              {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
+            >
+              <CopyCommand command={selectedJob.command_line} width="fill" />
+            </div>
+          </div>
         </div>
       {/if}
 
@@ -494,10 +503,28 @@
     color: var(--text-secondary);
   }
 
-  .command-line :global(.kit-copy-command__row) {
-    box-sizing: border-box;
+  .command-frame {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .command-frame:has(:global(.kit-copy-command__row:focus-visible)) {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .command-scroll {
     max-height: 6rem;
     overflow-y: auto;
+  }
+
+  .command-line :global(.kit-copy-command) {
+    overflow: clip;
+  }
+
+  .command-line :global(.kit-copy-command__row:focus-visible) {
+    outline: none;
   }
 
   .command-line :global(.kit-copy-command__status) {
