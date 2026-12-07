@@ -741,6 +741,32 @@ func TestAPIClientUsesTheBindingNameForAnUnregisteredAlias(t *testing.T) {
 	require.ErrorIs(t, err, ErrProjectNotFound)
 }
 
+// After a rename, Kata knows the project by its new name while .kata.toml and
+// older commit messages still use the old one. Both names refer to this
+// workspace's project, and the issue is read from the registered project.
+func TestResolveContextAcceptsBothNamesOfARenamedProject(t *testing.T) {
+	f := katafake.New(t)
+	f.AddIssue(8, "abc4", "Task in the renamed project", "")
+	f.AddIssue(7, "abc4", "Task in a project that reused the old name", "")
+	repo := testutil.NewTestRepo(t)
+	repo.RunGit("remote", "add", "origin", "https://code.example/team/renamed.git")
+	repo.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"reviews\"\n")
+	f.RegisterAlias("code.example/team/renamed", 8)
+	c := apiClientFor(t, f, repo.Root)
+
+	for _, message := range []string{"fix reviews#abc4", "fix other#abc4", "fix kata#abc4"} {
+		res, err := ResolveContext(t.Context(), c, ModeCurrent, []string{message})
+		require.NoError(t, err, message)
+		require.Empty(t, res.Errs, message)
+		require.Len(t, res.Issues, 1, message)
+		assert.Equal(t, "Task in the renamed project", res.Issues[0].Title, message)
+	}
+
+	res, err := ResolveContext(t.Context(), c, ModeCurrent, []string{"fix elsewhere#abc4"})
+	require.NoError(t, err)
+	assert.Empty(t, res.Issues, "another project's reference is not this workspace's task")
+}
+
 // Git identity follows the producer's origin preference and normalization.
 // Selecting by the stale file name, another remote, or an unnormalized URL
 // must not direct a request at the old project.

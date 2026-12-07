@@ -52,6 +52,10 @@ type LinkPeer struct {
 // Binding identifies the kata project a workspace is bound to.
 type Binding struct {
 	Project string
+	// CommittedName is the project name in the workspace's .kata.toml when
+	// Kata now knows the project by another name, as after a rename. Commit
+	// messages written before the rename still use it.
+	CommittedName string
 }
 
 // ArchiveIssue identifies the current issue within the selected project.

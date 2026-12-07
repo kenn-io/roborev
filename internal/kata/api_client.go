@@ -111,7 +111,11 @@ func (c *APIClient) Binding(ctx context.Context) (Binding, error) {
 	if err != nil {
 		return Binding{}, err
 	}
-	return Binding{Project: project}, nil
+	binding := Binding{Project: project}
+	if selected, err := discoverWorkspace(c.workdir); err == nil && selected.name != project {
+		binding.CommittedName = selected.name
+	}
+	return binding, nil
 }
 
 func workspaceAlias(ctx context.Context, selected workspaceProject) (*gen.AliasInput, error) {
