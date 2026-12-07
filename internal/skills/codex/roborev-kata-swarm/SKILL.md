@@ -45,6 +45,7 @@ read-only and need no approval:
 roborev doctor --from-skill --json
 roborev config --from-skill validate
 roborev config --from-skill list --show-origin
+roborev kata show --help
 kata search --help
 kata show --help
 kata comment --help
@@ -64,7 +65,7 @@ Proceed only when:
     under the approval gate); and
 - the `kata search`, `kata show`, and `kata comment` help from Look first lists
     every option the brief uses, including `--lexical`, `--cursor`, `--thread`,
-    `--since`, `--idempotency-key`, `--confirm`, and `--refute`.
+    `--since`, `--idempotency-key`, `--confirm`, `--refute`, and `--project`.
 
 Otherwise stop and tell the user what is missing.
 
@@ -75,7 +76,13 @@ requested branches, and the source of these reviews; a hook with `sources` set
 never matches manually queued reviews (which have no source), so omit `sources`
 if manual reviews should file issues. If none does, propose one under the
 approval gate; never silently change a hook. If the hook sets `project`, pass
-the same `--project` to every Kata command.
+the same `--project` to every Kata command. When `roborev doctor` reports the
+Kata API connection ready and `kata comment --help` lists `--confirm` and
+`--refute`, propose adding `findings = "comments"` to that existing covering
+hook under the approval gate. Never add a second hook or propose this for a
+hook limited to `sources = ["ci_branch"]`, which publishes nothing. This
+setting publishes one root comment per finding and files no legacy issue; record
+it in the brief after approval.
 
 ## Teammates and handles
 
@@ -101,6 +108,8 @@ Before proposing, tell the user where findings and replies go:
 - each teammate's provider and account; and
 - the Kata server and any hub it federates to, which store findings and every
     reply.
+- `findings = "comments"` publishes the full finding text for every eligible
+    failing review, whether or not a swarm runs.
 
 Ask whether that is acceptable. Do not decide for them. When providers are
 restricted, name an approved agent for each teammate and cite `path:line`
@@ -131,7 +140,7 @@ with what you checked and what was missing.
 
 ## Teammates
 
-- lead: posts findings and records outcomes; never confirms or refutes.
+- lead: posts or reuses roots and records outcomes; never confirms or refutes.
 - facts-codex and facts-claude-code: check the facts reviewer's findings.
 - quotes-codex: checks the quotes reviewer's findings.
 
@@ -151,7 +160,28 @@ independent because the user starts each teammate in a separate session.
    queued reviews (treat an omitted `job.source` as empty, not missing
    metadata). If the review is an unstructured historical review, the ref is
    dirty, or no commit matches the reviewed changes, stop: the user commits and
-   requests a new review. Lead searches with
+   requests a new review. If any required identity metadata (including `panel`
+   on a panel synthesis job) is missing, stop and report; never guess.
+   If the covering hook has `findings = "comments"`, this is the published
+   path: run `roborev kata show <job>` and read its output even if it exits
+   nonzero. Require `Status: complete`, an `Issue: <project>#<short> (<uid>)`
+   line, a `Project: <project>` line, and one `Finding <n>: complete <handle>`
+   line (including its `UID`) for every `### <n>.` section in the full output.
+   Run `kata --teammate=lead show '<short id>' --project '<Project>' --json`,
+   paging with `--since` while `comments_truncated` is true. Require its
+   `issue.uid` to equal roborev's issue UID. For every finding, require the
+   printed handle and UID to identify one root comment and require that comment
+   body to contain that finding section verbatim. A missing finding, summary-
+   only body, UID or handle mismatch, truncated response, edited comment, or
+   non-root comment stops the swarm with a report. The published comment is the
+   root. Never post roots.
+
+   If there is no publication (`Status: missing` with no `Issue:` line) or the
+   command is unavailable, use today's `review-finding` search unchanged. Any
+   other status, including `partial`, `ambiguous`, `truncated`, edited roots,
+   or expired publication, stops the swarm and requires the publication to be
+   retried or reconciled. Never fall back to posting roots.
+   On that legacy path, lead searches with
    `kata --teammate=lead search '<first 7 characters of the SHA>' --lexical --label review-finding --agent`,
    repeating it with `--cursor '<next_cursor>'` until the result has no
    `next_cursor`, opens each match with
@@ -163,10 +193,9 @@ independent because the user starts each teammate in a separate session.
    `roborev job show --job <earlier> --json` shows the same `job.repo_id`,
    `job.source` (`ci_branch`), and reviewed commit. Do not compare repository
    names, which `roborev repo rename` leaves stale in the body. If no issue or
-   several match, the earlier job is unavailable or differs, or any required
-   identity metadata (including `panel` on a panel synthesis job) is missing,
-   stop and report; never guess.
-2. `<result>` is the top-level `uuid`; if absent, use
+   several match, the earlier job is unavailable or differs, stop and report;
+   never guess.
+2. On the legacy path, `<result>` is the top-level `uuid`; if absent, use
    `<id>-<job_id>-<full-reviewed-SHA>` from the same JSON. The issue body may be
    truncated, so lead posts one root per finding from the full output, where
    `<n>` is the finding's number (`### <n>.`) among every stored finding. Lead
@@ -189,6 +218,12 @@ independent because the user starts each teammate in a separate session.
 
    Roots are never edited. A changed finding needs a new review, whose new
    result gets new roots; outcomes are never carried forward.
+   On the published path, the root is the published comment. Its
+   write `finding-<n>.md` outside the reviewed repository with the finding
+   verbatim and without the `swarm:` first line, and step 3 gives teammates
+   that file and the published handle. Roots
+   are never edited. A changed finding needs a new review, whose new result
+   gets new roots; outcomes are never carried forward.
 3. Lead assigns each finding to the teammates for its reviewers. A standalone
    review has one reviewer, its review type (using `default` when
    `job.review_type` is omitted, empty, `default`, `general`, or `review`). A
