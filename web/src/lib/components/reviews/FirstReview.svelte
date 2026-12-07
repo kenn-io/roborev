@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { Button, CopyButton, Notice, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    CopyButton,
+    CopyCommand,
+    Notice,
+    TextInput,
+  } from "@kenn-io/kit-ui";
   import CheckIcon from "@lucide/svelte/icons/check";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import PlusIcon from "@lucide/svelte/icons/plus";
@@ -446,13 +452,7 @@
         To review the latest commit, run this in the repository on the computer
         hosting this page:
       </p>
-      <span class="command"
-        ><code>roborev review</code><CopyButton
-          text="roborev review"
-          ariaLabel="Copy command"
-          title="Copy command"
-        /></span
-      >
+      <CopyCommand command="roborev review" width="fit" />
     {/if}
     <nav class="docs" aria-label="Documentation">
       <a

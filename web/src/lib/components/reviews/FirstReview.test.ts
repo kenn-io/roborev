@@ -624,12 +624,19 @@ describe("first review", () => {
 
   it("keeps remote sessions read-only", async () => {
     state.local = false;
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue();
     render(FirstReview);
     expect(await screen.findByText("project")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Review latest commit" }),
     ).toBeNull();
     expect(screen.queryByRole("link", { name: "Add a repository" })).toBeNull();
-    expect(screen.getByText("roborev review")).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Copy command: roborev review" }),
+    );
+    expect(writeText).toHaveBeenCalledWith("roborev review");
+    writeText.mockRestore();
   });
 });

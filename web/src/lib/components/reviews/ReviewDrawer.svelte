@@ -3,10 +3,9 @@
   import {
     BottomDock,
     Button,
-    CopyButton,
+    CopyCommand,
     FitStages,
     IconButton,
-    overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import BanIcon from "@lucide/svelte/icons/ban";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
@@ -55,7 +54,6 @@
   const readable = $derived(selectedJob?.readable ?? false);
   let visibleJobId = $state<number>();
   let activity = $state(0);
-  let commandFrame = $state<HTMLDivElement>();
   onMount(() => {
     function returned(): void {
       if (!document.hidden) activity++;
@@ -251,16 +249,9 @@
       {#if selectedJob?.command_line}
         <div class="command-line">
           <span>Command</span>
-          <div class="command-code-frame" bind:this={commandFrame}>
-            <code {@attach overlayScrollbars({ axis: "x", host: commandFrame })}
-              >{selectedJob.command_line}</code
-            >
+          <div class="command-box">
+            <CopyCommand command={selectedJob.command_line} width="fill" />
           </div>
-          <CopyButton
-            text={selectedJob.command_line}
-            ariaLabel="Copy command"
-            title="Copy command"
-          />
         </div>
       {/if}
 
@@ -498,26 +489,16 @@
 
   .command-line {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     margin-top: 4px;
     font-size: var(--font-size-xs);
     color: var(--text-secondary);
   }
 
-  .command-code-frame {
-    position: relative;
+  .command-box {
     flex: 1;
     min-width: 0;
-    overflow: clip;
-  }
-
-  .command-line code {
-    display: block;
-    width: 100%;
-    overflow-x: auto;
-    white-space: pre;
-    font-family: var(--font-mono);
   }
 
   .panel-line {
