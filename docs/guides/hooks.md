@@ -116,14 +116,15 @@ type = "beads"
 | `review.closed` | A review is marked closed |
 | `review.reopened` | A closed review is reopened |
 | `review.commented` | A comment is added to a job or commit |
-| `review.*` | Wildcard: matches any `review.` event |
+| `review.*` | Wildcard: matches hook-enabled `review.` events |
 
 Note the distinction between `review.completed` with verdict `F` (the review ran
 successfully and found issues) and `review.failed` (the review job itself
 errored out). For terminal notifications only, configure separate
 `review.completed` and `review.failed` hooks. `review.*` also matches started,
 canceled, closed, reopened, and commented events, which is useful for webhooks
-and built-ins that ignore irrelevant event types internally.
+and built-ins that ignore irrelevant event types internally. The stream-only
+`review.updated` event does not invoke hooks.
 
 When panel members produce no usable output, the synthesis parent fails without
 running an agent. Its terminal event still updates CI and stream subscribers,
@@ -495,7 +496,7 @@ roborev daemon run 2>&1 | grep -i hook
 
 If a hook isn't firing, check:
 
-1. The `event` field matches the event type (use `review.*` to catch everything)
+1. The `event` field matches the event type (use `review.*` to catch all hook-enabled review events)
 1. The config file is valid TOML (`cat ~/.roborev/config.toml | toml-lint` or
     similar)
 1. The command works when run manually from the repo directory

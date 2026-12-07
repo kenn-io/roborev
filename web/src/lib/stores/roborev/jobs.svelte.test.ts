@@ -797,6 +797,34 @@ describe("createJobsStore event stream", () => {
     vi.useRealTimers();
   });
 
+  it("refreshes a review's cost after a review.updated event", async () => {
+    const emitChunk = stubEventStream();
+    const job = makeJob(42);
+    const priced = {
+      ...job,
+      token_usage: JSON.stringify({ has_cost: true, cost_usd: 0.17 }),
+    };
+    const response = (value: ReviewJob) => ({
+      jobs: [value],
+      has_more: false,
+      stats: { done: 1, running: 0, closed: 0, open: 1 },
+    });
+    const api = {
+      listJobs: vi
+        .fn()
+        .mockResolvedValueOnce(response(job))
+        .mockResolvedValue(response(priced)),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    const eventOwner = store.connectEventStream("/api/roborev");
+    await vi.waitFor(() => expect(store.getJobs()).toEqual([job]));
+    emitChunk(
+      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+    );
+    await vi.waitFor(() => expect(store.getJobs()).toEqual([priced]));
+    store.disconnectEventStream(eventOwner);
+  });
+
   it("aborts a connection that is still waiting for response headers", async () => {
     let signal: AbortSignal | undefined;
     const fetchMock = vi.fn(

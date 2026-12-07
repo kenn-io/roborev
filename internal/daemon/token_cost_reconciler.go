@@ -181,13 +181,13 @@ func (wp *WorkerPool) recoverTokenUsageLogs(ctx context.Context) {
 			return
 		}
 		for _, candidate := range candidates {
-			wp.recoverTokenUsageLog(candidate)
+			wp.recoverTokenUsageLog(ctx, candidate)
 			cursor = candidate.JobID
 		}
 	}
 }
 
-func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandidate) {
+func (wp *WorkerPool) recoverTokenUsageLog(ctx context.Context, candidate storage.TokenUsageLogCandidate) {
 	current, err := JobLogIsCurrentAttempt(candidate.JobID, &candidate.StartedAt)
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -220,7 +220,7 @@ func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandid
 	if usage == nil {
 		usage = existing
 	}
-	_, updated, err := backfill.StoreMergedTokenUsage(
+	stored, updated, err := backfill.StoreMergedTokenUsage(
 		wp.db,
 		backfill.CapturedUsage{
 			JobID:             candidate.JobID,
@@ -235,8 +235,13 @@ func (wp *WorkerPool) recoverTokenUsageLog(candidate storage.TokenUsageLogCandid
 		log.Printf("token cost reconciliation: job %d log save: %v", candidate.JobID, err)
 		return
 	}
-	if updated && wp.budgetRouter != nil {
-		wp.budgetRouter.Invalidate()
+	if updated {
+		if wp.budgetRouter != nil {
+			wp.budgetRouter.Invalidate()
+		}
+		if backfill.TokenCostChanged(candidate.TokenUsage, stored) {
+			broadcastTokenCostUpdate(ctx, wp.db, wp.broadcaster, candidate.JobID)
+		}
 	}
 }
 
@@ -502,7 +507,7 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	if backfill.NeedsTokenCostBackfill(tokens.ToJSON(merged)) {
 		return false, nil
 	}
-	_, updated, err := backfill.StoreMergedTokenUsage(
+	stored, updated, err := backfill.StoreMergedTokenUsage(
 		wp.db,
 		backfill.CapturedUsage{
 			JobID:             candidate.JobID,
@@ -520,13 +525,8 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 		if wp.budgetRouter != nil {
 			wp.budgetRouter.Invalidate()
 		}
-		job, err := wp.db.GetJobByID(candidate.JobID)
-		if err != nil {
-			log.Printf("load job %d after token cost update: %v", candidate.JobID, err)
-		} else {
-			event := eventForJob("review.updated", job, job.ID)
-			event.SuppressHooks = true
-			wp.broadcaster.Broadcast(event)
+		if backfill.TokenCostChanged(candidate.TokenUsage, stored) {
+			broadcastTokenCostUpdate(ctx, wp.db, wp.broadcaster, candidate.JobID)
 		}
 	}
 	return updated, nil

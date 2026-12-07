@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json/v2"
+	"log"
 	"sync"
 	"time"
 	"uuid"
@@ -56,6 +58,19 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	event.SuppressHooks = suppressJobHooks(job)
 	event.SuppressRepoHooks = hasSuppliedReviewSettings(job)
 	return event
+}
+
+// broadcastTokenCostUpdate refreshes clients without invoking review hooks.
+func broadcastTokenCostUpdate(ctx context.Context, db *storage.DB, broadcaster Broadcaster, jobID int64) {
+	// The saved update must reach subscribers even if the request was canceled.
+	job, err := db.GetJobMetadataContext(context.WithoutCancel(ctx), jobID)
+	if err != nil {
+		log.Printf("load job %d after token cost update: %v", jobID, err)
+		return
+	}
+	event := eventForJob("review.updated", job, jobID)
+	event.SuppressHooks = true
+	broadcaster.Broadcast(event)
 }
 
 // suppressJobHooks reports whether a job's lifecycle events must stay out of

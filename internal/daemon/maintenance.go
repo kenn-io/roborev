@@ -234,6 +234,9 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 					report.Skipped++
 					continue
 				}
+				if backfill.TokenCostChanged(job.TokenUsage, stored) {
+					broadcastTokenCostUpdate(ctx, s.db, s.broadcaster, job.ID)
+				}
 				mergedUsage = stored
 			}
 			report.Updated++
@@ -263,6 +266,9 @@ func (s *Server) humaScanTokenUsage(ctx context.Context, input *ScanTokenUsageIn
 			stored, saved, err := backfill.StoreCapturedTokenUsage(s.db, backfill.CapturedUsage{
 				JobID: job.ID, SessionID: sessionID, ExistingJSON: job.TokenUsage, ExpectedStartedAt: job.StartedAtRaw,
 			}, logUsage, fetchedUsage)
+			if saved && backfill.TokenCostChanged(job.TokenUsage, stored) {
+				broadcastTokenCostUpdate(ctx, s.db, s.broadcaster, job.ID)
+			}
 			if err != nil {
 				log.Printf("job %d: save error: %v", job.ID, err)
 				report.Failed++

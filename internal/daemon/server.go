@@ -3174,7 +3174,7 @@ func (s *Server) humaAddComment(
 }
 
 func (s *Server) humaBackfillTokens(
-	_ context.Context, input *BackfillTokensInput,
+	ctx context.Context, input *BackfillTokensInput,
 ) (*BackfillTokensOutput, error) {
 	if len(input.Body.Sessions) == 0 {
 		return nil, huma.Error400BadRequest("sessions are required")
@@ -3203,6 +3203,9 @@ func (s *Server) humaBackfillTokens(
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("backfill tokens: %v", err),
 		)
+	}
+	for _, jobID := range summary.CostUpdatedJobIDs {
+		broadcastTokenCostUpdate(ctx, s.db, s.broadcaster, jobID)
 	}
 	return &BackfillTokensOutput{Body: summary}, nil
 }

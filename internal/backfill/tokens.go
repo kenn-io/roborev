@@ -30,11 +30,12 @@ type TokenResult struct {
 }
 
 type TokenSummary struct {
-	Total   int           `json:"total"`
-	Updated int           `json:"updated"`
-	Skipped int           `json:"skipped"`
-	Failed  int           `json:"failed"`
-	Results []TokenResult `json:"results"`
+	CostUpdatedJobIDs []int64       `json:"-"`
+	Total             int           `json:"total"`
+	Updated           int           `json:"updated"`
+	Skipped           int           `json:"skipped"`
+	Failed            int           `json:"failed"`
+	Results           []TokenResult `json:"results"`
 }
 
 // LogTokenCandidates filters started jobs whose per-job logs may contain
@@ -554,6 +555,9 @@ func ApplyTokenUsage(
 				summary.Skipped += len(group.indexes)
 				continue
 			}
+			if TokenCostChanged(group.candidate.TokenUsage, stored) {
+				summary.CostUpdatedJobIDs = append(summary.CostUpdatedJobIDs, group.candidate.JobID)
+			}
 			merged = stored
 		}
 		markImportGroup(summary.Results, group.indexes, ResultUpdated, "", merged.FormatSummary())
@@ -568,4 +572,13 @@ func markImportGroup(results []TokenResult, indexes []int, status, reason, summa
 		results[index].Reason = reason
 		results[index].Summary = summary
 	}
+}
+
+// TokenCostChanged reports a newly available or changed cost.
+func TokenCostChanged(before string, after *tokens.Usage) bool {
+	if after == nil || !after.HasCost {
+		return false
+	}
+	previous := tokens.ParseJSON(before)
+	return previous == nil || !previous.HasCost || previous.CostUSD != after.CostUSD
 }
