@@ -359,7 +359,6 @@ func TestKataRetryEscapePowerShellNativeArgumentRoundTrip(t *testing.T) {
 	require.NoError(t, os.WriteFile(receiverSource, []byte(`package main
 
 import (
-	"errors"
 	"encoding/json"
 	"os"
 )
