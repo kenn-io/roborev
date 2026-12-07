@@ -366,11 +366,37 @@ func (k KataShowIssueQuery) Validate() error {
 }
 
 type KataPublicationQuery struct {
-	JobID int64 `json:"job_id" validate:"gte=1"`
+	// JobID Review job; may be combined with review_uuid to bind the review identity
+	JobID *int64 `json:"job_id,omitempty" validate:"omitempty,gte=1"`
+
+	// ReviewUUID Review UUID
+	ReviewUUID *uuid.UUID `json:"review_uuid,omitempty"`
+
+	// Issue Kata issue short ID, UID, or project#short ID; excludes job_id and review_uuid
+	Issue *string `json:"issue,omitempty"`
+
+	// Project Kata project for a bare issue ref
+	Project *string `json:"project,omitempty"`
 }
 
 func (k KataPublicationQuery) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+	var errors runtime.ValidationErrors
+	if k.JobID != nil {
+		if err := typesValidator.Var(k.JobID, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("JobID", err)
+		}
+	}
+	if k.ReviewUUID != nil {
+		if v, ok := any(k.ReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewUUID", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ListReposQuery struct {

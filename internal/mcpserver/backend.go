@@ -28,6 +28,16 @@ type Backend interface {
 	ListComments(context.Context, CommentRef) ([]storage.Response, error)
 	GetJobOutput(ctx context.Context, jobID int64) (JobOutput, error)
 	Search(context.Context, SearchQuery) (storage.SearchResponse, error)
+	GetKataContext(context.Context, KataContextQuery) (map[string]any, error)
+}
+
+// KataContextQuery selects a Kata discussion by review job, review UUID, or
+// issue. Project qualifies a bare issue ref.
+type KataContextQuery struct {
+	JobID      int64  `json:"job_id,omitempty" jsonschema:"review job id"`
+	ReviewUUID string `json:"review_uuid,omitempty" jsonschema:"review UUID"`
+	Issue      string `json:"issue,omitempty" jsonschema:"Kata issue short ID, UID, or project#short ID"`
+	Project    string `json:"project,omitempty" jsonschema:"Kata project for a bare issue ref"`
 }
 
 // SearchQuery contains validated review-search text and filters. Branch is

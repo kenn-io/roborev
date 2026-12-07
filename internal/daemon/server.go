@@ -260,6 +260,7 @@ func newServerWithLogs(
 	s.agentHealth.repos = s.watchedRepos
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
+	s.workerPool.readKataContext = s.readKataPromptContext
 	configWatcher.OnReload(func(cfg *config.Config) {
 		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
 	})
@@ -4101,6 +4102,9 @@ func (s *Server) humaFixJob(
 				http.StatusBadRequest,
 				ErrorResponse{Error: "parent job has no review to fix"},
 			)
+		}
+		if s.configWatcher.Config().Integrations.Kata.Enabled {
+			review = prompt.NewKataContextCache(s.readKataPromptContext).Decorate(ctx, review)
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()

@@ -66,6 +66,8 @@ type WorkerPool struct {
 	captureSetupFinished func()
 	// archiveClient is replaced by tests; nil uses the Kata CLI.
 	archiveClient func(string) kata.RubricArchiver
+	// readKataContext reads a source review's current Kata discussion.
+	readKataContext prompt.KataContextReader
 
 	// workersMu guards numWorkers, liveWorkers, claimCancels, started, and
 	// stopped so a resize never adds to wg after Stop has begun waiting on it.
@@ -923,6 +925,9 @@ func (wp *WorkerPool) basePromptBuilderForJob(
 		builder = builder.WithKataClient(
 			kata.NewFromConfig(checkout.resolvedConfigRepoPath(), cfg),
 		)
+		if cfg.Integrations.Kata.Enabled && !job.UsesStoredPrompt() && wp.readKataContext != nil {
+			builder = builder.WithKataReplies(prompt.NewKataContextCache(wp.readKataContext))
+		}
 	}
 	if !job.IsCIReview() && job.IsReviewJob() && !job.IsDirtyJob() && !job.IsGoalReviewJob() && job.Source != storage.JobSourceRebuttal {
 		builder = builder.WithSessionContext()

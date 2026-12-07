@@ -4,7 +4,20 @@
 
 export type KataPublicationParams = {
   /**
+   * Review job; may be combined with review_uuid to bind the review identity
    * @minimum 1
    */
-  job_id: number;
+  job_id?: number;
+  /**
+   * Review UUID
+   */
+  review_uuid?: string;
+  /**
+   * Kata issue short ID, UID, or project#short ID; excludes job_id and review_uuid
+   */
+  issue?: string;
+  /**
+   * Kata project for a bare issue ref
+   */
+  project?: string;
 };

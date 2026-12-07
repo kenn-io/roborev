@@ -141,6 +141,26 @@ func (b *HTTPBackend) GetReview(ctx context.Context, ref ReviewRef) (*storage.Re
 	return &review, nil
 }
 
+func (b *HTTPBackend) GetKataContext(ctx context.Context, q KataContextQuery) (map[string]any, error) {
+	params := url.Values{}
+	if q.JobID != 0 {
+		params.Set("job_id", strconv.FormatInt(q.JobID, 10))
+	}
+	for key, value := range map[string]string{"review_uuid": q.ReviewUUID, "issue": q.Issue, "project": q.Project} {
+		if value != "" {
+			params.Set(key, value)
+		}
+	}
+	var out map[string]any
+	if err := b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+		return api.KataPublicationRaw(ctx, nil, roborevclient.WithQuery(params))
+	}, &out); err != nil {
+		return nil, err
+	}
+	delete(out, "$schema")
+	return out, nil
+}
+
 func (b *HTTPBackend) ListComments(ctx context.Context, ref CommentRef) ([]storage.Response, error) {
 	var body struct {
 		Responses []storage.Response `json:"responses"`

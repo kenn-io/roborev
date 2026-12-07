@@ -8303,14 +8303,37 @@ paths:
     get:
       operationId: kata-publication
       parameters:
-        - explode: false
+        - description: Review job; may be combined with review_uuid to bind the review identity
+          explode: false
           in: query
           name: job_id
-          required: true
           schema:
+            description: Review job; may be combined with review_uuid to bind the review identity
             format: int64
             minimum: 1
             type: integer
+        - description: Review UUID
+          explode: false
+          in: query
+          name: review_uuid
+          schema:
+            description: Review UUID
+            format: uuid
+            type: string
+        - description: Kata issue short ID, UID, or project#short ID; excludes job_id and review_uuid
+          explode: false
+          in: query
+          name: issue
+          schema:
+            description: Kata issue short ID, UID, or project#short ID; excludes job_id and review_uuid
+            type: string
+        - description: Kata project for a bare issue ref
+          explode: false
+          in: query
+          name: project
+          schema:
+            description: Kata project for a bare issue ref
+            type: string
       responses:
         "200":
           content:

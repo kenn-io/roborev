@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strconv"
@@ -100,6 +101,30 @@ func (b mcpBackend) GetReview(ctx context.Context, ref mcpserver.ReviewRef) (*st
 		return nil, mcpError(err)
 	}
 	return out.Body, nil
+}
+
+func (b mcpBackend) GetKataContext(ctx context.Context, q mcpserver.KataContextQuery) (map[string]any, error) {
+	in := &KataPublicationInput{JobID: q.JobID, Issue: q.Issue, Project: q.Project}
+	if q.ReviewUUID != "" {
+		id, err := uuid.Parse(q.ReviewUUID) //nolint:forbidigo // MCP tool argument text boundary.
+		if err != nil {
+			return nil, mcpserver.NewError(mcpserver.ErrorCodeInvalidArgument, "review_uuid is not a UUID")
+		}
+		in.ReviewUUID = id
+	}
+	out, err := b.server.humaKataPublication(ctx, in)
+	if err != nil {
+		return nil, mcpError(err)
+	}
+	raw, err := json.Marshal(out.Body)
+	if err != nil {
+		return nil, mcpError(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, mcpError(err)
+	}
+	return body, nil
 }
 
 func (b mcpBackend) ListComments(ctx context.Context, ref mcpserver.CommentRef) ([]storage.Response, error) {

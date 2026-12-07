@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	gen "go.kenn.io/kata/pkg/client/generated"
@@ -52,7 +53,10 @@ type KataPublicationBody struct {
 	Message       string        `json:"message,omitempty"`
 }
 type KataPublicationInput struct {
-	JobID int64 `query:"job_id" required:"true" minimum:"1"`
+	JobID      int64     `query:"job_id" minimum:"1" doc:"Review job; may be combined with review_uuid to bind the review identity"`
+	ReviewUUID uuid.UUID `query:"review_uuid" doc:"Review UUID"`
+	Issue      string    `query:"issue" doc:"Kata issue short ID, UID, or project#short ID; excludes job_id and review_uuid"`
+	Project    string    `query:"project" doc:"Kata project for a bare issue ref"`
 }
 type KataPublicationRequest struct {
 	JobID    int64  `json:"job_id" minimum:"1"`
@@ -116,14 +120,70 @@ func (s *Server) publicationResult(ctx context.Context, id int64, status *KataPu
 }
 
 func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInput) (*KataPublicationOutput, error) {
-	if in.JobID <= 0 {
+	hasReview := in.JobID != 0 || in.ReviewUUID != uuid.Nil()
+	switch {
+	case in.Issue != "" && hasReview:
+		return nil, huma.Error400BadRequest("issue cannot be combined with job_id or review_uuid")
+	case in.Issue != "":
+		return s.kataIssueDiscussion(ctx, in.Issue, in.Project)
+	case in.Project != "":
+		return nil, huma.Error400BadRequest("project requires issue")
+	case !hasReview:
+		return nil, huma.Error400BadRequest("select a job_id, review_uuid, or issue")
+	case in.JobID < 0:
 		return nil, huma.Error400BadRequest("job_id must be positive")
+	}
+	if in.JobID == 0 {
+		record, err := s.db.GetKataPublicationByUUID(ctx, in.ReviewUUID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, huma.Error404NotFound("review not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("review lookup failed")
+		}
+		in.JobID = record.JobID
 	}
 	if s.hookRunner == nil || s.hookRunner.publisher == nil {
 		return nil, huma.Error503ServiceUnavailable("Kata publication unavailable")
 	}
 	status, err := s.hookRunner.publisher.Inspect(ctx, in.JobID)
+	// A rerun or sync can replace the job's review; its discussion belongs
+	// to the new review, not the one the caller selected.
+	if status != nil && in.ReviewUUID != uuid.Nil() && status.ReviewUUID != in.ReviewUUID {
+		return nil, huma.Error409Conflict("review identity changed")
+	}
 	return s.publicationResult(ctx, in.JobID, status, err)
+}
+
+// kataIssueDiscussion presents an explicit issue's thread in the publication
+// shape. Comments that may be incomplete are reported as unavailable.
+func (s *Server) kataIssueDiscussion(ctx context.Context, ref, project string) (*KataPublicationOutput, error) {
+	out, err := s.humaKataIssue(ctx, &KataIssueInput{Ref: ref, Project: project})
+	if err != nil {
+		return nil, err
+	}
+	issue := out.Body
+	body := KataPublicationBody{
+		State: "complete", Project: issue.Project, ProjectUID: issue.ProjectUID, DestinationID: issue.DestinationID,
+		IssueUID: issue.UID, IssueShortID: issue.ShortID, IssueAuthor: issue.Author, IssueTeammate: issue.Teammate,
+		Roots: issue.Roots, Comments: issue.Comments,
+	}
+	if body.Roots == nil {
+		body.Roots = []KataRoot{}
+	}
+	if body.Comments == nil {
+		body.Comments = []KataComment{}
+	}
+	if issue.Envelope != nil {
+		body.ReviewUUID = issue.Envelope.ReviewUUID.String() //nolint:forbidigo // JSON response text boundary.
+		body.DocumentHash, body.Policy = issue.Envelope.DocumentHash, issue.Envelope.Policy
+	}
+	// Older servers and the plain-issue fallback cannot say whether every
+	// comment was returned.
+	if issue.CommentsComplete == nil || !*issue.CommentsComplete {
+		body.State, body.Message = "unavailable", "Kata comment completeness is unknown"
+	}
+	return &KataPublicationOutput{Body: body}, nil
 }
 
 func (s *Server) humaKataPublish(ctx context.Context, in *KataPublishInput) (*KataPublicationOutput, error) {

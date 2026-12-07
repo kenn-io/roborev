@@ -28,6 +28,14 @@ type fakeBackend struct {
 	listCommentsFn func(context.Context, CommentRef) ([]storage.Response, error)
 	getJobOutputFn func(context.Context, int64) (JobOutput, error)
 	searchFn       func(context.Context, SearchQuery) (storage.SearchResponse, error)
+	kataFn         func(context.Context, KataContextQuery) (map[string]any, error)
+}
+
+func (f *fakeBackend) GetKataContext(ctx context.Context, q KataContextQuery) (map[string]any, error) {
+	if f.kataFn == nil {
+		return nil, NewError(ErrorCodeNotFound, "review not found")
+	}
+	return f.kataFn(ctx, q)
 }
 
 func (f *fakeBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
@@ -147,8 +155,8 @@ func decodeText(t *testing.T, result *mcp.CallToolResult, out any) {
 	require.NoError(t, json.Unmarshal([]byte(text.Text), out))
 }
 
-// Base catalog: 19,684 bytes, plus 10% rounded up to the next 1,000 bytes.
-const toolCatalogBudget = 22_000
+// Base catalog: 22,629 bytes, plus 10% rounded up to the next 1,000 bytes.
+const toolCatalogBudget = 25_000
 
 func toolCatalogJSONSize(t *testing.T, value any) int {
 	t.Helper()
@@ -192,6 +200,7 @@ func TestRegisteredToolsAndGuidance(t *testing.T) {
 		"roborev_close_review",
 		"roborev_complete_fix",
 		"roborev_get_job_output",
+		"roborev_get_kata_context",
 		"roborev_get_review",
 		"roborev_list_branches",
 		"roborev_list_comments",
@@ -686,4 +695,19 @@ func TestGetJobOutputReportsAvailableLines(t *testing.T) {
 	assert.Equal(t, maxOutputLines+5, out.AvailableLines)
 	assert.Len(t, out.Lines, maxOutputLines)
 	assert.True(t, out.Truncated)
+}
+
+func TestGetKataContextPassesSelectorAndReturnsBody(t *testing.T) {
+	var got KataContextQuery
+	backend := &fakeBackend{kataFn: func(_ context.Context, q KataContextQuery) (map[string]any, error) {
+		got = q
+		return map[string]any{"state": "complete", "comments": []any{map[string]any{"author": "teammate", "body": "refuted"}}}, nil
+	}}
+	result := callTool(t, connectSession(t, backend), "roborev_get_kata_context", map[string]any{"issue": "12", "project": "reviews"})
+	require.False(t, result.IsError)
+	assert.Equal(t, KataContextQuery{Issue: "12", Project: "reviews"}, got)
+	var body map[string]any
+	decodeText(t, result, &body)
+	assert.Equal(t, "complete", body["state"])
+	assert.Equal(t, "refuted", body["comments"].([]any)[0].(map[string]any)["body"])
 }
