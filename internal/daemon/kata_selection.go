@@ -148,7 +148,7 @@ func selectKataPublication(ctx context.Context, cfg *config.Config, job *storage
 }
 
 func resolveKataSelection(ctx context.Context, cfg config.KataIntegrationConfig, seed storage.KataPublicationSeed) (string, error) {
-	client, err := kataSelectionClient(cfg)
+	client, err := kata.NewAPIClient("", cfg)
 	if err != nil {
 		return "", err
 	}
@@ -157,12 +157,6 @@ func resolveKataSelection(ctx context.Context, cfg config.KataIntegrationConfig,
 		return "", err
 	}
 	return project.UID, nil
-}
-
-// kataSelectionClient names no workspace: the daemon's own directory says
-// nothing about the reviewed repository, so the seed alone selects a project.
-func kataSelectionClient(cfg config.KataIntegrationConfig) (*kata.APIClient, error) {
-	return kata.NewAPIClient("", cfg)
 }
 
 // resolveKataSeed resolves a saved selection. A committed alias is the

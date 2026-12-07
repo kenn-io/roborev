@@ -157,7 +157,7 @@ func (p *kataPublisher) current(ctx context.Context, jobID int64, attempt *kataP
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, fmt.Errorf("%w: %w", kata.ErrAuthenticationRequired, err)
 	}
-	client, err := kataSelectionClient(selection.inputs.connection)
+	client, err := kata.NewAPIClient("", selection.inputs.connection)
 	if err != nil {
 		return nil, nil, nil, nil, zero, nil, err
 	}
@@ -505,7 +505,7 @@ func (p *kataPublisher) inspectPublication(ctx context.Context, record *storage.
 	if seed == nil && !missingCheckout {
 		client, err = kata.NewAPIClient(checkout, cfg.Integrations.Kata)
 	} else {
-		client, err = kataSelectionClient(cfg.Integrations.Kata)
+		client, err = kata.NewAPIClient("", cfg.Integrations.Kata)
 	}
 	if err != nil {
 		return nil, err
