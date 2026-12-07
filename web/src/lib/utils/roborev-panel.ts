@@ -87,17 +87,6 @@ export function panelCostUsd(
   let total = ownCost ?? 0;
   let hasAnyCost = ownCost !== null;
 
-  if (members !== undefined) {
-    for (const member of members) {
-      const memberCost = parseCostUsd(member.token_usage);
-      if (memberCost !== null) {
-        total += memberCost;
-        hasAnyCost = true;
-      }
-    }
-    return hasAnyCost ? total : null;
-  }
-
   const summary = job.panel_summary;
   if (
     summary &&
@@ -106,7 +95,13 @@ export function panelCostUsd(
   ) {
     return total + (summary.members_cost_usd ?? 0);
   }
-
+  for (const member of members ?? []) {
+    const memberCost = parseCostUsd(member.token_usage);
+    if (memberCost !== null) {
+      total += memberCost;
+      hasAnyCost = true;
+    }
+  }
   return hasAnyCost ? total : null;
 }
 

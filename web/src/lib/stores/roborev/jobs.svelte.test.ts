@@ -71,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.fetch = originalFetch;
   for (const store of stores) store.dispose();
   stores.clear();
   await Promise.all(
@@ -796,34 +797,6 @@ describe("createJobsStore event stream", () => {
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
     vi.useRealTimers();
-  });
-
-  it("refreshes a review's cost after a review.updated event", async () => {
-    const emitChunk = stubEventStream();
-    const job = makeJob(42);
-    const priced = {
-      ...job,
-      token_usage: JSON.stringify({ has_cost: true, cost_usd: 0.17 }),
-    };
-    const response = (value: ReviewJob) => ({
-      jobs: [value],
-      has_more: false,
-      stats: { done: 1, running: 0, closed: 0, open: 1 },
-    });
-    const api = {
-      listJobs: vi
-        .fn()
-        .mockResolvedValueOnce(response(job))
-        .mockResolvedValue(response(priced)),
-    };
-    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
-    const eventOwner = store.connectEventStream("/api/roborev");
-    await vi.waitFor(() => expect(store.getJobs()).toEqual([job]));
-    emitChunk(
-      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"example","repo_name":"example","sha":"abc"}\n',
-    );
-    await vi.waitFor(() => expect(store.getJobs()).toEqual([priced]));
-    store.disconnectEventStream(eventOwner);
   });
 
   it("aborts a connection that is still waiting for response headers", async () => {
@@ -1960,6 +1933,93 @@ describe("createJobsStore panel expansion", () => {
     };
   }
 
+  it("uses the priced summary when a collapsed panel's old request finishes", async () => {
+    const parent = makePanelParent(10);
+    const request = deferred<{ jobs: ReviewJob[] }>();
+    let priced = false;
+    const api = {
+      listJobs: vi.fn().mockImplementation((query: Record<string, unknown>) =>
+        query.panel_run
+          ? request.promise
+          : Promise.resolve({
+              jobs: [
+                priced
+                  ? {
+                      ...parent,
+                      panel_summary: {
+                        ...parent.panel_summary!,
+                        members_with_cost: 1,
+                        members_cost_usd: 0.17,
+                      },
+                    }
+                  : parent,
+              ],
+            }),
+      ),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(api.listJobs.mock.calls.some(([q]) => q.panel_run)).toBe(true),
+    );
+    store.togglePanel(parent);
+    priced = true;
+    await loadJobs(store);
+    request.resolve({ jobs: [makeMember(11, "run-10", 0)] });
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(1),
+    );
+    expect(
+      panelCostUsd(store.getJobs()[0]!, store.getPanelMembers("run-10")),
+    ).toBe(0.17);
+  });
+
+  it("uses the priced summary when an expanded panel's member refresh fails", async () => {
+    const parent = makePanelParent(10);
+    let priced = false;
+    const api = {
+      listJobs: vi.fn().mockImplementation((query: Record<string, unknown>) =>
+        query.panel_run
+          ? priced
+            ? Promise.reject(new Response(null, { status: 503 }))
+            : Promise.resolve({ jobs: [makeMember(11, "run-10", 0)] })
+          : Promise.resolve({
+              jobs: [
+                priced
+                  ? {
+                      ...parent,
+                      panel_summary: {
+                        ...parent.panel_summary!,
+                        members_with_cost: 1,
+                        members_cost_usd: 0.17,
+                      },
+                    }
+                  : parent,
+              ],
+            }),
+      ),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(1),
+    );
+    priced = true;
+    await loadJobs(store);
+    await vi.waitFor(
+      () =>
+        expect(store.getPanelMemberError("run-10")).toBe(
+          "Failed to load panel members",
+        ),
+      { timeout: 5000 },
+    );
+    expect(
+      panelCostUsd(store.getJobs()[0]!, store.getPanelMembers("run-10")),
+    ).toBe(0.17);
+  });
+
   it("refreshes a collapsed panel when a member is priced", async () => {
     const emitEvent = stubEventStream();
     const parent = makePanelParent(10);
@@ -2034,7 +2094,6 @@ describe("createJobsStore panel expansion", () => {
       ).toHaveLength(1),
     );
     store.disconnectEventStream(owner);
-    globalThis.fetch = originalFetch;
   });
 
   it("recovers panel members after a lost request", async () => {

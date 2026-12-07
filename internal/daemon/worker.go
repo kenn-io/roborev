@@ -195,6 +195,7 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 			}
 			event := eventForJob("review.updated", job, jobID)
 			event.SuppressHooks = true
+			event.StreamOnly = true
 			broadcaster.Broadcast(event)
 		})
 	}
