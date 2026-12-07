@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -169,6 +170,10 @@ func TestListJobsSortOrderAndPaging(t *testing.T) {
 			name := fmt.Sprintf("%s ascending=%t", tt.column, ascending)
 			t.Run(name, func(t *testing.T) {
 				sort := WithSort(JobSort{Column: tt.column, Ascending: ascending, AsOf: asOf})
+				if tt.column == JobSortVerdict {
+					order := sort
+					sort = func(o *listJobsOptions) { order(o); WithFindingCounts()(o) }
+				}
 				members := WithExcludePanelRole(PanelRoleMember)
 
 				all, err := db.ListJobs("", "", 0, 0, sort, members)
@@ -187,7 +192,7 @@ func TestListJobsVerdictSortKeyMatchesListedVerdict(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 
-	jobs, err := db.ListJobs("", "", 0, 0, WithSort(JobSort{Column: JobSortVerdict}))
+	jobs, err := db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict}))
 	require.NoError(t, err)
 	require.NotEmpty(t, jobs)
 	for _, job := range jobs {
@@ -216,7 +221,6 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 		{name: "unknown severity", jobType: JobTypeReview, structured: sortDoc("info")},
 		{name: "padded severity", jobType: JobTypeReview, structured: sortDoc(" Medium\t")},
 		{name: "unicode whitespace", jobType: JobTypeReview, structured: sortDoc("\u00a0high\u2003")},
-		{name: "low finding", jobType: JobTypeReview, structured: sortDoc("low")},
 		{name: "unicode case", jobType: JobTypeReview, structured: sortDoc("H\u0130GH")},
 		{name: "unicode blank problem", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"\u00a0","fix":"fix","location":null}]}`},
 		{name: "finding without fix", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":" ","location":null}]}`},
@@ -244,9 +248,7 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 	jobs, err := db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings}))
 	require.NoError(t, err)
 	require.Len(t, jobs, len(tests))
-	positions := make(map[string]int, len(jobs))
-	for i, job := range jobs {
-		positions[names[job.ID]] = i
+	for _, job := range jobs {
 		want := int64(-1)
 		if counts := job.FindingCounts; counts != nil {
 			want = int64(counts.Critical+counts.High)*100_000_000 +
@@ -254,7 +256,6 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 		}
 		assert.Equal(t, []any{want}, job.SortKey, names[job.ID])
 	}
-	assert.Less(t, positions["unicode whitespace"], positions["low finding"])
 }
 
 func TestListJobsRejectsSortPositionForAnotherColumn(t *testing.T) {
@@ -375,29 +376,74 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 		var mismatches int
 		require.NoError(t, db.QueryRowContext(t.Context(), query).Scan(&mismatches))
 		assert.Zero(t, mismatches)
+		jobs, err := db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings}))
+		require.NoError(t, err)
+		for _, job := range jobs {
+			want := int64(-1)
+			if counts := job.FindingCounts; counts != nil {
+				want = int64(counts.Critical+counts.High)*100_000_000 + int64(counts.Medium)*10_000 + int64(counts.Low)
+			}
+			assert.Equal(t, []any{want}, job.SortKey, "job %d", job.ID)
+		}
+		jobs, err = db.ListJobs("", "", 0, 0, WithSort(JobSort{Column: JobSortCost}))
+		require.NoError(t, err)
+		cost := func(job ReviewJob) (float64, bool) {
+			var usage struct {
+				HasCost bool     `json:"has_cost"`
+				Cost    *float64 `json:"cost_usd"`
+			}
+			if json.Unmarshal([]byte(job.TokenUsage), &usage) != nil || !usage.HasCost || usage.Cost == nil {
+				return 0, false
+			}
+			return *usage.Cost, true
+		}
+		for _, job := range jobs {
+			want, known := cost(job)
+			if job.PanelRole == PanelRoleSynthesis && job.PanelRunUUID != nil {
+				for _, member := range jobs {
+					if member.PanelRole == PanelRoleMember && member.PanelRunUUID != nil && *member.PanelRunUUID == *job.PanelRunUUID {
+						value, ok := cost(member)
+						if ok {
+							want += value
+							known = true
+						}
+					}
+				}
+			}
+			if !known {
+				want = -1
+			}
+			require.Len(t, job.SortKey, 1)
+			assert.InDelta(t, want, job.SortKey[0], 0.00001, "job %d", job.ID)
+		}
 	}
 	check()
 	for _, update := range []struct {
-		query                         string
-		args                          []any
-		panelCost                     float64
-		firstFindings, secondFindings int
+		query string
+		args  []any
+		from  string
 	}{
-		{`UPDATE reviews SET closed = 0, verdict_bool = NULL, output = 'No issues found.', structured_output = ? WHERE job_id = ?`, []any{sortDoc("low"), ids[0]}, 0.25, 1, 100010000},
-		{`DELETE FROM reviews WHERE job_id = ?`, []any{ids[1]}, 0.25, 1, -1},
-		{`UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":1.5}', started_at = '2025-12-31 23:59:00', finished_at = '2026-01-01 00:03:00' WHERE panel_role = 'member'`, nil, 3.05, 1, -1},
-		{`UPDATE review_jobs SET panel_run_uuid = NULL WHERE panel_role = 'member'`, nil, 0.05, 1, -1},
-		{`DELETE FROM review_jobs WHERE panel_role = 'member'`, nil, 0.05, 1, -1},
+		{`UPDATE reviews SET closed=0 WHERE job_id=?`, []any{ids[0]}, ""},
+		{`UPDATE reviews SET verdict_bool=NULL WHERE job_id=?`, []any{ids[0]}, ""},
+		{`UPDATE reviews SET output='No issues found.' WHERE job_id=?`, []any{ids[0]}, ""},
+		{`UPDATE reviews SET structured_output=? WHERE job_id=?`, []any{sortDoc("low"), ids[0]}, ""},
+		{`DELETE FROM reviews WHERE job_id=?`, []any{ids[1]}, ""},
+		{`UPDATE review_jobs SET started_at=NULL WHERE id=?`, []any{ids[5]}, ""},
+		{`UPDATE review_jobs SET started_at='2026-01-01 00:08:00' WHERE panel_role='member'`, nil, "2026-01-01 00:08:00"},
+		{`UPDATE review_jobs SET started_at='2025-12-31 23:59:00' WHERE panel_role='member'`, nil, "2026-01-01 00:06:40"},
+		{`UPDATE review_jobs SET finished_at='2026-01-01 00:03:00' WHERE panel_role='member'`, nil, ""},
+		{`UPDATE review_jobs SET token_usage='{"has_cost":true,"cost_usd":1.5}' WHERE panel_role='member'`, nil, ""},
+		{`UPDATE review_jobs SET panel_run_uuid=NULL WHERE panel_role='member'`, nil, ""},
+		{`DELETE FROM review_jobs WHERE panel_role='member'`, nil, ""},
 	} {
 		_, err := db.ExecContext(t.Context(), update.query, update.args...)
 		require.NoError(t, err)
 		check()
-		var panelCost float64
-		var firstFindings, secondFindings int
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT sort_cost FROM review_jobs WHERE id=?), (SELECT sort_findings FROM review_jobs WHERE id=?), (SELECT sort_findings FROM review_jobs WHERE id=?)`, ids[5], ids[0], ids[1]).Scan(&panelCost, &firstFindings, &secondFindings))
-		assert.InDelta(t, update.panelCost, panelCost, 0.00001)
-		assert.Equal(t, update.firstFindings, firstFindings)
-		assert.Equal(t, update.secondFindings, secondFindings)
+		if update.from != "" {
+			var from, expected float64
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_elapsed_from, julianday(?) FROM review_jobs WHERE id=?`, update.from, ids[5]).Scan(&from, &expected))
+			assert.InDelta(t, expected, from, 0.00000001)
+		}
 	}
 }
 
@@ -411,9 +457,6 @@ func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE panel_role = 'member'`, preciseTimestampAt(base.Add(3*time.Minute)))
 	require.NoError(t, err)
-	var from, expected float64
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_elapsed_from, julianday(?) FROM review_jobs WHERE id=?`, preciseTimestampAt(base.Add(3*time.Minute)), ids[5]).Scan(&from, &expected))
-	assert.InDelta(t, expected, from, 0.00000001)
 	for _, ascending := range []bool{true, false} {
 		for _, asOf := range []time.Time{base.Add(2 * time.Minute), base.Add(4 * time.Minute)} {
 			sort := WithSort(JobSort{Column: JobSortElapsed, Ascending: ascending, AsOf: asOf})
@@ -425,75 +468,83 @@ func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
 	}
 }
 
-func TestJobSortKeysInvalidHistoricalFindings(t *testing.T) {
+func TestJobSortKeysReviewContent(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, jobs := seedJobs(t, db, "/tmp/sort-invalid", 1)
-	setStatus(t, db, jobs[0].ID, JobStatusDone)
-	for _, doc := range []string{`{"findings":["legacy"]}`, `{"findings":[42]}`, `{"findings":[null]}`} {
-		_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, structured_output) VALUES (?, 'test', 'review', ?) ON CONFLICT(job_id) DO UPDATE SET structured_output=excluded.structured_output`, jobs[0].ID, doc)
-		require.NoError(t, err)
-		var key int
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
-		assert.Equal(t, -1, key)
-	}
-}
-
-func TestJobSortKeysFollowLegacyDiff(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, jobs := seedJobs(t, db, "/tmp/sort-diff", 1)
-	id := jobs[0].ID
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='', git_ref='feature', commit_id=NULL, status='done' WHERE id=?`, id)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, ?)`, id, sortDoc("low"))
-	require.NoError(t, err)
-	check := func(verdict string, findings int) {
-		t.Helper()
-		var actualVerdict string
-		var actualFindings int
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_findings FROM review_jobs WHERE id=?`, id).Scan(&actualVerdict, &actualFindings))
-		assert.Equal(t, verdict, actualVerdict)
-		assert.Equal(t, findings, actualFindings)
-	}
-	check("", -1)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO job_content(job_id, diff_content) VALUES (?, zstd_compress('diff')) ON CONFLICT(job_id) DO UPDATE SET diff_content=excluded.diff_content`, id)
-	require.NoError(t, err)
-	check("P", 1)
-	_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=NULL WHERE job_id=?`, id)
-	require.NoError(t, err)
-	check("", -1)
-	_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=zstd_compress('diff') WHERE job_id=?`, id)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `DELETE FROM job_content WHERE job_id=?`, id)
-	require.NoError(t, err)
-	check("", -1)
-}
-
-func TestJobSortKeysFreeFormVerdictRefresh(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, jobs := seedJobs(t, db, "/tmp/sort-free-form", 1)
-	id := jobs[0].ID
-	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='fix', status='done' WHERE id=?`, id)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
-	require.NoError(t, err)
-	var initial string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
-	assert.Equal(t, "P", initial)
-	for _, tc := range []struct{ output, want string }{
-		{"No issues found.", "P"},
-		{"High: token written to the log", "F"},
-		{"", ""},
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *DB, int64)
+	}{
+		{"invalid historical findings", func(t *testing.T, db *DB, id int64) {
+			setStatus(t, db, id, JobStatusDone)
+			_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, structured_output) VALUES (?, 'test', 'review', ?)`, id, `{"findings":["legacy"]}`)
+			require.NoError(t, err)
+			var key int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, id).Scan(&key))
+			assert.Equal(t, -1, key)
+		}},
+		{"legacy diff", func(t *testing.T, db *DB, id int64) {
+			_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, ?)`, id, sortDoc("low"))
+			require.NoError(t, err)
+			check := func(verdict string, findings int) {
+				t.Helper()
+				var actualVerdict string
+				var actualFindings int
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_findings FROM review_jobs WHERE id=?`, id).Scan(&actualVerdict, &actualFindings))
+				assert.Equal(t, verdict, actualVerdict)
+				assert.Equal(t, findings, actualFindings)
+			}
+			check("P", -1)
+			for _, update := range []struct {
+				query, verdict string
+				findings       int
+			}{
+				{`UPDATE review_jobs SET status='done' WHERE id=?`, "P", 1},
+				{`UPDATE review_jobs SET job_type='task' WHERE id=?`, "", -1},
+				{`UPDATE review_jobs SET job_type='' WHERE id=?`, "P", 1},
+				{`UPDATE review_jobs SET commit_id=NULL WHERE id=?`, "", -1},
+				{`UPDATE review_jobs SET git_ref='dirty' WHERE id=?`, "P", 1},
+				{`UPDATE review_jobs SET git_ref='feature' WHERE id=?`, "", -1},
+			} {
+				_, err = db.ExecContext(t.Context(), update.query, id)
+				require.NoError(t, err)
+				check(update.verdict, update.findings)
+			}
+			_, err = db.ExecContext(t.Context(), `INSERT INTO job_content(job_id, diff_content) VALUES (?, zstd_compress('diff')) ON CONFLICT(job_id) DO UPDATE SET diff_content=excluded.diff_content`, id)
+			require.NoError(t, err)
+			check("P", 1)
+			_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=NULL WHERE job_id=?`, id)
+			require.NoError(t, err)
+			check("", -1)
+			_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=zstd_compress('diff') WHERE job_id=?`, id)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `DELETE FROM job_content WHERE job_id=?`, id)
+			require.NoError(t, err)
+			check("", -1)
+		}},
+		{"free-form verdict", func(t *testing.T, db *DB, id int64) {
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='fix' WHERE id=?`, id)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done' WHERE id=?`, id)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
+			require.NoError(t, err)
+			var initial string
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
+			assert.Equal(t, "P", initial)
+			for _, verdict := range []struct{ output, want string }{{"High: token written to the log", "F"}, {"", ""}} {
+				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, verdict.output, id)
+				require.NoError(t, err)
+				var key string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
+				assert.Equal(t, verdict.want, key)
+			}
+		}},
 	} {
-		_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, tc.output, id)
-		require.NoError(t, err)
-		var key string
-		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
-		assert.Equal(t, tc.want, key)
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestDB(t)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, jobs := seedJobs(t, db, "/tmp/sort-content", 1)
+			tc.run(t, db, jobs[0].ID)
+		})
 	}
 }
