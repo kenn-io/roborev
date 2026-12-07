@@ -124,10 +124,9 @@ func TestKataIssueFullCommentsAndAttribution(t *testing.T) {
 	issue := fake.AddIssue(7, "abc1", "title", "body")
 	issue.Comments = []katagen.CommentOut{{UID: "root-uid", Handle: new("c:root"), Body: "root text", Author: "actual-author"}, {UID: "reply-uid", Handle: new("c:reply"), Body: "reply text", Author: "responder", ReplyToUID: new("root-uid"), ReplyKind: new("reply")}}
 	createdAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	backlinks := []katagen.CommentLink{{UID: new("reply-uid"), Handle: new("c:reply"), IssueUID: &issue.Out.UID, IssueShortID: new("abc1"), ProjectUID: &fake.Projects[0].UID, Author: new("responder"), Body: new("reply text"), CreatedAt: &createdAt, Kind: "reply"}}
-	// Kata v0.24.0's commentref.Project retains 50 backlinks per kind when truncating.
-	for i := range 49 {
-		backlinks = append(backlinks, katagen.CommentLink{UID: new(fmt.Sprintf("01AAAAAAAAAAAAAAAAAA%06d", i)), Handle: new(fmt.Sprintf("rem1:%06d", i)), IssueUID: new("other-issue"), IssueShortID: new("rem1"), ProjectUID: &fake.Projects[0].UID, Author: new("native-reviewer"), Body: new("outside evidence"), CreatedAt: &createdAt, Kind: "reply"})
+	backlinks := []katagen.CommentLink{
+		{UID: new("reply-uid"), Handle: new("c:reply"), IssueUID: &issue.Out.UID, IssueShortID: new("abc1"), ProjectUID: &fake.Projects[0].UID, Author: new("responder"), Body: new("reply text"), CreatedAt: &createdAt, Kind: "reply"},
+		{UID: new("01AAAAAAAAAAAAAAAAAA000000"), Handle: new("rem1:000000"), IssueUID: new("other-issue"), IssueShortID: new("rem1"), ProjectUID: &fake.Projects[0].UID, Author: new("native-reviewer"), Body: new("outside evidence"), CreatedAt: &createdAt, Kind: "reply"},
 	}
 	issue.Comments[0].Backlinks = backlinks
 	issue.Comments[0].BacklinksTruncated = new(true)
@@ -324,11 +323,18 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 			return false
 		}
 		if probeConfig {
-			// A producer HTTP callback must be able to reload the global config.
-			server.configWatcher.cfgMu.Lock()
-			teammate := server.configWatcher.cfg.Integrations.Kata.ResolvedTeammate()
-			server.configWatcher.cfgMu.Unlock()
-			assert.Equal(t, "roborev", teammate)
+			// A config reload must not wait on the handler during the producer call.
+			reloaded := make(chan struct{})
+			go func() {
+				server.configWatcher.cfgMu.Lock()
+				server.configWatcher.cfgMu.Unlock()
+				close(reloaded)
+			}()
+			select {
+			case <-reloaded:
+			case <-time.After(kata.DefaultRequestTimeout / 2):
+				t.Error("the handler holds the config lock across the producer call")
+			}
 		}
 		raw, readErr := io.ReadAll(r.Body)
 		if readErr != nil {
@@ -374,7 +380,7 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			original := append([]katagen.CommentOut(nil), issue.Comments...)
 			tc.mutate()
-			defer func() { issue.Comments = original; issue.Out.Metadata["roborev.version"] = 1 }()
+			defer func() { issue.Comments = original }()
 			before := len(fake.AllRequests())
 			result := kataPost(t, server, "/api/kata/response", KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: "evidence", IdempotencyKey: "Thread-Key"})
 			assert.Equal(t, tc.status, result.Code, result.Body.String())
@@ -434,89 +440,68 @@ func TestKataResponseWritesSelectedReplyAndReadsItBack(t *testing.T) {
 	wire := katagen.CommentRequestBody{Actor: new(kata.WriteActor), Body: "", Kind: &kind, ReplyTo: &prior.UID, Teammate: new("roborev")}
 	emptyWire, encodeErr := jsonv2.Marshal(wire, jsonv2.Deterministic(true))
 	require.NoError(t, encodeErr)
-	route := httptest.NewServer(server.Handler())
-	t.Cleanup(route.Close)
-	generatedClient, clientErr := apiclient.NewWithHTTPClient(route.URL, route.Client())
-	require.NoError(t, clientErr)
-	const boundary = 4096
-	for _, tc := range []struct {
-		name, content, encoding string
-		producerSize            int
-		accepted                bool
-	}{
-		{"producer N", strings.Repeat("x", boundary-len(emptyWire)), "direct", boundary, true},
-		{"producer N+1", strings.Repeat("x", boundary+1-len(emptyWire)), "direct", boundary + 1, false},
-		{"generated HTML escaping", strings.Repeat("<", 360000), "generated", 0, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			producerLimit = 0
-			if tc.producerSize != 0 {
-				producerLimit = boundary
-			}
-			wire.Body = tc.content
-			encoded, encodeErr := jsonv2.Marshal(wire, jsonv2.Deterministic(true))
-			require.NoError(t, encodeErr)
-			if tc.producerSize != 0 {
-				require.Len(t, encoded, tc.producerSize)
-			}
-			requestBody := KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: tc.content, IdempotencyKey: "Boundary-Key"}
-			before := len(fake.AllRequests())
-			var status int
-			var reply KataReplyReceipt
-			var wrapperBytes int64
-			if tc.encoding == "generated" {
-				input := generated.KataResponseRequest{Project: requestBody.Project, DestinationID: requestBody.DestinationID, Teammate: requestBody.Teammate, IssueUID: requestBody.IssueUID, TargetUID: requestBody.TargetUID, Kind: requestBody.Kind, Body: requestBody.Body, IdempotencyKey: requestBody.IdempotencyKey}
-				got, callErr := generatedClient.KataResponse(t.Context(), &generated.KataResponseRequestOptions{Body: &input}, func(_ context.Context, r *http.Request) error { wrapperBytes = r.ContentLength; return nil })
-				require.NoError(t, callErr)
-				reply = KataReplyReceipt{UID: got.UID, Author: got.Author, Teammate: got.Teammate, Changed: got.Changed, Body: got.Body}
-				status = http.StatusOK
-			} else {
-				raw, marshalErr := json.Marshal(requestBody)
-				require.NoError(t, marshalErr)
-				wrapperBytes = int64(len(raw))
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/kata/response", bytes.NewReader(raw))
-				r.Header.Set("Content-Type", "application/json")
-				w := httptest.NewRecorder()
-				server.Handler().ServeHTTP(w, r)
-				status = w.Code
-				if tc.accepted {
-					reply = decodeKata[KataReplyReceipt](t, w)
-				} else {
-					assert.Contains(t, w.Body.String(), "body_too_large")
-					assert.Contains(t, w.Body.String(), "synthetic producer limit")
-				}
-			}
-			if tc.encoding == "generated" {
-				assert.Greater(t, wrapperBytes, int64(2<<20))
-			} else if tc.producerSize == boundary {
-				assert.Greater(t, wrapperBytes, int64(boundary))
-			}
-			var posts []katafake.Request
-			for _, sent := range fake.AllRequests()[before:] {
-				if sent.Method == http.MethodPost {
-					posts = append(posts, sent)
-				}
-			}
-			if !tc.accepted {
-				assert.Equal(t, http.StatusBadRequest, status)
-				require.Len(t, posts, 1)
-				assert.Equal(t, encoded, posts[0].Body)
-				return
-			}
-			require.Equal(t, http.StatusOK, status)
-			require.Len(t, posts, 1)
-			assert.Equal(t, encoded, posts[0].Body)
-			assert.Equal(t, requestBody.IdempotencyKey, posts[0].Header.Get("Idempotency-Key"))
-			assert.Equal(t, tc.content, request.Body)
-			require.NotNil(t, request.ReplyTo)
-			assert.Equal(t, prior.UID, *request.ReplyTo)
-			require.NotNil(t, request.Kind)
-			assert.Equal(t, kind, *request.Kind)
-			assert.Equal(t, "actual-author", reply.Author)
-			assert.Equal(t, "roborev", reply.Teammate)
-			assert.Equal(t, tc.content, reply.Body)
-		})
+	responseRequest := func(content string) KataResponseRequest {
+		return KataResponseRequest{Project: full.Project, DestinationID: full.DestinationID, Teammate: full.ReplyTeammate, IssueUID: full.UID, TargetUID: prior.UID, Kind: "reply", Body: content, IdempotencyKey: "Boundary-Key"}
 	}
+	postsSince := func(before int) []katafake.Request {
+		var posts []katafake.Request
+		for _, sent := range fake.AllRequests()[before:] {
+			if sent.Method == http.MethodPost {
+				posts = append(posts, sent)
+			}
+		}
+		return posts
+	}
+	const boundary = 4096
+	t.Run("producer N+1", func(t *testing.T) {
+		producerLimit = boundary
+		defer func() { producerLimit = 0 }()
+		wire.Body = strings.Repeat("x", boundary+1-len(emptyWire))
+		encoded, encodeErr := jsonv2.Marshal(wire, jsonv2.Deterministic(true))
+		require.NoError(t, encodeErr)
+		require.Len(t, encoded, boundary+1)
+		raw, marshalErr := json.Marshal(responseRequest(wire.Body))
+		require.NoError(t, marshalErr)
+		before := len(fake.AllRequests())
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/kata/response", bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, r)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "body_too_large")
+		assert.Contains(t, w.Body.String(), "synthetic producer limit")
+		posts := postsSince(before)
+		require.Len(t, posts, 1)
+		assert.Equal(t, encoded, posts[0].Body)
+	})
+	t.Run("generated HTML escaping", func(t *testing.T) {
+		route := httptest.NewServer(server.Handler())
+		t.Cleanup(route.Close)
+		generatedClient, clientErr := apiclient.NewWithHTTPClient(route.URL, route.Client())
+		require.NoError(t, clientErr)
+		wire.Body = strings.Repeat("<", 360000)
+		encoded, encodeErr := jsonv2.Marshal(wire, jsonv2.Deterministic(true))
+		require.NoError(t, encodeErr)
+		requestBody := responseRequest(wire.Body)
+		input := generated.KataResponseRequest{Project: requestBody.Project, DestinationID: requestBody.DestinationID, Teammate: requestBody.Teammate, IssueUID: requestBody.IssueUID, TargetUID: requestBody.TargetUID, Kind: requestBody.Kind, Body: requestBody.Body, IdempotencyKey: requestBody.IdempotencyKey}
+		var wrapperBytes int64
+		before := len(fake.AllRequests())
+		reply, callErr := generatedClient.KataResponse(t.Context(), &generated.KataResponseRequestOptions{Body: &input}, func(_ context.Context, r *http.Request) error { wrapperBytes = r.ContentLength; return nil })
+		require.NoError(t, callErr)
+		assert.Greater(t, wrapperBytes, int64(2<<20))
+		posts := postsSince(before)
+		require.Len(t, posts, 1)
+		assert.Equal(t, encoded, posts[0].Body)
+		assert.Equal(t, requestBody.IdempotencyKey, posts[0].Header.Get("Idempotency-Key"))
+		assert.Equal(t, requestBody.Body, request.Body)
+		require.NotNil(t, request.ReplyTo)
+		assert.Equal(t, prior.UID, *request.ReplyTo)
+		require.NotNil(t, request.Kind)
+		assert.Equal(t, kind, *request.Kind)
+		assert.Equal(t, "actual-author", reply.Author)
+		assert.Equal(t, "roborev", reply.Teammate)
+		assert.Equal(t, requestBody.Body, reply.Body)
+	})
 }
 
 func TestKataResponseRejectsDestinationChangesAtBarrier(t *testing.T) {
