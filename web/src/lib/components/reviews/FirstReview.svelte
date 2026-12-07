@@ -452,7 +452,7 @@
         To review the latest commit, run this in the repository on the computer
         hosting this page:
       </p>
-      <CopyCommand command="roborev review" width="fit" />
+      <CopyCommand command="roborev review" />
     {/if}
     <nav class="docs" aria-label="Documentation">
       <a

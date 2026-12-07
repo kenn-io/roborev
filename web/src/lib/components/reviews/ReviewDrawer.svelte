@@ -471,12 +471,7 @@
   }
 
   @container (max-height: 15rem) {
-    :global(.review-drawer .kit-bottom-dock__header),
-    :global(.review-drawer .kit-bottom-dock__footer) {
-      padding-block: 2px;
-    }
-
-    .review-header-content .tab {
+    :global(.review-drawer .kit-bottom-dock__header) {
       padding-block: 2px;
     }
   }
@@ -543,11 +538,6 @@
     min-height: 0;
   }
 
-  .command-frame:has(:global(.kit-copy-command__row:focus-visible)) {
-    outline: var(--focus-ring);
-    outline-offset: -2px;
-  }
-
   .command-scroll {
     max-height: min(6rem, 100%);
     overflow-y: auto;
@@ -555,10 +545,6 @@
 
   .command-line :global(.kit-copy-command) {
     overflow: clip;
-  }
-
-  .command-line :global(.kit-copy-command__row:focus-visible) {
-    outline: none;
   }
 
   .command-line :global(.kit-copy-command__status) {

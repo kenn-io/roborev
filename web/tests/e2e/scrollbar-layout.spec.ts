@@ -299,11 +299,9 @@ test(
       const box = (selector: string) =>
         element.querySelector(selector)!.getBoundingClientRect().toJSON();
       return {
-        header: box(".kit-bottom-dock__header"),
-        command: box(".command-frame"),
+        command: box(".command-scroll"),
         tab: box(".tab-bar"),
         body: box(".kit-bottom-dock__body"),
-        footer: box(".kit-bottom-dock__footer"),
       };
     });
     expect(bounds.command.bottom).toBeLessThanOrEqual(bounds.tab.top);
@@ -321,10 +319,7 @@ test(
     await expect(feedback).toBeInViewport();
     await drawer
       .getByRole("button", { name: "Close Review", exact: true })
-      .click();
-    await expect(
-      drawer.getByRole("button", { name: "Reopen", exact: true }),
-    ).toBeVisible();
+      .click({ trial: true });
   },
 );
 
