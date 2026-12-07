@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	gen "go.kenn.io/kata/pkg/client/generated"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 )
 
@@ -182,6 +183,8 @@ type KataIssue struct {
 	UID              string                    `json:"uid,omitempty"`
 	Author           string                    `json:"author,omitempty"`
 	Teammate         *string                   `json:"teammate,omitempty"`
+	Project          string                    `json:"project,omitempty"`
+	ReplyTeammate    string                    `json:"reply_teammate,omitempty"`
 	ProjectUID       string                    `json:"project_uid,omitempty"`
 	DestinationID    string                    `json:"destination_id,omitempty"`
 	Metadata         map[string]any            `json:"metadata,omitempty"`
@@ -223,6 +226,23 @@ func kataProxyError(err error) error {
 	return huma.NewError(http.StatusBadGateway, "the daemon could not complete the Kata request: "+err.Error())
 }
 
+func kataConnectionDisabled() error {
+	return huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
+}
+
+// kataProxyClient builds the daemon's Kata client from one config snapshot, so
+// a caller can compare the same snapshot before it writes.
+func kataProxyClient(cfg config.KataIntegrationConfig) (*kata.APIClient, error) {
+	if !cfg.Enabled {
+		return nil, kataConnectionDisabled()
+	}
+	client, err := kata.NewAPIClient("", cfg)
+	if err != nil {
+		return nil, huma.NewError(http.StatusBadGateway, "the Kata connection is misconfigured: "+err.Error())
+	}
+	return client, nil
+}
+
 func kataIssueFromClient(issue kata.Issue) KataIssue {
 	return KataIssue{
 		ShortID: issue.ShortID, QualifiedID: issue.QualifiedID, Title: issue.Title, Body: issue.Body,
@@ -257,7 +277,7 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	}
 	cfg := s.configWatcher.Config().Integrations.Kata
 	if !cfg.Enabled {
-		return nil, huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
+		return nil, kataConnectionDisabled()
 	}
 	if project == "" && !strings.Contains(ref, "#") {
 		project = strings.TrimSpace(cfg.DefaultProject)
@@ -265,9 +285,9 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	if project != "" && !strings.Contains(ref, "#") {
 		ref = project + "#" + ref
 	}
-	client, err := kata.NewAPIClient("", cfg)
+	client, err := kataProxyClient(cfg)
 	if err != nil {
-		return nil, huma.NewError(http.StatusBadGateway, "the Kata connection is misconfigured: "+err.Error())
+		return nil, err
 	}
 	projectName := project
 	issueRef := ref
@@ -294,6 +314,8 @@ func (s *Server) humaKataIssue(ctx context.Context, in *KataIssueInput) (*KataIs
 	}
 	result := kataIssueFromClient(full.Legacy)
 	result.UID = full.Issue.UID
+	result.Project = destination.Name
+	result.ReplyTeammate = cfg.ResolvedTeammate()
 	result.Author, result.Teammate = full.Issue.Author, full.Issue.Teammate
 	result.ProjectUID = destination.UID
 	result.DestinationID = kataDestinationID(client.PublicationEndpoint(), destination.UID)

@@ -48,7 +48,7 @@ func (s *Server) humaKataResponse(ctx context.Context, in *KataResponseInput) (*
 	if req.Teammate != cfg.ResolvedTeammate() {
 		return nil, huma.Error409Conflict("Kata teammate changed; inspect the thread before retrying")
 	}
-	client, err := kataProxyClientFor(cfg, nil)
+	client, err := kataProxyClient(cfg)
 	if err != nil {
 		return nil, err
 	}

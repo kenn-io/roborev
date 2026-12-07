@@ -56,7 +56,7 @@ func TestDoctorKataStatesFromTheDaemon(t *testing.T) {
 		wantFix    string
 	}{
 		{"ready", ready, doctorOK, []string{`project "reviews"`, "v0.19.0", "server stores typed replies"}, ""},
-		{"older server", func() daemon.KataStatusBody {
+		{"older server", func() daemon.DoctorKataConnection {
 			s := ready
 			s.APISchemaVersion = "0.27.0"
 			return s

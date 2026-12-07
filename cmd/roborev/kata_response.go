@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"uuid"
 
+	oapiruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/internal/daemon"
@@ -59,9 +60,9 @@ func kataResponseCmd() *cobra.Command {
 		}
 		ep := getDaemonEndpoint()
 		api := ep.APIClient(0)
-		query, err := kataShowQuery(cmd.Context(), "", project, ref)
-		if err != nil {
-			return err
+		query := &generated.KataShowIssueQuery{Ref: ref}
+		if project != "" {
+			query.Project = &project
 		}
 		issue, err := api.KataShowIssue(cmd.Context(), &generated.KataShowIssueRequestOptions{Query: query})
 		if err != nil {
@@ -132,12 +133,16 @@ func kataRetryPowerShellModePrefix(command string, windows bool) string {
 }
 
 func kataResponseError(action string, err error) error {
-	if status, answered := daemonAnswerStatus(err); answered && status == http.StatusNotFound {
-		if _, structured := errors.AsType[generated.ErrorModel](err); !structured {
-			return errors.New("daemon does not support Kata replies; restart it")
-		}
+	// A daemon without the route answers with a plain 404 the client cannot
+	// decode; a structured 404 is a missing issue, project, or target.
+	if decode, ok := errors.AsType[*oapiruntime.ResponseDecodeError](err); ok && decode.StatusCode == http.StatusNotFound {
+		return errors.New("daemon does not support Kata replies; restart it")
 	}
-	return kataTerminalError{kataDaemonError(action, err)}
+	wrapped := daemonRequestError(action, err)
+	if problem, ok := errors.AsType[generated.ErrorModel](err); ok && problem.Status != nil && *problem.Status == http.StatusNotFound {
+		wrapped = fmt.Errorf("%w: %w", kata.ErrNotFound, wrapped)
+	}
+	return kataTerminalError{wrapped}
 }
 
 // kataTerminalError retains error identity while removing producer terminal controls.
