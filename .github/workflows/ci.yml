@@ -541,7 +541,7 @@ jobs:
     timeout-minutes: 14
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:19-alpine
         env:
           POSTGRES_USER: roborev_test
           POSTGRES_PASSWORD: roborev_test_password
