@@ -827,3 +827,46 @@ func TestGetReviewsToSyncSkipsMarkdown(t *testing.T) {
 		})
 	}
 }
+
+func TestUpsertPulledReviewRefreshesSortKeys(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	job := h.createPendingJob("pulled-review-sort")
+	setStatus(t, h.db, job.ID, JobStatusDone)
+
+	check := func(verdict string, closed, findings int64) {
+		t.Helper()
+		for _, tc := range []struct {
+			column JobSortColumn
+			want   any
+		}{
+			{JobSortVerdict, verdict},
+			{JobSortClosed, closed},
+			{JobSortFindings, findings},
+		} {
+			jobs, err := h.db.ListJobs("", "", 50, 0, WithFindingCounts(), WithSort(JobSort{Column: tc.column}))
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+			assert.Equal(t, job.ID, jobs[0].ID)
+			assert.Equal(t, []any{tc.want}, jobs[0].SortKey, string(tc.column))
+		}
+	}
+	check("", -1, -1)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	review := PulledReview{
+		UUID: testUUID("pulled-review-sort"), JobUUID: *job.UUID, Agent: "test",
+		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: storedJobSourceMachineID(t, h.db, job.ID),
+		StructuredOutput: []byte(sortDoc("high")), VerdictBool: new(false), Closed: true,
+		CreatedAt: now, UpdatedAt: now, UpdatedByMachineID: testUUID("pulled-review-sort-peer"),
+	}
+	require.NoError(t, h.db.UpsertPulledReview(review))
+	check("F", 1, 100_000_000)
+
+	review.StructuredOutput = []byte(sortDoc("low"))
+	review.VerdictBool = new(true)
+	review.Closed = false
+	review.UpdatedAt = now.Add(time.Second)
+	require.NoError(t, h.db.UpsertPulledReview(review))
+	check("P", 0, 1)
+}
