@@ -41,7 +41,8 @@ All notable changes to roborev, grouped by minor release.
     Before, they started a separate daemon outside the unit that stopped when
     the terminal or agent session that ran the command ended. For a unit they
     cannot restart safely, they stop before shutdown and print the
-    `systemctl --user restart` command to run.
+    `systemctl --user restart` command to run, or the lookup error when
+    `roborev.service` cannot be read.
 
 ## 0.77.0
 

@@ -434,8 +434,8 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 		if err != nil {
 			var managed *managedRecoveryError
 			if errors.As(err, &managed) && managed.unit != "unknown" && !unitRunsRoborev(managed.unit) {
-				// A failed lookup cannot show that this unit owns the daemon
-				// rather than the terminal or agent session that started it.
+				// A failed lookup returns no owner, so it cannot tell this unit
+				// from the terminal or agent session that started the daemon.
 				continue
 			}
 			return nil, nil, release, err
