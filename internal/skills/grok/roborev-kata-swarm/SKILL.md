@@ -244,15 +244,13 @@ separate session.
    read the outcomes with step 7.
 7. Reading outcomes (read-only, any agent): given a review job, run step 1's
    lookup, including its `ci_branch` rule, and take `<result>` as step 2 does
-   from this job's JSON, not from the job the issue names. Finding `<n>`'s
-   root is the one comment whose first line starts with `swarm:<result>:f<n>`
-   followed by a space. Read its thread as step 5 does and take lead's latest
-   reply; its first line `outcome: <word>` is the outcome. The outcome is
-   missing when no root or no lead reply exists, and uncertain when the lookup
-   stops, several roots match, a read fails or stays truncated, or the first
-   line is not `outcome:` with one of the four words. These reads post
-   nothing, omit `--teammate`, and pass the hook's `--project` when it sets
-   one.
+   from this job's JSON, not from the job the issue names. Find finding
+   `<n>`'s root as step 2 does, read its thread as step 5 does, and take
+   lead's latest reply; its first line `outcome: <word>` is the outcome. The
+   outcome is missing when no root or no lead reply exists, and uncertain when
+   the lookup stops, several roots match, a read fails or stays truncated, or
+   the first line is not `outcome:` with one of the four words. These reads
+   omit `--teammate`.
 
 When providers are restricted, name an approved agent for each teammate and
 cite `path:line` instead of quoting evidence.
@@ -261,15 +259,10 @@ cite `path:line` instead of quoting evidence.
 ## Route outcomes into the review flow
 
 If `.roborev.toml` sets an `[agent_hook] review_flow`, also propose, in full
-and under the approval gate, one step before the flow's disposition step, such
-as:
-
-```dot
-outcome [label="Swarm outcome? (review-rubrics/swarm.md step 7)"];
-finding -> outcome;
-outcome -> "Ask, giving the reason" [label="contested, missing or uncertain"];
-outcome -> "Triage from the sources" [label="confirmed, refuted or unchecked"];
-```
+and under the approval gate, one step before the flow's disposition step. It
+reads the finding's outcome with the brief's step 7, naming the brief's path;
+sends contested, missing or uncertain outcomes to Ask with the reason; and
+sends confirmed, refuted or unchecked ones on to triage from the sources.
 
 Tell the user that the coding agent reads Kata when a reminder arrives and the
 flow never waits for a swarm: findings nobody has checked yet go to Ask as
