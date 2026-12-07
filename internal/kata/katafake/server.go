@@ -44,8 +44,10 @@ type Server struct {
 	Principal string
 
 	Projects []gen.ProjectOut
-	issues   map[int64][]*Issue
-	nextID   int64
+	// aliases maps a registered workspace alias identity to its project.
+	aliases map[string]int64
+	issues  map[int64][]*Issue
+	nextID  int64
 	// ListPages, when set, replaces the issue list with canned pages keyed by
 	// the cursor query value ("" is the first page).
 	ListPages map[string]gen.ListIssuesResponseBody
@@ -84,6 +86,7 @@ func New(t *testing.T) *Server {
 	f := &Server{
 		t:         t,
 		APISchema: "0.28.0",
+		aliases:   map[string]int64{},
 		issues:    map[int64][]*Issue{},
 		nextID:    1,
 	}
@@ -92,6 +95,7 @@ func New(t *testing.T) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", f.Health)
 	mux.HandleFunc("GET /api/v1/projects", f.ListProjects)
+	mux.HandleFunc("POST /api/v1/projects/resolve", f.resolveProject)
 	mux.HandleFunc("GET /api/v1/projects/{pid}/issues", f.listIssues)
 	mux.HandleFunc("POST /api/v1/projects/{pid}/issues", f.createIssue)
 	mux.HandleFunc("GET /api/v1/projects/{pid}/issues/{ref}", f.showIssue)
@@ -144,6 +148,82 @@ func (f *Server) AllRequests() []Request {
 // AddProject registers an active project.
 func (f *Server) AddProject(id int64, name string) {
 	f.Projects = append(f.Projects, gen.ProjectOut{ID: id, Name: name, UID: fmt.Sprintf("P%025d", id), Active: true})
+}
+
+// RegisterAlias binds a workspace alias to a project, as `kata init` does.
+func (f *Server) RegisterAlias(identity string, projectID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.aliases[identity] = projectID
+}
+
+// AliasProject returns the project an alias is registered to.
+func (f *Server) AliasProject(identity string) (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id, ok := f.aliases[identity]
+	return id, ok
+}
+
+// resolveProject answers like POST /api/v1/projects/resolve for the path-free
+// forms (Kata v0.25.0 internal/daemon/handlers_projects.go, resolveProject and
+// resolveByAliasInput). A registered alias selects its project. An unknown
+// alias sent with a project name selects that project and attaches the alias
+// to it. An unknown alias or name, or an alias whose project is archived, is
+// 404 project_not_initialized.
+func (f *Server) resolveProject(w http.ResponseWriter, r *http.Request) {
+	var req gen.ResolveProjectRequestBody
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		f.Fail(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	name := strings.TrimSpace(deref(req.Name))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	byID := func(id int64) *gen.ProjectOut {
+		for i := range f.Projects {
+			if f.Projects[i].ID == id {
+				return &f.Projects[i]
+			}
+		}
+		return nil
+	}
+	if req.Alias != nil {
+		if id, ok := f.aliases[req.Alias.Identity]; ok {
+			if project := byID(id); project != nil {
+				if project.DeletedAt != nil {
+					f.Fail(w, http.StatusNotFound, "project_not_initialized", "alias "+req.Alias.Identity+" points at an archived project")
+					return
+				}
+				f.Reply(w, gen.ProjectResolveBody{Project: *project, Alias: gen.ProjectAlias{
+					AliasIdentity: req.Alias.Identity, AliasKind: req.Alias.Kind, ProjectID: id, CreatedAt: time.Unix(0, 0).UTC(),
+				}})
+				return
+			}
+		}
+		if name == "" {
+			f.Fail(w, http.StatusNotFound, "project_not_initialized", "alias "+req.Alias.Identity+" is not registered")
+			return
+		}
+	}
+	if name == "" {
+		f.Fail(w, http.StatusBadRequest, "validation", "one of alias, name, or start_path is required")
+		return
+	}
+	for i := range f.Projects {
+		if f.Projects[i].Name == name && f.Projects[i].DeletedAt == nil {
+			body := gen.ProjectResolveBody{Project: f.Projects[i]}
+			if req.Alias != nil {
+				f.aliases[req.Alias.Identity] = f.Projects[i].ID
+				body.Alias = gen.ProjectAlias{
+					AliasIdentity: req.Alias.Identity, AliasKind: req.Alias.Kind, ProjectID: f.Projects[i].ID, CreatedAt: time.Unix(0, 0).UTC(),
+				}
+			}
+			f.Reply(w, body)
+			return
+		}
+	}
+	f.Fail(w, http.StatusNotFound, "project_not_initialized", "project "+name+" is not registered")
 }
 
 // AddIssue stores an open issue and returns it for further edits.

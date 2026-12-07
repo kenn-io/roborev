@@ -35,6 +35,7 @@ func TestEvaluateProjectSelection(t *testing.T) {
 		want                              State
 	}{
 		{"named project", "reviews", "other", "other", StateReady},
+		{"default project", "reviews", "", "reviews", StateReady},
 		{"missing named project", "reviews", "ghost", "ghost", StateProjectNotFound},
 		{"no selection", "", "", "", StateProjectNotFound},
 	} {

@@ -12,15 +12,33 @@ failed reviews and review findings back into Kata as issues.
 
 ## Prerequisites
 
-- The `kata` CLI must be on `PATH`. If it is missing, both directions are
-    skipped without failing the review.
-- The repo must be bound to a Kata project with a committed `.kata.toml`.
+- The `kata` CLI must be on `PATH`, unless you
+    [connect roborev to Kata's API](#explicit-api-connection). If the CLI is
+    missing, both directions are skipped without failing the review.
+- The repo must be bound to a Kata project with a committed `.kata.toml`. With
+    the API connection, hooks can also file issues from an unbound repo into its
+    `default_project`.
 
 ## Explicit API connection
 
-The global `[integrations.kata]` settings and API client provide an explicit
-endpoint and credential. Existing review, hook, and goal workflows still use the
-Kata CLI; setting these options does not redirect those workflows yet.
+By default roborev runs the `kata` CLI, so it uses the Kata server and identity
+of whoever started the daemon. The global `[integrations.kata]` settings give
+roborev its own endpoint and credential instead. See
+[Explicit Kata Connection](/docs/configuration/#explicit-kata-connection) for
+the keys.
+
+With the connection enabled:
+
+- Review hooks, task context in review prompts, and goal reviews use Kata's API.
+    The `kata` CLI is not needed for them.
+- [Rubric archiving](#archiving-custom-rubrics) still runs the `kata` CLI,
+    because Kata's API has no route for it. Point the daemon's `kata` CLI at the
+    same Kata server, or archives go to the server the CLI selects.
+- `roborev doctor` reports the connection's state, the project a hook files into
+    for the current repo, and the server version.
+- A connection that cannot be built, such as one with an unreadable
+    `api_key_file`, fails hooks and bound repos with the reason. It never falls
+    back to the CLI. Repos with no binding are not affected.
 
 Unix socket endpoints are supported on non-Windows platforms. Both the socket
 and its parent directory must be owned by the same user running roborev, neither
@@ -41,13 +59,19 @@ valid project name or legacy `project.identity`. An invalid binding stops
 lookup. Local `.kata.local.toml` files do not select the API project. Existing
 CLI-based workflows retain their previous binding rules.
 
-Implicit API selection sends the workspace's Git or local alias without a
-project name and returns its current canonical project name. An unregistered
-alias or an issue-scoped credential that forbids alias-only lookup returns
-`project_not_found`; the lookup never registers an alias or rewrites binding
-files. Run `kata init` to register the workspace, or set an explicit hook
-`project`. The configured default applies when there is no binding. Resolver
-refusals remain errors; the client does not fall back to the old binding name.
+A hook's `project` selects a project by name. Otherwise, implicit API selection
+sends the workspace's Git or local alias without a project name and returns its
+current canonical project name, so a renamed project still resolves. When Kata
+has no record of the alias, as in a fork, roborev uses the project name in
+`.kata.toml`, as the `kata` CLI does. The lookup never registers an alias or
+rewrites binding files; run `kata init` to register the workspace. An
+issue-scoped credential that forbids alias-only lookup returns
+`project_not_found`; set an explicit hook `project` for it. Other resolver
+refusals remain errors.
+
+A repo with no binding files hook issues into `default_project`, when set. It
+gets no task context and no goal-review issues: those come only from the repo's
+own binding.
 
 ## Superpowers specs, plans and the open graph
 
@@ -163,8 +187,10 @@ reproduce and fix them.
 
 Roborev can attach the exact rendered custom rubric to issues referenced by a
 local commit, range, or panel member review. This requires Kata 0.21.0 or later,
-with `kata` on the roborev daemon's `PATH`. First configure the Kata vault with
-`kata docbank setup`. Then opt in globally in `~/.roborev/config.toml`:
+with `kata` on the roborev daemon's `PATH`, including when the
+[API connection](#explicit-api-connection) is enabled. First configure the Kata
+vault with `kata docbank setup`. Then opt in globally in
+`~/.roborev/config.toml`:
 
 ```toml
 [kata_rubrics]

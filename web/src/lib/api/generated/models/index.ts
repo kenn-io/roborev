@@ -59,6 +59,7 @@ export * from "./deleteRepoInputBody";
 export * from "./diagnosis";
 export * from "./doctorAgentsOutputBody";
 export * from "./doctorAgentsParams";
+export * from "./doctorKataConnection";
 export * from "./doctorPanel";
 export * from "./doctorPanelMember";
 export * from "./doctorRubricSetup";

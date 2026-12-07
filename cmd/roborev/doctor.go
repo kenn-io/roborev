@@ -61,15 +61,16 @@ type doctorReport struct {
 // doctorDaemonAgents is the daemon's view of agents, hook tools, and the
 // usage provider.
 type doctorDaemonAgents struct {
-	PathEnv         string                      `json:"path_env"`
-	Agents          []agent.Diagnosis           `json:"agents"`
-	Requested       []agent.Diagnosis           `json:"requested"`
-	HookTools       []agent.Diagnosis           `json:"hook_tools"`
-	Panels          []daemon.DoctorPanel        `json:"panels"`
-	PanelsError     string                      `json:"panels_error,omitempty"`
-	RubricSetup     *daemon.DoctorRubricSetup   `json:"rubric_setup,omitempty"`
-	UsageProvider   *daemon.DoctorUsageProvider `json:"usage_provider,omitempty"`
-	RepoConfigError string                      `json:"repo_config_error,omitempty"`
+	PathEnv         string                       `json:"path_env"`
+	Agents          []agent.Diagnosis            `json:"agents"`
+	Requested       []agent.Diagnosis            `json:"requested"`
+	HookTools       []agent.Diagnosis            `json:"hook_tools"`
+	Panels          []daemon.DoctorPanel         `json:"panels"`
+	PanelsError     string                       `json:"panels_error,omitempty"`
+	RubricSetup     *daemon.DoctorRubricSetup    `json:"rubric_setup,omitempty"`
+	KataConnection  *daemon.DoctorKataConnection `json:"kata_connection,omitempty"`
+	UsageProvider   *daemon.DoctorUsageProvider  `json:"usage_provider,omitempty"`
+	RepoConfigError string                       `json:"repo_config_error,omitempty"`
 }
 
 // doctorDaemon is the read-only daemon surface the doctor uses. None of these
@@ -294,6 +295,13 @@ func doctorAgentsFromAPI(resp *generated.DoctorAgentsResponse) *doctorDaemonAgen
 	}
 	if p := resp.RubricSetup; p != nil {
 		out.RubricSetup = &daemon.DoctorRubricSetup{Mode: p.Mode, State: p.State, Project: deref(p.Project), Error: deref(p.ErrorData)}
+	}
+	if p := resp.KataConnection; p != nil {
+		out.KataConnection = &daemon.DoctorKataConnection{
+			Enabled: p.Enabled, State: p.State, Project: deref(p.Project), DefaultProject: deref(p.DefaultProject),
+			ServerVersion: deref(p.ServerVersion), APISchemaVersion: deref(p.APISchemaVersion),
+			Message: p.Message, SecurityNote: deref(p.SecurityNote),
+		}
 	}
 	if p := resp.UsageProvider; p != nil {
 		out.UsageProvider = &daemon.DoctorUsageProvider{

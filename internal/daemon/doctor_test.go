@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestDoctorAgentsReportsDaemonView(t *testing.T) {
@@ -309,6 +310,114 @@ synthesis_instructions = %q
 			}
 		})
 	}
+}
+
+// With the connection on, the daemon files through the API, so a kata hook
+// does not need the kata CLI on its PATH.
+func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {
+	server, _ := kataAPIServer(t)
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"),
+		[]byte("[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\n"), 0o600))
+	get := func() DoctorAgentsOutput {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out DoctorAgentsOutput
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
+		return out
+	}
+
+	assert.Empty(t, get().Body.HookTools)
+
+	server.configWatcher.Config().Integrations.Kata.Enabled = false
+	out := get()
+	require.Len(t, out.Body.HookTools, 1, "with the connection off a kata hook still needs the CLI")
+	assert.Equal(t, "kata", out.Body.HookTools[0].Name)
+}
+
+// Doctor asks the daemon for its Kata connection because the daemon holds the
+// credential and files the hook issues. The answer names the project a hook
+// would file into for the repository, and never the endpoint or credential.
+func TestDoctorAgentsReportsTheKataConnection(t *testing.T) {
+	get := func(t *testing.T, server *Server, repo string) (DoctorKataConnection, string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/doctor/agents?"+url.Values{"repo": {repo}}.Encode(), nil)
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out DoctorAgentsOutput
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out.Body))
+		require.NotNil(t, out.Body.KataConnection)
+		return *out.Body.KataConnection, w.Body.String()
+	}
+
+	t.Run("bound repository", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		fake.AddProject(9, "feature")
+		repo := testutil.NewGitRepo(t)
+		repo.RunGit("remote", "add", "origin", "https://code.example/team/feature.git")
+		repo.WriteFile(".kata.toml", "version = 1\n[project]\nname = \"feature\"\n")
+		fake.RegisterAlias("code.example/team/feature", 9)
+
+		got, body := get(t, server, repo.Path())
+		assert.Equal(t, DoctorKataConnection{
+			Enabled: true, State: "ready", Project: "feature", DefaultProject: "reviews",
+			ServerVersion: "v0.19.0", APISchemaVersion: "0.28.0", Message: "The Kata connection is ready.",
+		}, got)
+		assert.NotContains(t, body, "synthetic-kata-credential")
+		assert.NotContains(t, body, fake.URL(), "the endpoint stays on the daemon")
+	})
+	t.Run("unbound repository files into the default project", func(t *testing.T) {
+		server, _ := kataAPIServer(t)
+		got, _ := get(t, server, t.TempDir())
+		assert.Equal(t, "ready", got.State, got.Message)
+		assert.Equal(t, "reviews", got.Project)
+	})
+	t.Run("no repository", func(t *testing.T) {
+		server, _ := kataAPIServer(t)
+		got, _ := get(t, server, "")
+		assert.Equal(t, "ready", got.State, got.Message)
+		assert.Equal(t, "reviews", got.Project, "the daemon's own directory does not select a project")
+	})
+	// A hook's own project is a destination too, and an unbound repository
+	// with no default project is only a problem for a hook that relies on one.
+	for _, tc := range []struct {
+		name, defaultProject, hooks string
+		wantState, wantProject      string
+	}{
+		{"hook names a missing project", "reviews", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\nproject = \"ghost\"\n", "project_not_found", "ghost"},
+		{"hook names an existing project", "", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\nproject = \"other\"\n", "ready", ""},
+		{"no default and no kata hook", "", "", "ready", ""},
+		{"no default and a hook without a project", "", "[[hooks]]\nevent = \"review.failed\"\ntype = \"kata\"\n", "project_not_found", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := kataAPIServer(t)
+			server.configWatcher.Config().Integrations.Kata.DefaultProject = tc.defaultProject
+			repo := t.TempDir()
+			if tc.hooks != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(tc.hooks), 0o600))
+			}
+			got, _ := get(t, server, repo)
+			assert.Equal(t, tc.wantState, got.State, got.Message)
+			assert.Equal(t, tc.wantProject, got.Project)
+		})
+	}
+	t.Run("credential rejected", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		fake.Token = "a-different-credential"
+		got, _ := get(t, server, t.TempDir())
+		assert.Equal(t, "authentication_required", got.State)
+	})
+	t.Run("disabled", func(t *testing.T) {
+		server, fake := kataAPIServer(t)
+		server.configWatcher.Config().Integrations.Kata.Enabled = false
+		got, _ := get(t, server, t.TempDir())
+		assert.False(t, got.Enabled)
+		assert.Equal(t, "disabled", got.State)
+		assert.Empty(t, fake.AllRequests())
+	})
 }
 
 func TestDoctorRubricSetupDaemonProbe(t *testing.T) {

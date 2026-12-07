@@ -59,9 +59,9 @@ func WithTimeout(d time.Duration) APIOption { return func(s *apiSettings) { s.ti
 func WithHTTPClient(c *http.Client) APIOption { return func(s *apiSettings) { s.httpClient = c } }
 
 // APIClient implements Client over Kata's HTTP API, using the configured
-// connection. Only the daemon builds one: it holds the credential. It resolves
-// a committed workspace alias without registering it; an unbound workspace
-// can use the configured default project.
+// connection. It resolves a committed workspace binding without registering
+// the workspace's alias.
+// An empty workdir names no workspace, so no binding is read for it.
 type APIClient struct {
 	tr             *transport
 	workdir        string
@@ -104,12 +104,18 @@ func NewAPIClient(workdir string, cfg config.KataIntegrationConfig, opts ...APIO
 // SecurityNote describes a reduced guarantee on this platform, or "".
 func (c *APIClient) SecurityNote() string { return c.tr.securityNote }
 
+// Binding is the project the workspace is bound to. The configured default
+// project is not a binding: it only receives issues filed by a review hook.
 func (c *APIClient) Binding(ctx context.Context) (Binding, error) {
-	_, project, _, err := c.selectProject(ctx, "")
+	_, project, _, err := c.selectProject(ctx, "", false)
 	if err != nil {
 		return Binding{}, err
 	}
-	return Binding{Project: project}, nil
+	binding := Binding{Project: project}
+	if selected, err := discoverWorkspace(c.workdir); err == nil && selected.name != project {
+		binding.CommittedName = selected.name
+	}
+	return binding, nil
 }
 
 func workspaceAlias(ctx context.Context, selected workspaceProject) (*gen.AliasInput, error) {
@@ -196,16 +202,22 @@ func (c *APIClient) projectID(ctx context.Context, name string) (int64, error) {
 	return 0, fmt.Errorf("%w: %q", ErrProjectNotFound, name)
 }
 
-func (c *APIClient) selectProject(ctx context.Context, project string) (int64, string, ServerInfo, error) {
+// selectProject resolves the project for a call. A named project wins, then
+// the workspace binding. useDefault adds the configured default project for an
+// unbound workspace; reads leave it off so an unbound repository gets no Kata
+// context or goal-review issues from an unrelated project.
+func (c *APIClient) selectProject(ctx context.Context, project string, useDefault bool) (int64, string, ServerInfo, error) {
 	var selected workspaceProject
 	if project == "" {
-		var err error
-		selected, err = discoverWorkspace(c.workdir)
+		err := ErrNoBinding
+		if c.workdir != "" {
+			selected, err = discoverWorkspace(c.workdir)
+		}
 		if err != nil && !errors.Is(err, ErrNoBinding) {
 			return 0, "", ServerInfo{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 		}
 		project = selected.name
-		if errors.Is(err, ErrNoBinding) {
+		if errors.Is(err, ErrNoBinding) && useDefault {
 			project = c.defaultProject
 		}
 	}
@@ -224,7 +236,20 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 		var resolved gen.ProjectResolveBody
 		_, err = c.tr.do(ctx, http.MethodPost, "/api/v1/projects/resolve", nil,
 			gen.ResolveProjectRequestBody{Alias: alias}, nil, &resolved, http.StatusOK)
+		if ErrorCode(err) == "project_not_initialized" {
+			// Kata has no record of this workspace's alias: a fork has a
+			// different remote, and a repository with no remote is keyed by its
+			// path. The kata CLI then selects the project named in .kata.toml
+			// and registers the alias for it. Select the same project, but
+			// leave registration to `kata init`. Kata answers with the same
+			// code for an alias whose project is archived; the name lookup
+			// below only selects an active project.
+			id, err := c.projectID(ctx, selected.name)
+			return id, selected.name, info, err
+		}
 		if errors.Is(err, ErrNotFound) {
+			// Any other 404, such as a project this credential may not see,
+			// is a refusal. The name in .kata.toml must not route around it.
 			err = fmt.Errorf("%w: %w", ErrProjectNotFound, err)
 		} else if apiErr, ok := AsAPIError(err); ok && apiErr.Code == "scoped_operation_forbidden" {
 			// Kata returns 403 scoped_operation_forbidden when an issue-scoped
@@ -244,8 +269,8 @@ func (c *APIClient) selectProject(ctx context.Context, project string) (int64, s
 	return id, project, info, err
 }
 
-func (c *APIClient) issuesPath(ctx context.Context, project string) (string, string, ServerInfo, error) {
-	id, project, info, err := c.selectProject(ctx, project)
+func (c *APIClient) issuesPath(ctx context.Context, project string, useDefault bool) (string, string, ServerInfo, error) {
+	id, project, info, err := c.selectProject(ctx, project, useDefault)
 	if err != nil {
 		return "", "", info, err
 	}
@@ -269,7 +294,7 @@ func (c *APIClient) listPage(ctx context.Context, path string, query url.Values)
 // project. Unlimited reads the complete set, page by page on servers that
 // support cursors.
 func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
-	path, _, info, err := c.issuesPath(ctx, "")
+	path, _, info, err := c.issuesPath(ctx, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +382,7 @@ func peersFromAPI(peers []gen.LinkPeer) []LinkPeer {
 }
 
 // splitRef separates an optional "project#id" prefix. A bare ref belongs to
-// the empty project, which means the bound or default one.
+// the empty project, which means the bound one.
 func splitRef(ref string) (project, id string, err error) {
 	id = ref
 	if p, rest, qualified := strings.Cut(ref, "#"); qualified {
@@ -378,7 +403,7 @@ func (c *APIClient) Show(ctx context.Context, ref string) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
-	projectID, project, _, err := c.selectProject(ctx, project)
+	projectID, project, _, err := c.selectProject(ctx, project, false)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -427,7 +452,7 @@ func (c *APIClient) Create(ctx context.Context, req CreateReq) (CreateResult, er
 	if !httpguts.ValidHeaderFieldValue(req.IdempotencyKey) {
 		return CreateResult{}, fmt.Errorf("%w: invalid idempotency key", ErrRequestRejected)
 	}
-	path, _, _, err := c.issuesPath(ctx, req.Project)
+	path, _, _, err := c.issuesPath(ctx, req.Project, true)
 	if err != nil {
 		return CreateResult{}, err
 	}
