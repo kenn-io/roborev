@@ -176,7 +176,7 @@ func TestTokenCostReconcilerRecoversClaudeJobLog(t *testing.T) {
 	metadata, err := tc.DB.GetJobMetadataContext(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, metadata.UUID)
-	subscriber, events := tc.Broadcaster.Subscribe("")
+	subscriber, events := tc.Broadcaster.SubscribeStream("")
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
 	require.NoError(t, err)
@@ -247,4 +247,19 @@ func TestBackfillTokensUsesClaudeJobLog(t *testing.T) {
 	assert.Equal(int64(20), usage.OutputTokens)
 	assert.True(usage.HasCost)
 	assert.InDelta(0.5, usage.CostUSD, 1e-9)
+}
+
+func TestCaptureSessionlessUsageBroadcastsCost(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	tc := newWorkerTestContext(t, 1)
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "claude-code")
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "claude-code", "prompt", "No issues found."))
+	writeClaudeUsageLog(t, job, "sessionless")
+	id, events := tc.Broadcaster.SubscribeStream("")
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
+	tc.Pool.captureSessionlessUsage(testWorkerID, job, "claude-code")
+	event := requireEvent(t, events)
+	assert.Equal(t, "review.updated", event.Type)
+	assert.Equal(t, job.ID, event.JobID)
 }

@@ -185,6 +185,14 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 		tokenUsageLogScanInterval:    tokenUsageLogScanInterval,
 		tokenUsageLogPageSize:        tokenUsageLogPageSize,
 	}
+	if broadcaster != nil {
+		db.SetCostChangedListener(func(job *storage.ReviewJob) {
+			event := eventForJob("review.updated", job, job.ID)
+			event.StreamOnly = true
+			event.SuppressHooks = true
+			broadcaster.Broadcast(event)
+		})
+	}
 	pool.budgetRouter = NewBudgetRouter(db, pool.isAgentCoolingDown)
 	return pool
 }

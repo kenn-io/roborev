@@ -829,3 +829,12 @@ func ToJSON(u *Usage) string {
 	}
 	return string(data)
 }
+
+// CostChanged reports a newly available or changed cost.
+func CostChanged(before string, after *Usage) bool {
+	if after == nil || !after.HasCost {
+		return false
+	}
+	previous := ParseJSON(before)
+	return previous == nil || !previous.HasCost || previous.CostUSD != after.CostUSD
+}

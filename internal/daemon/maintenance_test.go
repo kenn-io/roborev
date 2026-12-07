@@ -31,7 +31,7 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 
 	server, db, _ := newTestServer(t)
 
-	subscriber, events := server.broadcaster.Subscribe("")
+	subscriber, events := server.broadcaster.SubscribeStream("")
 	t.Cleanup(func() { server.broadcaster.Unsubscribe(subscriber) })
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
@@ -184,7 +184,7 @@ func TestBackfillTokensAggregatesPlanPhaseSessions(t *testing.T) {
 	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
 	require.NoError(t, err)
 	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	subscriber, events := server.broadcaster.Subscribe("")
+	subscriber, events := server.broadcaster.SubscribeStream("")
 	t.Cleanup(func() { server.broadcaster.Unsubscribe(subscriber) })
 
 	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{

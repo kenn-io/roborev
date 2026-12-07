@@ -195,7 +195,7 @@ func (wp *WorkerPool) storePlanTokenUsage(
 	if err != nil {
 		return false, fmt.Errorf("reload job %d before saving plan token usage: %w", job.ID, err)
 	}
-	stored, updated, err := backfill.StoreMergedTokenUsage(
+	_, updated, err := backfill.StoreMergedTokenUsage(
 		wp.db,
 		backfill.CapturedUsage{
 			JobID:             job.ID,
@@ -211,9 +211,6 @@ func (wp *WorkerPool) storePlanTokenUsage(
 	}
 	if updated {
 		wp.invalidateBudgetSpend()
-		if backfill.TokenCostChanged(current.TokenUsage, stored) {
-			broadcastTokenCostUpdate(wp.broadcaster, current)
-		}
 	}
 	return updated, nil
 }

@@ -1,6 +1,7 @@
 package backfill
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -361,7 +362,7 @@ func TestApplyTokenUsageAggregatesPlanPhaseSessions(t *testing.T) {
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		}},
-	}, false, nil)
+	}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 	require.Len(t, summary.Results, 2)
@@ -402,11 +403,12 @@ func TestApplyTokenUsageMetadataFailureLeavesCostUnchanged(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, sibling.ID, "codex", "prompt", "No issues found."))
 	require.NoError(t, db.SaveJobTokenUsage(sibling.ID, "sibling-session", `{"total_output_tokens":40}`))
 	var notified []int64
+	db.SetCostChangedListener(func(job *storage.ReviewJob) { notified = append(notified, job.ID) })
 	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
 		{SessionID: "planner-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.13}},
 		{SessionID: "implementation-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.29}},
 		{SessionID: "sibling-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.17}},
-	}, false, func(job *storage.ReviewJob) { notified = append(notified, job.ID) })
+	}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Failed)
 	assert.Equal(t, 1, summary.Updated)
@@ -438,14 +440,13 @@ func TestApplyTokenUsageSkipsUnneededMetadataRead(t *testing.T) {
 			require.NoError(t, err)
 			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
 			require.NoError(t, err)
-			var callback func(*storage.ReviewJob)
 			if tc.callback {
-				callback = func(*storage.ReviewJob) { t.Error("unexpected cost event") }
+				db.SetCostChangedListener(func(*storage.ReviewJob) { t.Error("unexpected cost event") })
 			}
 			summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
 				{SessionID: "planner-session", Usage: &tokens.Usage{InputTokens: 110, HasCost: tc.priced, CostUSD: 0.13}},
 				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 220, HasCost: tc.priced, CostUSD: 0.29}},
-			}, false, callback)
+			}, false)
 			require.NoError(t, err)
 			assert.Equal(t, 2, summary.Updated)
 			assert.Zero(t, summary.Failed)
@@ -463,7 +464,7 @@ func TestApplyTokenUsagePreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		}},
-	}, false, nil)
+	}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 
@@ -497,7 +498,7 @@ func TestApplyTokenUsageSkipsIncompletePlanPhaseSessions(t *testing.T) {
 		Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		},
-	}}, false, nil)
+	}}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 0, summary.Updated)
 	assert.Equal(t, 1, summary.Skipped)
@@ -524,7 +525,7 @@ func TestApplyTokenUsagePricesOnlyWhenEveryPlanPhaseIsPriced(t *testing.T) {
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25,
 		}},
-	}, false, nil)
+	}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 
@@ -571,4 +572,33 @@ func newPlanTokenCostCandidate(t *testing.T) (*storage.DB, *storage.ReviewJob) {
 	require.NoError(t, err)
 	require.Len(t, candidates, 1, "fixture must be eligible for token backfill")
 	return db, updated
+}
+
+func TestApplyTokenUsageStopsAfterCancellation(t *testing.T) {
+	db, _ := newPlanTokenCostCandidate(t)
+	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "sibling"))
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, "sibling", "test", "sibling", time.Now())
+	require.NoError(t, err)
+	sibling, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "codex"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("sibling-worker")
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(sibling.ID, "sibling-worker", "codex review"))
+	require.NoError(t, db.SaveJobSessionID(sibling.ID, "sibling-worker", "sibling-session"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, sibling.ID, "codex", "prompt", "No issues found."))
+	require.NoError(t, db.SaveJobTokenUsage(sibling.ID, "sibling-session", `{"total_output_tokens":40}`))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db.SetCostChangedListener(func(*storage.ReviewJob) { cancel() })
+	summary, err := ApplyTokenUsage(ctx, db, []SessionUsage{
+		{SessionID: "planner-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.13}},
+		{SessionID: "implementation-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.29}},
+		{SessionID: "sibling-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.17}},
+	}, false)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, []int{1, 2}, summary.Updated)
+	candidates, err := db.ListTokenCostCandidates(0, 100, time.Time{})
+	require.NoError(t, err)
+	assert.Len(t, candidates, 1)
 }

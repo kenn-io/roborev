@@ -1978,7 +1978,7 @@ describe("createJobsStore panel expansion", () => {
                 },
                 makeMember(12, "run-10", 1),
               ]
-            : [parent],
+            : query.status === "failed" ? [] : [parent],
         }),
       ),
     };
@@ -1992,10 +1992,16 @@ describe("createJobsStore panel expansion", () => {
     );
     store.togglePanel(parent);
     expect(panelCostUsd(parent, store.getPanelMembers("run-10"))).toBeNull();
+    store.setFilter("status", "failed");
+    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(0));
     priced = true;
+    const callsBeforeEvent = api.listJobs.mock.calls.length;
     emitEvent(
       '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":11,"repo":"example","repo_name":"example","sha":"abc"}\n',
     );
+    await vi.waitFor(() => expect(api.listJobs.mock.calls.length).toBeGreaterThan(callsBeforeEvent));
+    store.setFilter("status", undefined);
+    await vi.waitFor(() => expect(store.getJobs()).toHaveLength(1));
     await vi.waitFor(() =>
       expect(
         api.listJobs.mock.calls.filter(([q]) => q.panel_run).length,

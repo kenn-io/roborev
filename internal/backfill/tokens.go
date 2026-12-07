@@ -415,7 +415,7 @@ func hasTokenCounts(usage tokens.Usage) bool {
 }
 
 func ApplyTokenUsage(
-	ctx context.Context, db *storage.DB, sessions []SessionUsage, dryRun bool, onCostChanged func(*storage.ReviewJob),
+	ctx context.Context, db *storage.DB, sessions []SessionUsage, dryRun bool,
 ) (TokenSummary, error) {
 	candidates := make(map[int64]storage.TokenCostCandidate)
 	candidatesBySession := make(map[string]int64)
@@ -536,15 +536,8 @@ func ApplyTokenUsage(
 		aggregate.ExpectedProviderSessions = expected
 		merged := MergeTokenUsage(group.candidate.TokenUsage, aggregate)
 		if !dryRun {
-			var job *storage.ReviewJob
-			if onCostChanged != nil && TokenCostChanged(group.candidate.TokenUsage, merged) {
-				var err error
-				job, err = db.GetJobMetadataContext(ctx, group.candidate.JobID)
-				if err != nil {
-					markImportGroup(summary.Results, group.indexes, ResultFailed, err.Error(), "")
-					summary.Failed += len(group.indexes)
-					continue
-				}
+			if err := ctx.Err(); err != nil {
+				return summary, err
 			}
 			stored, updated, err := StoreMergedTokenUsage(
 				db, CapturedUsage{
@@ -565,9 +558,6 @@ func ApplyTokenUsage(
 				summary.Skipped += len(group.indexes)
 				continue
 			}
-			if job != nil && TokenCostChanged(group.candidate.TokenUsage, stored) {
-				onCostChanged(job)
-			}
 			merged = stored
 		}
 		markImportGroup(summary.Results, group.indexes, ResultUpdated, "", merged.FormatSummary())
@@ -582,13 +572,4 @@ func markImportGroup(results []TokenResult, indexes []int, status, reason, summa
 		results[index].Reason = reason
 		results[index].Summary = summary
 	}
-}
-
-// TokenCostChanged reports a newly available or changed cost.
-func TokenCostChanged(before string, after *tokens.Usage) bool {
-	if after == nil || !after.HasCost {
-		return false
-	}
-	previous := tokens.ParseJSON(before)
-	return previous == nil || !previous.HasCost || previous.CostUSD != after.CostUSD
 }

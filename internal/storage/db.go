@@ -237,8 +237,9 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	analytics statementCache
-	attempts  jobAttempts
+	analytics     statementCache
+	attempts      jobAttempts
+	onCostChanged func(*ReviewJob)
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID

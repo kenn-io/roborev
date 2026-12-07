@@ -778,7 +778,7 @@ func TestHumaBackfillTokensUpdatesMatchingEligibleJob(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	subscriber, events := srv.broadcaster.Subscribe("")
+	subscriber, events := srv.broadcaster.SubscribeStream("")
 	t.Cleanup(func() { srv.broadcaster.Unsubscribe(subscriber) })
 
 	body, err := json.Marshal(map[string]any{
@@ -850,7 +850,7 @@ func TestHumaBackfillTokensEmitsOnceForMultipleSessions(t *testing.T) {
 	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
 	require.NoError(t, err)
 	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	subscriber, events := srv.broadcaster.Subscribe("")
+	subscriber, events := srv.broadcaster.SubscribeStream("")
 	t.Cleanup(func() { srv.broadcaster.Unsubscribe(subscriber) })
 	body, err := json.Marshal(map[string]any{"sessions": []map[string]any{
 		{"session_id": "planner-session", "has_token_data": false, "has_cost": true, "cost_usd": 0.13},

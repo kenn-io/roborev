@@ -1240,3 +1240,10 @@ func TestFetchForSessionsBatchRejectsMalformedOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestCostChanged(t *testing.T) {
+	assert.True(t, CostChanged("", &Usage{HasCost: true, CostUSD: 0.1}))
+	assert.True(t, CostChanged(`{"has_cost":true,"cost_usd":0.1}`, &Usage{HasCost: true, CostUSD: 0.2}))
+	assert.False(t, CostChanged("", &Usage{InputTokens: 10}))
+	assert.False(t, CostChanged(`{"has_cost":true,"cost_usd":0.1}`, &Usage{HasCost: true, CostUSD: 0.1}))
+}

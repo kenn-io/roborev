@@ -96,7 +96,7 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
-	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -135,7 +135,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
-	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -176,15 +176,20 @@ func TestTokenCostMetadataFailureLeavesCandidateRetryable(t *testing.T) {
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, candidate)
-	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	_, err = tc.Pool.reconcileTokenCostCandidate(ctx, *candidate, func(context.Context, string) (*tokens.Usage, error) {
-		cancel()
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = 'invalid' WHERE job_uuid = ?`, job.UUID.String())
+	require.NoError(t, err)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	_, err = tc.Pool.reconcileTokenCostCandidate(t.Context(), *candidate, func(context.Context, string) (*tokens.Usage, error) {
 		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
 	})
 	require.Error(t, err)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = ? WHERE id = ?`, job.UUID.String(), job.ID)
+	require.NoError(t, err)
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = ? WHERE job_uuid = 'invalid'`, job.UUID.String())
+	require.NoError(t, err)
 	fetch := func(context.Context, string) (*tokens.Usage, error) {
 		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
 	}

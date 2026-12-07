@@ -137,7 +137,7 @@ func TestWorkerPlanPhases(t *testing.T) {
 func TestWorkerPlanUsageIncludesBothSessions(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	tc := newWorkerTestContext(t, 1)
-	subscriber, events := tc.Broadcaster.Subscribe("")
+	subscriber, events := tc.Broadcaster.SubscribeStream("")
 	defer tc.Broadcaster.Unsubscribe(subscriber)
 	name := "worker-plan-usage-accounting"
 	calls := 0

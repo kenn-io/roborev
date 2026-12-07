@@ -30,6 +30,7 @@ type Event struct {
 	WorktreePath      string     `json:"worktree_path,omitempty"`
 	SuppressRepoHooks bool       `json:"-"`
 	SuppressHooks     bool       `json:"-"`
+	StreamOnly        bool       `json:"-"`
 	// PanelFailureSummary marks a panel failure that no synthesis agent caused.
 	// It lets Kata hooks receive the event despite SuppressHooks: they skip
 	// reviewer events, so it is their one issue for the panel, while other
@@ -58,13 +59,6 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	return event
 }
 
-// broadcastTokenCostUpdate refreshes clients without invoking review hooks.
-func broadcastTokenCostUpdate(broadcaster Broadcaster, job *storage.ReviewJob) {
-	event := eventForJob("review.updated", job, job.ID)
-	event.SuppressHooks = true
-	broadcaster.Broadcast(event)
-}
-
 // suppressJobHooks reports whether a job's lifecycle events must stay out of
 // [[hooks]]. A rebuttal is a follow-up question to an existing review, not a
 // review: its JSON assessment is not findings, and its failure is not a
@@ -79,6 +73,7 @@ type Subscriber struct {
 	RepoPath string // Filter: only send events for this repo (empty = all)
 	Ch       chan Event
 	Queue    *EventQueue
+	stream   bool
 }
 
 // EventQueue retains events until its subscriber takes them.
@@ -111,6 +106,7 @@ func (q *EventQueue) Take() []Event {
 // Broadcaster interface manages event subscriptions and broadcasting
 type Broadcaster interface {
 	Subscribe(repoPath string) (int, <-chan Event)
+	SubscribeStream(repoPath string) (int, <-chan Event)
 	SubscribeQueue(repoPath string) (int, *EventQueue)
 	Unsubscribe(id int)
 	Broadcast(event Event)
@@ -145,6 +141,14 @@ func NewBroadcaster() Broadcaster {
 // Subscribe adds a new subscriber with optional repo filter
 // Returns a subscriber ID and event channel
 func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
+	return b.subscribe(repoPath, false)
+}
+
+func (b *EventBroadcaster) SubscribeStream(repoPath string) (int, <-chan Event) {
+	return b.subscribe(repoPath, true)
+}
+
+func (b *EventBroadcaster) subscribe(repoPath string, stream bool) (int, <-chan Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -156,6 +160,7 @@ func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
 		ID:       id,
 		RepoPath: repoPath,
 		Ch:       ch,
+		stream:   stream,
 	}
 
 	b.subscribers[id] = sub
@@ -182,6 +187,9 @@ func (b *EventBroadcaster) Broadcast(event Event) {
 	defer b.mu.RUnlock()
 
 	for _, sub := range b.subscribers {
+		if event.StreamOnly && !sub.stream {
+			continue
+		}
 		// Apply repo filter if set
 		if sub.RepoPath != "" && sub.RepoPath != event.Repo {
 			continue

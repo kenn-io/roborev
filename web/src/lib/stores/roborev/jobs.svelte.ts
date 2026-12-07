@@ -283,7 +283,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function wantsPanelMembers(runUuid: string): boolean {
-    return expandedPanels[runUuid] === true || interestedPanelRun === runUuid;
+    return expandedPanels[runUuid] === true || interestedPanelRun === runUuid || panelMembers[runUuid] !== undefined;
   }
 
   const fetchJobsAuthority = Effect.fn("RoborevJobs.fetchAuthority")(function* (
@@ -1000,14 +1000,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
         }),
         onEvent: (event) =>
           Effect.sync(() => {
-            if (
-              activeEventOwner === eventOwner &&
-              event.type === "review.updated"
-            ) {
-              const parent = getPanelParentForMemberId(event.job_id);
-              const runUuid = parent?.panel_run_uuid;
-              if (runUuid) fetchPanelMembers(runUuid);
-            }
             if (
               activeEventOwner === eventOwner &&
               selectedJobId !== undefined &&

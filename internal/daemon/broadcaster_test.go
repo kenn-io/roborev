@@ -209,3 +209,18 @@ func TestBroadcaster_NonBlockingBroadcast(t *testing.T) {
 		assertNoEventWithin(t, ch)
 	})
 }
+
+func TestBroadcasterStreamOnlyDoesNotFillInternalQueues(t *testing.T) {
+	b := NewBroadcaster()
+	_, stream := b.SubscribeStream("")
+	_, internal := b.Subscribe("")
+	_, queue := b.SubscribeQueue("")
+	for range 11 {
+		b.Broadcast(Event{Type: "review.updated", StreamOnly: true})
+	}
+	assert.Equal(t, "review.updated", requireEvent(t, stream).Type)
+	assert.Empty(t, queue.Take())
+	b.Broadcast(Event{Type: "review.failed"})
+	assert.Equal(t, "review.failed", requireEvent(t, internal).Type)
+	require.Len(t, queue.Take(), 1)
+}
