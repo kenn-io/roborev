@@ -2219,15 +2219,6 @@ func (o listJobsOptions) selective(statusFilter, repoFilter string) bool {
 		(o.branch != "" && !o.branchEmpty && !o.branchIncludeEmpty) || o.gitRef != "" || o.panelRun != uuid.Nil()
 }
 
-// sortIndexEligible leaves selective filters to their existing access paths.
-func (o listJobsOptions) sortIndexEligible(statusFilter, repoFilter string) bool {
-	return statusFilter == "" && repoFilter == "" && o.search == "" && o.gitRef == "" &&
-		o.branch == "" && !o.branchEmpty && !o.branchIncludeEmpty && o.jobType == "" && o.excludeJobType == "" && o.closed == nil &&
-		o.analysisType == "" && len(o.analysisFiles) == 0 && o.repoPrefix == "" &&
-		len(o.repoPaths) == 0 && !o.repoIDsSet && o.panelRun == uuid.Nil() && o.beforeCursor == nil &&
-		!o.openFailedReviews && o.failedReviewsSince == nil
-}
-
 // WithFailedReviewsInWindow selects completed review, range, dirty, or
 // synthesis jobs with a failed verdict, finished between since and asOf
 // inclusive at millisecond resolution. Done jobs without a finish time are
@@ -2625,9 +2616,6 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	if options.sort.Column != JobSortElapsed || limit <= 0 {
 		return listJobsQueryArm(statusFilter, repoFilter, limit, offset, options, 0)
 	}
-	if offset < 0 {
-		offset = 0
-	}
 	first, firstArgs, count, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 1)
 	if err != nil {
 		return "", nil, 0, err
@@ -2695,10 +2683,6 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 		// their own repo, branch, ref, panel, status, or finished-time index.
 		jobsTable += " INDEXED BY idx_review_jobs_closed_position"
 		queryFilters += " AND j.review_closed = 1"
-	} else if elapsedArm == 1 && options.sortIndexEligible(statusFilter, repoFilter) {
-		jobsTable += " INDEXED BY idx_review_jobs_sort_elapsed"
-	} else if limit > 0 && options.sortIndexEligible(statusFilter, repoFilter) && (options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost || options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings)) {
-		jobsTable += " INDEXED BY idx_review_jobs_sort_" + string(options.sort.Column)
 	} else if options.openFailedReviews {
 		// Without statistics, SQLite otherwise scans the repo's job index.
 		// NOT INDEXED keeps rowid lookups driven by the failed-review IN list.

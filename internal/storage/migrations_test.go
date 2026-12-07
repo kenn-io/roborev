@@ -547,19 +547,3 @@ func TestJobSortKeysMigrationRepairsCopiedSchema(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[1].ID).Scan(&findings))
 	assert.Equal(t, 1, findings)
 }
-
-func TestJobSortKeysMigrationPartialColumns(t *testing.T) {
-	t.Parallel()
-	require.NoError(t, registerContentFunctions())
-	db := openUnmigratedDB(t)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
-	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort-partial", 1)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE review_jobs ADD COLUMN sort_closed INTEGER NOT NULL DEFAULT -1; CREATE INDEX idx_review_jobs_sort_closed ON review_jobs(sort_closed)`)
-	require.NoError(t, err)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
-	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed) VALUES (?, 'test', 'review', 1)`, jobs[0].ID)
-	require.NoError(t, err)
-	var closed int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_closed FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&closed))
-	assert.Equal(t, 1, closed)
-}

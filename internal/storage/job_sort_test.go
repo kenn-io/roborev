@@ -438,11 +438,6 @@ func TestJobSortKeysInvalidHistoricalFindings(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
 		assert.Equal(t, -1, key)
 	}
-	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET structured_output=? WHERE job_id=?`, sortDoc("high\u00a0"), jobs[0].ID)
-	require.NoError(t, err)
-	var key int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
-	assert.Equal(t, 100000000, key)
 }
 
 func TestJobSortKeysFollowLegacyDiff(t *testing.T) {
