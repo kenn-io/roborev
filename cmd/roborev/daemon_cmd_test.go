@@ -401,7 +401,7 @@ func TestDaemonRestartChecksEveryRuntime(t *testing.T) {
 			serviceRestartCommand = "launchctl kickstart -k"
 			// Simulate launchd, which owns every process of a job.
 			serviceDescription = "launchd job"
-			wrapperChildOwned = func(*daemonService) bool { return true }
+			unitRunsRoborev = func(string) bool { return true }
 			first := ownedDaemonService(t)
 			second := *first
 			second.mainPID = secondPID

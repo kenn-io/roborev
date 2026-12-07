@@ -117,9 +117,10 @@ var (
 	serviceRestartCommand = "systemctl --user restart"
 	serviceStartCommand   = "systemctl --user start"
 	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
-	// wrapperChildOwned reports whether an explicit restart treats a daemon
-	// below the unit's main process as the unit's own wrapper child.
-	wrapperChildOwned = func(*daemonService) bool { return true }
+	// unitRunsRoborev reports whether a unit exists to run roborev, so an
+	// explicit restart may treat a daemon below its main process as the unit's
+	// wrapper child and name the unit in restart advice.
+	unitRunsRoborev = func(string) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")
 
@@ -431,12 +432,12 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 		}
 		if err != nil {
 			var managed *managedRecoveryError
-			if errors.As(err, &managed) && managed.unit != "unknown" {
+			if errors.As(err, &managed) && managed.unit != "unknown" && unitRunsRoborev(managed.unit) {
 				err = fmt.Errorf("%w; run %s %s", err, serviceRestartCommand, managed.unit)
 			}
 			return nil, nil, release, err
 		}
-		if candidate == nil || (candidate.mainPID != info.PID && !wrapperChildOwned(candidate)) {
+		if candidate == nil || (candidate.mainPID != info.PID && !unitRunsRoborev(candidate.unit)) {
 			continue
 		}
 		if reason := candidate.keepReason(info.PID); reason != "" {

@@ -28,7 +28,7 @@ var (
 // unmanaged, as takeOverUnmanagedDaemons does.
 func init() {
 	restartThroughService = true
-	wrapperChildOwned = func(s *daemonService) bool { return s.unit == "roborev.service" }
+	unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
 }
 
 // runUserSystemctl runs a user-manager command bounded by ctx.
