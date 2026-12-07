@@ -1,6 +1,7 @@
 package backfill
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -30,12 +31,11 @@ type TokenResult struct {
 }
 
 type TokenSummary struct {
-	CostUpdatedJobIDs []int64       `json:"-"`
-	Total             int           `json:"total"`
-	Updated           int           `json:"updated"`
-	Skipped           int           `json:"skipped"`
-	Failed            int           `json:"failed"`
-	Results           []TokenResult `json:"results"`
+	Total   int           `json:"total"`
+	Updated int           `json:"updated"`
+	Skipped int           `json:"skipped"`
+	Failed  int           `json:"failed"`
+	Results []TokenResult `json:"results"`
 }
 
 // LogTokenCandidates filters started jobs whose per-job logs may contain
@@ -415,7 +415,7 @@ func hasTokenCounts(usage tokens.Usage) bool {
 }
 
 func ApplyTokenUsage(
-	db *storage.DB, sessions []SessionUsage, dryRun bool,
+	ctx context.Context, db *storage.DB, sessions []SessionUsage, dryRun bool, onCostChanged func(*storage.ReviewJob),
 ) (TokenSummary, error) {
 	candidates := make(map[int64]storage.TokenCostCandidate)
 	candidatesBySession := make(map[string]int64)
@@ -536,6 +536,12 @@ func ApplyTokenUsage(
 		aggregate.ExpectedProviderSessions = expected
 		merged := MergeTokenUsage(group.candidate.TokenUsage, aggregate)
 		if !dryRun {
+			job, err := db.GetJobMetadataContext(ctx, group.candidate.JobID)
+			if err != nil {
+				markImportGroup(summary.Results, group.indexes, ResultFailed, err.Error(), "")
+				summary.Failed += len(group.indexes)
+				continue
+			}
 			stored, updated, err := StoreMergedTokenUsage(
 				db, CapturedUsage{
 					JobID:             group.candidate.JobID,
@@ -555,8 +561,8 @@ func ApplyTokenUsage(
 				summary.Skipped += len(group.indexes)
 				continue
 			}
-			if TokenCostChanged(group.candidate.TokenUsage, stored) {
-				summary.CostUpdatedJobIDs = append(summary.CostUpdatedJobIDs, group.candidate.JobID)
+			if onCostChanged != nil && TokenCostChanged(group.candidate.TokenUsage, stored) {
+				onCostChanged(job)
 			}
 			merged = stored
 		}

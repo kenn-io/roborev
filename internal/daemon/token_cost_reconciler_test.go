@@ -151,12 +151,6 @@ func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 		t.Fatalf("unexpected event: %+v", event)
 	default:
 	}
-	broadcastTokenCostUpdate(t.Context(), tc.DB, tc.Broadcaster, job.ID+1000)
-	select {
-	case event := <-events:
-		t.Fatalf("metadata read failure emitted event: %+v", event)
-	default:
-	}
 	_, err = tc.DB.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt) VALUES (?, x'00010203') ON CONFLICT(job_id) DO UPDATE SET prompt = x'00010203'`, job.ID)
 	require.NoError(t, err)
 	_, err = tc.DB.GetJobByID(job.ID)
@@ -173,6 +167,51 @@ func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 		assert.True(t, event.SuppressHooks)
 	default:
 		t.Fatal("missing cost update event")
+	}
+}
+
+func TestTokenCostMetadataFailureLeavesCandidateRetryable(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := seedTokenCostCandidate(t, tc, "metadata-retry", `{}`)
+	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, candidate)
+	subscriber, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = tc.Pool.reconcileTokenCostCandidate(ctx, *candidate, func(context.Context, string) (*tokens.Usage, error) {
+		cancel()
+		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
+	})
+	require.Error(t, err)
+	fetch := func(context.Context, string) (*tokens.Usage, error) {
+		return &tokens.Usage{HasCost: true, CostUSD: 0.17}, nil
+	}
+	retry, err := tc.DB.GetTokenCostCandidate(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, retry)
+	assert.Equal(t, candidate.TokenUsage, retry.TokenUsage)
+	select {
+	case event := <-events:
+		t.Fatalf("metadata read failure emitted event: %+v", event)
+	default:
+	}
+	updated, err := tc.Pool.reconcileTokenCostCandidate(t.Context(), *retry, fetch)
+	require.NoError(t, err)
+	require.True(t, updated)
+	select {
+	case event := <-events:
+		assert.Equal(t, "review.updated", event.Type)
+		assert.Equal(t, job.ID, event.JobID)
+		assert.True(t, event.SuppressHooks)
+	default:
+		t.Fatal("missing retry event")
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("unexpected extra event: %+v", event)
+	default:
 	}
 }
 

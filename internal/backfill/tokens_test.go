@@ -354,14 +354,14 @@ func TestMergeBackfillTokenUsagePreservesCodexInputBucketsForCostOnlyFetch(t *te
 func TestApplyTokenUsageAggregatesPlanPhaseSessions(t *testing.T) {
 	db, job := newPlanTokenCostCandidate(t)
 
-	summary, err := ApplyTokenUsage(db, []SessionUsage{
+	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
 		{SessionID: "planner-session", Usage: &tokens.Usage{
 			InputTokens: 100, OutputTokens: 15, CostUSD: 0.13, HasCost: true,
 		}},
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		}},
-	}, false)
+	}, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 	require.Len(t, summary.Results, 2)
@@ -380,17 +380,60 @@ func TestApplyTokenUsageAggregatesPlanPhaseSessions(t *testing.T) {
 	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
 }
 
+func TestApplyTokenUsageMetadataFailureLeavesCostUnchanged(t *testing.T) {
+	db, job := newPlanTokenCostCandidate(t)
+	before, err := db.GetTokenCostCandidate(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_job_session_history SET job_uuid = 'invalid' WHERE job_uuid = ?`, job.UUID.String())
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET uuid = 'invalid' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "sibling"))
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, "sibling", "test", "sibling", time.Now())
+	require.NoError(t, err)
+	sibling, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "codex"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("sibling-worker")
+	require.NoError(t, err)
+	require.NoError(t, db.MarkJobAgentInvoked(sibling.ID, "sibling-worker", "codex review"))
+	require.NoError(t, db.SaveJobSessionID(sibling.ID, "sibling-worker", "sibling-session"))
+	require.NoError(t, testutil.CompleteReviewFixture(db, sibling.ID, "codex", "prompt", "No issues found."))
+	require.NoError(t, db.SaveJobTokenUsage(sibling.ID, "sibling-session", `{"total_output_tokens":40}`))
+	var notified []int64
+	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
+		{SessionID: "planner-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.13}},
+		{SessionID: "implementation-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.29}},
+		{SessionID: "sibling-session", Usage: &tokens.Usage{HasCost: true, CostUSD: 0.17}},
+	}, false, func(job *storage.ReviewJob) { notified = append(notified, job.ID) })
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.Failed)
+	assert.Equal(t, 1, summary.Updated)
+	assert.Equal(t, []int64{sibling.ID}, notified)
+	assert.Equal(t, ResultFailed, summary.Results[0].Status)
+	assert.Equal(t, ResultFailed, summary.Results[1].Status)
+	assert.Equal(t, ResultUpdated, summary.Results[2].Status)
+	after, err := db.GetTokenCostCandidate(job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	assert.Equal(t, before.TokenUsage, after.TokenUsage)
+	updated, err := db.GetJobByID(sibling.ID)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.17, tokens.ParseJSON(updated.TokenUsage).CostUSD, 1e-9)
+}
+
 func TestApplyTokenUsagePreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {
 	db, job := newPlanTokenCostCandidate(t)
 
-	summary, err := ApplyTokenUsage(db, []SessionUsage{
+	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
 		{SessionID: "planner-session", Usage: &tokens.Usage{
 			CostUSD: 0.13, HasCost: true,
 		}},
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		}},
-	}, false)
+	}, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 
@@ -419,12 +462,12 @@ func TestAggregateTokenUsagesDoesNotSumPartialCountSnapshots(t *testing.T) {
 func TestApplyTokenUsageSkipsIncompletePlanPhaseSessions(t *testing.T) {
 	db, job := newPlanTokenCostCandidate(t)
 
-	summary, err := ApplyTokenUsage(db, []SessionUsage{{
+	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{{
 		SessionID: "implementation-session",
 		Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true,
 		},
-	}}, false)
+	}}, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, summary.Updated)
 	assert.Equal(t, 1, summary.Skipped)
@@ -444,14 +487,14 @@ func TestApplyTokenUsageSkipsIncompletePlanPhaseSessions(t *testing.T) {
 func TestApplyTokenUsagePricesOnlyWhenEveryPlanPhaseIsPriced(t *testing.T) {
 	db, job := newPlanTokenCostCandidate(t)
 
-	summary, err := ApplyTokenUsage(db, []SessionUsage{
+	summary, err := ApplyTokenUsage(t.Context(), db, []SessionUsage{
 		{SessionID: "planner-session", Usage: &tokens.Usage{
 			InputTokens: 100, OutputTokens: 15, CostUSD: 0.13, HasCost: true,
 		}},
 		{SessionID: "implementation-session", Usage: &tokens.Usage{
 			InputTokens: 200, OutputTokens: 25,
 		}},
-	}, false)
+	}, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.Updated)
 

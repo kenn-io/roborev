@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -220,6 +221,14 @@ func (wp *WorkerPool) recoverTokenUsageLog(ctx context.Context, candidate storag
 	if usage == nil {
 		usage = existing
 	}
+	var job *storage.ReviewJob
+	if usage != nil && usage.HasCost {
+		job, err = wp.db.GetJobMetadataContext(ctx, candidate.JobID)
+		if err != nil {
+			log.Printf("token cost reconciliation: job %d metadata: %v", candidate.JobID, err)
+			return
+		}
+	}
 	stored, updated, err := backfill.StoreMergedTokenUsage(
 		wp.db,
 		backfill.CapturedUsage{
@@ -239,8 +248,8 @@ func (wp *WorkerPool) recoverTokenUsageLog(ctx context.Context, candidate storag
 		if wp.budgetRouter != nil {
 			wp.budgetRouter.Invalidate()
 		}
-		if backfill.TokenCostChanged(candidate.TokenUsage, stored) {
-			broadcastTokenCostUpdate(ctx, wp.db, wp.broadcaster, candidate.JobID)
+		if job != nil && backfill.TokenCostChanged(candidate.TokenUsage, stored) {
+			broadcastTokenCostUpdate(wp.broadcaster, job)
 		}
 	}
 }
@@ -507,6 +516,10 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 	if backfill.NeedsTokenCostBackfill(tokens.ToJSON(merged)) {
 		return false, nil
 	}
+	job, err := wp.db.GetJobMetadataContext(ctx, candidate.JobID)
+	if err != nil {
+		return false, fmt.Errorf("load job %d metadata: %w", candidate.JobID, err)
+	}
 	stored, updated, err := backfill.StoreMergedTokenUsage(
 		wp.db,
 		backfill.CapturedUsage{
@@ -526,7 +539,7 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 			wp.budgetRouter.Invalidate()
 		}
 		if backfill.TokenCostChanged(candidate.TokenUsage, stored) {
-			broadcastTokenCostUpdate(ctx, wp.db, wp.broadcaster, candidate.JobID)
+			broadcastTokenCostUpdate(wp.broadcaster, job)
 		}
 	}
 	return updated, nil

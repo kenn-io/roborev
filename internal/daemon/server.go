@@ -3197,15 +3197,14 @@ func (s *Server) humaBackfillTokens(
 	}
 
 	summary, err := backfill.ApplyTokenUsage(
-		s.db, sessions, input.Body.DryRun,
+		ctx, s.db, sessions, input.Body.DryRun, func(job *storage.ReviewJob) {
+			broadcastTokenCostUpdate(s.broadcaster, job)
+		},
 	)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("backfill tokens: %v", err),
 		)
-	}
-	for _, jobID := range summary.CostUpdatedJobIDs {
-		broadcastTokenCostUpdate(ctx, s.db, s.broadcaster, jobID)
 	}
 	return &BackfillTokensOutput{Body: summary}, nil
 }
