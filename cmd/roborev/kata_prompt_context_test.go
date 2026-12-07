@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -71,9 +72,10 @@ func TestKataShowSelectors(t *testing.T) {
 var kataPromptJob = storage.ReviewJob{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, GitRef: "abc123"}
 
 // kataPromptDaemon serves job 99's failing review and its Kata discussion. mode
-// selects the Kata behavior: enabled, no-route, disabled, error, or
-// older-daemon, which predates review_uuid selection and typed replies and so
-// returns the job's current review after a rerun replaced the selected one.
+// selects the Kata behavior: enabled; no-route, a daemon without the
+// publication route; disabled, a daemon whose Kata connection is off; error;
+// or older-daemon, which ignores review_uuid and so returns the job's current
+// review after a rerun replaced the selected one.
 func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *int) {
 	t.Helper()
 	reviewID := uuid.New()
@@ -88,23 +90,20 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 		WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, map[string]any{"responses": []storage.Response{}})
 		}).
-		WithHandler("/api/kata/status", func(w http.ResponseWriter, _ *http.Request) {
-			if mode == "no-route" {
-				http.NotFound(w, nil)
-				return
-			}
-			status := map[string]any{"enabled": mode != "disabled", "state": "ready", "message": "", "supports_replies": true}
-			if mode == "older-daemon" {
-				delete(status, "supports_replies")
-			}
-			writeJSON(w, status)
-		}).
 		WithHandler("/api/kata/publication", func(w http.ResponseWriter, r *http.Request) {
 			*reads++
 			assert.Equal(t, "99", r.URL.Query().Get("job_id"))
 			assert.Equal(t, reviewID.String(), r.URL.Query().Get("review_uuid"))
 			returned := reviewID
 			switch mode {
+			case "no-route":
+				http.NotFound(w, r)
+				return
+			case "disabled":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				writeJSON(w, map[string]any{"title": "Conflict", "status": http.StatusConflict, "detail": daemon.KataConnectionDisabledDetail})
+				return
 			case "error":
 				http.Error(w, "kata unreachable", http.StatusBadGateway)
 				return
@@ -124,8 +123,8 @@ func TestFixPromptsIncludeKataDiscussion(t *testing.T) {
 		unavailable bool
 	}{
 		{"enabled", 1, true, false},
-		{"no-route", 0, false, false},
-		{"disabled", 0, false, false},
+		{"no-route", 1, false, false},
+		{"disabled", 1, false, false},
 		{"error", 1, false, true},
 		{"older-daemon", 1, false, true},
 	} {

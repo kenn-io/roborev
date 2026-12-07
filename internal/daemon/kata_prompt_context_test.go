@@ -116,6 +116,15 @@ func TestKataPublicationSelectors(t *testing.T) {
 	var mcpErr *mcpserver.Error
 	require.ErrorAs(t, err, &mcpErr)
 	assert.Equal(mcpserver.ErrorCodeInvalidArgument, mcpErr.Code)
+
+	// Prompt readers recognize a disabled connection by this answer, so every
+	// selector gives it before any review or Kata lookup.
+	f.server.configWatcher.Config().Integrations.Kata.Enabled = false
+	for _, query := range []url.Values{{"job_id": {jobID}}, {"review_uuid": {reviewID}}, {"issue": {"disc1"}}} {
+		w = f.get(t, query)
+		assert.Equal(http.StatusConflict, w.Code, query)
+		assert.Contains(w.Body.String(), `"detail":"`+KataConnectionDisabledDetail+`"`, query)
+	}
 }
 
 // An issue read whose comment completeness is unknown, as from the plain

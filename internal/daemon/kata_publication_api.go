@@ -133,6 +133,9 @@ func (s *Server) humaKataPublication(ctx context.Context, in *KataPublicationInp
 	case in.JobID < 0:
 		return nil, huma.Error400BadRequest("job_id must be positive")
 	}
+	if !s.configWatcher.Config().Integrations.Kata.Enabled {
+		return nil, kataConnectionDisabled()
+	}
 	if in.JobID == 0 {
 		record, err := s.db.GetKataPublicationByUUID(ctx, in.ReviewUUID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -280,8 +283,12 @@ func kataProxyError(err error) error {
 	return huma.NewError(http.StatusBadGateway, "the daemon could not complete the Kata request: "+err.Error())
 }
 
+// KataConnectionDisabledDetail is the 409 detail for a daemon whose Kata API
+// connection is off; prompt readers treat it as having no discussion to read.
+const KataConnectionDisabledDetail = "the Kata API connection is not enabled; set [integrations.kata] in the daemon's config"
+
 func kataConnectionDisabled() error {
-	return huma.Error409Conflict("the Kata API connection is not enabled; set [integrations.kata] in the daemon's config")
+	return huma.Error409Conflict(KataConnectionDisabledDetail)
 }
 
 // kataProxyClient builds the daemon's Kata client from one config snapshot, so
