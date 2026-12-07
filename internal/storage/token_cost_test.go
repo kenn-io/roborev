@@ -910,6 +910,7 @@ func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
 }
 
 func TestBackfillCostListener(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/cost-listener", 1)
