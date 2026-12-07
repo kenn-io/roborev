@@ -461,12 +461,19 @@ func TestJobSortKeysMigrationBackfill(t *testing.T) {
 	require.NoError(t, registerContentFunctions())
 	db := openUnmigratedDB(t)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
-	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort", 1)
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort", 2)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done', started_at = '2026-01-01 00:00:00', finished_at = '2026-01-01 00:01:00', token_usage = '{"has_cost":true,"cost_usd":1.5}' WHERE id = ?`, jobs[0].ID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, jobs[0].ID, sortDoc("high"))
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done' WHERE id=?`, jobs[1].ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, structured_output) VALUES (?, 'test', 'review', ?)`, jobs[1].ID, `{"findings":["legacy"]}`)
+	require.NoError(t, err)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	var invalid int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[1].ID).Scan(&invalid))
+	assert.Equal(t, -1, invalid)
 	for range 2 {
 		var verdict string
 		var closed, findings, elapsed int
@@ -479,4 +486,62 @@ func TestJobSortKeysMigrationBackfill(t *testing.T) {
 		assert.Equal(t, 60, elapsed)
 		require.NoError(t, migrateJobSortKeys(t.Context(), db))
 	}
+}
+
+func TestJobSortKeysMigrationRepairsCopiedSchema(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, registerContentFunctions())
+	db := openUnmigratedDB(t)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort-copy", 3)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done', started_at='2026-01-01 00:00:00', finished_at='2026-01-01 00:01:00', token_usage='{"has_cost":true,"cost_usd":1.5}'`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?), (?, 'test', 'review', 0, 1, ?), (?, 'test', 'No issues found.', 0, NULL, ?)`, jobs[0].ID, sortDoc("high"), jobs[1].ID, `{"findings":["legacy"]}`, jobs[2].ID, sortDoc())
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='fix' WHERE id=?`, jobs[2].ID)
+	require.NoError(t, err)
+	// Simulate a copied schema with columns and indexes, but no data or triggers.
+	for _, column := range []string{"sort_verdict TEXT NOT NULL DEFAULT ''", "sort_closed INTEGER NOT NULL DEFAULT -1", "sort_cost REAL NOT NULL DEFAULT -1", "sort_findings INTEGER NOT NULL DEFAULT -1", "sort_elapsed INTEGER NOT NULL DEFAULT -1", "sort_elapsed_from REAL"} {
+		_, err = db.ExecContext(t.Context(), "ALTER TABLE review_jobs ADD COLUMN "+column)
+		require.NoError(t, err)
+	}
+	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
+		_, err = db.ExecContext(t.Context(), "CREATE INDEX idx_review_jobs_sort_"+column+" ON review_jobs(sort_"+column+")")
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	var verdict string
+	var closed, findings, elapsed int
+	var cost, from float64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, sort_elapsed_from FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&verdict, &closed, &cost, &findings, &elapsed, &from))
+	assert.Equal(t, "F", verdict)
+	assert.Equal(t, 1, closed)
+	assert.InDelta(t, 1.5, cost, 0.00001)
+	assert.Equal(t, 100000000, findings)
+	assert.Equal(t, 60, elapsed)
+	assert.InDelta(t, 2461041.5006944444, from, 0.00000001)
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[1].ID).Scan(&findings))
+	assert.Equal(t, -1, findings)
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, jobs[2].ID).Scan(&verdict))
+	assert.Equal(t, "P", verdict)
+	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET structured_output=? WHERE job_id=?`, sortDoc("low"), jobs[1].ID)
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[1].ID).Scan(&findings))
+	assert.Equal(t, 1, findings)
+}
+
+func TestJobSortKeysMigrationPartialColumns(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, registerContentFunctions())
+	db := openUnmigratedDB(t)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort-partial", 1)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE review_jobs ADD COLUMN sort_closed INTEGER NOT NULL DEFAULT -1; CREATE INDEX idx_review_jobs_sort_closed ON review_jobs(sort_closed)`)
+	require.NoError(t, err)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, closed) VALUES (?, 'test', 'review', 1)`, jobs[0].ID)
+	require.NoError(t, err)
+	var closed int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_closed FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&closed))
+	assert.Equal(t, 1, closed)
 }

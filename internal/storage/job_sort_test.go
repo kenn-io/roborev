@@ -104,6 +104,23 @@ func seedSortJobs(t *testing.T, db *DB, base time.Time) []int64 {
 	return ids
 }
 
+func pagedSortJobs(t *testing.T, db *DB, count int, sort, members ListJobsOption) []int64 {
+	t.Helper()
+	var ids []int64
+	opts := []ListJobsOption{sort, members}
+	for range count {
+		page, err := db.ListJobs("", "", 2, 0, opts...)
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		ids = append(ids, jobIDs(page)...)
+		last := page[len(page)-1]
+		opts = []ListJobsOption{sort, members, WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID})}
+	}
+	return ids
+}
+
 func TestListJobsSortOrderAndPaging(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -158,23 +175,7 @@ func TestListJobsSortOrderAndPaging(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, want, jobIDs(all), "single listing")
 
-				// Pages of two cross every tie group boundary.
-				var paged []int64
-				opts := []ListJobsOption{sort, members}
-				for range len(want) {
-					page, err := db.ListJobs("", "", 2, 0, opts...)
-					require.NoError(t, err)
-					if len(page) == 0 {
-						break
-					}
-					paged = append(paged, jobIDs(page)...)
-					last := page[len(page)-1]
-					opts = []ListJobsOption{
-						sort, members,
-						WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID}),
-					}
-				}
-				assert.Equal(t, want, paged, "paged listing")
+				assert.Equal(t, want, pagedSortJobs(t, db, len(want), sort, members), "paged listing")
 			})
 		}
 	}
@@ -396,25 +397,63 @@ func TestListJobsElapsedPagesAcrossPanelStart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET started_at = ? WHERE panel_role = 'member'`, preciseTimestampAt(base.Add(3*time.Minute)))
 	require.NoError(t, err)
+	var from, expected float64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_elapsed_from, julianday(?) FROM review_jobs WHERE id=?`, preciseTimestampAt(base.Add(3*time.Minute)), ids[5]).Scan(&from, &expected))
+	assert.InDelta(t, expected, from, 0.00000001)
 	for _, ascending := range []bool{true, false} {
 		for _, asOf := range []time.Time{base.Add(2 * time.Minute), base.Add(4 * time.Minute)} {
 			sort := WithSort(JobSort{Column: JobSortElapsed, Ascending: ascending, AsOf: asOf})
 			members := WithExcludePanelRole(PanelRoleMember)
 			all, err := db.ListJobs("", "", 0, 0, sort, members)
 			require.NoError(t, err)
-			var paged []int64
-			opts := []ListJobsOption{sort, members}
-			for range len(all) {
-				page, err := db.ListJobs("", "", 2, 0, opts...)
-				require.NoError(t, err)
-				if len(page) == 0 {
-					break
-				}
-				paged = append(paged, jobIDs(page)...)
-				last := page[len(page)-1]
-				opts = []ListJobsOption{sort, members, WithSortAfter(JobSortPosition{Keys: last.SortKey, JobID: last.ID})}
-			}
-			assert.Equal(t, jobIDs(all), paged)
+			assert.Equal(t, jobIDs(all), pagedSortJobs(t, db, len(all), sort, members))
 		}
 	}
+}
+
+func TestJobSortKeysInvalidHistoricalFindings(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, jobs := seedJobs(t, db, "/tmp/sort-invalid", 1)
+	setStatus(t, db, jobs[0].ID, JobStatusDone)
+	for _, doc := range []string{`{"findings":["legacy"]}`, `{"findings":[42]}`, `{"findings":[null]}`} {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, structured_output) VALUES (?, 'test', 'review', ?) ON CONFLICT(job_id) DO UPDATE SET structured_output=excluded.structured_output`, jobs[0].ID, doc)
+		require.NoError(t, err)
+		var key int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[0].ID).Scan(&key))
+		assert.Equal(t, -1, key)
+	}
+}
+
+func TestJobSortKeysFollowLegacyDiff(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, jobs := seedJobs(t, db, "/tmp/sort-diff", 1)
+	id := jobs[0].ID
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET job_type='', git_ref='feature', commit_id=NULL, status='done' WHERE id=?`, id)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, ?)`, id, sortDoc("low"))
+	require.NoError(t, err)
+	check := func(verdict string, findings int) {
+		t.Helper()
+		var actualVerdict string
+		var actualFindings int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_findings FROM review_jobs WHERE id=?`, id).Scan(&actualVerdict, &actualFindings))
+		assert.Equal(t, verdict, actualVerdict)
+		assert.Equal(t, findings, actualFindings)
+	}
+	check("", -1)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO job_content(job_id, diff_content) VALUES (?, zstd_compress('diff')) ON CONFLICT(job_id) DO UPDATE SET diff_content=excluded.diff_content`, id)
+	require.NoError(t, err)
+	check("P", 1)
+	_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=NULL WHERE job_id=?`, id)
+	require.NoError(t, err)
+	check("", -1)
+	_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=zstd_compress('diff') WHERE job_id=?`, id)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM job_content WHERE job_id=?`, id)
+	require.NoError(t, err)
+	check("", -1)
 }

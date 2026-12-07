@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 	"uuid"
 
@@ -428,25 +429,28 @@ func migrateRubricDigest(ctx context.Context, db *DB) error {
 
 // migrateJobSortKeys stores local listing keys and keeps them current on every writer.
 func migrateJobSortKeys(ctx context.Context, db *DB) error {
-	exists, err := hasColumn(ctx, db, "review_jobs", "sort_verdict")
-	if err != nil || exists {
-		return err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, column := range []string{"sort_verdict TEXT NOT NULL DEFAULT ''", "sort_closed INTEGER NOT NULL DEFAULT -1", "sort_cost REAL NOT NULL DEFAULT -1", "sort_findings INTEGER NOT NULL DEFAULT -1", "sort_elapsed INTEGER NOT NULL DEFAULT -1", "sort_elapsed_from REAL"} {
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+column); err != nil {
+		name, _, _ := strings.Cut(column, " ")
+		exists, err := hasColumn(ctx, tx, "review_jobs", name)
+		if err != nil {
 			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+column); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, jobSortRefreshSQL("1")); err != nil {
 		return err
 	}
 	for _, column := range []string{"verdict", "closed", "cost", "findings", "elapsed", "elapsed_from"} {
-		if _, err := tx.ExecContext(ctx, "CREATE INDEX idx_review_jobs_sort_"+column+" ON review_jobs(sort_"+column+")"); err != nil {
+		if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_review_jobs_sort_"+column+" ON review_jobs(sort_"+column+")"); err != nil {
 			return err
 		}
 	}
@@ -464,7 +468,7 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 		{"content_delete", "DELETE ON job_content", jobSortRefreshSQL("id = OLD.job_id")},
 		{"content_update", "UPDATE OF job_id, diff_content ON job_content", jobSortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
 	} {
-		if _, err := tx.ExecContext(ctx, "CREATE TRIGGER job_sort_"+trigger.name+" AFTER "+trigger.event+" BEGIN "+trigger.body+" END"); err != nil {
+		if _, err := tx.ExecContext(ctx, "CREATE TRIGGER IF NOT EXISTS job_sort_"+trigger.name+" AFTER "+trigger.event+" BEGIN "+trigger.body+" END"); err != nil {
 			return err
 		}
 	}

@@ -235,7 +235,7 @@ var jobFindingsSortExpr = func() string {
 	// known severity, a problem, or a fix, which leaves the review without
 	// counts.
 	trimmed := func(field string) string {
-		return "trim(f.value ->> '" + field + "', ' ' || char(9, 10, 11, 12, 13))"
+		return "CASE WHEN f.type = 'object' THEN trim(f.value ->> '" + field + "', ' ' || char(9, 10, 11, 12, 13)) END"
 	}
 	weight := fmt.Sprintf("CASE lower(%[3]s) WHEN 'critical' THEN %[1]d WHEN 'high' THEN %[1]d"+
 		" WHEN 'medium' THEN %[2]d WHEN 'low' THEN 1 END",

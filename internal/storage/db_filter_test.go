@@ -1838,3 +1838,47 @@ func TestListJobsClosedPagePlans(t *testing.T) {
 		})
 	}
 }
+
+func TestComputedSortsKeepFilteredQueryPlans(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	// Optional indexes model installations with narrower filter access paths.
+	_, err := db.ExecContext(t.Context(), `CREATE INDEX idx_test_job_type ON review_jobs(job_type); CREATE INDEX idx_test_analysis_type ON review_jobs(analysis_type)`)
+	require.NoError(t, err)
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, filter := range []struct {
+		name string
+		opts []ListJobsOption
+		want string
+	}{
+		{"search", []ListJobsOption{WithSearch("needle")}, ""},
+		{"job type", []ListJobsOption{WithJobType("fix")}, "idx_test_job_type"},
+		{"repo paths", []ListJobsOption{WithRepoPaths([]string{"/a", "/b"})}, ""},
+		{"repo ids", []ListJobsOption{WithRepoIDs([]int64{1, 2})}, ""},
+		{"repo prefix", []ListJobsOption{WithRepoPrefix("/a")}, ""},
+		{"analysis type", []ListJobsOption{WithAnalysisType("refactor")}, "idx_test_analysis_type"},
+		{"analysis file", []ListJobsOption{WithAnalysisFile("src/a.go")}, ""},
+		{"open failed", []ListJobsOption{WithOpenFailedReviews()}, "j USING INTEGER PRIMARY KEY"},
+		{"failed window", []ListJobsOption{WithFailedReviewsInWindow(since, since.Add(time.Hour))}, "idx_review_jobs_analytics"},
+	} {
+		for _, column := range []JobSortColumn{JobSortVerdict, JobSortClosed, JobSortCost, JobSortFindings, JobSortElapsed} {
+			t.Run(filter.name+"/"+string(column), func(t *testing.T) {
+				opts := append([]ListJobsOption{}, filter.opts...)
+				if filter.want == "" && filter.name != "repo paths" && filter.name != "repo ids" {
+					opts = append(opts, WithRepoIDs([]int64{1}))
+				}
+				opts = append(opts, WithFindingCounts(), WithSort(JobSort{Column: column, AsOf: since}))
+				query, args, _, err := listJobsQuery("", "", 50, 0, collectListJobsOptions(opts...))
+				require.NoError(t, err)
+				plan := queryPlan(t, db, query, args...)
+				if filter.want != "" {
+					assert.Contains(t, plan, filter.want)
+				} else {
+					assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_repo")
+				}
+				assert.NotContains(t, plan, "USING INDEX idx_review_jobs_sort_"+string(column))
+			})
+		}
+	}
+}
