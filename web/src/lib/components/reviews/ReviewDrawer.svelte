@@ -472,7 +472,11 @@
 
   @container (max-height: 15rem) {
     :global(.review-drawer .kit-bottom-dock__header) {
-      padding-block: 2px;
+      padding-block: 0;
+    }
+
+    .command-line :global(.kit-copy-command__row) {
+      padding-block: 0;
     }
   }
 

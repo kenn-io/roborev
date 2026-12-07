@@ -317,6 +317,22 @@ test(
     const feedback = row.locator(".kit-copy-command__status-content");
     await expect(feedback).toHaveText("Copied");
     await expect(feedback).toBeInViewport();
+    const statusBounds = await row
+      .locator(".kit-copy-command__status")
+      .boundingBox();
+    const scrollBounds = await drawer.locator(".command-scroll").boundingBox();
+    expect(statusBounds).not.toBeNull();
+    expect(scrollBounds).not.toBeNull();
+    if (!statusBounds || !scrollBounds)
+      throw new Error("Command bounds unavailable");
+    expect(statusBounds.x).toBeGreaterThanOrEqual(scrollBounds.x);
+    expect(statusBounds.y).toBeGreaterThanOrEqual(scrollBounds.y);
+    expect(statusBounds.x + statusBounds.width).toBeLessThanOrEqual(
+      scrollBounds.x + scrollBounds.width,
+    );
+    expect(statusBounds.y + statusBounds.height).toBeLessThanOrEqual(
+      scrollBounds.y + scrollBounds.height,
+    );
     await drawer
       .getByRole("button", { name: "Close Review", exact: true })
       .click({ trial: true });
