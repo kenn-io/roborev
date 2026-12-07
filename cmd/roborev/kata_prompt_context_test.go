@@ -110,8 +110,10 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 			case "older-daemon":
 				returned = uuid.New()
 			}
-			writeJSON(w, map[string]any{"review_uuid": returned.String(), "document_hash": "hash", "state": "complete", "expired": false, "roots": []any{},
-				"comments": []any{map[string]any{"uid": "reply-uid", "author": "teammate", "reply_kind": "refute", "body": kataCLIRefutation}}})
+			writeJSON(w, map[string]any{
+				"review_uuid": returned.String(), "document_hash": "hash", "state": "complete", "expired": false, "roots": []any{},
+				"comments": []any{map[string]any{"uid": "reply-uid", "author": "teammate", "reply_kind": "refute", "body": kataCLIRefutation}},
+			})
 		}).Build()
 }
 
