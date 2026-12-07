@@ -501,6 +501,12 @@
     min-width: 0;
     max-height: 6rem;
     overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--text-muted) transparent;
+  }
+
+  :global(.review-drawer .kit-bottom-dock__header > .kit-icon-button) {
+    align-self: flex-start;
   }
 
   .command-line > span {
