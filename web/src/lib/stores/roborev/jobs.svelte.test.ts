@@ -1390,7 +1390,7 @@ describe("createJobsStore event stream", () => {
         JSON.stringify({
           type,
           ts: "2026-08-04T13:00:00Z",
-          job_id: 0,
+          job_id: type === "review.updated" ? 99 : 0,
           repo: "example",
           repo_name: "example",
           sha: "abc123",

@@ -573,6 +573,8 @@ describe("App", () => {
     await vi.waitFor(() => expect(release).toBeDefined());
     eventStream!.enqueue(update);
     eventStream!.enqueue(update);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(2);
     expect(screen.getByText("Existing review output")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Close Review" }),

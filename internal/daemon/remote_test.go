@@ -291,15 +291,12 @@ func TestRemoteStreamKeepsPendingUpdate(t *testing.T) {
 				} else {
 					denied, err := s.db.GetOrCreateRepo("/synthetic/denied")
 					require.NoError(t, err)
-					other, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: denied.ID, GitRef: "task", Agent: "test"})
-					require.NoError(t, err)
 					if mode == "moved" {
-						other, err = s.db.EnqueueJob(storage.EnqueueOpts{RepoID: allowed.ID, GitRef: "other", Agent: "test"})
-						require.NoError(t, err)
-						s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: allowed.ID, JobID: other.ID, Repo: allowed.RootPath})
 						_, err = s.db.MergeRepos(allowed.ID, denied.ID)
 						require.NoError(t, err)
 					} else {
+						other, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: denied.ID, GitRef: "task", Agent: "test"})
+						require.NoError(t, err)
 						s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: denied.ID, JobID: other.ID, Repo: denied.RootPath})
 					}
 				}
