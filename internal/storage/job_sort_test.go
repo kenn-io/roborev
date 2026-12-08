@@ -565,3 +565,32 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 		})
 	}
 }
+
+func TestJobSortKeysOnInserts(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	repo := createRepo(t, db, "/tmp/sort/inserts")
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE sort_insert_audit (kind TEXT);
+		CREATE TRIGGER audit_review_keys AFTER UPDATE OF sort_verdict ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('review'); END;
+		CREATE TRIGGER audit_job_keys AFTER UPDATE OF sort_cost ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('job'); END`)
+	require.NoError(t, err)
+	result, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, started_at, finished_at, token_usage) VALUES (?, 'main', 'done', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{"has_cost":true,"cost_usd":1.5}')`, repo.ID)
+	require.NoError(t, err)
+	id, err := result.LastInsertId()
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, id, sortDoc("high"))
+	require.NoError(t, err)
+	var verdict string
+	var closed, findings, elapsed, jobUpdates, reviewUpdates int
+	var cost float64
+	err = db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, (SELECT count(*) FROM sort_insert_audit WHERE kind='job'), (SELECT count(*) FROM sort_insert_audit WHERE kind='review') FROM review_jobs WHERE id=?`, id).Scan(&verdict, &closed, &cost, &findings, &elapsed, &jobUpdates, &reviewUpdates)
+	require.NoError(t, err)
+	assert.Equal(t, "F", verdict)
+	assert.Equal(t, 1, closed)
+	assert.Equal(t, 1.5, cost)
+	assert.Equal(t, 100_000_000, findings)
+	assert.Equal(t, 60, elapsed)
+	assert.Equal(t, 1, jobUpdates)
+	assert.Equal(t, 1, reviewUpdates)
+}
