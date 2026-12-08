@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -201,4 +202,36 @@ func TestForegroundFixPromptsIncludeKataDiscussionSeparately(t *testing.T) {
 	assert.Contains(t, batch, "## Kata Finding Discussions")
 	assert.Contains(t, batch, "Handled upstream.")
 	assert.NotContains(t, batch, "## User Comments")
+}
+
+func TestFetchKataDiscussionPromptForJobRejectsMismatchedReviewUUID(t *testing.T) {
+	wantUUID := uuid.New()
+	otherUUID := uuid.New()
+	var returnedUUID *uuid.UUID
+	NewMockDaemon(t, MockRefineHooks{
+		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+			if r.URL.Path != "/api/kata/discussion" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
+				State:      "complete",
+				JobID:      42,
+				ReviewUUID: returnedUUID,
+				Roots:      []kata.FindingRoot{},
+				PromptText: "Kata finding discussions",
+			})
+			return true
+		},
+	})
+
+	addr := getDaemonEndpoint().BaseURL()
+	job := &storage.ReviewJob{ID: 42}
+	review := &storage.Review{JobID: 42, UUID: &wantUUID}
+
+	returnedUUID = &otherUUID
+	assert.Empty(t, fetchKataDiscussionPromptForJob(t.Context(), addr, job, review))
+
+	returnedUUID = &wantUUID
+	assert.Equal(t, "Kata finding discussions", fetchKataDiscussionPromptForJob(t.Context(), addr, job, review))
 }

@@ -1191,7 +1191,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err := ensureBaseAgent(repoRoot, opts, tracker); err != nil {
 		return err
 	}
-	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, addr, job)
+	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, addr, job, review)
 	implementationPrompt := buildGenericFixPromptWithMetadataForRefAndKata(review.Output, minSev, comments, kataDiscussion, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
 	if opts.plan || opts.planOnly {
 		review.Job = job
@@ -1495,7 +1495,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if commentsErr != nil && !opts.quiet {
 			cmd.Printf("Warning: could not fetch comments for job %d: %v\n", id, commentsErr)
 		}
-		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, batchAddr, job)
+		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, batchAddr, job, review)
 		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments, kataDiscussion: kataDiscussion})
 	}
 

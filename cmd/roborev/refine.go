@@ -782,7 +782,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		if refineJob == nil && currentFailedReview.JobID > 0 {
 			refineJob = &storage.ReviewJob{ID: currentFailedReview.JobID}
 		}
-		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), refineJob)
+		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), refineJob, currentFailedReview)
 		builder := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(repoPath, 0).WithKataDiscussion(kataDiscussion)
 		addressPrompt, err := builder.BuildAddressPrompt(currentFailedReview, previousAttempts, minSev)
 		if err != nil {

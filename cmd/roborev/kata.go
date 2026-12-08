@@ -363,9 +363,13 @@ func writeKataJSON(out io.Writer, value any) error {
 
 // fetchKataDiscussionPromptForJob performs a best-effort read of Kata finding
 // replies for foreground fix/refine flows. CI jobs, disabled Kata connections,
-// and unpublished reviews return "" cleanly without blocking the workflow.
-func fetchKataDiscussionPromptForJob(ctx context.Context, addr string, job *storage.ReviewJob) string {
+// unpublished reviews, and responses whose review UUID does not match the
+// already-fetched review return "" cleanly without blocking the workflow.
+func fetchKataDiscussionPromptForJob(ctx context.Context, addr string, job *storage.ReviewJob, review *storage.Review) string {
 	if job == nil || job.ID <= 0 || job.IsCIReview() || job.PanelRole == storage.PanelRoleMember || job.Source == storage.JobSourceRebuttal {
+		return ""
+	}
+	if review == nil || review.UUID == nil {
 		return ""
 	}
 	httpClient := getDaemonHTTPClientForURL(addr, 15*time.Second)
@@ -375,6 +379,9 @@ func fetchKataDiscussionPromptForJob(ctx context.Context, addr string, job *stor
 		Query: &generated.KataDiscussionQuery{JobID: &jobID},
 	})
 	if err != nil || resp == nil || resp.PromptText == nil {
+		return ""
+	}
+	if resp.ReviewUUID == nil || *resp.ReviewUUID != *review.UUID {
 		return ""
 	}
 	return strings.TrimSpace(*resp.PromptText)
