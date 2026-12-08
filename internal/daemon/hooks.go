@@ -601,6 +601,11 @@ func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (
 		marker, defaultPriority = "review-finding", 2
 	}
 	title := fmt.Sprintf("%s for %s (%s): roborev show %d", summary, repoName, shortSHA, event.JobID)
+	if hook.Findings == "summary" {
+		// As in the body, a summary hook files only failed jobs, which have
+		// no review for show to print.
+		title = fmt.Sprintf("%s for %s (%s)", summary, repoName, shortSHA)
+	}
 	if commit.Subject != "" {
 		title = fmt.Sprintf("%s for %s (%s): %s", summary, repoName, shortSHA, commit.Subject)
 	}

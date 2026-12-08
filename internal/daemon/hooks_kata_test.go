@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
+	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katafake"
 	"go.kenn.io/roborev/internal/kata/katatest"
@@ -195,10 +197,12 @@ func TestFindingsHookPreservesFailedReviewDiagnostic(t *testing.T) {
 			if policy == "comments" {
 				assert.Contains(t, fake.CreateReqs[0].Body, event.Error)
 				assert.Contains(t, fake.CreateReqs[0].Body, "roborev show")
+				assert.Equal(t, fmt.Sprintf("Review failed for %s (%s): roborev show %d", job.RepoName, gitpkg.ShortSHA(reviewedHead(job.GitRef)), job.ID), fake.CreateReqs[0].Title)
 			} else {
 				assert.NotContains(t, fake.CreateReqs[0].Body, event.Error)
 				// show has no review for a failed job, so the pointer would be a dead end.
 				assert.NotContains(t, fake.CreateReqs[0].Body, "roborev show")
+				assert.Equal(t, fmt.Sprintf("Review failed for %s (%s)", job.RepoName, gitpkg.ShortSHA(reviewedHead(job.GitRef))), fake.CreateReqs[0].Title)
 			}
 			assert.Contains(t, fake.CreateReqs[0].Labels, "review-failed")
 		})
