@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@effect/platform-browser": "4.0.0-beta.102",
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#6d0e100bcba85a3d87e0be06fca00b49bd619d7c",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#081d7ef262a8610d852690791e029c34191edd5f",
     "@kenn-io/roborev-ui": "workspace:*",
     "@lucide/svelte": "1.23.0",
     "dompurify": "3.4.17",

@@ -42,7 +42,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/yuin/goldmark/v2 v2.1.16
 	gitlab.com/gitlab-org/api/client-go/v3 v3.40.0
-	go.kenn.io/kata v0.25.0
+	go.kenn.io/kata v0.26.0
 	go.kenn.io/kit v0.66.0
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.63.0
