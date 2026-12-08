@@ -175,6 +175,12 @@ func (s *Server) kataIssueDiscussion(ctx context.Context, ref, project string) (
 		body.ReviewUUID = issue.Envelope.ReviewUUID.String() //nolint:forbidigo // JSON response text boundary.
 		body.DocumentHash, body.Policy = issue.Envelope.DocumentHash, issue.Envelope.Policy
 	}
+	// As with a job read, any finding that is not complete leaves it partial.
+	for _, root := range body.Roots {
+		if root.State != "complete" {
+			body.State = "partial"
+		}
+	}
 	// Older servers and the plain-issue fallback cannot say whether every
 	// comment was returned.
 	if issue.CommentsComplete == nil || !*issue.CommentsComplete {

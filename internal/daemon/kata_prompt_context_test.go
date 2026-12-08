@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -30,6 +31,7 @@ type kataDiscussionFixture struct {
 	tc     *workerTestContext
 	server *Server
 	fake   *katafake.Server
+	issue  *katafake.Issue
 	job    *storage.ReviewJob
 	review *storage.Review
 	raw    []byte
@@ -61,7 +63,7 @@ func newKataDiscussionFixture(t *testing.T) *kataDiscussionFixture {
 	cfg.FixAgent = "test"
 	server := newServerWithLogs(tc.DB, cfg, "", newTestErrorLog(), newTestActivityLog())
 	t.Cleanup(func() { _ = server.Close() })
-	return &kataDiscussionFixture{tc: tc, server: server, fake: fake, job: job, review: review, raw: raw}
+	return &kataDiscussionFixture{tc: tc, server: server, fake: fake, issue: issue, job: job, review: review, raw: raw}
 }
 
 func (f *kataDiscussionFixture) get(t *testing.T, query url.Values) *httptest.ResponseRecorder {
@@ -116,6 +118,14 @@ func TestKataPublicationSelectors(t *testing.T) {
 	var mcpErr *mcpserver.Error
 	require.ErrorAs(t, err, &mcpErr)
 	assert.Equal(mcpserver.ErrorCodeInvalidArgument, mcpErr.Code)
+
+	// An edited finding leaves the publication partial whichever selector reads it.
+	f.issue.Comments[0].Body = strings.Replace(f.issue.Comments[0].Body, "Finding 1", "Edited finding 1", 1)
+	for _, query := range []url.Values{{"job_id": {jobID}}, {"issue": {"disc1"}}} {
+		w = f.get(t, query)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal("partial", decodeKata[KataPublicationBody](t, w).State, query)
+	}
 
 	// Prompt readers recognize a disabled connection by this answer, so every
 	// selector gives it before any review or Kata lookup.
