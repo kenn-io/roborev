@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
+import * as reviewModule from "./lib/stores/roborev/review.svelte";
 
 const appOpened = vi.hoisted(() => ({
   setupAppOpenedReporting: vi.fn(() => () => undefined),
@@ -519,6 +520,15 @@ describe("App", () => {
   });
 
   test("keeps an open review visible during unrelated cost updates", async () => {
+    const createReviewStore = reviewModule.createReviewStore;
+    let refresh: ReturnType<typeof vi.spyOn> | undefined;
+    vi.spyOn(reviewModule, "createReviewStore").mockImplementation(
+      (options) => {
+        const store = createReviewStore(options);
+        refresh = vi.spyOn(store, "loadReviewEffect");
+        return store;
+      },
+    );
     let eventStream: ReadableStreamDefaultController<Uint8Array> | undefined;
     let release: ((value: Response) => void) | undefined;
     let reads = 0;
@@ -571,9 +581,15 @@ describe("App", () => {
     );
     eventStream!.enqueue(update);
     await vi.waitFor(() => expect(release).toBeDefined());
+    const refreshCount = refresh!.mock.calls.length;
     eventStream!.enqueue(update);
+    await vi.waitFor(() =>
+      expect(refresh).toHaveBeenCalledTimes(refreshCount + 1),
+    );
     eventStream!.enqueue(update);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() =>
+      expect(refresh).toHaveBeenCalledTimes(refreshCount + 2),
+    );
     expect(reads).toBe(2);
     expect(screen.getByText("Existing review output")).toBeInTheDocument();
     expect(

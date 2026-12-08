@@ -148,7 +148,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 		previous = next
 	}
 	assert.Equal(t, "review.updated", requireEvent(t, events).Type)
-	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath})
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath, SuppressHooks: true})
 	assert.Equal(t, "review.completed", requireEvent(t, lifecycle).Type)
 	assert.Equal(t, "review.completed", requireEvent(t, internal).Type)
 }
