@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 
 import { expect, test, type Locator } from "@playwright/test";
 
-import { jobRow, openReview, openReviews } from "./support";
+import {
+  authenticateIfNeeded,
+  jobRow,
+  openReview,
+  openReviews,
+} from "./support";
 
 // Headless Chromium hides scrollbars by default, which would mask a
 // regression back to classic layout-consuming scrollbars.
@@ -301,6 +306,56 @@ test("starts the command at the top when selecting another review", async ({
   expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
+test("fits the first review command to its text", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route(/\/api\/jobs(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.jobs = [];
+    json.has_more = false;
+    json.stats = Object.fromEntries(
+      Object.keys(json.stats ?? {}).map((key) => [key, 0]),
+    );
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/ui/repositories", (route) =>
+    route.fulfill({
+      json: {
+        repositories: [
+          {
+            name: "project",
+            root_path: "/project",
+            paused: false,
+            post_commit_hook: true,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/status(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.review_agents_available = true;
+    json.automatic_review_agents_available = true;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/reviews");
+  const command = page.getByRole("button", {
+    name: "Copy command: roborev review",
+  });
+  await authenticateIfNeeded(page, command);
+  const box = page.locator(".first-review .kit-copy-command");
+  const widths = await box.evaluate((element) => ({
+    box: element.getBoundingClientRect().width,
+    parent: element.parentElement!.getBoundingClientRect().width,
+    text: element
+      .querySelector(".kit-copy-command__text")!
+      .getBoundingClientRect().width,
+  }));
+  expect(widths.box).toBeLessThan(widths.parent / 2);
+  expect(widths.box - widths.text).toBeLessThan(40);
+});
+
 test(
   "keeps the review usable with a long command on a narrow screen",
   { tag: "@local-session" },
@@ -334,7 +389,26 @@ test(
         Math.abs((await middle(close)) - (await middle(jobId))),
       ).toBeLessThanOrEqual(1);
     };
+    const expectCaptionBesideFirstLine = async () => {
+      const caption = drawer.locator(".command-line > span");
+      const firstWord = commandRow
+        .locator(".kit-copy-command__text span")
+        .first();
+      const textBox = (element: Locator) =>
+        element.evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return { top: box.top, bottom: box.bottom };
+        });
+      const captionBox = await textBox(caption);
+      const wordBox = await textBox(firstWord);
+      expect(Math.abs(captionBox.bottom - wordBox.bottom)).toBeLessThanOrEqual(
+        2,
+      );
+    };
     await expectCloseBesideJobId();
+    await expectCaptionBesideFirstLine();
     await page.evaluate(() =>
       document.documentElement.classList.add("kit-type-touch"),
     );
@@ -344,6 +418,7 @@ test(
     );
     await page.setViewportSize({ width: 1280, height: 800 });
     await expectCloseBesideJobId();
+    await expectCaptionBesideFirstLine();
     await page.setViewportSize({ width: 360, height: 640 });
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
