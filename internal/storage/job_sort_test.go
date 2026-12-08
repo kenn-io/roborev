@@ -363,6 +363,23 @@ func TestListJobsElapsedPagesKeepJobCompletedInTheSameSecondAsReference(t *testi
 	assert.Equal(t, []int64{jobs[0].ID}, jobIDs(rest))
 }
 
+func TestJobSortKeysAvoidUnrelatedParentRefresh(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE sort_refreshes (id INTEGER);
+		CREATE TRIGGER audit_sort_refresh AFTER UPDATE OF sort_cost ON review_jobs BEGIN
+			INSERT INTO sort_refreshes VALUES (NEW.id);
+		END`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = '{}' WHERE id = ?`, ids[5])
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sort_refreshes WHERE id = ?`, ids[5]).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 func TestJobSortKeysFollowWrites(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
