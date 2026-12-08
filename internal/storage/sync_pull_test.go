@@ -222,7 +222,8 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 				require.NoError(t, s.commit(t.Context()))
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				require.ErrorIs(t, s.begin(ctx, pullLockJob), context.Canceled)
+				// No locks, so the canceled BEGIN reaches SQLite and runs statement cleanup before the discard.
+				require.ErrorIs(t, s.begin(ctx, pullLockNone), context.Canceled)
 			} else {
 				// Simulate a transaction already ended by SQLite before cleanup.
 				_, err = s.conn.ExecContext(t.Context(), "ROLLBACK")
