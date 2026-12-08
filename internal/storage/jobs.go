@@ -2769,8 +2769,20 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 				_ = tx.Rollback()
 			}
 		}()
+		// Refresh all rows eligible for the listing before applying its cursor.
+		filterOptions := options
+		filterOptions.beforeCursor = nil
+		filters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, filterOptions, false)
+		if filters == "" {
+			filters = " WHERE j.sort_stale = 1"
+		} else {
+			filters += " AND j.sort_stale = 1"
+		}
+		staleJobs := `SELECT j.id FROM review_jobs j
+			JOIN repos r ON r.id = j.repo_id
+			LEFT JOIN reviews rv ON rv.job_id = j.id` + filters
 		var stale bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_jobs WHERE sort_stale = 1)`).Scan(&stale); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+staleJobs+`)`, filterArgs...).Scan(&stale); err != nil {
 			return nil, err
 		}
 		if stale {
@@ -2781,7 +2793,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			if err != nil {
 				return nil, err
 			}
-			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("sort_stale = 1")); err != nil {
+			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
 				return nil, err
 			}
 		}

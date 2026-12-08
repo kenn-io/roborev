@@ -638,6 +638,29 @@ func TestJobSortRefreshFailureAndRecovery(t *testing.T) {
 	assert.InDelta(t, 7, jobs[0].SortKey[0], 0.00001)
 }
 
+func TestJobSortRefreshRespectsFilters(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, alpha := seedJobs(t, db, "/tmp/sort-filter/alpha", 2)
+	_, beta := seedJobs(t, db, "/tmp/sort-filter/beta", 1)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = 'main' WHERE id IN (?, ?)`, alpha[0].ID, beta[0].ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = 'other' WHERE id = ?`, alpha[1].ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER reject_unrelated_refresh BEFORE UPDATE OF sort_cost ON review_jobs
+		WHEN OLD.id != `+fmt.Sprint(alpha[0].ID)+` BEGIN SELECT RAISE(ABORT, 'unrelated refresh'); END`)
+	require.NoError(t, err)
+	for range 2 {
+		jobs, err := db.ListJobs("", "/tmp/sort-filter/alpha", 10, 0, WithBranch("main"), WithSort(JobSort{Column: JobSortCost}))
+		require.NoError(t, err)
+		require.Equal(t, []int64{alpha[0].ID}, jobIDs(jobs))
+	}
+	var stale int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs WHERE id IN (?, ?) AND sort_stale = 1`, alpha[1].ID, beta[0].ID).Scan(&stale))
+	assert.Equal(t, 2, stale)
+}
+
 func TestPulledJobSortKeysOnFirstRead(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
