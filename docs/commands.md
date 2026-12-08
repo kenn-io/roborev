@@ -405,7 +405,9 @@ while the job is queued or running; review output does not exist until the job
 completes.
 
 `roborev job show` displays review comments after the review output when
-comments exist, matching the layout in the TUI review detail view.
+comments exist, matching the layout in the TUI review detail view. For custom
+review types, it also prints `Rubric: <type>@<digest>` in the header; see
+[Rubric identity](/docs/advanced/custom-review-types/#rubric-identity).
 
 Failed Codex jobs report the final turn error when supplied; raw logs retain
 reconnect notices.
@@ -1186,7 +1188,7 @@ roborev report summary --findings --by member
 | `--repo <path>` | Scope to a single repo (default: current repo) |
 | `--all` | Show summary across all repos (mutually exclusive with `--repo`) |
 | `--findings` | Include structured finding outcomes |
-| `--by <group>` | With `--findings`: `severity` (default), `review-type`, `agent`, `model`, or `arm` |
+| `--by <group>` | With `--findings`: `severity` (default), `review-type`, `agent`, `model`, `arm`, or `member` |
 | `--min-samples <n>` | With `--findings`: minimum labeled findings (confirmed + refuted) for displaying rates (default: `5`) |
 | `--json` | Structured output for scripting |
 
@@ -1980,7 +1982,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all nine integrations
+roborev agent hook install --agent all  # Install all ten integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook dump --agent qwen    # Native JSON config on stdout
@@ -2008,7 +2010,7 @@ start the configured server, and Codex may update its runtime state.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `qwen`, `grok`, or `all` for install |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `qwen`, `grok`, `zcode`, or `all` for install |
 | `--dry-run` | Report whether each target needs changes without writing (`install`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |

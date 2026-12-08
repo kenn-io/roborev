@@ -106,8 +106,9 @@ You can also choose the exact binary path with
 - **Interactive TUI** - Real-time review queue with vim-style navigation.
   Large terminals show the queue and selected review in a split-screen layout.
 - **Native Browser UI** - Browse, filter, inspect, comment on, close, cancel,
-  and rerun reviews from the application embedded in the local daemon, then
-  explore cost, latency, reliability, and outcomes in Analytics.
+  and rerun reviews from the application embedded in the local daemon, explore
+  cost, latency, reliability, and outcomes in Analytics, and configure agents,
+  review instructions, limits, and repositories in Settings.
 - **Review Verification** - `roborev job compact` verifies findings against
   current code, filters false positives, and consolidates related issues
   into a single review.
@@ -274,7 +275,7 @@ leaving Markdown tables unchanged. Use `make check-renovate-config` to validate
 | `roborev refine` | Auto-fix loop: fix, re-review, repeat |
 | `roborev analyze <type>` | Run code analysis with optional auto-fix |
 | `roborev agent hook install` | Install hooks for detected coding agents |
-| `roborev agent hook install --agent all` | Install all nine supported integrations |
+| `roborev agent hook install --agent all` | Install all ten supported integrations |
 | `roborev agent hook snooze` | Silence Agent Hook reminders in the current worktree and branch |
 | `roborev agent hook snooze off` | Resume Agent Hook reminders in the current worktree and branch |
 | `roborev job compact` | Verify and consolidate open review findings |

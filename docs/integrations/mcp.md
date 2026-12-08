@@ -14,7 +14,7 @@ cannot start or cancel reviews.
 
 Two transports are available and both expose the same tools.
 
-## Server identity (unreleased)
+## Server identity
 
 The MCP server declares roborev's website and icon in its implementation
 metadata. The icon is a PNG data URI, so stdio and HTTP clients can load it
@@ -250,7 +250,7 @@ roborev_skills {"name":"roborev-fix"}
 roborev 0.76.0 and 0.77.0 named this tool `roborev.skills`. Use `roborev_skills`
 in saved prompts and tool allowlists.
 
-The catalog lists `name`, `title`, and `summary` for `workflow` and the twelve
+The catalog lists `name`, `title`, and `summary` for `workflow` and the thirteen
 shipped `roborev-*` skills. A named read returns the authored Markdown with its
 MCP adaptations as text content; structured content contains only the selected
 catalog entry. The workflow guide maps CLI operations to the actual MCP tools

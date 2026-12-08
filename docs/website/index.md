@@ -142,14 +142,15 @@ job.
 
 - **Analytics.** Filter by project, source, agent, model, or time range in the
   browser UI, with filters saved in the URL so views are easy to share. Get the
-  same breakdown from the terminal with `roborev report cost`, `summary`, and
-  `insights`.
+  same breakdown from the terminal with `roborev report cost`, `summary`,
+  `insights`, and `experiment`.
 - **Exports.** `roborev export reviews`, `ci-metrics`, and `ci-costs` output
   cursor-paginated JSON with pinned schema versions for turnaround times, CI
   outcomes, and job-level spend. Use `--profile metadata` to omit review text
   when you only need metrics.
 - **Experiments.** Split branches between a default and experimental setup so
-  roborev keeps each branch consistent across local and CI reviews. Run
+  roborev keeps each branch consistent across local and CI reviews. Compare arms
+  and evaluate an optional success bar with `roborev report experiment`, and run
   `roborev config validate` to verify the setup before starting.
 - **Events.** Configure `[[hooks]]` to run shell commands, desktop
   notifications, or Slack webhooks when reviews finish. Built-in kata and beads

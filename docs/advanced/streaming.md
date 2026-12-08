@@ -31,7 +31,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/roborev/daemon.sock" http://localhost/opena
 | `/api/jobs` | GET | List review jobs, newest first by default. `sort` and `direction` choose the order; pass a page's `next_cursor` as `cursor` to get the next page |
 | `/api/review` | GET | Get review by job ID or SHA |
 | `/api/comments` | GET | List comments for a job or commit |
-| `/api/repos` | GET | List repos with job counts |
+| `/api/repos` | GET | List repos with job counts (pass `review_counts=true` for completed review counts) |
 | `/api/branches` | GET | List branches with job counts |
 | `/api/status` | GET | Get daemon status |
 | `/api/health` | GET | Get daemon health checks |
@@ -199,7 +199,10 @@ poll-duration limit.
 
 CI fetches prune obsolete remote-tracking refs before updating them. This lets
 polling recover when a remote branch changes between names such as `feature` and
-`feature/update` without a conflicting stale ref blocking new reviews.
+`feature/update` without a conflicting stale ref blocking new reviews. Each CI
+`git fetch` times out after 5 minutes so one stalled repository cannot halt
+polling of other repositories; `roborev doctor` reports
+`polling failed for <repo>` until a later pass succeeds.
 
 ## Public Go Client
 
@@ -283,6 +286,10 @@ Common fields:
     [Source Filtering](/docs/guides/hooks/#source-filtering)
 - `panel_role`: `member` or `synthesis` for a review panel job
 - `agent`: Agent that processed the review, when available
+- `review_type`: Review type name (e.g., `security` or a custom review type),
+    when set
+- `rubric_sha256`: Full SHA-256 digest of the rendered rubric for custom review
+    types; omitted for built-in types, supplied prompts, and synthesis
 - `worktree_path`: Worktree path used by the job, when different from the main
     repo path
 

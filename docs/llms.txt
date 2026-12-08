@@ -47,8 +47,8 @@ as raw Markdown at /docs/<page>.md.
   environment variables, and command flags
 - [Terminal UI](https://roborev.io/docs/integrations/tui.md): the review queue
   in the terminal
-- [Browser UI](https://roborev.io/docs/web-ui.md): the review workspace and
-  analytics served by the daemon
+- [Browser UI](https://roborev.io/docs/web-ui.md): the review workspace,
+  analytics, and settings served by the daemon
 - [Configuration](https://roborev.io/docs/configuration.md): global and
   per-repo settings, guidelines, agents, models, panels, experiments
 - [Supported agents](https://roborev.io/docs/agents.md): agent detection,
@@ -63,7 +63,7 @@ as raw Markdown at /docs/<page>.md.
   comments, finding reassessment, closing, and the review ledger
 - [Agent skills](https://roborev.io/docs/guides/agent-skills.md): the
   `/roborev-fix`, `/roborev-refine`, `/roborev-superpowers`,
-  `/roborev-setup-review`, and review skills
+  `/roborev-setup-review`, `/roborev-kata-swarm`, and review skills
 - [Code analysis and refactoring](https://roborev.io/docs/guides/assisted-refactoring.md):
   `roborev analyze` types and `roborev fix`
 - [Auto-fix with refine](https://roborev.io/docs/guides/auto-fixing.md): the
@@ -87,8 +87,9 @@ as raw Markdown at /docs/<page>.md.
   read-only HTTPS access with repository-scoped signing keys
 - [Streaming and daemon API](https://roborev.io/docs/advanced/streaming.md):
   HTTP API and server-sent events
-- [Kata integration](https://roborev.io/docs/integrations/kata.md): task
-  context in prompts and findings filed as kata issues
+- [Kata integration](https://roborev.io/docs/integrations/kata.md): explicit
+  API connection, task context in prompts, findings filed as kata issues,
+  custom rubric archiving, and finding-verification swarms
 - [Superpowers and Kata](https://roborev.io/docs/integrations/goal-review.md):
   review specifications, linked plans, and open tasks; carry a feature through
   implementation and verification

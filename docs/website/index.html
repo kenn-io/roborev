@@ -327,7 +327,7 @@
           <article class="proof">
             <p class="proof-tag">Analytics</p>
             <h3>Cost, latency, reliability, and verdicts.</h3>
-            <p>Filter by project, source, agent, model, or time range in the browser UI, with filters saved in the URL so views are easy to share. Get the same breakdown from the terminal with <code>roborev report cost</code>, <code>summary</code>, and <code>insights</code>.</p>
+            <p>Filter by project, source, agent, model, or time range in the browser UI, with filters saved in the URL so views are easy to share. Get the same breakdown from the terminal with <code>roborev report cost</code>, <code>summary</code>, <code>insights</code>, and <code>experiment</code>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Exports</p>
@@ -337,7 +337,7 @@
           <article class="proof">
             <p class="proof-tag">Experiments</p>
             <h3>Compare review configurations on real work.</h3>
-            <p>Split branches between a default and experimental setup so roborev keeps each branch consistent across local and CI reviews. Run <code>roborev config validate</code> to verify the setup before starting.</p>
+            <p>Split branches between a default and experimental setup so roborev keeps each branch consistent across local and CI reviews. Compare arms and evaluate an optional success bar with <code>roborev report experiment</code>, and run <code>roborev config validate</code> to verify the setup before starting.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Events</p>
@@ -356,7 +356,7 @@
             <ul class="interface-list">
               <li><strong>CLI</strong><span><code>review</code>, <code>job show</code>, <code>fix</code>, <code>refine</code>, <code>analyze</code>, <code>job search</code>, and <code>--json</code> for scripts.</span></li>
               <li><strong>TUI</strong><span>Live review queue in the terminal, with split-screen review reading.</span></li>
-              <li><strong>Browser UI</strong><span>Review queue, logs, and analytics served on loopback by the daemon.</span></li>
+              <li><strong>Browser UI</strong><span>Review queue, logs, analytics, and settings served on loopback by the daemon.</span></li>
               <li><strong>HTTP API</strong><span>Queue jobs, query history, and stream live agent output over SSE.</span></li>
               <li><strong>Skills</strong><span>Bundled fix, refine, review, and setup skills for Claude Code, Codex, Droid, and Grok Build.</span></li>
               <li><strong>MCP</strong><span>Built-in MCP server so coding agents can read reviews, comment, and close findings directly.</span></li>
