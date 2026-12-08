@@ -180,10 +180,13 @@ independent because the user starts each teammate in a separate session.
    non-root comment stops the swarm with a report. The published comment is the
    root. Never post roots.
 
-   If there is no publication (`Status: missing` with no `Issue:` line) or the
-   command is unavailable, use today's `review-finding` search unchanged. Any
-   other status, including `partial`, `ambiguous`, `truncated`, edited roots,
-   or expired publication, stops the swarm and requires the publication to be
+   If there is no publication (`Status: missing` with no `Issue:` line and exit
+   status zero), or the command is unavailable (an unknown `kata` command, or
+   the daemon reports it does not support Kata publication, with no `Status:`
+   line), use today's `review-finding` search unchanged. `Status: missing` with
+   a nonzero exit is a failed lookup, not absence: stop and report. Any other
+   status, including `partial`, `ambiguous`, `truncated`, edited roots, or
+   expired publication, stops the swarm and requires the publication to be
    retried or reconciled. Never fall back to posting roots.
    On that legacy path, lead searches with
    `kata --teammate=lead search '<first 7 characters of the SHA>' --lexical --label review-finding --agent`,
