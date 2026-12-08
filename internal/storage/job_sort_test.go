@@ -561,6 +561,7 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			check("", -1)
 			_, err = db.ExecContext(t.Context(), `UPDATE job_content SET diff_content=zstd_compress('diff') WHERE job_id=?`, id)
 			require.NoError(t, err)
+			check("P", 1)
 			_, err = db.ExecContext(t.Context(), `DELETE FROM job_content WHERE job_id=?`, id)
 			require.NoError(t, err)
 			check("", -1)
