@@ -251,16 +251,14 @@
       {#if selectedJob?.command_line}
         <div class="command-line">
           <span>Command</span>
-          {#key selectedJob.id}
-            <div class="command-frame" bind:this={commandFrame}>
-              <div
-                class="command-scroll"
-                {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
-              >
-                <CopyCommand command={selectedJob.command_line} width="fill" />
-              </div>
+          <div class="command-frame" bind:this={commandFrame}>
+            <div
+              class="command-scroll"
+              {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
+            >
+              <CopyCommand command={selectedJob.command_line} />
             </div>
-          {/key}
+          </div>
         </div>
       {/if}
 
@@ -435,49 +433,21 @@
 <style>
   :global(.review-drawer) {
     border-top: 2px solid var(--accent-blue);
-    container-type: size;
-  }
-
-  :global(.review-drawer .kit-bottom-dock__header) {
-    min-height: 0;
-    flex-shrink: 1;
-  }
-
-  :global(.review-drawer .kit-bottom-dock__header-content) {
-    align-self: stretch;
-    min-height: 0;
-  }
-
-  :global(.review-drawer .kit-bottom-dock__body-frame) {
-    min-height: 2rem;
   }
 
   .review-header-content {
     display: flex;
     flex-direction: column;
-    height: 100%;
     min-width: 0;
-    min-height: 0;
   }
 
   .header-start {
     display: flex;
-    flex-shrink: 0;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     overflow: hidden;
     min-width: 0;
-  }
-
-  @container (max-height: 15rem) {
-    :global(.review-drawer .kit-bottom-dock__header) {
-      padding-block: 0;
-    }
-
-    .command-line :global(.kit-copy-command__row) {
-      padding-block: 0;
-    }
   }
 
   .job-id {
@@ -527,7 +497,6 @@
   .command-line {
     display: flex;
     align-items: baseline;
-    min-height: 0;
     gap: 8px;
     margin-top: 4px;
     font-size: var(--font-size-xs);
@@ -537,13 +506,11 @@
   .command-frame {
     position: relative;
     flex: 1;
-    align-self: stretch;
     min-width: 0;
-    min-height: 0;
   }
 
   .command-scroll {
-    max-height: min(6rem, 100%);
+    max-height: 6rem;
     overflow-y: auto;
   }
 

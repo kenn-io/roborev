@@ -686,28 +686,3 @@ test.describe.serial("native review workspace", () => {
     await expect(page).toHaveURL(/\/reviews$/);
   });
 });
-
-test(
-  "copies a command with an escaped trailing space",
-  { tag: "@local-session" },
-  async ({ page, context }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const command = "acp-agent --name beta\\ ";
-    await page.route("**/api/jobs?**", async (route) => {
-      const response = await route.fetch();
-      const result = await response.json();
-      for (const job of result.jobs ?? []) {
-        if (job.id === 54) job.command_line = command;
-      }
-      await route.fulfill({ response, json: result });
-    });
-    await openReview(page, 54);
-    const drawer = page.getByRole("region", { name: "Review details" });
-    await drawer
-      .getByRole("button", { name: `Copy command: ${command.trimEnd()}` })
-      .click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(command);
-  },
-);
