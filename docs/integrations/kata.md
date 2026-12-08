@@ -252,11 +252,9 @@ roborev kata show 12 --issue --project reviews
 ```
 
 A numeric selector is a job unless `--issue` is given; `--project` applies only
-to an issue. It prints the publication status, the issue, each published
-finding's comment, and the issue's current comments, replies and backlinks with
-their authors, teammate labels and edit markers. An issue read whose comments
-may be incomplete reports `unavailable`. The `roborev_get_kata_context` MCP tool
-returns the same view.
+to an issue. It prints the issue, each published finding's comment, and the
+issue's current comments. An issue read whose comments may be incomplete reports
+`unavailable`. The `roborev_get_kata_context` MCP tool returns the same view.
 
 When the daemon's Kata connection is enabled, `roborev fix`, `roborev refine`,
 background fix jobs, and later daemon reviews add each included source review's
