@@ -255,6 +255,57 @@ func TestRemoteStreamReconnectAndRepositoryFilter(t *testing.T) {
 	})
 }
 
+type blockedStreamWriter struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *blockedStreamWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started); <-w.release })
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestRemoteStreamKeepsUpdateWhenNewerJobIsDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, cfg, key := remoteFixture(t)
+		firstRepo, err := s.db.GetOrCreateRepo("/synthetic/first")
+		require.NoError(t, err)
+		secondRepo, err := s.db.GetOrCreateRepo("/synthetic/second")
+		require.NoError(t, err)
+		first, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: firstRepo.ID, GitRef: "task", Agent: "test"})
+		require.NoError(t, err)
+		second, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: secondRepo.ID, GitRef: "task", Agent: "test"})
+		require.NoError(t, err)
+		cfg.Keys[0].Grants = []string{"history:events"}
+		cfg.Keys[0].AllRepos = false
+		cfg.Keys[0].RepoIDs = []int64{firstRepo.ID, secondRepo.ID}
+		handler := startedRemoteHandler(t, s, cfg)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		out := &blockedStreamWriter{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			handler.ServeHTTP(out, remoteRequest(t, key, "/api/stream/events").WithContext(ctx))
+			close(done)
+		}()
+		synctest.Wait()
+		s.broadcaster.Broadcast(Event{Type: "job.done", JobID: first.ID})
+		<-out.started
+		s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: firstRepo.ID, JobID: first.ID})
+		s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: secondRepo.ID, JobID: second.ID, Repo: secondRepo.RootPath})
+		require.NoError(t, s.db.DeleteRepo(secondRepo.ID, true))
+		close(out.release)
+		synctest.Wait()
+		cancel()
+		<-done
+		assert.Contains(t, out.Body.String(), `"type":"review.updated"`)
+		assert.Contains(t, out.Body.String(), `"job_id":0`)
+		assert.NotContains(t, out.Body.String(), secondRepo.RootPath)
+	})
+}
+
 type remotePipeListener struct {
 	conn     net.Conn
 	accepted bool

@@ -1007,6 +1007,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
               activeEventOwner === eventOwner &&
               selectedJobId !== undefined &&
               (selectedJobId === event.job_id ||
+                event.type === "review.updated" ||
                 event.type === "review.commented")
             ) {
               selectedReviewRevision += 1;

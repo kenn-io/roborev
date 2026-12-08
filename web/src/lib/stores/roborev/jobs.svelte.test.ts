@@ -1394,6 +1394,29 @@ describe("createJobsStore event stream", () => {
     store.disconnectEventStream(eventOwner);
   });
 
+  it("refreshes an off-page selected review after a coalesced cost update", async () => {
+    const emitChunk = stubEventStream();
+    const api = {
+      listJobs: vi.fn().mockResolvedValue({
+        jobs: [makeJob(1), makeJob(2)],
+        has_more: true,
+        stats: { done: 0, closed: 0, open: 0 },
+      }),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    store.setSelectedJobId(42);
+    const owner = store.connectEventStream("/api/roborev");
+    await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
+    const revision = store.getSelectedReviewRevision();
+    emitChunk(
+      '{"type":"review.updated","ts":"2026-08-04T13:00:00Z","job_id":2,"repo":"example","repo_name":"example","sha":"abc"}\n',
+    );
+    await vi.waitFor(() =>
+      expect(store.getSelectedReviewRevision()).toBe(revision + 1),
+    );
+    store.disconnectEventStream(owner);
+  });
+
   it("treats malformed event records as a reconnectable stream failure", async () => {
     vi.useFakeTimers();
     const encoder = new TextEncoder();
