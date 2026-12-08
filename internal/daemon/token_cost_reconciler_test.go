@@ -93,6 +93,26 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 }
 
+func TestUsageBurstKeepsLifecycleEvent(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	job := seedTokenCostCandidate(t, tc, "burst-session", `{}`)
+	id, events := tc.Broadcaster.Subscribe(job.RepoPath)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
+	streamID, _, stream := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
+	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(streamID) })
+	previous := `{}`
+	for i := range 12 {
+		next := fmt.Sprintf(`{"total_output_tokens":%d}`, i+1)
+		updated, err := tc.DB.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{JobID: job.ID, SessionID: "burst-session", ExpectedTokenUsage: previous, TokenUsageJSON: next})
+		require.NoError(t, err)
+		require.True(t, updated)
+		previous = next
+	}
+	assert.Equal(t, "review.updated", requireEvent(t, stream).Type)
+	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath})
+	assert.Equal(t, "review.completed", requireEvent(t, events).Type)
+}
+
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
