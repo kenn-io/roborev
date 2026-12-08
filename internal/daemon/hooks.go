@@ -665,12 +665,16 @@ func buildKataHookBody(event Event, commit kataCommit, findings string) string {
 	if !event.TS.IsZero() {
 		fmt.Fprintf(&b, "- time: %s\n", event.TS.Format(time.RFC3339))
 	}
-	fmt.Fprintf(&b, "\nInspect: `roborev show %d`\n", event.JobID)
-	if event.Type == "review.completed" && event.Verdict == "F" {
-		fmt.Fprintf(&b, "\nFix: `roborev fix %d`\n", event.JobID)
-	}
-	if event.Error != "" && findings != "summary" {
-		fmt.Fprintf(&b, "\n## Error\n\n%s\n", event.Error)
+	// A summary hook reaches this body only for failed jobs, which have no
+	// review for show to print, and it keeps the private error out.
+	if findings != "summary" {
+		fmt.Fprintf(&b, "\nInspect: `roborev show %d`\n", event.JobID)
+		if event.Type == "review.completed" && event.Verdict == "F" {
+			fmt.Fprintf(&b, "\nFix: `roborev fix %d`\n", event.JobID)
+		}
+		if event.Error != "" {
+			fmt.Fprintf(&b, "\n## Error\n\n%s\n", event.Error)
+		}
 	}
 	if event.Findings != "" {
 		fmt.Fprintf(&b, "\n## Findings\n\n%s\n", event.Findings)

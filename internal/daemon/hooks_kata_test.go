@@ -194,8 +194,11 @@ func TestFindingsHookPreservesFailedReviewDiagnostic(t *testing.T) {
 			require.Len(t, fake.CreateReqs, 1)
 			if policy == "comments" {
 				assert.Contains(t, fake.CreateReqs[0].Body, event.Error)
+				assert.Contains(t, fake.CreateReqs[0].Body, "roborev show")
 			} else {
 				assert.NotContains(t, fake.CreateReqs[0].Body, event.Error)
+				// show has no review for a failed job, so the pointer would be a dead end.
+				assert.NotContains(t, fake.CreateReqs[0].Body, "roborev show")
 			}
 			assert.Contains(t, fake.CreateReqs[0].Labels, "review-failed")
 		})
