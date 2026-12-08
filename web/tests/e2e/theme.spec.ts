@@ -103,9 +103,18 @@ test("keeps high contrast above app token overrides", async ({ page }) => {
   expect(await readRootToken(page, "--accent-blue")).toBe("#8ab8ff");
 });
 
-test("uses the host's Quiet theme", async ({ page }) => {
+test("uses the host's Quiet dark palette", async ({ page }) => {
   await initThemeOptions(page, { mode: "dark", hostTheme: "quiet" });
   await openAnalytics(page);
+  await expect(page.locator("body")).toHaveCSS(
+    "background-color",
+    "rgb(21, 22, 24)",
+  );
+  await expect(page.locator(".metric").first()).toHaveCSS(
+    "background-color",
+    "rgb(28, 29, 32)",
+  );
+  expect(await readRootToken(page, "--text-primary")).toBe("#ececee");
   await expect(page.locator(".metric").first()).toHaveCSS(
     "box-shadow",
     "rgba(0, 0, 0, 0.4) 0px 1px 2px 0px",
