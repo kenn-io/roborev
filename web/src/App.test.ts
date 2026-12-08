@@ -537,11 +537,11 @@ describe("App", () => {
       status: "done",
       finished_at: "2026-08-13T20:01:00Z",
     };
-    const reviewResponse = () =>
+    const reviewResponse = (output = "Existing review output") =>
       response(200, {
         id: 7,
         job_id: 17,
-        output: "Existing review output",
+        output,
         closed: false,
         job: reviewJob,
       });
@@ -560,7 +560,9 @@ describe("App", () => {
           return new Promise<Response>((resolve) => {
             release = resolve;
           });
-        return reviewResponse();
+        return reviewResponse(
+          reads === 3 ? "Refreshed review output" : undefined,
+        );
       }
       if (url.pathname === "/api/stream/events")
         return new Response(
@@ -597,7 +599,10 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Loading review…")).not.toBeInTheDocument();
     release!(reviewResponse());
-    await vi.waitFor(() => expect(reads).toBe(3));
+    expect(
+      await screen.findByText("Refreshed review output"),
+    ).toBeInTheDocument();
+    expect(reads).toBe(3);
   });
 
   test("refreshes an off-page deep-linked review from matching events", async () => {
