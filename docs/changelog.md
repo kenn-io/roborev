@@ -9,20 +9,94 @@ All notable changes to roborev, grouped by minor release.
 
 **Upgrade notes**
 
+- Back up the database before upgrading. This release adds four SQLite
+    migrations (schema versions 22 through 25). Releases 0.72.0 through 0.77.x
+    refuse to open the upgraded database, and releases before 0.72.0 do not
+    check the schema version and may try to use it. Stop the daemon with
+    `roborev daemon stop` and back up its data directory (`~/.roborev` or
+    `$ROBOREV_DATA_DIR`) first; to roll back, restore that backup before running
+    an older release.
+- Upgrade every machine that shares a PostgreSQL mirror before restarting any of
+    them. This release advances the mirror schema from version 25 to 27 (adding
+    repository identity sources and custom rubric digests), which older releases
+    refuse. Stop every daemon using the mirror, back up each local data
+    directory and the mirror, upgrade every machine (using `--no-restart` with
+    `roborev update`), and then start each daemon again.
+- Update saved prompts and MCP tool allowlists from 0.76.0 or 0.77.0 that name
+    `roborev.skills` to `roborev_skills`. No alias remains. See
+    [Read bundled skills](/docs/integrations/mcp/#read-bundled-skills).
 - When using `--server`, `repo show` requires a daemon from this release or
     later. `repo list` also requires one when repositories are present.
 
 **New features**
 
+- Configure roborev from the browser in the new **Settings** workspace at
+    `/settings`: set default agents, models, reasoning levels, backup agents,
+    review instructions, skip patterns, severity thresholds, concurrency and
+    timeout limits, soft daily spend routing, prompt and log retention, and
+    tracked repositories (add, pause, or remove). Only local sessions on the
+    daemon host can save; remote sessions are read-only. An empty **Reviews**
+    page now walks new users through missing agent or repository setup, offers a
+    **Review latest commit** action for local users, and shows **No review
+    agent** when no manual review agent can run. See
+    [Browser UI](/docs/web-ui/#settings).
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. omp resumes sessions for branch session reuse,
     `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
+- Include linked coding-agent sessions and, with AgentsView v0.48.0 or later,
+    prompt excerpts in local commit and range reviews with global
+    `[session_context] mode = "on"`. Repositories can opt out with
+    `mode = "off"` but cannot opt in, and reviewers treat session text as
+    untrusted intent context. See
+    [Agent session context](/docs/configuration/#agent-session-context).
+- Connect review hooks, Kata task context, and goal reviews directly to Kata's
+    API with roborev's own credential via global `[integrations.kata]` (HTTPS,
+    loopback HTTP, or Unix socket), without requiring the `kata` CLI on `PATH`.
+    `roborev doctor` reports the connection state, target hook project, and
+    server version. Rubric archiving still uses the `kata` CLI. See
+    [Explicit API connection](/docs/integrations/kata/#explicit-api-connection).
+- Record SHA-256 digests of rendered custom review rubrics
+    (`Rubric: <type>@<digest>` in `roborev job show`, `rubric_sha256` in job
+    JSON, review events, webhooks, and MCP job listings, and `{rubric_sha256}`
+    in shell hooks). Opt in globally with `[kata_rubrics] mode = "current"` to
+    archive rendered rubrics onto referenced Kata issues, and verify setup with
+    `roborev doctor`. See
+    [Rubric identity](/docs/advanced/custom-review-types/#rubric-identity) and
+    [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
 - Set up an optional Kata swarm with `/roborev-kata-swarm`
     (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
     independent evidence. See
     [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+- Inspect confirmed and refuted finding outcomes, label coverage, and retained
+    spend with `roborev report summary --findings`, grouped by `severity`,
+    `review-type`, `agent`, `model`, `arm`, or `member` (voting panel-member
+    citations, agreements, solo findings, and member spend).
+    `roborev report insights` now pairs failing reviews with full-window finding
+    outcomes, validated rebuttals, prior-suggestion comparison, and at most one
+    evidence-backed guideline recommendation. See
+    [Finding outcomes](/docs/commands/#finding-outcomes) and
+    [Insights](/docs/commands/#insights).
+- Compare enrolled experiment arms with `roborev report experiment <id>`,
+    reporting subject-weighted permutation tests and bootstrap intervals across
+    cost, duration, reliability, verdicts, and findings. Declare an optional
+    immutable `[experiments.<id>.success]` bar (metric, direction, minimum
+    effect, and guards) before enrollment. See
+    [Experiment Reports](/docs/commands/#experiment-reports).
+- Account for every original finding in `roborev job compact` with explicit
+    decisions (`valid`, `fixed`, `false positive`, `duplicate`, or `unresolved`)
+    and checked file/line/quote evidence for dismissals, preserving full
+    original finding text in `check`. Completed accountable compact reviews
+    reject reruns so findings handed over from closed sources cannot be erased.
+    See [Consolidating Reviews](/docs/commands/#consolidating-reviews).
+- Resize the TUI split-screen queue pane by dragging the vertical divider while
+    the queue pane has focus. The width persists in `[tui] split_list_width`
+    (`0` restores automatic sizing). See
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
+- Pin the synthesis model per invocation in `roborev ci review` with
+    `--synthesis-model`, overriding project and `[ci] synthesis_model` settings.
+    See [CI Review](/docs/commands/#ci-review).
 
 **Improvements**
 
@@ -33,6 +107,88 @@ All notable changes to roborev, grouped by minor release.
     built-in flow, and saved copies of shipped defaults follow its current
     version. When the user paused or asked to see findings first, the flow ends
     waiting for their decision instead of returning to other work.
+- A review that hits `job_timeout_minutes` now moves immediately to its
+    configured backup agent instead of retrying the timed-out primary, giving
+    the backup its own full timeout. See
+    [Backup Agents](/docs/configuration/#backup-agents).
+- `test-value` reviews flag default-suite performance benchmarks and
+    production-scale fixtures at medium severity (with carve-outs for hang
+    checks, virtual time, and non-injectable limits), while default code reviews
+    prefer small injected boundary sizes. See
+    [Review Types](/docs/guides/reviewing-code/#review-types).
+- Browser UI dark mode uses shared dark theme colors and respects host-supplied
+    workspace themes, including Quiet dark. See
+    [Browser UI](/docs/web-ui/#open-the-application).
+- Historical review restoration when upgrading from pre-0.68 databases now
+    batches archived rows per page, reducing first-start restore time by 3.3x to
+    4.5x on large histories.
+
+**Bug fixes**
+
+- Post-commit hooks no longer block `git commit` to wait for running reviews
+    when a newer `roborev` binary is installed at the same path; the hook leaves
+    the busy daemon running, queues the commit with it, and tells you to run
+    `roborev daemon restart`.
+- `roborev job wait`, `review --wait`, `review --type goal --wait`, and `refine`
+    keep waiting through transient status-check failures and daemon restarts on
+    the same address for up to 10 minutes instead of exiting on one failed poll.
+    `refine --all-branches` stops and restores the original branch when a wait
+    gives up. See [Waiting for Reviews](/docs/commands/#waiting-for-reviews).
+- Unpriced reviews stay in the daemon's token-cost reconciliation scan for 7
+    days instead of stopping after two empty lookups, and the daemon emits a
+    stream-only `review.updated` event so late review costs refresh in the
+    browser table without reloading. See
+    [AgentsView](/docs/configuration/#agentsview) and
+    [Event Types](/docs/advanced/streaming/#event-types).
+- `roborev repo list` and `roborev repo show` now count completed reviews once
+    (matching `roborev export reviews`, one per panel) instead of counting
+    queued, failed, and member jobs. See
+    [Repository Management](/docs/guides/repository-management/).
+- Switching a repository's `origin` between SSH and HTTPS for the same host and
+    path keeps Agent Hook reminders active, and PostgreSQL sync matches
+    teammates' reviews across SSH and HTTPS checkouts of the same repository.
+    See
+    [Changing a Repository's Remote](/docs/guides/repository-management/#changing-a-repositorys-remote)
+    and
+    [Multiple Clones](/docs/guides/repository-management/#multiple-clones).
+- `roborev export reviews`, `ci-metrics`, and `ci-costs` now exit `3` (HTTP
+    `410 Gone`) when a cursor names a rerun or removed review, panel, or job so
+    collectors can discard the cursor and backfill. See
+    [Exporting Reviews](/docs/commands/#exporting-reviews).
+- Renamed the MCP bundled-guides tool from `roborev.skills` to `roborev_skills`
+    so MCP clients that reject dots in tool names can list and read guides. See
+    [Read bundled skills](/docs/integrations/mcp/#read-bundled-skills).
+- Review event hooks now read from an unbounded ordered queue so review bursts
+    no longer drop hook events, and shell hooks are bounded to 5 seconds during
+    daemon shutdown so a hung hook cannot block shutdown or the final sync push.
+    See [Review Hooks](/docs/guides/hooks/).
+- Failed scheduled analysis jobs wait until the next scheduled interval before
+    retrying instead of re-enqueueing on every check, while untried files run
+    first. See [Scheduled analysis](/docs/configuration/#scheduled-analysis).
+- The goal-review watcher retries a failed goal review of an unchanged spec
+    after 2 and 4 minutes (up to 3 watcher jobs total) instead of skipping it
+    until the daemon restarts. See
+    [Superpowers and Kata](/docs/integrations/goal-review/).
+- CI poller `git fetch` calls now time out after 5 minutes so one stalled
+    repository cannot halt polling of other repositories; default-branch commit
+    status updates retry missing tokens, 403, and 404 for up to 72 hours so
+    restoring GitHub access publishes pending results; and PR review comments
+    refused with HTTP 422 (outside rate-limit or spam errors) stop retrying,
+    mark the run `abandoned`, and set an error commit status. See
+    [GitHub Integration](/docs/integrations/github/).
+- PostgreSQL sync sanitizes invalid UTF-8 and NUL bytes in commit authors and
+    subjects before writes, retries comment batches individually after a
+    rollback so valid comments still sync, keeps pulling after duplicate
+    automatic design reviews across machines, shows why sync cannot connect in
+    `roborev sync status` without exposing credentials, prints `Sync incomplete`
+    in `roborev sync now` when the 500-item push limit leaves more work waiting,
+    and fails `roborev sync now` when the daemon stream ends without a
+    completion record or after a non-data upload refusal. See
+    [PostgreSQL Sync](/docs/advanced/postgres-sync/).
+- `roborev doctor` reports `info` with the most recent skip reason when the
+    post-commit hook log has skips but no queued reviews in the last 7 days,
+    instead of reporting that every review was queued. See
+    [Diagnosing Setup](/docs/commands/#diagnosing-setup).
 
 ## 0.77.0
 

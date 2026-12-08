@@ -141,9 +141,11 @@ reopen failure, later messages retry file access; missed messages are not
 replayed.
 
 Only one daemon can own these log files in a data directory, even when `--db`
-selects different databases. A second startup exits before changing the running
-daemon's logs. Use a separate `ROBOREV_DATA_DIR` for each daemon when running
-multiple instances.
+selects different databases. A second manual startup exits before changing the
+running daemon's logs. Starting roborev as a systemd user service takes over a
+manually started daemon using the same data directory, stopping it after its
+running reviews finish. Use a separate `ROBOREV_DATA_DIR` for each daemon when
+running multiple instances.
 
 ### CI repository discovery and polling failures
 

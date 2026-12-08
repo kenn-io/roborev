@@ -195,6 +195,7 @@ command = 'echo "{error}"'
 | `{repo_name}` | Display name for the repo | Always |
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
+| `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
 | `{verdict}` | `P` (pass) or `F` (fail) | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
@@ -310,12 +311,12 @@ url = "https://example.com/roborev-webhook"
 
 The webhook sends a JSON POST with a 5-second timeout. The payload is the full
 review event as JSON (`type`, `ts`, `job_id`, `job_uuid`, `repo`, `repo_name`,
-`sha`, `branch`, `source`, `panel_role`, `agent`, `verdict`, `findings`,
-`error`, `worktree_path`), with unset fields omitted. See
-[Event Fields](/docs/advanced/streaming/#event-fields) for field semantics. The
-`url` field is treated as sensitive and is masked in `roborev config list`
-output. Webhook URLs are redacted in daemon logs (only the scheme and host are
-shown).
+`sha`, `branch`, `source`, `panel_role`, `agent`, `review_type`,
+`rubric_sha256`, `verdict`, `findings`, `error`, `worktree_path`), with unset
+fields omitted. See [Event Fields](/docs/advanced/streaming/#event-fields) for
+field semantics. The `url` field is treated as sensitive and is masked in
+`roborev config list` output. Webhook URLs are redacted in daemon logs (only the
+scheme and host are shown).
 
 Webhook delivery is asynchronous and never blocks the review pipeline. Failed
 deliveries are logged but do not retry.
@@ -450,7 +451,8 @@ command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.
 
 ## Behavior
 
-- Hooks run **asynchronously** in goroutines and never block the review pipeline
+- Hooks run **asynchronously** from an ordered queue without dropping review
+    bursts and never block the review pipeline
 - Hook errors are **logged** to the daemon log but never cause a review to fail
 - Each hook's working directory is set to the **repo path**, so repo-relative
     commands work

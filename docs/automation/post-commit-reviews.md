@@ -19,6 +19,11 @@ Git reference, and review target. Concurrent editor, worktree, or agent hooks
 therefore launch one automatic review. Explicit `roborev review` commands still
 start a fresh review when you deliberately request one.
 
+If you upgrade the `roborev` binary at the same path while an older daemon is
+running reviews, the post-commit hook leaves the busy daemon running, queues
+your commit with it, and prints a notice to run `roborev daemon restart` instead
+of blocking `git commit`.
+
 Now every commit you make is reviewed automatically. Each review gets a verdict
 (pass or fail) and, when it fails, a list of findings with severities and file
 locations. Check that it is running:

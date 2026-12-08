@@ -73,9 +73,12 @@ waits, it prints "Sync incomplete" above the totals and exits successfully. Run
 `roborev sync now` again or wait for background sync.
 
 If PostgreSQL refuses a job or comment for a reason other than its own data,
-`sync now` still pulls teammates' work, then fails with the reason. Items
-refused for their own data remain in the pending-push counts in `sync status`
-and retry on the next sync.
+`sync now` still pulls teammates' work, then fails with the reason. When a
+comment batch rolls back because PostgreSQL rejects one response, roborev
+retries responses individually so valid comments still sync. Items refused for
+their own data remain in the pending-push counts in `sync status` and retry on
+the next sync. Duplicate automatic design reviews created on different machines
+are stored alongside the local copy instead of stalling pulls.
 
 If the daemon's stream ends before it reports completion, `sync now` returns an
 error. Retry `roborev sync now`, or run `roborev sync status` to check the
@@ -83,7 +86,10 @@ connection and pending pushes.
 
 `sync status` and `roborev status` show the worker's last finished ping,
 refreshed in the background when read and at most every 10 seconds. The first
-read after a quiet period shows the previous ping.
+read after a quiet period shows the previous ping. When sync cannot connect,
+`sync status` prints the reason (such as a newer mirror schema, TLS mismatch,
+authentication or permission error, or an unreachable or timed-out server)
+without exposing the host, user, password, or database.
 
 ## What Gets Synced
 
