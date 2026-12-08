@@ -251,6 +251,72 @@ func TestRemoteStreamReconnectAndRepositoryFilter(t *testing.T) {
 	})
 }
 
+type blockedStreamWriter struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *blockedStreamWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started); <-w.release })
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestRemoteStreamKeepsPendingUpdate(t *testing.T) {
+	for _, mode := range []string{"filtered", "deleted", "moved"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, cfg, key := remoteFixture(t)
+				allowed, err := s.db.GetOrCreateRepo("/synthetic/allowed")
+				require.NoError(t, err)
+				job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: allowed.ID, GitRef: "task", Agent: "test"})
+				require.NoError(t, err)
+				cfg.Keys[0].Grants = []string{"history:events"}
+				cfg.Keys[0].AllRepos = false
+				cfg.Keys[0].RepoIDs = []int64{allowed.ID}
+				handler := startedRemoteHandler(t, s, cfg)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				out := &blockedStreamWriter{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), release: make(chan struct{})}
+				done := make(chan struct{})
+				request := remoteRequest(t, key, "/api/stream/events").WithContext(ctx)
+				go func() { handler.ServeHTTP(out, request); close(done) }()
+				synctest.Wait()
+				s.broadcaster.Broadcast(Event{Type: "review.completed", JobID: job.ID})
+				<-out.started
+				s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: allowed.ID, JobID: job.ID, Repo: allowed.RootPath})
+				if mode == "deleted" {
+					require.NoError(t, s.db.DeleteRepo(allowed.ID, true))
+				} else {
+					denied, err := s.db.GetOrCreateRepo("/synthetic/denied")
+					require.NoError(t, err)
+					if mode == "moved" {
+						_, err = s.db.MergeRepos(allowed.ID, denied.ID)
+						require.NoError(t, err)
+					} else {
+						other, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: denied.ID, GitRef: "task", Agent: "test"})
+						require.NoError(t, err)
+						s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: denied.ID, JobID: other.ID, Repo: denied.RootPath})
+					}
+				}
+				close(out.release)
+				synctest.Wait()
+				cancel()
+				<-done
+				assert.Contains(t, out.Body.String(), `"type":"review.updated"`)
+				if mode != "filtered" {
+					assert.Contains(t, out.Body.String(), `"job_id":0`)
+					assert.NotContains(t, out.Body.String(), allowed.RootPath)
+				} else {
+					assert.Contains(t, out.Body.String(), allowed.RootPath)
+					assert.NotContains(t, out.Body.String(), "/synthetic/denied")
+				}
+			})
+		})
+	}
+}
+
 type remotePipeListener struct {
 	conn     net.Conn
 	accepted bool

@@ -93,43 +93,13 @@ func TestTokenCostReconcilerDiscoversPersistedCandidateAtStartup(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 }
 
-func TestUsageBurstKeepsLifecycleEvent(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	job := seedTokenCostCandidate(t, tc, "burst-session", `{}`)
-	id, events := tc.Broadcaster.Subscribe(job.RepoPath)
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
-	streamID, stream := tc.Broadcaster.SubscribeStream(job.RepoPath)
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(streamID) })
-	previous := `{}`
-	for i := range 12 {
-		next := fmt.Sprintf(`{"total_output_tokens":%d}`, i+1)
-		updated, err := tc.DB.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{JobID: job.ID, SessionID: "burst-session", ExpectedTokenUsage: previous, TokenUsageJSON: next})
-		require.NoError(t, err)
-		require.True(t, updated)
-		previous = next
-	}
-	select {
-	case event := <-stream:
-		assert.Equal(t, "review.updated", event.Type)
-	default:
-		t.Fatal("missing stream event")
-	}
-	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath})
-	select {
-	case event := <-events:
-		assert.Equal(t, "review.completed", event.Type)
-	default:
-		t.Fatal("missing lifecycle event")
-	}
-}
-
 func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "implementation-session", `{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":["planner-session","implementation-session"]}`)
 	marker := filepath.Join(t.TempDir(), "hook-fired")
 	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
 	t.Cleanup(hooks.Stop)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -159,6 +129,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 		assert.Equal(t, "review.updated", event.Type)
 		assert.Equal(t, job.ID, event.JobID)
 		assert.Equal(t, job.RepoPath, event.Repo)
+		assert.Equal(t, job.RepoID, event.RepoID)
 		assert.True(t, event.SuppressHooks)
 	default:
 		t.Error("expected an event after pricing the review")
@@ -170,7 +141,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)

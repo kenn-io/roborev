@@ -251,12 +251,16 @@
     )
       return;
     void revision;
-    const execution = runtime.runCommand(review.loadReviewEffect(selectedId), {
+    runtime.runCommand(review.loadReviewEffect(selectedId), {
       operation: "hydrate mounted Roborev review",
       safeContext: { jobId: selectedId },
       onFailure: () => {},
     });
-    return execution.interrupt;
+  });
+
+  $effect(() => {
+    const review = stores.roborevReview;
+    return () => review?.setSelectedJobId(undefined);
   });
 
   $effect(() => {

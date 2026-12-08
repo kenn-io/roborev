@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -82,6 +83,37 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 	require.Len(t, events, 60)
 	for i, event := range events {
 		assert.Equal(t, int64(i), event.JobID)
+	}
+}
+
+func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T) {
+	b := NewBroadcaster()
+	_, lifecycle, updates := b.SubscribeStream("", func(event Event) bool { return event.RepoID == 1 })
+	_, _, otherUpdates := b.SubscribeStream("repo-a", nil)
+	_, internal := b.Subscribe("")
+	for i := range 2 {
+		b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+	}
+	b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 2, Repo: "repo-b", JobID: 99})
+	b.Broadcast(Event{Type: "review.failed", Repo: "repo-a", JobID: 100})
+
+	assert.Equal(t, int64(1), requireEvent(t, updates).JobID)
+	assert.Equal(t, int64(1), requireEvent(t, otherUpdates).JobID)
+	assert.Equal(t, "review.failed", requireEvent(t, lifecycle).Type)
+	assert.Equal(t, "review.failed", requireEvent(t, internal).Type)
+	assertNoEventWithin(t, updates)
+	assertNoEventWithin(t, internal)
+
+	for range 50 {
+		var writers sync.WaitGroup
+		for i := range 20 {
+			writers.Go(func() {
+				b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+			})
+		}
+		writers.Wait()
+		assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
+		assertNoEventWithin(t, updates)
 	}
 }
 
