@@ -1059,13 +1059,14 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
 	}
 	result, err := s.exec(ctx, `
+		WITH j AS (SELECT ? AS token_usage, ? AS started_at, ? AS finished_at, ? AS panel_role, ? AS panel_run_uuid)
 		INSERT INTO review_jobs (
 			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked,
 			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
 			worktree_path, source, min_severity, backup_agent, backup_model,
 			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
-			source_machine_id, updated_at, synced_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			source_machine_id, updated_at, synced_at, sort_cost, sort_elapsed, sort_elapsed_from
+		) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+v26InsertSortExprs()+` FROM j WHERE true
 		ON CONFLICT(uuid) DO UPDATE SET
 			status = excluded.status,
 			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
@@ -1147,7 +1148,8 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 				AND review_jobs.rubric_sha256 IS excluded.rubric_sha256
 				AND review_jobs.updated_at IS excluded.updated_at
 			)
-	`, j.UUID, repoID, commitID, j.GitRef, nullStr(j.Branch), nullStr(j.SessionID), nullStr(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullStr(j.Model), nullStr(j.Provider), nullStr(j.RequestedModel), nullStr(j.RequestedProvider), j.Reasoning, j.JobType,
+	`, nullStr(j.TokenUsage), nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt), nullStr(j.PanelRole), j.PanelRunUUID,
+		j.UUID, repoID, commitID, j.GitRef, nullStr(j.Branch), nullStr(j.SessionID), nullStr(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullStr(j.Model), nullStr(j.Provider), nullStr(j.RequestedModel), nullStr(j.RequestedProvider), j.Reasoning, j.JobType,
 		j.ReviewType, nullStr(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
 		nullStr(dirtyFilesJSON), nullStr(j.Error), nullStr(j.TokenUsage),

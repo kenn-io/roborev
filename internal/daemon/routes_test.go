@@ -64,9 +64,9 @@ func seedHumaExportReviews(t *testing.T, db *storage.DB, repoID int64, count int
 		require.NoError(t, err)
 		res, err = tx.ExecContext(t.Context(),
 			`INSERT INTO review_jobs
-			 (repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type)
-			 VALUES (?, ?, ?, ?, 'test-agent', 'done', ?, ?, ?, 'review')`,
-			repoID, commitID, testUUID("job-"+sha), sha, createdAt, createdAt, createdAt,
+			 (repo_id, commit_id, uuid, git_ref, agent, status, enqueued_at, started_at, finished_at, job_type, sort_elapsed, sort_elapsed_from)
+			 VALUES (?, ?, ?, ?, 'test-agent', 'done', ?, ?, ?, 'review', 0, julianday(?))`,
+			repoID, commitID, testUUID("job-"+sha), sha, createdAt, createdAt, createdAt, createdAt,
 		)
 		require.NoError(t, err)
 		jobID, err := res.LastInsertId()

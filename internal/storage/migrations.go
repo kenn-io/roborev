@@ -458,12 +458,11 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 		return "panel_role = 'synthesis' AND panel_run_uuid = " + ref + ".panel_run_uuid AND NULLIF(" + ref + ".panel_run_uuid, '') IS NOT NULL"
 	}
 	for _, trigger := range []struct{ name, event, body string }{
-		{"jobs_insert", "INSERT ON review_jobs WHEN NEW.token_usage IS NOT NULL OR NEW.started_at IS NOT NULL OR NEW.finished_at IS NOT NULL OR (NEW.panel_role = 'synthesis' AND NULLIF(NEW.panel_run_uuid, '') IS NOT NULL)", v26SortRefreshColumnsSQL("id = NEW.id", true, false)},
 		{"jobs_insert_parent", "INSERT ON review_jobs WHEN NEW.panel_role = 'member' AND (NEW.token_usage IS NOT NULL OR NEW.started_at IS NOT NULL)", v26SortRefreshSQL(parent("NEW"))},
 		{"jobs_delete", "DELETE ON review_jobs WHEN OLD.panel_role = 'member'", v26SortRefreshSQL(parent("OLD"))},
 		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", v26SortRefreshSQL("id = NEW.id")},
 		{"jobs_update_parent", "UPDATE OF token_usage, started_at, panel_run_uuid, panel_role ON review_jobs WHEN OLD.panel_role = 'member' OR NEW.panel_role = 'member'", v26SortRefreshSQL("(" + parent("OLD") + " AND OLD.panel_role = 'member') OR (" + parent("NEW") + " AND NEW.panel_role = 'member')")},
-		{"reviews_insert", "INSERT ON reviews", v26SortRefreshColumnsSQL("id = NEW.job_id", false, true)},
+		{"reviews_insert", "INSERT ON reviews", v26SortRefreshColumnsSQL("id = NEW.job_id", true)},
 		{"reviews_delete", "DELETE ON reviews", v26SortRefreshSQL("id = OLD.job_id")},
 		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", v26SortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
 		{"content_insert", "INSERT ON job_content", v26SortRefreshSQL("id = NEW.job_id")},
