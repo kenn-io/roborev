@@ -196,11 +196,9 @@ func TestBroadcaster_Unsubscribe(t *testing.T) {
 	b := NewBroadcaster()
 
 	id, ch := b.Subscribe("")
-	streamID, _, updates := b.SubscribeStream("", nil)
 
 	// Unsubscribe
 	b.Unsubscribe(id)
-	b.Unsubscribe(streamID)
 
 	// Verify channel is closed
 	select {
@@ -208,12 +206,6 @@ func TestBroadcaster_Unsubscribe(t *testing.T) {
 		assert.False(t, ok, "expected channel to be closed after unsubscribe")
 	default:
 		require.FailNow(t, "unsubscribe did not close the subscriber channel")
-	}
-	select {
-	case _, ok := <-updates:
-		assert.False(t, ok, "expected updates channel to be closed after unsubscribe")
-	default:
-		require.FailNow(t, "unsubscribe did not close the updates channel")
 	}
 
 	assert.Zero(t, b.SubscriberCount())

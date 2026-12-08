@@ -184,9 +184,6 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 		if sub.Ch != nil {
 			close(sub.Ch)
 		}
-		if sub.updates != nil {
-			close(sub.updates)
-		}
 		delete(b.subscribers, id)
 	}
 }
