@@ -374,6 +374,25 @@ test(
       Math.abs((await middle(close)) - (await middle(jobId))),
     ).toBeLessThanOrEqual(1);
     await expectCaptionBesideFirstLine();
+    const bottomBorderVisible = await commandRow.evaluate((row) => {
+      const scroll = row.closest(".command-scroll")!;
+      const bottom = scroll.getBoundingClientRect().bottom;
+      for (
+        let element: Element | null = row;
+        element;
+        element = element.parentElement
+      ) {
+        const bounds = element.getBoundingClientRect();
+        if (
+          parseFloat(getComputedStyle(element).borderBottomWidth) > 0 &&
+          Math.abs(bounds.bottom - bottom) <= 1
+        )
+          return true;
+        if (element === scroll) break;
+      }
+      return false;
+    });
+    expect(bottomBorderVisible).toBe(true);
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect
@@ -384,9 +403,15 @@ test(
     }));
     expect(size.height).toBeLessThanOrEqual(96);
     expect(
-      await commandScroll.evaluate(
-        (element) => element.offsetWidth - element.clientWidth,
-      ),
+      await commandScroll.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (
+          element.offsetWidth -
+          element.clientWidth -
+          parseFloat(style.borderLeftWidth) -
+          parseFloat(style.borderRightWidth)
+        );
+      }),
     ).toBe(0);
     await commandScroll.evaluate((element) => {
       element.scrollTop = element.scrollHeight;

@@ -519,11 +519,18 @@
   }
 
   .command-scroll {
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: 100%;
     max-height: 6rem;
     overflow-y: auto;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
   }
 
   .command-line :global(.kit-copy-command) {
+    border: 0;
+    border-radius: 0;
     overflow: clip;
   }
 
