@@ -64,6 +64,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
   let selectedJobId = $state<number | undefined>(undefined);
   let reviewNotFound = $state(false);
   let storeError = $state<string | null>(null);
+  let activeLoad: { jobId: number; pending: boolean } | undefined;
 
   const fetchReviewAuthority = Effect.fn("RoborevReview.fetchAuthority")(
     function* (jobId: number) {
@@ -188,33 +189,48 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     );
 
   const loadReviewEffect = (jobId: number) =>
+    Effect.suspend(() => {
+      if (activeLoad?.jobId === jobId) {
+        activeLoad.pending = true;
+        return Effect.void;
+      }
+      const current = { jobId, pending: false };
+      activeLoad = current;
+      return loadReviewLoop(jobId, current).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (activeLoad === current) activeLoad = undefined;
+          }),
+        ),
+      );
+    });
+
+  const loadReviewLoop = (jobId: number, current: { pending: boolean }) =>
     Effect.gen(function* () {
       const workflow = yield* RoborevWorkflow;
       return yield* workflow.review(
         opts.owner,
         jobId,
         Effect.gen(function* () {
-          yield* Effect.sync(() => {
-            loading = true;
-            reviewNotFound = false;
-            storeError = null;
-            review = null;
-            selectedJob = null;
-            responses = [];
-          });
-          const authority = yield* fetchReviewAuthority(jobId);
-          yield* publishReviewAuthority(jobId, authority);
+          do {
+            current.pending = false;
+            yield* reconcileReview(jobId).pipe(
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  if (selectedJobId !== jobId) return;
+                  storeError = "Failed to load review";
+                  if (loadFailureReportedJobId !== jobId) {
+                    loadFailureReportedJobId = jobId;
+                    reportErrorShown("review_viewed");
+                  }
+                }),
+              ),
+            );
+            yield* Effect.sync(() => {
+              if (selectedJobId === jobId) loading = false;
+            });
+          } while (current.pending && selectedJobId === jobId);
         }).pipe(
-          Effect.catch(() =>
-            Effect.sync(() => {
-              if (selectedJobId !== jobId) return;
-              storeError = "Failed to load review";
-              if (loadFailureReportedJobId !== jobId) {
-                loadFailureReportedJobId = jobId;
-                reportErrorShown("review_viewed");
-              }
-            }),
-          ),
           Effect.ensuring(
             Effect.sync(() => {
               if (selectedJobId !== undefined && selectedJobId !== jobId)
@@ -403,8 +419,15 @@ export function createReviewStore(opts: ReviewStoreOptions) {
 
   function setSelectedJobId(jobId: number | undefined): void {
     if (jobId !== selectedJobId) {
+      activeLoad = undefined;
       loadFailureReportedJobId = undefined;
       rendererFailureReported = false;
+      review = null;
+      selectedJob = null;
+      responses = [];
+      reviewNotFound = false;
+      storeError = null;
+      loading = jobId !== undefined;
     }
     selectedJobId = jobId;
     if (jobId === undefined) {

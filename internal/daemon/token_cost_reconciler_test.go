@@ -98,7 +98,7 @@ func TestUsageBurstKeepsLifecycleEvent(t *testing.T) {
 	job := seedTokenCostCandidate(t, tc, "burst-session", `{}`)
 	id, events := tc.Broadcaster.Subscribe(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
-	streamID, _, stream := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
+	streamID, _, stream := tc.Broadcaster.SubscribeStream(job.RepoPath, func(event Event) bool { return event.RepoID == job.RepoID })
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(streamID) })
 	previous := `{}`
 	for i := range 12 {

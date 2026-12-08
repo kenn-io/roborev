@@ -268,6 +268,9 @@ Events are emitted as newline-delimited JSON (JSONL):
 | `review.reopened` | Review was reopened |
 | `review.commented` | A comment was added to a job or commit |
 
+Pending `review.updated` events may merge and arrive out of order with lifecycle
+events; a remote update may have `job_id: 0` and empty repository fields.
+
 ## Event Fields
 
 Common fields:

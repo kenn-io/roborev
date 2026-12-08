@@ -348,8 +348,8 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 		// Resolve owning job server-side; events without an authorized job (including
 		// global configuration/hook events) never cross the remote boundary.
 		job, err := h.server.db.GetJobByIDContext(r.Context(), event.JobID)
-		if errors.Is(err, sql.ErrNoRows) && event.StreamOnly {
-			// Earlier updates may have been coalesced into this deleted job's event.
+		if event.StreamOnly && (errors.Is(err, sql.ErrNoRows) || err == nil && !g.allRepos && !g.repoIDs[job.RepoID]) {
+			// Earlier updates may have been coalesced into this job's event.
 			event = Event{Type: "review.updated", TS: event.TS}
 		} else if err != nil || !g.allRepos && !g.repoIDs[job.RepoID] {
 			continue

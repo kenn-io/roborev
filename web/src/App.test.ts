@@ -518,6 +518,70 @@ describe("App", () => {
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 
+  test("keeps an open review visible during unrelated cost updates", async () => {
+    let eventStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let release: ((value: Response) => void) | undefined;
+    let reads = 0;
+    const reviewJob = {
+      ...job,
+      status: "done",
+      finished_at: "2026-08-13T20:01:00Z",
+    };
+    const reviewResponse = () =>
+      response(200, {
+        id: 7,
+        job_id: 17,
+        output: "Existing review output",
+        closed: false,
+        job: reviewJob,
+      });
+    renderAuthenticatedApp("/reviews/17", (url) => {
+      if (url.pathname === "/api/jobs")
+        return response(200, {
+          jobs: [reviewJob],
+          has_more: false,
+          stats: { done: 1, closed: 0, open: 1 },
+        });
+      if (url.pathname === "/api/ui/review-projection")
+        return response(200, { responses: [] });
+      if (url.pathname === "/api/review") {
+        reads++;
+        if (reads === 2)
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        return reviewResponse();
+      }
+      if (url.pathname === "/api/stream/events")
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              eventStream = controller;
+            },
+          }),
+          { status: 200 },
+        );
+    });
+    expect(
+      await screen.findByText("Existing review output"),
+    ).toBeInTheDocument();
+    await vi.waitFor(() => expect(eventStream).toBeDefined());
+    const update = new TextEncoder().encode(
+      `${JSON.stringify({ type: "review.updated", ts: "2026-08-13T20:02:00Z", job_id: 99, repo: "example", repo_name: "example", sha: "abc" })}\n`,
+    );
+    eventStream!.enqueue(update);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    eventStream!.enqueue(update);
+    eventStream!.enqueue(update);
+    expect(screen.getByText("Existing review output")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close Review" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Loading review…")).not.toBeInTheDocument();
+    release!(reviewResponse());
+    await vi.waitFor(() => expect(reads).toBe(3));
+  });
+
   test("refreshes an off-page deep-linked review from matching events", async () => {
     history.replaceState(null, "", "/reviews/42");
     const encoder = new TextEncoder();
