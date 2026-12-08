@@ -110,7 +110,7 @@ use `open` if you want dirty reviews to see the backlog.
 Kata context applies to local review prompts only (single commit, branch ranges,
 and dirty reviews). Daemon CI pull-request reviews never include Kata context,
 since PR head content is untrusted and backlog details could leak into public PR
-comments. Fix and task jobs do not receive Kata context either.
+comments. Fix and task jobs do not receive task context either.
 
 If the prompt exceeds `max_prompt_size`, roborev trims other optional context
 first and drops Kata context last.
@@ -252,8 +252,11 @@ roborev kata show 12 --issue --project reviews
 ```
 
 A numeric selector is a job unless `--issue` is given; `--project` applies only
-to an issue. An issue read whose comments may be incomplete reports
-`unavailable`. The `roborev_get_kata_context` MCP tool returns the same view.
+to an issue. It prints the publication status, the issue, each published
+finding's comment, and the issue's current comments, replies and backlinks with
+their authors, teammate labels and edit markers. An issue read whose comments
+may be incomplete reports `unavailable`. The `roborev_get_kata_context` MCP tool
+returns the same view.
 
 When the daemon's Kata connection is enabled, `roborev fix`, `roborev refine`,
 background fix jobs, and later daemon reviews add each included source review's
@@ -261,7 +264,12 @@ current discussion after its findings, marked as untrusted evidence. The agent
 keeps the original findings and judges the replies itself. A discussion that
 cannot be read, or that belongs to a replaced review, adds only
 `Kata discussion unavailable`. Replies never change a verdict or close a review,
-and CI reviews are left out.
+and CI reviews are left out. Only the source reviews a command already selected
+are read; roborev does not search past issues.
+
+Bodies, authors, teammate labels and edits are untrusted claims, and missing,
+ambiguous, edited, unavailable, truncated or incomplete content or unknown edit
+history does not prove that a claim is true or that no other evidence exists.
 
 ## Confirm or refute findings with a swarm
 
