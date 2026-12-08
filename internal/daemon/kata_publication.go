@@ -538,8 +538,12 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 			if err := checkWindow(); err != nil {
 				return KataDiscussionResponse{}, err
 			}
-			if _, err := apiClient.CreateComment(ctx, projectID, shown.Issue.UID, commentReqs[pos], kata.FindingIdempotencyKey(reviewID, pos)); err != nil {
+			posted, err := apiClient.CreateComment(ctx, projectID, shown.Issue.UID, commentReqs[pos], kata.FindingIdempotencyKey(reviewID, pos))
+			if err != nil {
 				return KataDiscussionResponse{}, err
+			}
+			if shown.Issue.Author != "" && posted.Comment.Author != "" && posted.Comment.Author != shown.Issue.Author {
+				return KataDiscussionResponse{}, fmt.Errorf("%w: Kata authenticated this comment as %q, which differs from the issue author %q; resume with the original Kata credential", kata.ErrConflict, posted.Comment.Author, shown.Issue.Author)
 			}
 		}
 		shown, err = apiClient.ShowIssueByUID(ctx, shown.Issue.UID)
@@ -762,6 +766,9 @@ func buildDiscussionResponse(
 	switch {
 	case len(analysis.Roots) == 0:
 		resp.State = "issue"
+		if analysis.Truncated {
+			resp.Message = analysis.BlockedReason
+		}
 	case analysis.Truncated:
 		resp.State = "partial"
 		resp.Message = analysis.BlockedReason

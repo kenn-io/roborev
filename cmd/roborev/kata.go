@@ -82,9 +82,12 @@ func kataCreateCmd() *cobra.Command {
 				return formatKataCLIError("Kata publication", err)
 			}
 			if jsonOutput {
-				return writeKataJSON(cmd.OutOrStdout(), resp)
+				if err := writeKataJSON(cmd.OutOrStdout(), resp); err != nil {
+					return err
+				}
+			} else {
+				renderKataDiscussion(cmd.OutOrStdout(), resp)
 			}
-			renderKataDiscussion(cmd.OutOrStdout(), resp)
 			if resp.Message != nil && strings.TrimSpace(*resp.Message) != "" {
 				return fmt.Errorf("publication incomplete: %s", sanitizeSearchSingleLine(*resp.Message))
 			}

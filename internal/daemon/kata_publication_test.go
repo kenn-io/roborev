@@ -369,6 +369,51 @@ func TestKataSummaryPolicyWithholdsFindingsAndErrorDiagnostic(t *testing.T) {
 	assert.Equal(t, writesBeforeCIFail, countKataWrites(fake.Requests()), "failed CI reviews must be excluded from findings hooks")
 }
 
+func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	fake.Principal = "bot-one"
+
+	// Explicit issue read with truncated comments and zero recognized roots still warns.
+	plain := fake.AddIssue(7, "ab12", "Plain issue", "Body")
+	plain.CommentsTruncated = true
+	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?issue=reviews%23ab12", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "issue", shown.State)
+	assert.Contains(t, shown.Message, "truncated")
+
+	// Resuming an interrupted publication under a different authenticated Kata
+	// principal fails explicitly with 409 Conflict instead of silently looping partial.
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("m.go", "package m\n", "init")
+	bindToReviews(t, repo, fake)
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
+	}}
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "m.go:1", File: "m.go", StartLine: 1, EndLine: 1, Problem: "P1", Fix: "F1"},
+		{Severity: "medium", Kind: structuredreview.KindDefect, Confidence: 0.8, Location: "m.go:2", File: "m.go", StartLine: 2, EndLine: 2, Problem: "P2", Fix: "F2"},
+	}
+	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	var posts atomic.Int32
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") && posts.Add(1) == 2 {
+			fake.Fail(w, http.StatusServiceUnavailable, "unavailable", "outage")
+			return true
+		}
+		return false
+	}
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusBadGateway, code)
+
+	fake.Override = nil
+	fake.Principal = "bot-two"
+	code, errBody := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	assert.Equal(t, http.StatusConflict, code)
+	assert.Contains(t, errBody["detail"], "differs from the issue author")
+}
+
 func countKataWrites(reqs []katafake.Request) int {
 	n := 0
 	for _, r := range reqs {

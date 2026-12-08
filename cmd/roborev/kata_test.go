@@ -131,6 +131,11 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "publication incomplete")
 
+	jsonOut, _, err := executeKataCmd(t, "create", "42", "--json")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "publication incomplete")
+	assert.Contains(t, jsonOut, `"state": "partial"`)
+
 	msg = ""
 	stdout, _, err := executeKataCmd(t, "create", "42")
 	require.NoError(t, err)
