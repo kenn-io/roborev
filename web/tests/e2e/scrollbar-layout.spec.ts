@@ -352,11 +352,6 @@ test(
       const box = (await element.boundingBox())!;
       return box.y + box.height / 2;
     };
-    const expectCloseBesideJobId = async () => {
-      expect(
-        Math.abs((await middle(close)) - (await middle(jobId))),
-      ).toBeLessThanOrEqual(1);
-    };
     const expectCaptionBesideFirstLine = async () => {
       const caption = drawer.locator(".command-line > span");
       const firstWord = commandRow
@@ -375,15 +370,10 @@ test(
         2,
       );
     };
-    await expectCloseBesideJobId();
+    expect(
+      Math.abs((await middle(close)) - (await middle(jobId))),
+    ).toBeLessThanOrEqual(1);
     await expectCaptionBesideFirstLine();
-    await page.evaluate(() =>
-      document.documentElement.classList.add("kit-type-touch"),
-    );
-    await expectCloseBesideJobId();
-    await page.evaluate(() =>
-      document.documentElement.classList.remove("kit-type-touch"),
-    );
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect

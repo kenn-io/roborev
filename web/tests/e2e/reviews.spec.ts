@@ -610,10 +610,10 @@ test.describe.serial("native review workspace", () => {
     "shows recorded commands in a local session",
     { tag: "@local-session" },
     async ({ page }) => {
-      const command =
-        "codex exec --model fixture-large -c model_reasoning_effort=high";
       await openReview(page, 54);
       const drawer = page.getByRole("region", { name: "Review details" });
+      const command =
+        "codex exec --model fixture-large -c model_reasoning_effort=high";
       await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
       const commandBox = drawer.getByRole("button", {
         name: `Copy command: ${command}`,
