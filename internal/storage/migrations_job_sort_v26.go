@@ -112,6 +112,9 @@ func v26SortRefreshColumnsSQL(where string, jobInsert, reviewInsert bool) string
 	if jobInsert {
 		columns = "sort_cost, sort_elapsed, sort_elapsed_from"
 		expressions = v26CostSortExpr + `, ` + elapsed + `, ` + from
+		return `UPDATE review_jobs SET (` + columns + `) =
+  (SELECT ` + expressions + ` FROM review_jobs j WHERE j.id = review_jobs.id)
+  WHERE ` + where + `;`
 	} else if reviewInsert {
 		columns = "sort_verdict, sort_closed, sort_findings"
 		expressions = v26VerdictSortExpr() + `, COALESCE(rv.closed, -1), ` + v26FindingsSortExpr

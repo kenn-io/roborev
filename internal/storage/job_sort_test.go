@@ -575,6 +575,11 @@ func TestJobSortKeysOnInserts(t *testing.T) {
 		CREATE TRIGGER audit_review_keys AFTER UPDATE OF sort_verdict ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('review'); END;
 		CREATE TRIGGER audit_job_keys AFTER UPDATE OF sort_cost ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('job'); END`)
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status) VALUES (?, 'default', 'queued')`, repo.ID)
+	require.NoError(t, err)
+	var defaultUpdates int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sort_insert_audit`).Scan(&defaultUpdates))
+	assert.Zero(t, defaultUpdates)
 	result, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status, started_at, finished_at, token_usage) VALUES (?, 'main', 'done', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{"has_cost":true,"cost_usd":1.5}')`, repo.ID)
 	require.NoError(t, err)
 	id, err := result.LastInsertId()
@@ -593,4 +598,30 @@ func TestJobSortKeysOnInserts(t *testing.T) {
 	assert.Equal(t, 60, elapsed)
 	assert.Equal(t, 1, jobUpdates)
 	assert.Equal(t, 1, reviewUpdates)
+}
+
+func TestJobSortKeysOnPanelInserts(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	repo := createRepo(t, db, "/tmp/sort/panel-inserts")
+	for _, parentFirst := range []bool{true, false} {
+		run := fmt.Sprintf("panel-%t", parentFirst)
+		parent := `INSERT INTO review_jobs (repo_id, git_ref, status, panel_role, panel_run_uuid) VALUES (?, 'main', 'queued', 'synthesis', ?)`
+		member := `INSERT INTO review_jobs (repo_id, git_ref, status, panel_role, panel_run_uuid, started_at, token_usage) VALUES (?, 'main', 'done', 'member', ?, '2026-01-01T00:00:00Z', '{"has_cost":true,"cost_usd":1.5}')`
+		first, second := member, parent
+		if parentFirst {
+			first, second = parent, member
+		}
+		_, err := db.ExecContext(t.Context(), first, repo.ID, run)
+		require.NoError(t, err)
+		_, err = db.ExecContext(t.Context(), second, repo.ID, run)
+		require.NoError(t, err)
+		var cost float64
+		var elapsed int
+		err = db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE panel_role='synthesis' AND panel_run_uuid=?`, run).Scan(&cost, &elapsed)
+		require.NoError(t, err)
+		assert.Equal(t, 1.5, cost)
+		assert.GreaterOrEqual(t, elapsed, 0)
+	}
 }
