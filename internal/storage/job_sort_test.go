@@ -368,12 +368,18 @@ func TestJobSortKeysAvoidUnrelatedParentRefresh(t *testing.T) {
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	_, err := db.ExecContext(t.Context(), `CREATE TABLE sort_refreshes (id INTEGER);
+	_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE sort_refreshes (id INTEGER);
 		CREATE TRIGGER audit_sort_refresh AFTER UPDATE OF sort_cost ON review_jobs BEGIN
 			INSERT INTO sort_refreshes VALUES (NEW.id);
 		END`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = '{}' WHERE id = ?`, ids[5])
+	require.NoError(t, err)
+	_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+	require.NoError(t, err)
+	_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 	require.NoError(t, err)
 	var count int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sort_refreshes WHERE id = ?`, ids[5]).Scan(&count))
@@ -387,6 +393,8 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	check := func() {
 		t.Helper()
+		_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+		require.NoError(t, err)
 		query := `SELECT COUNT(*) FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE ` +
 			`j.sort_verdict IS NOT (` + jobVerdictSortExpr(true) + `) OR j.sort_closed IS NOT COALESCE(rv.closed, -1) OR ` +
 			`j.sort_elapsed IS NOT (` + strings.ReplaceAll(jobElapsedSortExpr, "?", "'9999-12-31'") + `)`
@@ -496,6 +504,8 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			setStatus(t, db, id, JobStatusDone)
 			_, err := db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output, structured_output) VALUES (?, 'test', 'review', ?)`, id, `{"findings":["legacy"]}`)
 			require.NoError(t, err)
+			_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
+			require.NoError(t, err)
 			var key int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, id).Scan(&key))
 			assert.Equal(t, -1, key)
@@ -505,6 +515,8 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			require.NoError(t, err)
 			check := func(verdict string, findings int) {
 				t.Helper()
+				_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
+				require.NoError(t, err)
 				var actualVerdict string
 				var actualFindings int
 				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_findings FROM review_jobs WHERE id=?`, id).Scan(&actualVerdict, &actualFindings))
@@ -546,11 +558,15 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			require.NoError(t, err)
 			_, err = db.ExecContext(t.Context(), `INSERT INTO reviews(job_id, agent, output) VALUES (?, 'test', 'No issues found.')`, id)
 			require.NoError(t, err)
+			_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
+			require.NoError(t, err)
 			var initial string
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&initial))
 			assert.Equal(t, "P", initial)
 			for _, verdict := range []struct{ output, want string }{{"High: token written to the log", "F"}, {"", ""}} {
 				_, err := db.ExecContext(t.Context(), `UPDATE reviews SET output=? WHERE job_id=?`, verdict.output, id)
+				require.NoError(t, err)
+				_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
 				require.NoError(t, err)
 				var key string
 				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_verdict FROM review_jobs WHERE id=?`, id).Scan(&key))
@@ -565,54 +581,6 @@ func TestJobSortKeysReviewContent(t *testing.T) {
 			tc.run(t, db, jobs[0].ID)
 		})
 	}
-}
-
-func TestJobSortKeysOnInserts(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	repo := createRepo(t, db, "/tmp/sort/inserts")
-	_, err := db.ExecContext(t.Context(), `CREATE TABLE sort_insert_audit (kind TEXT);
-		CREATE TRIGGER audit_review_keys AFTER UPDATE OF sort_verdict ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('review'); END;
-		CREATE TRIGGER audit_job_keys AFTER UPDATE OF sort_cost ON review_jobs BEGIN INSERT INTO sort_insert_audit VALUES ('job'); END`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, git_ref, status) VALUES (?, 'default', 'queued')`, repo.ID)
-	require.NoError(t, err)
-	var defaultUpdates int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM sort_insert_audit`).Scan(&defaultUpdates))
-	assert.Zero(t, defaultUpdates)
-	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	finished := started.Add(time.Minute)
-	job := PulledJob{
-		UUID: testUUID("insert-sort"), GitRef: "main", Agent: "test", Status: "done", JobType: JobTypeReview,
-		EnqueuedAt: started, StartedAt: &started, FinishedAt: &finished, TokenUsage: `{"has_cost":true,"cost_usd":1.5}`,
-		SourceMachineID: testUUID("insert-peer"), UpdatedAt: finished,
-	}
-	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
-	var id int64
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&id))
-	_, err = db.ExecContext(t.Context(), `INSERT INTO reviews (job_id, agent, output, closed, verdict_bool, structured_output) VALUES (?, 'test', 'review', 1, 0, ?)`, id, sortDoc("high"))
-	require.NoError(t, err)
-	var verdict string
-	var closed, findings, elapsed, jobUpdates, reviewUpdates int
-	var cost float64
-	err = db.QueryRowContext(t.Context(), `SELECT sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, (SELECT count(*) FROM sort_insert_audit WHERE kind='job'), (SELECT count(*) FROM sort_insert_audit WHERE kind='review') FROM review_jobs WHERE id=?`, id).Scan(&verdict, &closed, &cost, &findings, &elapsed, &jobUpdates, &reviewUpdates)
-	require.NoError(t, err)
-	assert.Equal(t, "F", verdict)
-	assert.Equal(t, 1, closed)
-	assert.InDelta(t, 1.5, cost, 0.00001)
-	assert.Equal(t, 100_000_000, findings)
-	assert.Equal(t, 60, elapsed)
-	assert.Zero(t, jobUpdates)
-	assert.Equal(t, 1, reviewUpdates)
-	finished = started.Add(2 * time.Minute)
-	job.FinishedAt = &finished
-	job.UpdatedAt = finished
-	job.TokenUsage = `{"has_cost":true,"cost_usd":2.5}`
-	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE id=?`, id).Scan(&cost, &elapsed))
-	assert.InDelta(t, 2.5, cost, 0.00001)
-	assert.Equal(t, 120, elapsed)
 }
 
 func TestJobSortKeysOnPanelInserts(t *testing.T) {
@@ -631,58 +599,61 @@ func TestJobSortKeysOnPanelInserts(t *testing.T) {
 		}
 		require.NoError(t, db.UpsertPulledJob(first, repo.ID, nil))
 		require.NoError(t, db.UpsertPulledJob(second, repo.ID, nil))
+		_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+		require.NoError(t, err)
 		var cost float64
 		var elapsed int
-		err := db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE panel_role='synthesis' AND panel_run_uuid=?`, run).Scan(&cost, &elapsed)
+		err = db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE panel_role='synthesis' AND panel_run_uuid=?`, run).Scan(&cost, &elapsed)
 		require.NoError(t, err)
 		assert.InDelta(t, 1.5, cost, 0.00001)
 		assert.GreaterOrEqual(t, elapsed, 0)
 	}
 }
 
-func TestEnqueuedSynthesisSortKeysIncludeExistingMembers(t *testing.T) {
+func TestJobSortRefreshFailureAndRecovery(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	repo := createRepo(t, db, "/tmp/sort/enqueued-panel")
-	run := testUUID("enqueued-panel")
-	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	member := PulledJob{UUID: testUUID("enqueued-member"), GitRef: "main", Agent: "test", Status: "done", PanelRole: PanelRoleMember, PanelRunUUID: &run, StartedAt: &started, TokenUsage: `{"has_cost":true,"cost_usd":1.5}`, EnqueuedAt: started, UpdatedAt: started, SourceMachineID: testUUID("panel-peer")}
-	require.NoError(t, db.UpsertPulledJob(member, repo.ID, nil))
-	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "main", Agent: "test", PanelRole: PanelRoleSynthesis, PanelRunUUID: &run})
+	ids := seedSortJobs(t, db, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 	require.NoError(t, err)
-	var cost float64
-	var elapsed int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE id=?`, job.ID).Scan(&cost, &elapsed))
-	assert.InDelta(t, 1.5, cost, 0.00001)
-	assert.GreaterOrEqual(t, elapsed, 0)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET token_usage = '{"has_cost":true,"cost_usd":7}' WHERE id = ?`, ids[0])
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER fail_sort_refresh BEFORE UPDATE OF sort_cost ON review_jobs BEGIN SELECT RAISE(ABORT, 'refresh failed'); END`)
+	require.NoError(t, err)
+	// A default listing does not need the cached keys.
+	_, err = db.ListJobs("", "", 1, 0)
+	require.NoError(t, err)
+	_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+	require.ErrorContains(t, err, "refresh failed")
+	var stale int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_stale FROM review_jobs WHERE id = ?`, ids[0]).Scan(&stale))
+	assert.Equal(t, 1, stale)
+	_, err = db.ExecContext(t.Context(), `DROP TRIGGER fail_sort_refresh`)
+	require.NoError(t, err)
+	jobs, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, ids[0], jobs[0].ID)
+	assert.InDelta(t, 7, jobs[0].SortKey[0], 0.00001)
 }
 
-func TestPulledJobSortKeysMatchRefresh(t *testing.T) {
+func TestPulledJobSortKeysOnFirstRead(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/sort/pulled")
 	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := started.Add(time.Minute)
-	for i, tc := range []struct {
-		started, finished *time.Time
-		usage             string
-	}{
-		{nil, nil, ""},
-		{&started, nil, ""},
-		{nil, &finished, ""},
-		{&started, &finished, `{"has_cost":true,"cost_usd":1.5}`},
-		{&finished, &started, "invalid"},
-	} {
-		job := PulledJob{UUID: testUUID(fmt.Sprintf("pulled-sort-%d", i)), GitRef: "main", Agent: "test", Status: "done", EnqueuedAt: started, UpdatedAt: started, StartedAt: tc.started, FinishedAt: tc.finished, TokenUsage: tc.usage, SourceMachineID: testUUID("pulled-sort-peer")}
-		require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
-		query := `SELECT json_array(sort_cost, sort_elapsed, sort_elapsed_from) FROM review_jobs WHERE uuid = ?`
-		var inserted, refreshed string
-		require.NoError(t, db.QueryRowContext(t.Context(), query, job.UUID).Scan(&inserted))
-		_, err := db.ExecContext(t.Context(), v26SortRefreshSQL("uuid = ?"), job.UUID)
+	job := PulledJob{UUID: testUUID("pulled-sort"), GitRef: "main", Agent: "test", Status: "done", EnqueuedAt: started, UpdatedAt: finished, StartedAt: &started, FinishedAt: &finished, TokenUsage: `{"has_cost":true,"cost_usd":1.5}`, SourceMachineID: testUUID("pulled-sort-peer")}
+	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
+	for _, tc := range []struct {
+		column JobSortColumn
+		want   float64
+	}{{JobSortCost, 1.5}, {JobSortElapsed, 60}} {
+		jobs, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: tc.column, AsOf: finished}))
 		require.NoError(t, err)
-		require.NoError(t, db.QueryRowContext(t.Context(), query, job.UUID).Scan(&refreshed))
-		assert.Equal(t, refreshed, inserted, "%+v", tc)
+		require.Len(t, jobs, 1)
+		assert.InDelta(t, tc.want, jobs[0].SortKey[0], 0.00001)
 	}
 }

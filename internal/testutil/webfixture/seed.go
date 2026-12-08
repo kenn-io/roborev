@@ -201,10 +201,6 @@ func insertJob(ctx context.Context, tx *sql.Tx, job fixtureJob) error {
 	if err != nil {
 		return fmt.Errorf("insert job %d: %w", job.id, err)
 	}
-	// Fixture rows bypass the production insert paths that populate sort keys.
-	if _, err := tx.ExecContext(ctx, `UPDATE review_jobs SET started_at = started_at WHERE id = ?`, job.id); err != nil {
-		return fmt.Errorf("refresh job %d sort keys: %w", job.id, err)
-	}
 	return nil
 }
 

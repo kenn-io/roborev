@@ -476,6 +476,9 @@ func TestJobSortKeysMigrationBackfillAndRetry(t *testing.T) {
 				require.NoError(t, migrateJobSortKeys(t.Context(), db))
 			}
 			require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
+			var stale int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE sort_stale = 1`).Scan(&stale))
+			assert.Zero(t, stale)
 			for range 2 {
 				var verdict string
 				var closed, findings, elapsed int
@@ -494,6 +497,8 @@ func TestJobSortKeysMigrationBackfillAndRetry(t *testing.T) {
 				require.NoError(t, migrateJobSortKeys(t.Context(), db))
 			}
 			_, err = db.ExecContext(t.Context(), `UPDATE reviews SET structured_output=? WHERE job_id=?`, sortDoc("low"), jobs[1].ID)
+			require.NoError(t, err)
+			_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortFindings}))
 			require.NoError(t, err)
 			var findings int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_findings FROM review_jobs WHERE id=?`, jobs[1].ID).Scan(&findings))

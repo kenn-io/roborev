@@ -427,14 +427,14 @@ func migrateRubricDigest(ctx context.Context, db *DB) error {
 	return err
 }
 
-// migrateJobSortKeys stores local listing keys and keeps them current on every writer.
+// migrateJobSortKeys stores local listing keys and marks them stale on writes.
 func migrateJobSortKeys(ctx context.Context, db *DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, column := range []string{"sort_verdict TEXT NOT NULL DEFAULT ''", "sort_closed INTEGER NOT NULL DEFAULT -1", "sort_cost REAL NOT NULL DEFAULT -1", "sort_findings INTEGER NOT NULL DEFAULT -1", "sort_elapsed INTEGER NOT NULL DEFAULT -1", "sort_elapsed_from REAL"} {
+	for _, column := range []string{"sort_verdict TEXT NOT NULL DEFAULT ''", "sort_closed INTEGER NOT NULL DEFAULT -1", "sort_cost REAL NOT NULL DEFAULT -1", "sort_findings INTEGER NOT NULL DEFAULT -1", "sort_elapsed INTEGER NOT NULL DEFAULT -1", "sort_elapsed_from REAL", "sort_stale INTEGER NOT NULL DEFAULT 1"} {
 		name, _, _ := strings.Cut(column, " ")
 		exists, err := hasColumn(ctx, tx, "review_jobs", name)
 		if err != nil {
@@ -454,20 +454,26 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_review_jobs_sort_stale ON review_jobs(id) WHERE sort_stale = 1"); err != nil {
+		return err
+	}
+	mark := func(where string) string {
+		return "UPDATE review_jobs SET sort_stale = 1 WHERE sort_stale = 0 AND (" + where + ");"
+	}
 	parent := func(ref string) string {
 		return "panel_role = 'synthesis' AND panel_run_uuid = " + ref + ".panel_run_uuid AND NULLIF(" + ref + ".panel_run_uuid, '') IS NOT NULL"
 	}
 	for _, trigger := range []struct{ name, event, body string }{
-		{"jobs_insert_parent", "INSERT ON review_jobs WHEN NEW.panel_role = 'member' AND (NEW.token_usage IS NOT NULL OR NEW.started_at IS NOT NULL)", v26SortRefreshSQL(parent("NEW"))},
-		{"jobs_delete", "DELETE ON review_jobs WHEN OLD.panel_role = 'member'", v26SortRefreshSQL(parent("OLD"))},
-		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", v26SortRefreshSQL("id = NEW.id")},
-		{"jobs_update_parent", "UPDATE OF token_usage, started_at, panel_run_uuid, panel_role ON review_jobs WHEN OLD.panel_role = 'member' OR NEW.panel_role = 'member'", v26SortRefreshSQL("(" + parent("OLD") + " AND OLD.panel_role = 'member') OR (" + parent("NEW") + " AND NEW.panel_role = 'member')")},
-		{"reviews_insert", "INSERT ON reviews", v26SortRefreshColumnsSQL("id = NEW.job_id", true)},
-		{"reviews_delete", "DELETE ON reviews", v26SortRefreshSQL("id = OLD.job_id")},
-		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", v26SortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
-		{"content_insert", "INSERT ON job_content", v26SortRefreshSQL("id = NEW.job_id")},
-		{"content_delete", "DELETE ON job_content", v26SortRefreshSQL("id = OLD.job_id")},
-		{"content_update", "UPDATE OF job_id, diff_content ON job_content", v26SortRefreshSQL("id IN (OLD.job_id, NEW.job_id)")},
+		{"jobs_insert_parent", "INSERT ON review_jobs WHEN NEW.panel_role = 'member' AND (NEW.token_usage IS NOT NULL OR NEW.started_at IS NOT NULL)", mark(parent("NEW"))},
+		{"jobs_delete", "DELETE ON review_jobs WHEN OLD.panel_role = 'member'", mark(parent("OLD"))},
+		{"jobs_update", "UPDATE OF status, error, job_type, commit_id, git_ref, token_usage, started_at, finished_at, panel_run_uuid, panel_role ON review_jobs", mark("id = NEW.id")},
+		{"jobs_update_parent", "UPDATE OF token_usage, started_at, panel_run_uuid, panel_role ON review_jobs WHEN OLD.panel_role = 'member' OR NEW.panel_role = 'member'", mark("(" + parent("OLD") + " AND OLD.panel_role = 'member') OR (" + parent("NEW") + " AND NEW.panel_role = 'member')")},
+		{"reviews_insert", "INSERT ON reviews", mark("id = NEW.job_id")},
+		{"reviews_delete", "DELETE ON reviews", mark("id = OLD.job_id")},
+		{"reviews_update", "UPDATE OF job_id, closed, verdict_bool, output, structured_output ON reviews", mark("id IN (OLD.job_id, NEW.job_id)")},
+		{"content_insert", "INSERT ON job_content", mark("id = NEW.job_id")},
+		{"content_delete", "DELETE ON job_content", mark("id = OLD.job_id")},
+		{"content_update", "UPDATE OF job_id, diff_content ON job_content", mark("id IN (OLD.job_id, NEW.job_id)")},
 	} {
 		if _, err := tx.ExecContext(ctx, "CREATE TRIGGER IF NOT EXISTS job_sort_"+trigger.name+" AFTER "+trigger.event+" BEGIN "+trigger.body+" END"); err != nil {
 			return err

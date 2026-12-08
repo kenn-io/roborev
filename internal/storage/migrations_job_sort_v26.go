@@ -98,32 +98,14 @@ var v26FindingsSortExpr = func() string {
 }()
 
 func v26SortRefreshSQL(where string) string {
-	return v26SortRefreshColumnsSQL(where, false)
-}
-
-// v26InsertSortExprs reads a candidate job as j, including existing panel members.
-func v26InsertSortExprs() string {
-	const asOf = "'9999-12-31'"
-	start := v26ElapsedStartExpr(asOf)
-	finish := v26PreciseJulianExpr("j.finished_at")
-	return v26CostSortExpr + ", " + strings.ReplaceAll(v26ElapsedSortExpr, "?", asOf) +
-		", CASE WHEN " + finish + " IS NOT NULL THEN COALESCE(MAX(" + finish + ", " + start + "), " + finish + ") END"
-}
-
-func v26SortRefreshColumnsSQL(where string, reviewInsert bool) string {
 	asOf := "'9999-12-31'"
 	elapsed := strings.ReplaceAll(v26ElapsedSortExpr, "?", asOf)
 	start := v26ElapsedStartExpr(asOf)
 	finish := v26PreciseJulianExpr("j.finished_at")
 	from := "CASE WHEN " + finish + " IS NOT NULL THEN COALESCE(MAX(" + finish + ", " + start + "), " + finish + ") END"
-	columns := "sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, sort_elapsed_from"
 	expressions := v26VerdictSortExpr() + `, COALESCE(rv.closed, -1), ` + v26CostSortExpr + `, ` + v26FindingsSortExpr + `, ` + elapsed + `, ` + from
-	if reviewInsert {
-		columns = "sort_verdict, sort_closed, sort_findings"
-		expressions = v26VerdictSortExpr() + `, COALESCE(rv.closed, -1), ` + v26FindingsSortExpr
-	}
-	return `UPDATE review_jobs SET (` + columns + `) =
-  (SELECT ` + expressions + `
+	return `UPDATE review_jobs SET (sort_verdict, sort_closed, sort_cost, sort_findings, sort_elapsed, sort_elapsed_from, sort_stale) =
+  (SELECT ` + expressions + `, 0
    FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE j.id = review_jobs.id)
   WHERE ` + where + `;`
 }
