@@ -582,9 +582,11 @@ func TestJobSortKeysOnInserts(t *testing.T) {
 	assert.Zero(t, defaultUpdates)
 	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := started.Add(time.Minute)
-	job := PulledJob{UUID: testUUID("insert-sort"), GitRef: "main", Agent: "test", Status: "done", JobType: JobTypeReview,
+	job := PulledJob{
+		UUID: testUUID("insert-sort"), GitRef: "main", Agent: "test", Status: "done", JobType: JobTypeReview,
 		EnqueuedAt: started, StartedAt: &started, FinishedAt: &finished, TokenUsage: `{"has_cost":true,"cost_usd":1.5}`,
-		SourceMachineID: testUUID("insert-peer"), UpdatedAt: finished}
+		SourceMachineID: testUUID("insert-peer"), UpdatedAt: finished,
+	}
 	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
 	var id int64
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&id))
@@ -597,7 +599,7 @@ func TestJobSortKeysOnInserts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "F", verdict)
 	assert.Equal(t, 1, closed)
-	assert.Equal(t, 1.5, cost)
+	assert.InDelta(t, 1.5, cost, 0.00001)
 	assert.Equal(t, 100_000_000, findings)
 	assert.Equal(t, 60, elapsed)
 	assert.Zero(t, jobUpdates)
@@ -608,7 +610,7 @@ func TestJobSortKeysOnInserts(t *testing.T) {
 	job.TokenUsage = `{"has_cost":true,"cost_usd":2.5}`
 	require.NoError(t, db.UpsertPulledJob(job, repo.ID, nil))
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE id=?`, id).Scan(&cost, &elapsed))
-	assert.Equal(t, 2.5, cost)
+	assert.InDelta(t, 2.5, cost, 0.00001)
 	assert.Equal(t, 120, elapsed)
 }
 
@@ -632,7 +634,7 @@ func TestJobSortKeysOnPanelInserts(t *testing.T) {
 		var elapsed int
 		err := db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE panel_role='synthesis' AND panel_run_uuid=?`, run).Scan(&cost, &elapsed)
 		require.NoError(t, err)
-		assert.Equal(t, 1.5, cost)
+		assert.InDelta(t, 1.5, cost, 0.00001)
 		assert.GreaterOrEqual(t, elapsed, 0)
 	}
 }
@@ -651,7 +653,7 @@ func TestEnqueuedSynthesisSortKeysIncludeExistingMembers(t *testing.T) {
 	var cost float64
 	var elapsed int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT sort_cost, sort_elapsed FROM review_jobs WHERE id=?`, job.ID).Scan(&cost, &elapsed))
-	assert.Equal(t, 1.5, cost)
+	assert.InDelta(t, 1.5, cost, 0.00001)
 	assert.GreaterOrEqual(t, elapsed, 0)
 }
 
