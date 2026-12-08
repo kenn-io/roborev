@@ -435,6 +435,11 @@
     border-top: 2px solid var(--accent-blue);
   }
 
+  /* A wrapped command grows the header; keep close beside the first row. */
+  :global(.review-drawer .kit-bottom-dock__header) {
+    align-items: flex-start;
+  }
+
   .review-header-content {
     display: flex;
     flex-direction: column;

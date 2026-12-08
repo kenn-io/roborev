@@ -289,6 +289,13 @@ test(
     });
     const commandScroll = drawer.locator(".command-scroll");
     await expect(commandRow).toBeVisible();
+    const close = await drawer
+      .getByRole("button", { name: "Close review details" })
+      .boundingBox();
+    const jobId = await drawer.locator(".job-id").boundingBox();
+    const closeMiddle = close!.y + close!.height / 2;
+    expect(closeMiddle).toBeGreaterThanOrEqual(jobId!.y);
+    expect(closeMiddle).toBeLessThanOrEqual(jobId!.y + jobId!.height);
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect
