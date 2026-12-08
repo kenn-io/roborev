@@ -518,6 +518,17 @@
     min-width: 0;
   }
 
+  @media (max-width: 480px) {
+    .command-line {
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+
+    .command-frame {
+      flex-basis: 100%;
+    }
+  }
+
   .command-scroll {
     box-sizing: border-box;
     width: fit-content;

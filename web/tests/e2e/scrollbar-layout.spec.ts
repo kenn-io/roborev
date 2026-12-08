@@ -322,6 +322,50 @@ test("fits the first review command to its text", async ({ page }) => {
   expect(widths.box - widths.text).toBeLessThan(40);
 });
 
+test.describe("phone command layout", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 2,
+  });
+
+  test(
+    "keeps the fixture command readable without scrolling",
+    { tag: "@local-session" },
+    async ({ page, context }) => {
+      const command =
+        "codex exec --model fixture-large -c model_reasoning_effort=high";
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await page.route("**/api/jobs?**", async (route) => {
+        const response = await route.fetch();
+        const result = await response.json();
+        for (const job of result.jobs ?? [])
+          if (job.id === 54) job.command_line = command;
+        await route.fulfill({ response, json: result });
+      });
+      await openReview(page, 54);
+      const row = page.getByRole("button", {
+        name: `Copy command: ${command}`,
+      });
+      const token = row
+        .locator(".kit-copy-command__text span")
+        .filter({ hasText: "model_reasoning_effort=high" });
+      const lines = await token.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects().length;
+      });
+      expect(lines).toBe(1);
+      expect(await overflows(page.locator(".command-scroll"))).toBe(false);
+      await row.click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(command);
+    },
+  );
+});
+
 test(
   "keeps the review usable with a long command on a narrow screen",
   { tag: "@local-session" },
@@ -352,28 +396,14 @@ test(
       const box = (await element.boundingBox())!;
       return box.y + box.height / 2;
     };
-    const expectCaptionBesideFirstLine = async () => {
-      const caption = drawer.locator(".command-line > span");
-      const firstWord = commandRow
-        .locator(".kit-copy-command__text span")
-        .first();
-      const textBox = (element: Locator) =>
-        element.evaluate((node) => {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          const box = range.getBoundingClientRect();
-          return { top: box.top, bottom: box.bottom };
-        });
-      const captionBox = await textBox(caption);
-      const wordBox = await textBox(firstWord);
-      expect(Math.abs(captionBox.bottom - wordBox.bottom)).toBeLessThanOrEqual(
-        2,
-      );
-    };
     expect(
       Math.abs((await middle(close)) - (await middle(jobId))),
     ).toBeLessThanOrEqual(1);
-    await expectCaptionBesideFirstLine();
+    const caption = (await drawer
+      .locator(".command-line > span")
+      .boundingBox())!;
+    const box = (await commandRow.boundingBox())!;
+    expect(caption.y + caption.height).toBeLessThanOrEqual(box.y);
     const bottomBorderVisible = await commandRow.evaluate((row) => {
       const scroll = row.closest(".command-scroll")!;
       const bottom = scroll.getBoundingClientRect().bottom;
