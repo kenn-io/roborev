@@ -289,13 +289,28 @@ test(
     });
     const commandScroll = drawer.locator(".command-scroll");
     await expect(commandRow).toBeVisible();
-    const close = await drawer
-      .getByRole("button", { name: "Close review details" })
-      .boundingBox();
-    const jobId = await drawer.locator(".job-id").boundingBox();
-    const closeMiddle = close!.y + close!.height / 2;
-    expect(closeMiddle).toBeGreaterThanOrEqual(jobId!.y);
-    expect(closeMiddle).toBeLessThanOrEqual(jobId!.y + jobId!.height);
+    const close = drawer.getByRole("button", { name: "Close review details" });
+    const jobId = drawer.locator(".job-id");
+    const middle = async (element: Locator) => {
+      const box = (await element.boundingBox())!;
+      return box.y + box.height / 2;
+    };
+    const expectCloseBesideJobId = async () => {
+      expect(
+        Math.abs((await middle(close)) - (await middle(jobId))),
+      ).toBeLessThanOrEqual(1);
+    };
+    await expectCloseBesideJobId();
+    await page.evaluate(() =>
+      document.documentElement.classList.add("kit-type-touch"),
+    );
+    await expectCloseBesideJobId();
+    await page.evaluate(() =>
+      document.documentElement.classList.remove("kit-type-touch"),
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expectCloseBesideJobId();
+    await page.setViewportSize({ width: 360, height: 640 });
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect

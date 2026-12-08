@@ -435,7 +435,8 @@
     border-top: 2px solid var(--accent-blue);
   }
 
-  /* A wrapped command grows the header; keep close beside the first row. */
+  /* A wrapped command grows the header; keep close beside the first row,
+     which .job-id makes as tall as close so their centers match. */
   :global(.review-drawer .kit-bottom-dock__header) {
     align-items: flex-start;
   }
@@ -458,6 +459,7 @@
   .job-id {
     font-size: var(--font-size-md);
     font-weight: 600;
+    line-height: var(--control-height-sm);
     color: var(--text-primary);
     white-space: nowrap;
   }
