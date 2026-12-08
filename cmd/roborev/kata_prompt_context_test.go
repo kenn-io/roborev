@@ -74,7 +74,8 @@ var kataPromptJob = storage.ReviewJob{ID: 99, Status: storage.JobStatusDone, Age
 // kataPromptDaemon serves job 99's failing review and its Kata discussion. mode
 // selects the Kata behavior: enabled; no-route, a daemon without the
 // publication route; disabled, a daemon whose Kata connection is off; error;
-// or older-daemon, which ignores review_uuid and so returns the job's current
+// missing-error, a failed search reported as a missing publication; or
+// older-daemon, which ignores review_uuid and so returns the job's current
 // review after a rerun replaced the selected one.
 func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *int) {
 	t.Helper()
@@ -94,7 +95,7 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 			*reads++
 			assert.Equal(t, "99", r.URL.Query().Get("job_id"))
 			assert.Equal(t, reviewID.String(), r.URL.Query().Get("review_uuid"))
-			returned := reviewID
+			returned, state, message := reviewID, "complete", ""
 			switch mode {
 			case "no-route":
 				http.NotFound(w, r)
@@ -107,11 +108,13 @@ func kataPromptDaemon(t *testing.T, mode string, job storage.ReviewJob, reads *i
 			case "error":
 				http.Error(w, "kata unreachable", http.StatusBadGateway)
 				return
+			case "missing-error":
+				state, message = "missing", "publication search failed"
 			case "older-daemon":
 				returned = uuid.New()
 			}
 			writeJSON(w, map[string]any{
-				"review_uuid": returned.String(), "document_hash": "hash", "state": "complete", "expired": false, "roots": []any{},
+				"review_uuid": returned.String(), "document_hash": "hash", "state": state, "message": message, "expired": false, "roots": []any{},
 				"comments": []any{map[string]any{"uid": "reply-uid", "author": "teammate", "reply_kind": "refute", "body": kataCLIRefutation}},
 			})
 		}).Build()
@@ -128,6 +131,7 @@ func TestFixPromptsIncludeKataDiscussion(t *testing.T) {
 		{"no-route", 1, false, false},
 		{"disabled", 1, false, false},
 		{"error", 1, false, true},
+		{"missing-error", 1, false, true},
 		{"older-daemon", 1, false, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {

@@ -93,6 +93,7 @@ func TestKataContextCacheUnavailableAndMissing(t *testing.T) {
 		{name: "missing", data: map[string]any{"state": "missing", "comments": []any{}}},
 		{name: "read error", err: errors.New(secret), unavailable: true},
 		{name: "server message", data: map[string]any{"state": "ambiguous", "message": secret}, unavailable: true},
+		{name: "missing with server message", data: map[string]any{"state": "missing", "message": secret}, unavailable: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -42,9 +42,8 @@ func newKataPromptCache() *prompt.KataContextCache {
 		if result.ReviewUUID != review.UUID.String() { //nolint:forbidigo // Daemon JSON response text boundary.
 			return nil, errKataReviewChanged
 		}
-		if result.State == "missing" {
-			return nil, nil
-		}
+		// A missing publication passes through, so a failure the daemon
+		// reports in its message still reads as unavailable.
 		return result, nil
 	})
 }
