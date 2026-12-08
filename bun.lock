@@ -11,7 +11,7 @@
       "name": "@kenn-io/roborev-ui",
       "version": "0.1.0",
       "dependencies": {
-        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#081d7ef262a8610d852690791e029c34191edd5f",
+        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#dd7e7563a159592da60910e48ce22de2d1c518dc",
         "dompurify": "3.4.17",
         "effect": "4.0.0-beta.102",
         "marked": "18.0.5",
@@ -35,7 +35,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@effect/platform-browser": "4.0.0-beta.102",
-        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#081d7ef262a8610d852690791e029c34191edd5f",
+        "@kenn-io/kit-ui": "github:kenn-io/kit-ui#dd7e7563a159592da60910e48ce22de2d1c518dc",
         "@kenn-io/roborev-ui": "workspace:*",
         "@lucide/svelte": "1.23.0",
         "dompurify": "3.4.17",
@@ -227,7 +227,7 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@kenn-io/kit-ui": ["@kenn-io/kit-ui@github:kenn-io/kit-ui#081d7ef", { "peerDependencies": { "@lucide/svelte": ">=1.0.0", "@videojs/html": "^10.1.0", "dompurify": "^3.2.0", "marked": "^18.0.0", "mermaid": "12.2.0", "shiki": "^4.0.0", "svelte": "^5.29.0" }, "optionalPeers": ["mermaid"], "bin": { "kit-ui-check": "./bin/kit-ui-check.mjs" } }, "kenn-io-kit-ui-081d7ef", "sha512-7aitV2yM78e+TZuwCQ2X+g0SBtrPnyNf80Lj/YzIffJY/MH35z06cIhpzk+JtVECVmSXZg6rPKSEMRz6n1B2rA=="],
+    "@kenn-io/kit-ui": ["@kenn-io/kit-ui@github:kenn-io/kit-ui#dd7e756", { "peerDependencies": { "@lucide/svelte": ">=1.0.0", "@videojs/html": "^10.1.0", "dompurify": "^3.2.0", "marked": "^18.0.0", "mermaid": "12.2.0", "shiki": "^4.0.0", "svelte": "^5.29.0" }, "optionalPeers": ["mermaid"], "bin": { "kit-ui-check": "./bin/kit-ui-check.mjs" } }, "kenn-io-kit-ui-dd7e756", "sha512-YkIggT2zybgGvg8CHizl9wmtRWMidIRxCpczCt/wM2UFl86EE8p/F2D7hPhMRK9yptfp4q/Q+dpKz651HBGJJw=="],
 
     "@kenn-io/roborev-ui": ["@kenn-io/roborev-ui@workspace:packages/roborev-ui"],
 
