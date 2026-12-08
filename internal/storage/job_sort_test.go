@@ -451,6 +451,7 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 		{`UPDATE review_jobs SET finished_at='2026-01-01 00:03:00' WHERE panel_role='member'`, nil, ""},
 		{`UPDATE review_jobs SET token_usage='{"has_cost":true,"cost_usd":1.5}' WHERE panel_role='member'`, nil, ""},
 		{`UPDATE review_jobs SET panel_run_uuid=NULL WHERE panel_role='member'`, nil, ""},
+		{`UPDATE review_jobs SET panel_run_uuid=(SELECT panel_run_uuid FROM review_jobs WHERE id=?) WHERE id=(SELECT MIN(id) FROM review_jobs WHERE panel_role='member')`, []any{ids[5]}, ""},
 		{`DELETE FROM review_jobs WHERE panel_role='member'`, nil, ""},
 	} {
 		_, err := db.ExecContext(t.Context(), update.query, update.args...)
