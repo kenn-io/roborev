@@ -80,10 +80,13 @@ approval gate; never silently change a hook. If the hook sets `project`, pass
 the same `--project` to every Kata command. When `roborev doctor` reports the
 Kata API connection ready and `kata comment --help` lists `--confirm` and
 `--refute`, propose adding `findings = "comments"` to that existing covering
-hook under the approval gate. Never add a second hook or propose this for a
-hook limited to `sources = ["ci_branch"]`, which publishes nothing. This
-setting publishes one root comment per finding and files no legacy issue; record
-it in the brief after approval.
+hook under the approval gate only after the user confirms the Kata server
+reports API schema 0.28.0 or newer. Readiness accepts older schemas, doctor
+does not show the schema when ready, and older servers reject publication
+without filing an issue. Never add a second hook or propose this for a hook
+limited to `sources = ["ci_branch"]`, which publishes nothing. This setting
+publishes one root comment per finding and files no legacy issue; record it in
+the brief after approval.
 
 ## Teammates and handles
 

@@ -106,11 +106,13 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 			"write files only after the user approves",
 			"Do not comment on or close trial reviews unless the user asks",
 			`findings = "comments"`,
+			"0.28.0",
 		},
 		"roborev-kata-swarm": {
 			"only after the user approves",
 			"reply never closes a Kata issue or roborev review",
 			"Never post roots",
+			"0.28.0",
 		},
 	} {
 		for _, phrase := range phrases {
