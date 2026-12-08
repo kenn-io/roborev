@@ -87,6 +87,22 @@ func TestKataPublicationInspectSyncedReviewUsesDefaultProject(t *testing.T) {
 	}
 }
 
+type kataHandlerTransport struct {
+	handler http.Handler
+}
+
+func (tr kataHandlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	response := httptest.NewRecorder()
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	tr.handler.ServeHTTP(response, r)
+	return response.Result(), nil
+}
+
 func (tr kataLatencyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	select {
 	case tr.started <- struct{}{}:
@@ -246,6 +262,7 @@ func TestKataPublicationLockIsCancelable(t *testing.T) {
 }
 
 func TestKataPublicationInspectDoesNotWaitForPublisherLock(t *testing.T) {
+	fake := katafake.New(t)
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "inspect-lock", "worker")
 	raw, err := json.Marshal(structuredreview.Document{SchemaVersion: structuredreview.SchemaVersion, Summary: "summary", Verdict: structuredreview.VerdictPass})
@@ -253,15 +270,22 @@ func TestKataPublicationInspectDoesNotWaitForPublisherLock(t *testing.T) {
 	require.NoError(t, tc.DB.CompleteJobResult(job.ID, "test", storage.ReviewCompletion{StructuredOutput: raw, Verdict: storage.VerdictPass}))
 	record, err := tc.DB.GetKataPublication(t.Context(), job.ID)
 	require.NoError(t, err)
+	// Serve the fake in process so no network goroutines outlive the bubble.
+	previous := http.DefaultTransport
+	http.DefaultTransport = kataHandlerTransport{handler: fake.Handler()}
+	t.Cleanup(func() { http.DefaultTransport = previous })
 	synctest.Test(t, func(t *testing.T) {
-		publisher := newKataPublisher(tc.DB, NewStaticConfig(&config.Config{}))
+		publisher := newKataPublisher(tc.DB, NewStaticConfig(kataConnectionConfig(fake)))
 		unlock, err := publisher.lock(t.Context(), record.ReviewUUID)
 		require.NoError(t, err)
 		defer unlock()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, err = publisher.Inspect(ctx, job.ID)
-		require.ErrorContains(t, err, "kata integration disabled")
+		status, err := publisher.Inspect(ctx, job.ID)
+		require.NoError(t, err)
+		require.NotNil(t, status)
+		assert.Equal(t, "missing", status.State)
+		assert.Equal(t, fake.Projects[0].UID, status.Project.UID)
 	})
 }
 
