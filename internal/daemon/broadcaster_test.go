@@ -104,15 +104,17 @@ func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T)
 	assertNoEventWithin(t, updates)
 	assertNoEventWithin(t, internal)
 
-	var writers sync.WaitGroup
-	for i := range 20 {
-		writers.Go(func() {
-			b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
-		})
+	for range 50 {
+		var writers sync.WaitGroup
+		for i := range 20 {
+			writers.Go(func() {
+				b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+			})
+		}
+		writers.Wait()
+		assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
+		assertNoEventWithin(t, updates)
 	}
-	writers.Wait()
-	assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
-	assertNoEventWithin(t, updates)
 }
 
 func TestStreamEventsWithRepoFilter(t *testing.T) {

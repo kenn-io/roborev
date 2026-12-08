@@ -519,7 +519,7 @@ describe("App", () => {
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 
-  test("keeps an open review visible during unrelated cost updates", async () => {
+  test("refreshes an off-page deep-linked review from matching events", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;
     let commands: ReturnType<typeof vi.spyOn> | undefined;
@@ -531,90 +531,17 @@ describe("App", () => {
         return store;
       },
     );
-    let eventStream: ReadableStreamDefaultController<Uint8Array> | undefined;
-    let release: ((value: Response) => void) | undefined;
     let reads = 0;
-    const reviewJob = {
-      ...job,
-      status: "done",
-      finished_at: "2026-08-13T20:01:00Z",
-    };
-    const reviewResponse = (output = "Existing review output") =>
-      response(200, {
-        id: 7,
-        job_id: 17,
-        output,
-        closed: false,
-        job: reviewJob,
-      });
-    renderAuthenticatedApp("/reviews/17", (url) => {
-      if (url.pathname === "/api/jobs")
-        return response(200, {
-          jobs: [reviewJob],
-          has_more: false,
-          stats: { done: 1, closed: 0, open: 1 },
-        });
-      if (url.pathname === "/api/ui/review-projection")
-        return response(200, { responses: [] });
-      if (url.pathname === "/api/review") {
-        reads++;
-        if (reads === 2)
-          return new Promise<Response>((resolve) => {
-            release = resolve;
-          });
-        return reviewResponse(
-          reads === 3 ? "Refreshed review output" : undefined,
-        );
-      }
-      if (url.pathname === "/api/stream/events")
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              eventStream = controller;
-            },
-          }),
-          { status: 200 },
-        );
-    });
-    expect(
-      await screen.findByText("Existing review output"),
-    ).toBeInTheDocument();
-    await vi.waitFor(() => expect(eventStream).toBeDefined());
-    const update = new TextEncoder().encode(
-      `${JSON.stringify({ type: "review.updated", ts: "2026-08-13T20:02:00Z", job_id: 99, repo: "example", repo_name: "example", sha: "abc" })}\n`,
-    );
-    eventStream!.enqueue(update);
-    await vi.waitFor(() => expect(release).toBeDefined());
-    const refreshCount = refresh!.mock.calls.length;
-    eventStream!.enqueue(update);
-    await vi.waitFor(() =>
-      expect(refresh).toHaveBeenCalledTimes(refreshCount + 1),
-    );
-    eventStream!.enqueue(update);
-    await vi.waitFor(() =>
-      expect(refresh).toHaveBeenCalledTimes(refreshCount + 2),
-    );
-    expect(reads).toBe(2);
-    expect(screen.getByText("Existing review output")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Close Review" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Loading review…")).not.toBeInTheDocument();
-    release!(reviewResponse());
-    expect(
-      await screen.findByText("Refreshed review output"),
-    ).toBeInTheDocument();
-    const executions = commands!.mock.calls.flatMap(
-      (call: [unknown, { operation: string }], index: number) =>
-        call[1].operation === "hydrate mounted Roborev review"
-          ? [commands!.mock.results[index]!.value.exit]
-          : [],
-    );
-    await Promise.all(executions);
-    expect(reads).toBe(3);
-  });
-
-  test("refreshes an off-page deep-linked review from matching events", async () => {
+    let holdNext = false;
+    let refreshed = false;
+    let release: ((value: Response) => void) | undefined;
+    const reviewExecutions = () =>
+      commands!.mock.calls.flatMap(
+        (call: [unknown, { operation: string }], index: number) =>
+          call[1].operation === "hydrate mounted Roborev review"
+            ? [commands!.mock.results[index]!.value.exit]
+            : [],
+      );
     history.replaceState(null, "", "/reviews/42");
     const encoder = new TextEncoder();
     let eventStream: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -660,11 +587,20 @@ describe("App", () => {
           });
         }
         if (url.pathname === "/api/review") {
+          reads++;
+          if (holdNext) {
+            holdNext = false;
+            return new Promise<Response>((resolve) => {
+              release = resolve;
+            });
+          }
           if (!completed) return response(404);
           return response(200, {
             id: 7,
             job_id: 42,
-            output: "Fresh review output",
+            output: refreshed
+              ? "Refreshed review output"
+              : "Fresh review output",
             prompt: "Review this change",
             closed,
             job: selectedJob(),
@@ -722,6 +658,43 @@ describe("App", () => {
     expect(
       await screen.findByRole("button", { name: "Reopen" }),
     ).toBeInTheDocument();
+    await Promise.all(reviewExecutions());
+    const readsBeforeBurst = reads;
+    holdNext = true;
+    const update = encoder.encode(
+      `${JSON.stringify({ type: "review.updated", ts: "2026-08-13T20:03:00Z", job_id: 99, repo: "example", repo_name: "example", sha: "abc" })}\n`,
+    );
+    eventStream!.enqueue(update);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const refreshCount = refresh!.mock.calls.length;
+    eventStream!.enqueue(update);
+    await vi.waitFor(() =>
+      expect(refresh).toHaveBeenCalledTimes(refreshCount + 1),
+    );
+    eventStream!.enqueue(update);
+    await vi.waitFor(() =>
+      expect(refresh).toHaveBeenCalledTimes(refreshCount + 2),
+    );
+    expect(reads).toBe(readsBeforeBurst + 1);
+    expect(screen.getByText("Fresh review output")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+    expect(screen.queryByText("Loading review…")).not.toBeInTheDocument();
+    refreshed = true;
+    release!(
+      response(200, {
+        id: 7,
+        job_id: 42,
+        output: "Fresh review output",
+        prompt: "Review this change",
+        closed,
+        job: selectedJob(),
+      }),
+    );
+    expect(
+      await screen.findByText("Refreshed review output"),
+    ).toBeInTheDocument();
+    await Promise.all(reviewExecutions());
+    expect(reads).toBe(readsBeforeBurst + 2);
   });
 
   test("returns to session bootstrap when the current session is rejected", async () => {

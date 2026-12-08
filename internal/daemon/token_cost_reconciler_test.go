@@ -99,9 +99,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "hook-fired")
 	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
 	t.Cleanup(hooks.Stop)
-	internalID, internal := tc.Broadcaster.Subscribe(job.RepoPath)
-	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(internalID) })
-	subscriber, lifecycle, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
+	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -138,19 +136,6 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	}
 	hooks.WaitUntilIdle()
 	assert.NoFileExists(t, marker)
-
-	previous := updated.TokenUsage
-	for i := range 12 {
-		next := fmt.Sprintf(`{"total_output_tokens":%d}`, i+1)
-		written, err := tc.DB.BackfillJobTokenUsageIfCurrent(storage.TokenUsageWrite{JobID: job.ID, SessionID: "implementation-session", ExpectedTokenUsage: previous, TokenUsageJSON: next})
-		require.NoError(t, err)
-		require.True(t, written)
-		previous = next
-	}
-	assert.Equal(t, "review.updated", requireEvent(t, events).Type)
-	tc.Broadcaster.Broadcast(Event{Type: "review.completed", Repo: job.RepoPath, SuppressHooks: true})
-	assert.Equal(t, "review.completed", requireEvent(t, lifecycle).Type)
-	assert.Equal(t, "review.completed", requireEvent(t, internal).Type)
 }
 
 func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
