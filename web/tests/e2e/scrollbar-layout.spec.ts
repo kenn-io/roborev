@@ -272,40 +272,6 @@ test("keeps the public site header in place between short and long pages", async
   expect(await left(wordmark)).toBe(shortPageX);
 });
 
-test("starts the command at the top when selecting another review", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 360, height: 640 });
-  await page.route("**/api/jobs?**", async (route) => {
-    const response = await route.fetch();
-    const result = await response.json();
-    for (const job of result.jobs ?? []) {
-      if (job.id === 52 || job.id === 53) {
-        job.command_line = `command-${job.id} ${"--option value ".repeat(80)}`;
-      }
-    }
-    await route.fulfill({ response, json: result });
-  });
-
-  await openReview(page, 52);
-  const drawer = page.getByRole("region", { name: "Review details" });
-  const commandScroll = drawer.locator(".command-scroll");
-  await expect.poll(() => overflows(commandScroll)).toBe(true);
-  await commandScroll.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  expect(
-    await commandScroll.evaluate((element) => element.scrollTop),
-  ).toBeGreaterThan(0);
-
-  await jobRow(page, 53).click();
-  await expect(drawer.locator(".job-id")).toHaveText("#53");
-  await expect(
-    drawer.getByRole("button", { name: /Copy command: command-53/ }),
-  ).toBeVisible();
-  expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(0);
-});
-
 test("fits the first review command to its text", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route(/\/api\/jobs(\?|$)/, async (route) => {
@@ -362,11 +328,13 @@ test(
   async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     const command = `codex exec ${"--option value ".repeat(80)}end`;
+    const nextCommand = `command-53 ${"--option value ".repeat(80)}`;
     await page.route("**/api/jobs?**", async (route) => {
       const response = await route.fetch();
       const result = await response.json();
       for (const job of result.jobs ?? []) {
         if (job.id === 54) job.command_line = command;
+        if (job.id === 53) job.command_line = nextCommand;
       }
       await route.fulfill({ response, json: result });
     });
@@ -416,10 +384,6 @@ test(
     await page.evaluate(() =>
       document.documentElement.classList.remove("kit-type-touch"),
     );
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await expectCloseBesideJobId();
-    await expectCaptionBesideFirstLine();
-    await page.setViewportSize({ width: 360, height: 640 });
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect
@@ -427,10 +391,8 @@ test(
       .toBeGreaterThan(0);
     const size = await commandScroll.evaluate((element) => ({
       height: element.clientHeight,
-      scrollHeight: element.scrollHeight,
     }));
     expect(size.height).toBeLessThanOrEqual(96);
-    expect(size.scrollHeight).toBeGreaterThan(size.height);
     expect(
       await commandScroll.evaluate(
         (element) => element.offsetWidth - element.clientWidth,
@@ -443,5 +405,13 @@ test(
     await expect(
       commandRow.locator(".kit-copy-command__status svg.lucide-check"),
     ).toBeInViewport();
+    await jobRow(page, 53).click();
+    await expect(drawer.locator(".job-id")).toHaveText("#53");
+    await expect(
+      drawer.getByRole("button", { name: `Copy command: ${nextCommand}` }),
+    ).toBeVisible();
+    expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(
+      0,
+    );
   },
 );

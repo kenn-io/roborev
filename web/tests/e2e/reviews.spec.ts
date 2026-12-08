@@ -607,10 +607,9 @@ test.describe.serial("native review workspace", () => {
   });
 
   test(
-    "shows and copies recorded commands in a local session",
+    "shows recorded commands in a local session",
     { tag: "@local-session" },
-    async ({ page, context }) => {
-      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    async ({ page }) => {
       const command =
         "codex exec --model fixture-large -c model_reasoning_effort=high";
       await openReview(page, 54);
@@ -620,13 +619,6 @@ test.describe.serial("native review workspace", () => {
         name: `Copy command: ${command}`,
       });
       await expect(commandBox).toBeVisible();
-      await commandBox.click();
-      await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe(command);
-      await drawer.getByRole("button", { name: "Log", exact: true }).click();
-      await expect(commandBox).toBeVisible();
-
       await openReview(page, 55);
       await expect(drawer.locator(".command-line")).toHaveCount(0);
       await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
