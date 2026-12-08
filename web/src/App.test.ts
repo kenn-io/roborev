@@ -522,8 +522,10 @@ describe("App", () => {
   test("keeps an open review visible during unrelated cost updates", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;
+    let commands: ReturnType<typeof vi.spyOn> | undefined;
     vi.spyOn(reviewModule, "createReviewStore").mockImplementation(
       (options) => {
+        commands = vi.spyOn(options.runtime, "runCommand");
         const store = createReviewStore(options);
         refresh = vi.spyOn(store, "loadReviewEffect");
         return store;
@@ -602,6 +604,13 @@ describe("App", () => {
     expect(
       await screen.findByText("Refreshed review output"),
     ).toBeInTheDocument();
+    const executions = commands!.mock.calls.flatMap(
+      (call: [unknown, { operation: string }], index: number) =>
+        call[1].operation === "hydrate mounted Roborev review"
+          ? [commands!.mock.results[index]!.value.exit]
+          : [],
+    );
+    await Promise.all(executions);
     expect(reads).toBe(3);
   });
 
