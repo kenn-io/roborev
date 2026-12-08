@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Locator } from "@playwright/test";
 
-import { openReview, openReviews } from "./support";
+import { jobRow, openReview, openReviews } from "./support";
 
 // Headless Chromium hides scrollbars by default, which would mask a
 // regression back to classic layout-consuming scrollbars.
@@ -265,6 +265,40 @@ test("keeps the public site header in place between short and long pages", async
   await page.goto(`${siteOrigin}/`);
   expect(await overflows(root)).toBe(true);
   expect(await left(wordmark)).toBe(shortPageX);
+});
+
+test("starts the command at the top when selecting another review", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.route("**/api/jobs?**", async (route) => {
+    const response = await route.fetch();
+    const result = await response.json();
+    for (const job of result.jobs ?? []) {
+      if (job.id === 52 || job.id === 53) {
+        job.command_line = `command-${job.id} ${"--option value ".repeat(80)}`;
+      }
+    }
+    await route.fulfill({ response, json: result });
+  });
+
+  await openReview(page, 52);
+  const drawer = page.getByRole("region", { name: "Review details" });
+  const commandScroll = drawer.locator(".command-scroll");
+  await expect.poll(() => overflows(commandScroll)).toBe(true);
+  await commandScroll.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  expect(
+    await commandScroll.evaluate((element) => element.scrollTop),
+  ).toBeGreaterThan(0);
+
+  await jobRow(page, 53).click();
+  await expect(drawer.locator(".job-id")).toHaveText("#53");
+  await expect(
+    drawer.getByRole("button", { name: /Copy command: command-53/ }),
+  ).toBeVisible();
+  expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
 test(

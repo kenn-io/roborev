@@ -249,17 +249,19 @@
       </div>
 
       {#if selectedJob?.command_line}
-        <div class="command-line">
-          <span>Command</span>
-          <div class="command-frame" bind:this={commandFrame}>
-            <div
-              class="command-scroll"
-              {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
-            >
-              <CopyCommand command={selectedJob.command_line} />
+        {#key selectedJob.id}
+          <div class="command-line">
+            <span>Command</span>
+            <div class="command-frame" bind:this={commandFrame}>
+              <div
+                class="command-scroll"
+                {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
+              >
+                <CopyCommand command={selectedJob.command_line} />
+              </div>
             </div>
           </div>
-        </div>
+        {/key}
       {/if}
 
       {#if panelHeader}
