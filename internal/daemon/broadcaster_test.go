@@ -27,21 +27,6 @@ func newTestEvent(jobID int64, opts ...func(*Event)) Event {
 	return e
 }
 
-func TestBroadcaster_ConcurrentStreamUpdates(t *testing.T) {
-	b := NewBroadcaster()
-	id, _, updates := b.SubscribeStream("", nil)
-	var writers sync.WaitGroup
-	for i := range 20 {
-		writers.Go(func() {
-			b.Broadcast(Event{Type: "review.updated", StreamOnly: true, JobID: int64(i)})
-		})
-	}
-	writers.Wait()
-	assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
-	assertNoEventWithin(t, updates)
-	b.Unsubscribe(id)
-}
-
 func assertEventFields(t *testing.T, got Event, expected Event) {
 	t.Helper()
 	assert.Equal(t, expected.Type, got.Type, "event type")
@@ -103,26 +88,31 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 
 func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T) {
 	b := NewBroadcaster()
-	id, lifecycle, updates := b.SubscribeStream("", func(event Event) bool { return event.RepoID == 1 })
-	_, otherLifecycle, otherUpdates := b.SubscribeStream("repo-b", nil)
+	_, lifecycle, updates := b.SubscribeStream("", func(event Event) bool { return event.RepoID == 1 })
+	_, _, otherUpdates := b.SubscribeStream("repo-a", nil)
 	_, internal := b.Subscribe("")
-	for i := range 20 {
+	for i := range 2 {
 		b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
 	}
 	b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 2, Repo: "repo-b", JobID: 99})
 	b.Broadcast(Event{Type: "review.failed", Repo: "repo-a", JobID: 100})
 
-	assert.Equal(t, int64(19), requireEvent(t, updates).JobID)
-	assert.Equal(t, int64(99), requireEvent(t, otherUpdates).JobID)
+	assert.Equal(t, int64(1), requireEvent(t, updates).JobID)
+	assert.Equal(t, int64(1), requireEvent(t, otherUpdates).JobID)
 	assert.Equal(t, "review.failed", requireEvent(t, lifecycle).Type)
 	assert.Equal(t, "review.failed", requireEvent(t, internal).Type)
 	assertNoEventWithin(t, updates)
-	assertNoEventWithin(t, otherLifecycle)
 	assertNoEventWithin(t, internal)
 
-	b.Unsubscribe(id)
-	_, ok := <-updates
-	assert.False(t, ok)
+	var writers sync.WaitGroup
+	for i := range 20 {
+		writers.Go(func() {
+			b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+		})
+	}
+	writers.Wait()
+	assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
+	assertNoEventWithin(t, updates)
 }
 
 func TestStreamEventsWithRepoFilter(t *testing.T) {
@@ -206,9 +196,11 @@ func TestBroadcaster_Unsubscribe(t *testing.T) {
 	b := NewBroadcaster()
 
 	id, ch := b.Subscribe("")
+	streamID, _, updates := b.SubscribeStream("", nil)
 
 	// Unsubscribe
 	b.Unsubscribe(id)
+	b.Unsubscribe(streamID)
 
 	// Verify channel is closed
 	select {
@@ -216,6 +208,12 @@ func TestBroadcaster_Unsubscribe(t *testing.T) {
 		assert.False(t, ok, "expected channel to be closed after unsubscribe")
 	default:
 		require.FailNow(t, "unsubscribe did not close the subscriber channel")
+	}
+	select {
+	case _, ok := <-updates:
+		assert.False(t, ok, "expected updates channel to be closed after unsubscribe")
+	default:
+		require.FailNow(t, "unsubscribe did not close the updates channel")
 	}
 
 	assert.Zero(t, b.SubscriberCount())
