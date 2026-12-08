@@ -612,8 +612,10 @@ func TestJobSortKeysOnPanelInserts(t *testing.T) {
 			first, second = parent, member
 		}
 		require.NoError(t, db.UpsertPulledJob(first, repo.ID, nil))
-		require.NoError(t, db.UpsertPulledJob(second, repo.ID, nil))
 		_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
+		require.NoError(t, err)
+		require.NoError(t, db.UpsertPulledJob(second, repo.ID, nil))
+		_, err = db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 		require.NoError(t, err)
 		var cost float64
 		var elapsed int
@@ -656,7 +658,7 @@ func TestJobSortRefreshRespectsFilters(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, alpha := seedJobs(t, db, "/tmp/sort-filter/alpha", 2)
+	alphaRepo, alpha := seedJobs(t, db, "/tmp/sort-filter/alpha", 2)
 	_, beta := seedJobs(t, db, "/tmp/sort-filter/beta", 1)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET branch = 'main' WHERE id IN (?, ?)`, alpha[0].ID, beta[0].ID)
 	require.NoError(t, err)
@@ -666,7 +668,7 @@ func TestJobSortRefreshRespectsFilters(t *testing.T) {
 		WHEN OLD.id != `+fmt.Sprint(alpha[0].ID)+` BEGIN SELECT RAISE(ABORT, 'unrelated refresh'); END`)
 	require.NoError(t, err)
 	for range 2 {
-		jobs, err := db.ListJobs("", "/tmp/sort-filter/alpha", 10, 0, WithBranch("main"), WithSort(JobSort{Column: JobSortCost}))
+		jobs, err := db.ListJobs("", alphaRepo.RootPath, 10, 0, WithBranch("main"), WithSort(JobSort{Column: JobSortCost}))
 		require.NoError(t, err)
 		require.Equal(t, []int64{alpha[0].ID}, jobIDs(jobs))
 	}
