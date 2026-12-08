@@ -41,8 +41,8 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 			_, _ = buf.ReadFrom(r.Body)
 			body = buf.String()
 		}
-		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root text\n\tdetail\u001b[2J","author":"alice\u001b]0;owned\u0007"}},{"position":1,"end_position":2,"state":"complete"}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"}]}`
-		root := `{"uid":"root-uid","body":"root text\n\tdetail","author":"alice","backlinks":[` + strings.Join(backlinks, ",") + `],"backlinks_truncated":true}`
+		response := `{"project":"canonical\u001b[2J","review_uuid":"synthetic","document_hash":"hash","state":"partial\u001b[2J","expired":false,"issue_uid":"issue-uid\r","issue_short_id":"abc1\u001b[2J","destination_id":"destination\u001b[2J","roots":[{"position":0,"state":"complete\u001b[2J","comment":{"uid":"root-uid\u001b[2J","handle":"c:root\u001b[2J","body":"root text\n\tdetail\u001b[2J","author":"alice\u001b]0;owned\u0007"}},{"position":1,"end_position":2,"state":"complete"}],"comments":[{"uid":"reply-uid","reply_kind":"confirm\u001b[2J","edited_at":"2026-01-01T00:00:00Z","handle":"c:reply\u001b[2J","body":"full reply\n\tsecond line\u001b[2J\u0000","author":"bob\u001b[2J","teammate":"reviewer\u001b[2J","reply_to_uid":"root-uid\u001b[2J"},{"uid":"reply-2","handle":"c:two","body":"disagree","author":"eve","reply_kind":"refute","reply_to_uid":"root-uid"},{"uid":"reply-3","handle":"c:three","body":"plain","author":"sam","reply_to_uid":"root-uid"},{"uid":"note-uid","handle":"c:note","body":"issue\u001b[2J note","author":"dana","teammate":"lead","edited_at":"2026-01-02T00:00:00Z"}]}`
+		root := `{"uid":"root-uid\u001b[2J","body":"root text\n\tdetail","author":"alice","backlinks":[` + strings.Join(backlinks, ",") + `],"backlinks_truncated":true}`
 		response = strings.Replace(response, `"comments":[`, `"comments":[`+root+",", 1)
 		if mode == "teammate" {
 			response = strings.Replace(response, `"author":"alice`, `"teammate":"team\u001b[2J","author":"alice`, 1)
@@ -100,6 +100,8 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
 		assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
 		assert.NotContains(t, output.String(), "Backlink for root-uid: c:three")
+		assert.Contains(t, output.String(), "Comment c:note (note-uid) by dana (lead) [edited]:\nissue note\n")
+		assert.Equal(t, 1, strings.Count(output.String(), "root text"))
 		assert.NotContains(t, output.String(), "\x1b")
 		assert.NotContains(t, output.String(), "\r")
 		assert.NotContains(t, output.String(), "\x00")

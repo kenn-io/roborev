@@ -8,20 +8,27 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-// showKataDiscussion prints stored replies and the backlinks of every
-// comment, including finding roots that have no reply header of their own.
-func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
+// showKataDiscussion prints stored replies, top-level comments that are not
+// finding roots, and the backlinks of every comment, including finding roots
+// that have no header of their own here.
+func showKataDiscussion(out io.Writer, comments []generated.KataComment, roots []generated.KataRoot) {
+	rootUIDs := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		if root.Comment != nil {
+			rootUIDs[root.Comment.UID] = true
+		}
+	}
 	// Kata reports in-issue replies both as comments and as backlinks; show each
-	// reply once, but keep backlinks whose source is hidden or target was edited.
+	// comment once, but keep backlinks whose source is hidden or target was edited.
 	displayed := make(map[string]bool, len(comments))
 	for _, comment := range comments {
-		if comment.ReplyToUID != nil && comment.UID != "" {
+		if comment.UID != "" && !rootUIDs[comment.UID] {
 			displayed[comment.UID] = true
 		}
 	}
 	for _, comment := range comments {
-		if comment.ReplyToUID != nil {
-			showKataReply(out, comment)
+		if !rootUIDs[comment.UID] {
+			showKataComment(out, comment)
 		}
 		for _, link := range comment.Backlinks {
 			if link.UID != nil && displayed[*link.UID] && (link.TargetEdited == nil || !*link.TargetEdited) {
@@ -35,12 +42,16 @@ func showKataDiscussion(out io.Writer, comments []generated.KataComment) {
 	}
 }
 
-func showKataReply(out io.Writer, comment generated.KataComment) {
+func showKataComment(out io.Writer, comment generated.KataComment) {
 	kind := sanitizeSearchSingleLine(deref(comment.ReplyKind))
 	if kind != "" {
 		kind = "; " + kind
 	}
-	fmt.Fprintf(out, "Reply %s (%s%s) by %s to %s", sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), kind, sanitizeSearchSingleLine(comment.Author), sanitizeSearchSingleLine(*comment.ReplyToUID))
+	label, target := "Comment", ""
+	if comment.ReplyToUID != nil {
+		label, target = "Reply", " to "+sanitizeSearchSingleLine(*comment.ReplyToUID)
+	}
+	fmt.Fprintf(out, "%s %s (%s%s) by %s%s", label, sanitizeSearchSingleLine(deref(comment.Handle)), sanitizeSearchSingleLine(comment.UID), kind, sanitizeSearchSingleLine(comment.Author), target)
 	if comment.Teammate != nil {
 		fmt.Fprintf(out, " (%s)", sanitizeSearchSingleLine(*comment.Teammate))
 	}

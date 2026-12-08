@@ -106,7 +106,7 @@ func kataCmd() *cobra.Command {
 				}
 				fmt.Fprintln(out)
 			}
-			showKataDiscussion(out, response.Comments)
+			showKataDiscussion(out, response.Comments, response.Roots)
 			if response.Message != nil && strings.TrimSpace(*response.Message) != "" {
 				return fmt.Errorf("publication incomplete: %s", sanitizeSearchSingleLine(*response.Message))
 			}
