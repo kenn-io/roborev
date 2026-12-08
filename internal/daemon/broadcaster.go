@@ -76,6 +76,7 @@ type Subscriber struct {
 	Ch          chan Event
 	Queue       *EventQueue
 	updates     chan Event
+	updatesMu   sync.Mutex
 	allowUpdate func(Event) bool
 }
 
@@ -193,8 +194,8 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 // Broadcast sends an event to all matching subscribers. Channel subscribers
 // drop events when full; queue subscribers retain them.
 func (b *EventBroadcaster) Broadcast(event Event) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 
 	for _, sub := range b.subscribers {
 		if event.StreamOnly && (sub.updates == nil || sub.allowUpdate != nil && !sub.allowUpdate(event)) {
@@ -205,11 +206,13 @@ func (b *EventBroadcaster) Broadcast(event Event) {
 			continue
 		}
 		if event.StreamOnly {
+			sub.updatesMu.Lock()
 			select {
 			case <-sub.updates:
 			default:
 			}
 			sub.updates <- event
+			sub.updatesMu.Unlock()
 			continue
 		}
 		if sub.Queue != nil {

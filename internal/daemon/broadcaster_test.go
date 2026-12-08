@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,6 +25,21 @@ func newTestEvent(jobID int64, opts ...func(*Event)) Event {
 		o(&e)
 	}
 	return e
+}
+
+func TestBroadcaster_ConcurrentStreamUpdates(t *testing.T) {
+	b := NewBroadcaster()
+	id, _, updates := b.SubscribeStream("", nil)
+	var writers sync.WaitGroup
+	for i := range 20 {
+		writers.Go(func() {
+			b.Broadcast(Event{Type: "review.updated", StreamOnly: true, JobID: int64(i)})
+		})
+	}
+	writers.Wait()
+	assert.Equal(t, "review.updated", requireEvent(t, updates).Type)
+	assertNoEventWithin(t, updates)
+	b.Unsubscribe(id)
 }
 
 func assertEventFields(t *testing.T, got Event, expected Event) {
