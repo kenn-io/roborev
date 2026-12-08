@@ -24,10 +24,10 @@ import (
 
 func TestKataCommandsThroughRoot(t *testing.T) {
 	var method, query, body, mode string
-	// The in-issue reply is shown once; the external backlink is shown.
-	backlinks := []string{
+	backlinks := []string{ // In-issue replies are shown once unless their target was edited.
 		`{"kind":"reply","uid":"reply-3","handle":"c:three","issue_uid":"issue-uid","issue_short_id":"abc1","project_uid":"project-uid","created_at":"2026-01-01T00:00:00Z","author":"sam","body":"plain"}`,
 		`{"kind":"reply","uid":"elsewhere","handle":"rem1:remote","issue_uid":"other-issue","issue_short_id":"rem1","project_uid":"project-uid","created_at":"2026-01-03T00:00:00Z","author":"native\u001b[2J-reviewer","body":"outside\u001b[2J evidence"}`,
+		`{"kind":"reply","uid":"reply-2","handle":"c:two","target_edited":true}`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -95,7 +95,7 @@ func TestKataCommandsThroughRoot(t *testing.T) {
 		if tc.mode == "teammate" {
 			rootAuthor += "; teammate: team"
 		}
-		assert.Contains(t, output.String(), "("+rootAuthor+"; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid: rem1:remote (elsewhere; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-03T00:00:00Z:\noutside evidence\nBacklinks truncated for root-uid\n")
+		assert.Contains(t, output.String(), "("+rootAuthor+"; UID: root-uid):\nroot text\n\tdetail\nFindings 2-3: complete\nBacklink for root-uid: rem1:remote (elsewhere; reply); author: native-reviewer; issue: rem1; issue UID: other-issue; project UID: project-uid; created: 2026-01-03T00:00:00Z:\noutside evidence\nBacklink for root-uid: c:two (reply-2; reply); target edited: true\nBacklinks truncated for root-uid\n")
 		assert.Contains(t, output.String(), "Reply c:reply (reply-uid; confirm) by bob to root-uid (reviewer) [edited]:\nfull reply\n\tsecond line")
 		assert.Contains(t, output.String(), "Reply c:two (reply-2; refute) by eve to root-uid:\ndisagree")
 		assert.Contains(t, output.String(), "Reply c:three (reply-3) by sam to root-uid:\nplain")
