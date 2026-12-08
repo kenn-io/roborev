@@ -106,7 +106,7 @@ func jobSortKeys(sort JobSort, includeFindings bool) ([]string, []any) {
 			return []string{"j.sort_verdict"}, nil
 		}
 		// Without finding counts, legacy jobs do not load their diff, which can change their verdict.
-		return []string{jobVerdictSortExpr(false)}, nil
+		return []string{jobVerdictSortExpr()}, nil
 	case JobSortClosed:
 		return []string{"j.sort_closed"}, nil
 	case JobSortElapsed:
@@ -135,15 +135,11 @@ var jobReviewTypeLabelExpr = func() string {
 // jobVerdictSortExpr is the verdict ListJobs reports ('P', 'F', or ” for
 // none), following applyJobVerdict. Free-form job types have no stored
 // verdict, so their review text is parsed as the listing does.
-func jobVerdictSortExpr(includeFindings bool) string {
+func jobVerdictSortExpr() string {
 	// The listing loads a legacy row's diff only with finding counts, and
 	// IsTaskJob treats a loaded diff as a review.
-	diffAbsent := "1"
-	if includeFindings {
-		diffAbsent = "jc.diff_content IS NULL"
-	}
 	isTask := "CASE WHEN COALESCE(j.job_type, '') != '' THEN j.job_type IN ('" + JobTypeTask + "', '" + JobTypeInsights + "')" +
-		" ELSE j.commit_id IS NULL AND " + diffAbsent +
+		" ELSE j.commit_id IS NULL" +
 		" AND COALESCE(j.git_ref, '') NOT IN ('', 'dirty') AND instr(j.git_ref, '..') = 0 END"
 	reviewDocumentTypes := []string{"", JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeSynthesis, JobTypeCompact, JobTypeGoalReview}
 	return "CASE" +

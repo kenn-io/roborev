@@ -81,7 +81,7 @@ var v26FindingsSortExpr = func() string {
 	}, "', '") + "')" +
 		" AND COALESCE(j.error, '') = '' AND (" + readable + ")" +
 		" AND json_valid(" + doc + ") AND json_type(" + doc + ", '$.legacy') IS NULL" +
-		" AND COALESCE(json_extract(" + doc + ", '$.verdict'), '') != 'unable_to_review'"
+		" AND COALESCE(roborev_v26_normalize_finding(CAST(json_extract(" + doc + ", '$.verdict') AS TEXT)), '') != 'unable_to_review'"
 	// Decoding trims and lowercases a severity and rejects a finding without a
 	// known severity, a problem, or a fix, which leaves the review without
 	// counts.

@@ -225,6 +225,7 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 		{name: "unicode blank problem", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"\u00a0","fix":"fix","location":null}]}`},
 		{name: "finding without fix", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"fail","findings":[{"severity":"high","problem":"p","fix":" ","location":null}]}`},
 		{name: "unable to review", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":"unable_to_review","findings":[]}`},
+		{name: "padded unable to review", jobType: JobTypeReview, structured: `{"schema_version":2,"summary":"s","verdict":" UNABLE_TO_REVIEW ","findings":[]}`},
 		{name: "legacy document", jobType: JobTypeReview, structured: `{"schema_version":0,"legacy":{"markdown":"m","recorded_verdict":null}}`},
 		{name: "invalid json", jobType: JobTypeReview, structured: "not json"},
 		{name: "no document", jobType: JobTypeReview},
@@ -249,6 +250,10 @@ func TestListJobsFindingsSortKeyMatchesListedCounts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, len(tests))
 	for _, job := range jobs {
+		if names[job.ID] == "padded unable to review" {
+			assert.Nil(t, job.FindingCounts)
+			assert.Equal(t, []any{int64(-1)}, job.SortKey)
+		}
 		want := int64(-1)
 		if counts := job.FindingCounts; counts != nil {
 			want = int64(counts.Critical+counts.High)*100_000_000 +
@@ -396,7 +401,7 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 		_, err := db.ListJobs("", "", 1, 0, WithSort(JobSort{Column: JobSortCost}))
 		require.NoError(t, err)
 		query := `SELECT COUNT(*) FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id = j.id LEFT JOIN job_content jc ON jc.job_id = j.id WHERE ` +
-			`j.sort_verdict IS NOT (` + jobVerdictSortExpr(true) + `) OR j.sort_closed IS NOT COALESCE(rv.closed, -1) OR ` +
+			`j.sort_closed IS NOT COALESCE(rv.closed, -1) OR ` +
 			`j.sort_elapsed IS NOT (` + strings.ReplaceAll(jobElapsedSortExpr, "?", "'9999-12-31'") + `)`
 		var mismatches int
 		require.NoError(t, db.QueryRowContext(t.Context(), query).Scan(&mismatches))
@@ -407,6 +412,15 @@ func TestJobSortKeysFollowWrites(t *testing.T) {
 			want := int64(-1)
 			if counts := job.FindingCounts; counts != nil {
 				want = int64(counts.Critical+counts.High)*100_000_000 + int64(counts.Medium)*10_000 + int64(counts.Low)
+			}
+			assert.Equal(t, []any{want}, job.SortKey, "job %d", job.ID)
+		}
+		jobs, err = db.ListJobs("", "", 0, 0, WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict}))
+		require.NoError(t, err)
+		for _, job := range jobs {
+			want := ""
+			if job.Verdict != nil {
+				want = *job.Verdict
 			}
 			assert.Equal(t, []any{want}, job.SortKey, "job %d", job.ID)
 		}
