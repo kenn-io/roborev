@@ -2613,6 +2613,29 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 // listJobsQuery builds the ListJobs query. It returns the query, its
 // arguments, and how many sort key columns follow the job columns.
 func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options listJobsOptions) (string, []any, int, error) {
+	// Without a limit there are no bounded candidate pages to merge, so calculate elapsed for the full listing.
+	if options.sort.Column != JobSortElapsed || limit <= 0 {
+		return listJobsQueryArm(statusFilter, repoFilter, limit, offset, options, 0)
+	}
+	first, firstArgs, count, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 1)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	second, secondArgs, _, err := listJobsQueryArm(statusFilter, repoFilter, limit+offset, 0, options, 2)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	direction := " DESC"
+	if options.sort.Ascending {
+		direction = " ASC"
+	}
+	query := "SELECT * FROM (" + first + ") UNION ALL SELECT * FROM (" + second + ") ORDER BY sort_key_0" + direction + ", id" + direction + " LIMIT ? OFFSET ?"
+	args := append(firstArgs, secondArgs...)
+	args = append(args, limit, offset)
+	return query, args, count, nil
+}
+
+func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, options listJobsOptions, elapsedArm int) (string, []any, int, error) {
 	// Metadata-only listings skip the prompt column for terminal jobs; the
 	// scan still binds the same positional field, it just never touches the
 	// large TEXT payload. Queued/running rows keep their prompt: the active
@@ -2629,6 +2652,9 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	// Each row also selects its sort keys, so the caller can resume after the
 	// last row from the values this query ordered by.
 	sortKeys, sortKeyArgs := jobSortKeys(options.sort, options.includeFindings)
+	if elapsedArm == 1 {
+		sortKeys, sortKeyArgs = []string{"j.sort_elapsed"}, nil
+	}
 	if options.sortAfter != nil && len(options.sortAfter.Keys) != len(sortKeys) {
 		return "", nil, 0, fmt.Errorf("%w: %s sort takes %d keys, got %d",
 			ErrInvalidSortPosition, options.sort.Column, len(sortKeys), len(options.sortAfter.Keys))
@@ -2639,6 +2665,18 @@ func listJobsQuery(statusFilter, repoFilter string, limit, offset int, options l
 	}
 	enqueueOrder := options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt
 	queryFilters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, options, enqueueOrder)
+	if elapsedArm != 0 {
+		condition := "j.sort_elapsed_from <= julianday(?)"
+		if elapsedArm == 2 {
+			condition = "(j.sort_elapsed_from IS NULL OR j.sort_elapsed_from > julianday(?))"
+		}
+		if queryFilters == "" {
+			queryFilters = " WHERE " + condition
+		} else {
+			queryFilters += " AND " + condition
+		}
+		filterArgs = append(filterArgs, preciseTimestampAt(options.sort.AsOf))
+	}
 	jobsTable := "review_jobs j"
 	if options.closed != nil && *options.closed && (options.sort.Column == "" || options.sort.Column == JobSortEnqueuedAt) &&
 		!options.selective(statusFilter, repoFilter) {
@@ -2714,7 +2752,54 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(query, args...)
+	// ListJobs has no context parameter; use a background context at this boundary.
+	ctx := context.Background()
+	var q querier = db.DB
+	var tx *sql.Tx
+	cached := options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost ||
+		options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings) ||
+		(options.sort.Column == JobSortElapsed && limit > 0)
+	if cached {
+		tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+		}()
+		// Refresh all rows eligible for the listing before applying its cursor.
+		filterOptions := options
+		filterOptions.beforeCursor = nil
+		filters, filterArgs := buildJobFilterClause(statusFilter, repoFilter, filterOptions, false)
+		if filters == "" {
+			filters = " WHERE j.sort_stale = 1"
+		} else {
+			filters += " AND j.sort_stale = 1"
+		}
+		staleJobs := `SELECT j.id FROM review_jobs j
+			JOIN repos r ON r.id = j.repo_id
+			LEFT JOIN reviews rv ON rv.job_id = j.id` + filters
+		var stale bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+staleJobs+`)`, filterArgs...).Scan(&stale); err != nil {
+			return nil, err
+		}
+		if stale {
+			if err = tx.Rollback(); err != nil {
+				return nil, err
+			}
+			tx, err = db.BeginTx(ctx, nil)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
+				return nil, err
+			}
+		}
+		q = tx
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2739,6 +2824,14 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
 	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
 		return nil, err

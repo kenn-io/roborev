@@ -3,6 +3,7 @@ package storage
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 	"uuid"
@@ -1495,6 +1496,11 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 					Keys: []any{"2026-01-01 00:00:00"}, JobID: 10,
 				})}},
 				{"status sort", "idx_review_jobs_status", "", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
+				{"verdict sort", "idx_review_jobs_sort_verdict", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortVerdict})}},
+				{"closed sort", "idx_review_jobs_sort_closed", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortClosed})}},
+				{"cost sort", "idx_review_jobs_sort_cost", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortCost})}},
+				{"findings sort", "idx_review_jobs_sort_findings", "", []ListJobsOption{WithFindingCounts(), WithSort(JobSort{Column: JobSortFindings})}},
+				{"elapsed sort", "idx_review_jobs_sort_elapsed", "", []ListJobsOption{WithSort(JobSort{Column: JobSortElapsed, AsOf: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})}},
 				{"done status sort", "idx_review_jobs_status (status=?)", "done", []ListJobsOption{WithSort(JobSort{Column: JobSortStatus})}},
 			} {
 				t.Run(page.name, func(t *testing.T) {
@@ -1504,8 +1510,11 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 					query, args, _, err := listJobsQuery(page.status, "", 51, 0, collectListJobsOptions(opts...))
 					require.NoError(t, err)
 					plan := queryPlan(t, db, query, args...)
-					assert.Contains(t, plan, "USING INDEX "+page.index)
-					if page.status != "failed" {
+					assert.Regexp(t, "USING INDEX "+regexp.QuoteMeta(page.index)+`(?:\s|$)`, plan)
+					if page.name == "elapsed sort" {
+						assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_sort_elapsed_from")
+					}
+					if page.status != "failed" && page.name != "elapsed sort" {
 						assert.NotContains(t, plan, "USE TEMP B-TREE FOR ORDER BY")
 					}
 				})
