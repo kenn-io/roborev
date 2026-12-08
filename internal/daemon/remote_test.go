@@ -306,6 +306,42 @@ func TestRemoteStreamKeepsUpdateWhenNewerJobIsDeleted(t *testing.T) {
 	})
 }
 
+func TestRemoteStreamRechecksGrantForDeletedJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, cfg, key := remoteFixture(t)
+		allowed, err := s.db.GetOrCreateRepo("/synthetic/allowed")
+		require.NoError(t, err)
+		other, err := s.db.GetOrCreateRepo("/synthetic/other")
+		require.NoError(t, err)
+		first, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: allowed.ID, GitRef: "task", Agent: "test"})
+		require.NoError(t, err)
+		second, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: other.ID, GitRef: "task", Agent: "test"})
+		require.NoError(t, err)
+		cfg.Keys[0].Grants = []string{"history:events"}
+		cfg.Keys[0].AllRepos = false
+		cfg.Keys[0].RepoIDs = []int64{allowed.ID, other.ID}
+		handler := startedRemoteHandler(t, s, cfg)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		out := &blockedStreamWriter{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan struct{})
+		request := remoteRequest(t, key, "/api/stream/events").WithContext(ctx)
+		go func() { handler.ServeHTTP(out, request); close(done) }()
+		synctest.Wait()
+		s.broadcaster.Broadcast(Event{Type: "job.done", JobID: first.ID})
+		<-out.started
+		s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: other.ID, JobID: second.ID})
+		delete(handler.grants[key.ID].repoIDs, other.ID)
+		require.NoError(t, s.db.DeleteRepo(other.ID, true))
+		close(out.release)
+		synctest.Wait()
+		cancel()
+		<-done
+		assert.Contains(t, out.Body.String(), `"type":"job.done"`)
+		assert.NotContains(t, out.Body.String(), `"type":"review.updated"`)
+	})
+}
+
 type remotePipeListener struct {
 	conn     net.Conn
 	accepted bool
