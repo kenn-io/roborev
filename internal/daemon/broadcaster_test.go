@@ -85,6 +85,30 @@ func TestBroadcaster_QueueSubscriberKeepsBurst(t *testing.T) {
 	}
 }
 
+func TestBroadcaster_StreamUpdatesCoalesceWithoutCrowdingLifecycle(t *testing.T) {
+	b := NewBroadcaster()
+	id, lifecycle, updates := b.SubscribeStream("", func(event Event) bool { return event.RepoID == 1 })
+	_, otherLifecycle, otherUpdates := b.SubscribeStream("repo-b", nil)
+	_, internal := b.Subscribe("")
+	for i := range 20 {
+		b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 1, Repo: "repo-a", JobID: int64(i)})
+	}
+	b.Broadcast(Event{Type: "review.updated", StreamOnly: true, RepoID: 2, Repo: "repo-b", JobID: 99})
+	b.Broadcast(Event{Type: "review.failed", Repo: "repo-a", JobID: 100})
+
+	assert.Equal(t, int64(19), requireEvent(t, updates).JobID)
+	assert.Equal(t, int64(99), requireEvent(t, otherUpdates).JobID)
+	assert.Equal(t, "review.failed", requireEvent(t, lifecycle).Type)
+	assert.Equal(t, "review.failed", requireEvent(t, internal).Type)
+	assertNoEventWithin(t, updates)
+	assertNoEventWithin(t, otherLifecycle)
+	assertNoEventWithin(t, internal)
+
+	b.Unsubscribe(id)
+	_, ok := <-updates
+	assert.False(t, ok)
+}
+
 func TestStreamEventsWithRepoFilter(t *testing.T) {
 	t.Parallel()
 	broadcaster := NewBroadcaster()

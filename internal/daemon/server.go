@@ -5017,24 +5017,27 @@ func (s *Server) humaStreamEvents(
 			return
 		}
 
-		subID, eventCh := s.broadcaster.SubscribeStream(input.Repo)
+		subID, eventCh, updates := s.broadcaster.SubscribeStream(input.Repo, nil)
 		defer s.broadcaster.Unsubscribe(subID)
 		flusher.Flush()
 
 		encoder := jsontext.NewEncoder(writer, responseJSONOptions)
 		for {
+			var event Event
+			var ok bool
 			select {
 			case <-hctx.Context().Done():
 				return
-			case event, ok := <-eventCh:
-				if !ok {
-					return
-				}
-				if err := json.MarshalEncode(encoder, event); err != nil {
-					return
-				}
-				flusher.Flush()
+			case event, ok = <-eventCh:
+			case event, ok = <-updates:
 			}
+			if !ok {
+				return
+			}
+			if err := json.MarshalEncode(encoder, event); err != nil {
+				return
+			}
+			flusher.Flush()
 		}
 	}}, nil
 }

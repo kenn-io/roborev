@@ -31,6 +31,7 @@ type Event struct {
 	SuppressRepoHooks bool       `json:"-"`
 	SuppressHooks     bool       `json:"-"`
 	StreamOnly        bool       `json:"-"`
+	RepoID            int64      `json:"-"`
 	// PanelFailureSummary marks a panel failure that no synthesis agent caused.
 	// It lets Kata hooks receive the event despite SuppressHooks: they skip
 	// reviewer events, so it is their one issue for the panel, while other
@@ -46,6 +47,7 @@ func eventForJob(eventType string, job *storage.ReviewJob, fallbackID int64) Eve
 	event.JobID = job.ID
 	event.JobUUID = job.UUID
 	event.Repo = job.RepoPath
+	event.RepoID = job.RepoID
 	event.RepoName = job.RepoName
 	event.SHA = job.GitRef
 	event.Branch = job.HookBranch()
@@ -69,11 +71,12 @@ func suppressJobHooks(job *storage.ReviewJob) bool {
 
 // Subscriber represents a client subscribed to events
 type Subscriber struct {
-	ID       int
-	RepoPath string // Filter: only send events for this repo (empty = all)
-	Ch       chan Event
-	Queue    *EventQueue
-	stream   bool
+	ID          int
+	RepoPath    string // Filter: only send events for this repo (empty = all)
+	Ch          chan Event
+	Queue       *EventQueue
+	updates     chan Event
+	allowUpdate func(Event) bool
 }
 
 // EventQueue retains events until its subscriber takes them.
@@ -106,7 +109,7 @@ func (q *EventQueue) Take() []Event {
 // Broadcaster interface manages event subscriptions and broadcasting
 type Broadcaster interface {
 	Subscribe(repoPath string) (int, <-chan Event)
-	SubscribeStream(repoPath string) (int, <-chan Event)
+	SubscribeStream(repoPath string, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event)
 	SubscribeQueue(repoPath string) (int, *EventQueue)
 	Unsubscribe(id int)
 	Broadcast(event Event)
@@ -141,14 +144,15 @@ func NewBroadcaster() Broadcaster {
 // Subscribe adds a new subscriber with optional repo filter
 // Returns a subscriber ID and event channel
 func (b *EventBroadcaster) Subscribe(repoPath string) (int, <-chan Event) {
-	return b.subscribe(repoPath, false)
+	id, ch, _ := b.subscribe(repoPath, false, nil)
+	return id, ch
 }
 
-func (b *EventBroadcaster) SubscribeStream(repoPath string) (int, <-chan Event) {
-	return b.subscribe(repoPath, true)
+func (b *EventBroadcaster) SubscribeStream(repoPath string, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event) {
+	return b.subscribe(repoPath, true, allowUpdate)
 }
 
-func (b *EventBroadcaster) subscribe(repoPath string, stream bool) (int, <-chan Event) {
+func (b *EventBroadcaster) subscribe(repoPath string, stream bool, allowUpdate func(Event) bool) (int, <-chan Event, <-chan Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -157,14 +161,17 @@ func (b *EventBroadcaster) subscribe(repoPath string, stream bool) (int, <-chan 
 
 	ch := make(chan Event, 10) // Buffer to prevent blocking
 	sub := &Subscriber{
-		ID:       id,
-		RepoPath: repoPath,
-		Ch:       ch,
-		stream:   stream,
+		ID:          id,
+		RepoPath:    repoPath,
+		Ch:          ch,
+		allowUpdate: allowUpdate,
+	}
+	if stream {
+		sub.updates = make(chan Event, 1)
 	}
 
 	b.subscribers[id] = sub
-	return id, ch
+	return id, ch, sub.updates
 }
 
 // Unsubscribe removes a subscriber and closes its channel
@@ -176,6 +183,9 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 		if sub.Ch != nil {
 			close(sub.Ch)
 		}
+		if sub.updates != nil {
+			close(sub.updates)
+		}
 		delete(b.subscribers, id)
 	}
 }
@@ -183,15 +193,23 @@ func (b *EventBroadcaster) Unsubscribe(id int) {
 // Broadcast sends an event to all matching subscribers. Channel subscribers
 // drop events when full; queue subscribers retain them.
 func (b *EventBroadcaster) Broadcast(event Event) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
 	for _, sub := range b.subscribers {
-		if event.StreamOnly && !sub.stream {
+		if event.StreamOnly && (sub.updates == nil || sub.allowUpdate != nil && !sub.allowUpdate(event)) {
 			continue
 		}
 		// Apply repo filter if set
 		if sub.RepoPath != "" && sub.RepoPath != event.Repo {
+			continue
+		}
+		if event.StreamOnly {
+			select {
+			case <-sub.updates:
+			default:
+			}
+			sub.updates <- event
 			continue
 		}
 		if sub.Queue != nil {

@@ -329,32 +329,37 @@ func (h *remoteHandler) stream(w http.ResponseWriter, r *http.Request, g remoteG
 		return
 	}
 	_ = controller.SetWriteDeadline(time.Time{})
-	id, ch := h.server.broadcaster.SubscribeStream("")
+	id, ch, updates := h.server.broadcaster.SubscribeStream("", func(event Event) bool {
+		return g.allRepos || g.repoIDs[event.RepoID]
+	})
 	defer h.server.broadcaster.Unsubscribe(id)
 	for {
+		var event Event
+		var ok bool
 		select {
 		case <-r.Context().Done():
 			return
-		case event, ok := <-ch:
-			if !ok {
-				return
-			}
-			// Resolve owning job server-side; events without an authorized job (including
-			// global configuration/hook events) never cross the remote boundary.
-			job, err := h.server.db.GetJobByIDContext(r.Context(), event.JobID)
-			if err != nil || !g.allRepos && !g.repoIDs[job.RepoID] {
-				continue
-			}
-			event.WorktreePath = ""
-			_ = controller.SetWriteDeadline(time.Now().Add(h.budget))
-			if !writeHumaNDJSON(w, event) {
-				return
-			}
-			if controller.Flush() != nil {
-				return
-			}
-			_ = controller.SetWriteDeadline(time.Time{})
+		case event, ok = <-ch:
+		case event, ok = <-updates:
 		}
+		if !ok {
+			return
+		}
+		// Resolve owning job server-side; events without an authorized job (including
+		// global configuration/hook events) never cross the remote boundary.
+		job, err := h.server.db.GetJobByIDContext(r.Context(), event.JobID)
+		if err != nil || !g.allRepos && !g.repoIDs[job.RepoID] {
+			continue
+		}
+		event.WorktreePath = ""
+		_ = controller.SetWriteDeadline(time.Now().Add(h.budget))
+		if !writeHumaNDJSON(w, event) {
+			return
+		}
+		if controller.Flush() != nil {
+			return
+		}
+		_ = controller.SetWriteDeadline(time.Time{})
 	}
 }
 

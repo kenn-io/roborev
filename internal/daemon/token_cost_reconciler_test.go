@@ -98,7 +98,7 @@ func TestUsageBurstKeepsLifecycleEvent(t *testing.T) {
 	job := seedTokenCostCandidate(t, tc, "burst-session", `{}`)
 	id, events := tc.Broadcaster.Subscribe(job.RepoPath)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(id) })
-	streamID, stream := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	streamID, _, stream := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(streamID) })
 	previous := `{}`
 	for i := range 12 {
@@ -129,7 +129,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "hook-fired")
 	hooks := NewHookRunner(NewStaticConfig(&config.Config{Hooks: []config.HookConfig{{Event: "review.*", Command: touchCmd(marker)}}}), tc.Broadcaster, log.Default())
 	t.Cleanup(hooks.Stop)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestTokenCostReconcilerAggregatesPlanPhaseSessions(t *testing.T) {
 func TestTokenCostUpdateUsesMetadataAndSkipsFailedFetch(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := seedTokenCostCandidate(t, tc, "metadata-session", `{}`)
-	subscriber, events := tc.Broadcaster.SubscribeStream(job.RepoPath)
+	subscriber, _, events := tc.Broadcaster.SubscribeStream(job.RepoPath, nil)
 	t.Cleanup(func() { tc.Broadcaster.Unsubscribe(subscriber) })
 	candidate, err := tc.DB.GetTokenCostCandidate(job.ID)
 	require.NoError(t, err)

@@ -239,13 +239,17 @@ func TestRemoteStreamReconnectAndRepositoryFilter(t *testing.T) {
 			done := make(chan struct{})
 			go func() { handler.ServeHTTP(out, r); close(done) }()
 			synctest.Wait()
+			s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, JobID: job.ID, RepoID: allowed.ID, Repo: allowed.RootPath, Findings: "allowed-update"})
+			s.broadcaster.Broadcast(Event{Type: "review.updated", StreamOnly: true, JobID: other.ID, RepoID: denied.ID, Repo: denied.RootPath, Findings: "denied-update"})
 			s.broadcaster.Broadcast(Event{Type: "job.done", JobID: other.ID, Repo: denied.RootPath, Findings: "denied-content"})
 			s.broadcaster.Broadcast(Event{Type: "job.done", JobID: job.ID, Repo: allowed.RootPath, Findings: "allowed-content"})
 			synctest.Wait()
 			cancel()
 			<-done
 			assert.Contains(t, out.Body.String(), "allowed-content")
+			assert.Contains(t, out.Body.String(), "allowed-update")
 			assert.NotContains(t, out.Body.String(), "denied-content")
+			assert.NotContains(t, out.Body.String(), "denied-update")
 		}
 		assert.NotEqual(t, nonces[0], nonces[1])
 	})
