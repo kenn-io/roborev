@@ -306,6 +306,12 @@ test.describe("recorded command in the Prompt tab", () => {
         }),
       ).toBe(1);
       expect(await overflows(box)).toBe(false);
+      expect(
+        await box.evaluate((element) => {
+          const row = element.parentElement!;
+          return row.scrollHeight > row.clientHeight;
+        }),
+      ).toBe(false);
       await expect(box.locator(".kit-copy-command__status")).toHaveCSS(
         "opacity",
         "1",
@@ -314,6 +320,44 @@ test.describe("recorded command in the Prompt tab", () => {
       await page.setViewportSize({ width: 1280, height: 800 });
       const desktop = await widths();
       expect(desktop.box).toBeLessThan(desktop.tab);
+    },
+  );
+
+  test(
+    "keeps the prompt readable on a phone when the command is very long",
+    { tag: "@local-session" },
+    async ({ page }) => {
+      const command = `codex exec ${Array.from(
+        { length: 60 },
+        (_, index) => `--flag-${index}=value`,
+      ).join(" ")}`;
+      await page.route(/\/api\/jobs(\?|$)/, async (route) => {
+        const response = await route.fetch();
+        const json = (await response.json()) as {
+          jobs: { id: number; command_line?: string }[];
+        };
+        for (const job of json.jobs) {
+          if (job.id === 54) job.command_line = command;
+        }
+        await route.fulfill({ response, json });
+      });
+      await page.setViewportSize({ width: 360, height: 640 });
+      await openReview(page, 54);
+      const drawer = page.getByRole("region", { name: "Review details" });
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      const commandFrame = drawer.locator(".prompt-command-frame");
+      const row = commandFrame.locator(".prompt-command-row");
+      await expect(row.locator(".prompt-command")).toBeVisible();
+
+      expect(
+        (await drawer.locator(".prompt-frame").boundingBox())?.height,
+      ).toBeGreaterThanOrEqual(40);
+      expect(await overflows(row)).toBe(true);
+      expect(await scrollbarWidth(row)).toBe(0);
+      await row.hover();
+      await expect(
+        commandFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
+      ).toBeVisible();
     },
   );
 });

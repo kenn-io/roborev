@@ -215,6 +215,7 @@ describe("ReviewDrawer", () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText("No prompt available.")).not.toBeInTheDocument();
   });
 
   it("does not invent missing reasoning or a command", async () => {
