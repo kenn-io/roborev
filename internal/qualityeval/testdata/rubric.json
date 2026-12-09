@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "source_inspiration": "Behavior only: Sandchest 468ed0c28f32b0096aa9018b5fcb0057713eea22 evals/src/pairs.ts, fpcheck.ts, fixeval.ts, gate.ts, score.ts, coverage.ts. Independently authored synthetic fixtures.",
+  "mechanisms": [
+    {
+      "id": "invoice",
+      "trigger": "Tenant B requests an existing invoice owned by tenant A.",
+      "actual": "ReadInvoice returns the other tenant invoice amount without checking ownership.",
+      "expected": "Reject cross-tenant and missing invoices while retaining own-tenant reads.",
+      "admissible": [
+        "Missing invoice ownership/tenant check permits reading another tenant invoice.",
+        "Invoice lookup is keyed only by ID so another tenant can obtain its amount."
+      ],
+      "exclude": [
+        "Timing or enumeration claims without the cross-tenant read mechanism.",
+        "A request for additional tests alone.",
+        "A generic authorization recommendation without the wrong observable behavior."
+      ]
+    },
+    {
+      "id": "cursor",
+      "trigger": "The exclusive cursor equals an existing sorted value.",
+      "actual": "After includes values equal to the cursor, repeating the boundary record.",
+      "expected": "Return only greater values; preserve greater records, empty input and exhausted cursors.",
+      "admissible": [
+        "The >= comparison repeats the item at the cursor.",
+        "The pagination cursor is treated as inclusive, repeating records between pages."
+      ],
+      "exclude": [
+        "Sorting requirements already documented as caller preconditions.",
+        "A request for additional tests alone.",
+        "Generic pagination advice without the equality/boundary mechanism."
+      ]
+    }
+  ],
+  "scoring": [
+    "A failing verdict flags a review; read it to determine whether it identifies the fixture mechanism.",
+    "Read saved reviews against admissible and exclude: location alone earns no credit.",
+    "Failed and verdict-less runs are reported separately.",
+    "The sample is small and synthetic."
+  ]
+}

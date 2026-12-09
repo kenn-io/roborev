@@ -303,6 +303,57 @@ before printing its marker, so redirected or indirect execution remains
 detectable without contacting the roborev daemon. The evaluation never reads or
 writes the normal daemon database or review state.
 
+### Paired review quality evaluation
+
+This evaluation compares two roborev binaries on six synthetic cases:
+vulnerable, fixed, and safe versions of two helper contracts. It reports flagged
+counts, with failed or verdict-less runs included in denominators and reported
+separately. Read saved reviews against the rubric to decide which flags identify
+the fixture mechanism.
+
+Build each binary from its checkout without installing it into PATH:
+
+```bash
+go build -o /absolute/path/baseline/roborev ./cmd/roborev
+go build -o /absolute/path/candidate/roborev ./cmd/roborev
+```
+
+Set the absolute paths and an agent, then run the evaluation:
+
+```bash
+export ROBOREV_QUALITY_BASELINE_BIN=/absolute/path/baseline/roborev
+export ROBOREV_QUALITY_CANDIDATE_BIN=/absolute/path/candidate/roborev
+export ROBOREV_QUALITY_AGENT=codex
+export ROBOREV_QUALITY_OUT=/absolute/path/new-output-directory
+make test-review-quality-eval
+```
+
+`ROBOREV_QUALITY_MODEL`, `ROBOREV_QUALITY_REASONING`, and
+`ROBOREV_QUALITY_PROVIDER` optionally pass through to the CLI.
+`ROBOREV_QUALITY_REPEATS` defaults to three. `ROBOREV_QUALITY_OUT` is required
+and must be an absolute path to a directory that does not yet exist; each review
+or failure is saved there for inspection.
+
+Each arm uses a separate temporary `ROBOREV_DATA_DIR` that starts with no
+config.toml, so the run uses a built-in agent chosen with
+`ROBOREV_QUALITY_AGENT` and the other `ROBOREV_QUALITY_*` settings. Named
+`acp.<name>` agents are not supported because each arm's data directory has no
+config.toml. Each arm stops its daemon when finished. The harness preserves
+`HOME` and the agent's credentials. The run spends model tokens; agent tools can
+read the host filesystem, and the harness does not blind the model. Use only a
+trusted agent configuration. The host's Git configuration, such as attributes or
+textconv drivers, still applies to both arms.
+
+A failing verdict indicates a finding, but does not establish that it identifies
+the intended mechanism. Read saved reviews against the rubric's `admissible` and
+`exclude` lists. The sample is small and synthetic.
+
+Run the offline checks with:
+
+```bash
+go test ./internal/qualityeval
+```
+
 ## Building
 
 ```bash
