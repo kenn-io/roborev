@@ -82,7 +82,9 @@ func TestMCPInstallDetectionReportsInvalidOmpProfileAndContinues(t *testing.T) {
 	cmd := mcpCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"install", "--binary", "roborev"})
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+	cmd.SetArgs([]string{"install", "--binary", binary})
 	err := cmd.Execute()
 
 	require.ErrorContains(t, err, "omp:")

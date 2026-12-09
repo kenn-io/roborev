@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -532,6 +533,15 @@ func TestRunAgentHookReportsOmpFixSkillStateInTriggeredReminder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ompDir := t.TempDir()
 			t.Setenv("PI_CODING_AGENT_DIR", ompDir)
+			// A directory set only by PI_CODING_AGENT_DIR is detected only
+			// with omp on PATH.
+			stubBin := t.TempDir()
+			stubName := "omp"
+			if runtime.GOOS == "windows" {
+				stubName += ".bat"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(stubBin, stubName), []byte("exit 0\n"), 0o755))
+			t.Setenv("PATH", stubBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			skillsDir := filepath.Join(ompDir, "skills")
 			if tc.install != nil {
 				tc.install(t, skillsDir)
