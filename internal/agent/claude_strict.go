@@ -321,8 +321,12 @@ func (a *ClaudeAgent) strictReview(ctx context.Context, repoPath, prompt string,
 	// Stop Claude as soon as its startup report breaks the policy.
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	command := a.Command
+	if hasSchema {
+		command = a.runCommand()
+	}
 	result, err := runStreamingCLI(runCtx, streamingCLISpec{
-		Name: "claude", Command: a.runCommand(), Args: args, Dir: repoPath, Env: env,
+		Name: "claude", Command: command, Args: args, Dir: repoPath, Env: env,
 		Stdin: strings.NewReader(prompt), Output: out,
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			var w io.Writer
