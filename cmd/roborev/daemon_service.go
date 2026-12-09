@@ -58,7 +58,7 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 	if err != nil || owner == nil {
 		return nil
 	}
-	if owner.unit == "roborev.service" {
+	if takeoverUnitIsRoborev(owner.unit) {
 		if owner.supported() != nil {
 			return nil
 		}
@@ -80,7 +80,7 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 			if err != nil {
 				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
 			}
-			if service != nil && (service.unit == "roborev.service" || service.mainPID == info.PID) {
+			if takeoverOwnsDaemon(service, info.PID) {
 				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
 			}
 			holders = append(holders, info)
@@ -117,10 +117,13 @@ var (
 	serviceRestartCommand = "systemctl --user restart"
 	serviceStartCommand   = "systemctl --user start"
 	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
-	// unitRunsRoborev reports whether explicit restart treats a unit as
-	// roborev's own: a daemon below its main process is its wrapper child, and
-	// a failed lookup of the unit stops the restart. Other units own only a
-	// daemon confirmed as their main process.
+	// unitRunsRoborev reports whether a unit is roborev's own. Automatic
+	// recovery, explicit restart and takeover treat a daemon below its main
+	// process as its wrapper child. A daemon that runs as a wrapper child of
+	// any other unit is treated like one outside any service. Restart stops
+	// on a failed lookup of the unit; recovery still reports an unreadable
+	// unit, because it cannot tell whether that unit runs the daemon
+	// directly. Restart restarts such a daemon detached.
 	unitRunsRoborev = func(string) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")
@@ -203,11 +206,27 @@ func acquireRecoveryLock(ctx context.Context) (func(), error) {
 // outside every user service at discovery, or when no user manager could
 // restart it, so recovery need not wait for a replacement.
 func snapshotDaemonService(ctx context.Context, pid int, outsideService bool) (*daemonService, error) {
-	owner, err := findDaemonService(ctx, pid)
+	owner, err := lookupOwningService(ctx, pid)
 	if errors.Is(err, os.ErrNotExist) && (outsideService || !userManagerAvailable(ctx)) {
 		return nil, nil
 	}
 	return owner, err
+}
+
+// serviceOwnsDaemon reports whether s manages the daemon at pid: the unit's
+// main process, or a wrapper child of a unit that runs roborev.
+func serviceOwnsDaemon(s *daemonService, pid int) bool {
+	return s != nil && (s.mainPID == pid || unitRunsRoborev(s.unit))
+}
+
+// lookupOwningService returns the service that manages the daemon at pid, or
+// nil when it runs outside every service or below an unrelated one.
+func lookupOwningService(ctx context.Context, pid int) (*daemonService, error) {
+	owner, err := findDaemonService(ctx, pid)
+	if err != nil || !serviceOwnsDaemon(owner, pid) {
+		return nil, err
+	}
+	return owner, nil
 }
 
 // discoveredOutsideService reports whether a just-discovered daemon PID runs
@@ -296,7 +315,7 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 			probeErr = os.ErrNotExist
 		}
 	}
-	owner, err := findDaemonService(ctx, current.PID)
+	owner, err := lookupOwningService(ctx, current.PID)
 	vanished := !responsive && errors.Is(err, os.ErrNotExist)
 	if vanished {
 		// The snapshot identifies the unit only when no daemon replaced this one.
@@ -440,7 +459,7 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 			}
 			return nil, nil, release, err
 		}
-		if candidate == nil || (candidate.mainPID != info.PID && !unitRunsRoborev(candidate.unit)) {
+		if !serviceOwnsDaemon(candidate, info.PID) {
 			continue
 		}
 		if reason := candidate.keepReason(info.PID); reason != "" {

@@ -2285,8 +2285,17 @@ current liveness and the failure.
 These daemons stay in use while they respond and report an error otherwise:
 
 - A daemon from another installation.
-- A daemon started as a child of the unit's main process, such as by a wrapper
-    script.
+- A daemon started as a child of the main process of `roborev.service`, such as
+    by a wrapper script.
+
+A daemon that runs as a wrapper child of the main process of any other unit,
+such as a terminal server or an agent harness, is treated like a daemon outside
+any service: recovery prints no skipped message and no advice to restart that
+unit, and takeover at daemon start follows the same rule. A responsive daemon
+still follows the usual rules for daemons outside a service. If the other unit
+cannot be read, recovery still reports it, because it cannot tell whether that
+unit runs the daemon directly. `roborev daemon restart` restarts such a daemon
+detached.
 
 A daemon that only shares a unit's cgroup uses ordinary detached recovery. For
 example, `roborev daemon start` in a `Type=oneshot` unit with

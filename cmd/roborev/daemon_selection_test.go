@@ -82,11 +82,12 @@ func TestEnsureDaemonPropagatesDiscoveryIOError(t *testing.T) {
 }
 
 func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
-	for _, ownership := range []string{"managed", "unmanaged", "vanished outside service"} {
+	for _, ownership := range []string{"managed", "unmanaged", "vanished outside service", "unrelated wrapper child"} {
 		t.Run(ownership, func(t *testing.T) {
 			isolateDaemonSelection(t)
 			stubServiceRecovery(t)
 			getAnyRunningDaemon = daemon.GetAnyRunningDaemon
+			unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
 			require.NoError(t, daemon.WriteRuntime(daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, nil, version.Version, nil))
 			info, err := daemon.ReadRuntime()
 			require.NoError(t, err)
@@ -106,6 +107,10 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 				if ownership == "unmanaged" {
 					return nil, nil
 				}
+				if ownership == "unrelated wrapper child" {
+					service.unit, service.mainPID = "foot-server.service", pid+1
+					return service, nil
+				}
 				service.mainPID = pid
 				return service, nil
 			}
@@ -115,7 +120,7 @@ func TestEnsureDaemonPreservesLiveManagedRuntime(t *testing.T) {
 			drainManagedDaemon = func(*daemon.RuntimeInfo) error { mutations = append(mutations, "drain"); return nil }
 			startDaemonService = func(context.Context, string) error { mutations = append(mutations, "service start"); return nil }
 			err = ensureDaemon()
-			if ownership == "unmanaged" || ownership == "vanished outside service" {
+			if ownership == "unmanaged" || ownership == "vanished outside service" || ownership == "unrelated wrapper child" {
 				require.NoError(t, err)
 				assert.Equal(t, 1, lookups)
 				assert.Equal(t, []string{"cleanup", "detached start"}, mutations)

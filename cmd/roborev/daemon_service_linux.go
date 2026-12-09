@@ -24,8 +24,8 @@ var (
 // binary after an update replaces the installed file.
 //
 // A daemon below another unit's main process (a terminal server, an agent
-// harness) was started by hand or by a client, so restart leaves it
-// unmanaged, as takeOverUnmanagedDaemons does.
+// harness) was started by hand or by a client, so restart and automatic
+// recovery leave it unmanaged, as takeOverUnmanagedDaemons does.
 func init() {
 	restartThroughService = true
 	unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }
@@ -115,21 +115,39 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 	if err != nil {
 		return fail(fmt.Errorf("service MainPID unavailable: %w", err))
 	}
+	// Below the main process of a unit that is not roborev's, nothing about
+	// the unit can fail recovery: the daemon is unmanaged, and the returned
+	// service only lets serviceOwnsDaemon filter it out.
+	foreign := pid != mainPID && !unitRunsRoborev(unit)
+	notOwned := &daemonService{unit: unit, mainPID: mainPID}
+	failWalk := func(err error) (*daemonService, error) {
+		if foreign {
+			return notOwned, nil
+		}
+		return fail(err)
+	}
 	for parent := pid; parent != mainPID; {
 		if parent <= 1 {
 			return nil, nil
 		}
 		data, err := readServiceProcessFile(fmt.Sprintf("/proc/%d/stat", parent))
 		if err != nil {
-			return fail(fmt.Errorf("read daemon parent: %w", err))
+			if parent == pid && errors.Is(err, os.ErrNotExist) {
+				// The daemon itself exited; recovery must see the failure.
+				return fail(fmt.Errorf("read daemon parent: %w", err))
+			}
+			return failWalk(fmt.Errorf("read daemon parent: %w", err))
 		}
 		fields := strings.Fields(string(data)[strings.LastIndexByte(string(data), ')')+1:])
 		if len(fields) < 2 {
-			return fail(errors.New("daemon parent unavailable"))
+			return failWalk(errors.New("daemon parent unavailable"))
 		}
 		if parent, err = strconv.Atoi(fields[1]); err != nil {
-			return fail(err)
+			return failWalk(err)
 		}
+	}
+	if foreign {
+		return notOwned, nil
 	}
 	// systemctl separates the configured path from argv with a structured
 	// delimiter, so spaces in the executable path remain part of the path.
@@ -143,3 +161,10 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 		serviceType: values["Type"], remainAfterExit: values["RemainAfterExit"] == "yes", transient: values["Transient"] == "yes",
 	}, nil
 }
+
+// takeoverUnitIsRoborev follows the shared unit rule used by restart and
+// recovery.
+func takeoverUnitIsRoborev(unit string) bool { return unitRunsRoborev(unit) }
+
+// takeoverOwnsDaemon reports whether a service owns the daemon at pid.
+func takeoverOwnsDaemon(s *daemonService, pid int) bool { return serviceOwnsDaemon(s, pid) }
