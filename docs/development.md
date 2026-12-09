@@ -273,9 +273,10 @@ writes the normal daemon database or review state.
 
 ### Paired review quality evaluation
 
-This evaluation compares two roborev binaries on six synthetic cases: vulnerable,
-fixed, and safe versions of two helper contracts. It reports catches and false
-positives together, with failed or verdict-less runs excluded from denominators.
+This evaluation compares two roborev binaries on six synthetic cases:
+vulnerable, fixed, and safe versions of two helper contracts. It reports catches
+and false positives together, with failed or verdict-less runs included in
+denominators and reported separately.
 
 Build each binary from its checkout without installing it into PATH:
 
@@ -299,9 +300,12 @@ make test-review-quality-eval
 absolute directory to save each review or failure for inspection.
 
 Each arm uses a separate temporary `ROBOREV_DATA_DIR` and stops its daemon when
-finished. The harness preserves `HOME` and the agent's credentials. The run
-spends model tokens; agent tools can read the host filesystem, and the harness
-does not blind the model. Use only a trusted agent configuration.
+finished. This directory has no global `config.toml`, so custom agent
+definitions and command overrides are unavailable; the evaluation uses a
+built-in agent selected with the `ROBOREV_QUALITY_*` settings. The harness
+preserves `HOME` and the agent's credentials. The run spends model tokens; agent
+tools can read the host filesystem, and the harness does not blind the model.
+Use only a trusted agent configuration.
 
 A failing verdict indicates a finding, but does not establish that it identifies
 the intended mechanism. Read saved reviews against the rubric's `admissible` and

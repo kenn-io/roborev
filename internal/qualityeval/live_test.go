@@ -4,6 +4,7 @@ package qualityeval
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -91,7 +92,7 @@ func TestReviewQualityEvaluation(t *testing.T) {
 			}
 			env = append(env, "ROBOREV_DATA_DIR="+data)
 			stop := func() {
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Minute)
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 35*time.Minute)
 				defer cancel()
 				cmd := exec.CommandContext(ctx, arm.bin, "daemon", "stop")
 				cmd.Env = env
@@ -121,9 +122,10 @@ func TestReviewQualityEvaluation(t *testing.T) {
 						cancel()
 						var result run
 						var saved []byte
+						var exitErr *exec.ExitError
 						if timedOut {
 							saved = []byte(fmt.Sprintf("review timed out: %v\n%s", reviewErr, reviewOutput))
-						} else if _, ok := reviewErr.(*exec.ExitError); reviewErr != nil && !ok {
+						} else if reviewErr != nil && !errors.As(reviewErr, &exitErr) {
 							saved = []byte(fmt.Sprintf("review failed to start: %v", reviewErr))
 						} else {
 							show := exec.CommandContext(t.Context(), arm.bin, "show", "--json")

@@ -62,7 +62,7 @@ func report(arm string, mechanisms []string, cases map[string][]run) string {
 		}
 	}
 	valid := vulnerable.Runs - vulnerable.Failed
-	lines = append(lines, fmt.Sprintf("%s: catches %d/%d vulnerable, missed %d; false positives %d/%d fixed+safe; failed %d", arm, vulnerable.Flagged, valid, valid-vulnerable.Flagged, controls.Flagged, controls.Runs-controls.Failed, failures.Failed))
+	lines = append(lines, fmt.Sprintf("%s: catches %d/%d vulnerable, missed %d; false positives %d/%d fixed+safe; failed %d", arm, vulnerable.Flagged, vulnerable.Runs, valid-vulnerable.Flagged, controls.Flagged, controls.Runs, failures.Failed))
 	return strings.Join(lines, "\n")
 }
 
@@ -75,5 +75,5 @@ func TestQualityScore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tally{Runs: 4, Failed: 2, Flagged: 1}, score([]run{f, p, missing, {Status: "failed"}}))
 	got := report("baseline", []string{"invoice", "cursor"}, map[string][]run{"invoice/vulnerable": {p, missing}, "invoice/fixed": {f}})
-	assert.Contains(t, got, "catches 0/1 vulnerable, missed 1; false positives 1/1 fixed+safe; failed 1")
+	assert.Contains(t, got, "catches 0/2 vulnerable, missed 1; false positives 1/1 fixed+safe; failed 1")
 }
