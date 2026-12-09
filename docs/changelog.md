@@ -44,7 +44,10 @@ All notable changes to roborev, grouped by minor release.
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. omp resumes sessions for branch session reuse,
-    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
+    `roborev fix`, and rebuttals, but not sessions recorded in another checkout
+    or outside omp's default session store: such a rebuttal is refused before
+    your explanation is saved, and `roborev fix --resume` warns and starts a
+    fresh session. See [omp](/docs/agents/#omp).
 - Include linked coding-agent sessions and, with AgentsView v0.48.0 or later,
     prompt excerpts in local commit and range reviews with global
     `[session_context] mode = "on"`. Repositories can opt out with
@@ -100,13 +103,6 @@ All notable changes to roborev, grouped by minor release.
 
 **Improvements**
 
-- A rebuttal on an omp review whose session omp cannot resume (recorded in
-    another checkout, or outside omp's default session store) is now refused
-    right away, before your explanation is saved. `roborev fix --resume` warns
-    once and starts a fresh session instead of printing "Resuming session". The
-    worker clears a stored session omp cannot resume before the run, so a job
-    that fails before omp reports its new session no longer keeps a resume that
-    did not happen.
 - Starting roborev as a systemd user service stops a manually started daemon
     using the same data directory, after its running reviews finish.
 - Agent Hook reminders use the same triage diagram for Stop, commit,
