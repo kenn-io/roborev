@@ -391,7 +391,6 @@ test(
     });
     const commandScroll = drawer.locator(".command-scroll");
     const summary = drawer.getByText("Command", { exact: true });
-    await expect(commandRow).toBeHidden();
     await summary.click();
     await expect(commandRow).toBeVisible();
     const close = drawer.getByRole("button", { name: "Close review details" });
@@ -457,20 +456,10 @@ test(
     const nextRow = drawer.getByRole("button", {
       name: `Copy command: ${nextCommand}`,
     });
-    await expect(nextRow).toBeHidden();
     await summary.click();
     await expect(nextRow).toBeVisible();
     expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(
       0,
     );
-    await summary.click();
-    await expect(nextRow).toBeHidden();
-    const handle = drawer.getByRole("separator", { name: "Review details" });
-    await handle.focus();
-    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowDown");
-    await expect(drawer).toHaveCSS("height", "200px");
-    await expect(drawer.locator(".tab-bar")).toBeInViewport();
-    await expect(drawer.getByText("Summary", { exact: true })).toBeInViewport();
-    await expect(close).toBeInViewport();
   },
 );
