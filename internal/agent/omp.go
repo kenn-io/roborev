@@ -380,3 +380,8 @@ func ompCheckReadOnlyVersion(ctx context.Context, command, launchDir string) err
 }
 
 func init() { Register(NewOmpAgent("")) }
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *OmpAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}

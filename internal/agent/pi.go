@@ -712,3 +712,8 @@ func init() {
 }
 
 var _ SchemaAgent = (*PiAgent)(nil)
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *PiAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}

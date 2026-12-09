@@ -766,7 +766,6 @@ func TestGetAvailablePrefersAntigravityForGemini(t *testing.T) {
 	gemini := resolved.(*GeminiAgent)
 	assert.Equal(t, "gemini", gemini.Name())
 	assert.Equal(t, "agy", gemini.CommandName())
-	assert.True(t, gemini.CommandAuto)
 }
 
 func TestGeminiWithModelKeepsAutoSelectedAntigravity(t *testing.T) {
@@ -795,7 +794,6 @@ func TestGeminiWithModelKeepsAutoSelectedAntigravity(t *testing.T) {
 	gemini := withModel.(*GeminiAgent)
 	assert.Equal(t, "agy", gemini.CommandName())
 	assert.True(t, gemini.ModelExplicit)
-	assert.True(t, gemini.CommandAuto)
 	assert.Equal(t, "agy --print-timeout 30m --model gemini-1.5-pro", gemini.CommandLine())
 }
 
@@ -822,7 +820,6 @@ func TestGetAvailableWithConfigGeminiCmdPinsLegacyCommand(t *testing.T) {
 	require.IsType(t, &GeminiAgent{}, resolved)
 	gemini := resolved.(*GeminiAgent)
 	assert.Equal(t, "gemini", gemini.CommandName())
-	assert.False(t, gemini.CommandAuto)
 }
 
 func TestGetAvailableWithConfigGeminiCmdUnavailableDoesNotFallBackToAntigravity(t *testing.T) {

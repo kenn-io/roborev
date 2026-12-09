@@ -161,3 +161,8 @@ func (a *CursorAgent) parseStreamJSON(r io.Reader, output io.Writer) (string, er
 func init() {
 	Register(NewCursorAgent(""))
 }
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *CursorAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}

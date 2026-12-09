@@ -237,3 +237,8 @@ func museReadOnlySettings(data []byte) ([]byte, error) {
 }
 
 func init() { Register(NewMuseAgent("")) }
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *MuseAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}

@@ -948,3 +948,8 @@ var (
 	_ SchemaAgent           = (*ClaudeAgent)(nil)
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *ClaudeAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}

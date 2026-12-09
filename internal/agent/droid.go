@@ -160,3 +160,8 @@ func (a *DroidAgent) Review(ctx context.Context, repoPath, commitSHA, prompt str
 func init() {
 	Register(NewDroidAgent(""))
 }
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *DroidAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
