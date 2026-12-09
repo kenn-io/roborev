@@ -88,7 +88,10 @@ type InstallResult struct {
 	ConfigDir string // Resolved agent config directory
 	Installed []string
 	Updated   []string
-	Skipped   bool // True if agent config dir doesn't exist
+	Skipped   bool // True if the agent was not installed into
+	// SkipReason explains a skip when the directory exists but is not evidence
+	// of the agent; empty means the directory is missing.
+	SkipReason string
 }
 
 // Install installs skills for all supported agents whose config directories exist.
@@ -99,7 +102,10 @@ func Install(mcp *bool) ([]InstallResult, error) {
 	for _, spec := range supportedAgents {
 		if !ConfigDirIsEvidence(spec.agent) {
 			dir, _ := agentConfigDir("", spec)
-			results = append(results, InstallResult{Agent: spec.agent, ConfigDir: dir, Skipped: true})
+			results = append(results, InstallResult{
+				Agent: spec.agent, ConfigDir: dir, Skipped: true,
+				SkipReason: "the directory is set only by PI_CODING_AGENT_DIR and omp is not on PATH",
+			})
 			continue
 		}
 		result, err := installAgent(spec, mcp)
@@ -547,6 +553,12 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	}
 	if _, err := os.Stat(configDir); err != nil {
 		return status
+	}
+	if !ConfigDirIsEvidence(spec.agent) {
+		// Installed skills still show; install would skip this agent.
+		if installed, err := installedSkillFilePaths(home, spec); err != nil || !anyFileExists(installed) {
+			return status
+		}
 	}
 	status.Available = true
 

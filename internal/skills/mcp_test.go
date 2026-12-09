@@ -177,3 +177,29 @@ func TestOmpProfileVariablesStayEvidenceWithoutExecutable(t *testing.T) {
 	assert.True(t, ConfigDirIsEvidence(AgentOmp))
 	assert.True(t, ConfigDirIsEvidence(AgentQwen))
 }
+
+func TestOmpDirectoryFromPiAgentDirAloneIsNotAvailableUntilInstalled(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentOmp {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "PI_CODING_AGENT_DIR")
+		}
+	}
+
+	_, err = InstallToPath(AgentOmp, filepath.Join(root, "skills"), nil)
+	require.NoError(t, err)
+	status, _ = StatusForAgent(AgentOmp)
+	assert.True(t, status.Available)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}

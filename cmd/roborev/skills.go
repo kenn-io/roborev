@@ -194,7 +194,11 @@ This command is idempotent - running it multiple times is safe.`,
 			var installedAgents []skills.Agent
 			for _, result := range results {
 				if result.Skipped {
-					fmt.Printf("%s: skipped (no %s directory)\n", result.Agent, result.ConfigDir)
+					if result.SkipReason != "" {
+						fmt.Printf("%s: skipped (%s: %s)\n", result.Agent, result.ConfigDir, result.SkipReason)
+					} else {
+						fmt.Printf("%s: skipped (no %s directory)\n", result.Agent, result.ConfigDir)
+					}
 					continue
 				}
 
