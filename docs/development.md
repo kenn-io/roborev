@@ -304,10 +304,11 @@ or failure is saved there for inspection.
 
 Each arm uses a separate temporary `ROBOREV_DATA_DIR` that starts with no
 config.toml, so the run uses a built-in agent chosen with
-`ROBOREV_QUALITY_AGENT` and the other `ROBOREV_QUALITY_*` settings. Each arm
-stops its daemon when finished. The harness preserves `HOME` and the agent's
-credentials. The run spends model tokens; agent tools can read the host
-filesystem, and the harness does not blind the model.
+`ROBOREV_QUALITY_AGENT` and the other `ROBOREV_QUALITY_*` settings. Named
+`acp.<name>` agents are not supported because each arm's data directory has no
+config.toml. Each arm stops its daemon when finished. The harness preserves
+`HOME` and the agent's credentials. The run spends model tokens; agent tools can
+read the host filesystem, and the harness does not blind the model.
 Use only a trusted agent configuration.
 
 A failing verdict indicates a finding, but does not establish that it identifies

@@ -77,14 +77,15 @@ func TestReviewQualityEvaluation(t *testing.T) {
 	require.NoError(t, os.Mkdir(out, 0o700))
 	for _, arm := range []struct{ name, bin string }{{"baseline", baseline}, {"candidate", candidate}} {
 		t.Run(arm.name, func(t *testing.T) {
-			data := t.TempDir()
-			env := make([]string, 0, len(os.Environ())+1)
+			data, err := os.MkdirTemp("", "roborev-quality-data-")
+			require.NoError(t, err)
+			env := make([]string, 0, len(os.Environ())+3)
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "ROBOREV_DATA_DIR=") {
 					env = append(env, entry)
 				}
 			}
-			env = append(env, "ROBOREV_DATA_DIR="+data)
+			env = append(env, "ROBOREV_DATA_DIR="+data, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 			stop := func() {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 35*time.Minute)
 				defer cancel()
@@ -92,7 +93,11 @@ func TestReviewQualityEvaluation(t *testing.T) {
 				cmd.Env = env
 				output, err := cmd.CombinedOutput()
 				if err != nil {
-					t.Errorf("stop daemon for %s: %v: %s", data, err, output)
+					t.Errorf("stop daemon: %v: %s; data directory retained at %s", err, output, data)
+					return
+				}
+				if err := os.RemoveAll(data); err != nil {
+					t.Errorf("remove data directory %s: %v", data, err)
 				}
 			}
 			t.Cleanup(stop)
@@ -107,7 +112,7 @@ func TestReviewQualityEvaluation(t *testing.T) {
 								args = append(args, setting.flag, v)
 							}
 						}
-						ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+						ctx, cancel := context.WithTimeout(t.Context(), 35*time.Minute)
 						cmd := exec.CommandContext(ctx, arm.bin, args...)
 						cmd.Dir = repo
 						cmd.Env = env
