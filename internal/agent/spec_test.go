@@ -30,53 +30,34 @@ func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
 func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
 	t.Parallel()
 
-	wantFormat := map[string]agentname.Format{
-		"claude-code": agentname.FormatClaude,
-		"cursor":      agentname.FormatClaude,
-		"gemini":      agentname.FormatGemini,
-		"codex":       agentname.FormatCodex,
-		"opencode":    agentname.FormatOpenCode,
-		"kilo":        agentname.FormatOpenCode,
-		"pi":          agentname.FormatPi,
-		"omp":         agentname.FormatPi,
-		"grok":        agentname.FormatGrok,
-		"copilot":     agentname.FormatLiteral,
-		"kiro":        agentname.FormatLiteral,
-		"droid":       agentname.FormatLiteral,
-		"muse":        agentname.FormatLiteral,
-		"acp":         agentname.FormatLiteral,
-		"test":        agentname.FormatLiteral,
+	type decision struct {
+		format agentname.Format
+		usage  agentname.UsageSchema
 	}
-	wantUsage := map[string]agentname.UsageSchema{
-		"claude-code": agentname.UsageSchemaClaude,
-		"cursor":      agentname.UsageSchemaNone,
-		"gemini":      agentname.UsageSchemaNone,
-		"codex":       agentname.UsageSchemaCodex,
-		"opencode":    agentname.UsageSchemaNone,
-		"kilo":        agentname.UsageSchemaNone,
-		"pi":          agentname.UsageSchemaPi,
-		"omp":         agentname.UsageSchemaPi,
-		"grok":        agentname.UsageSchemaNone,
-		"copilot":     agentname.UsageSchemaNone,
-		"kiro":        agentname.UsageSchemaNone,
-		"droid":       agentname.UsageSchemaNone,
-		"muse":        agentname.UsageSchemaNone,
-		"acp":         agentname.UsageSchemaNone,
-		"test":        agentname.UsageSchemaNone,
+	decisions := map[string]decision{
+		"claude-code": {agentname.FormatClaude, agentname.UsageSchemaClaude},
+		"cursor":      {agentname.FormatClaude, agentname.UsageSchemaNone},
+		"gemini":      {agentname.FormatGemini, agentname.UsageSchemaNone},
+		"codex":       {agentname.FormatCodex, agentname.UsageSchemaCodex},
+		"opencode":    {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"kilo":        {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"pi":          {agentname.FormatPi, agentname.UsageSchemaPi},
+		"omp":         {agentname.FormatPi, agentname.UsageSchemaPi},
+		"grok":        {agentname.FormatGrok, agentname.UsageSchemaNone},
+		"copilot":     {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"kiro":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"droid":       {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"muse":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"acp":         {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"test":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
 	}
 	for _, spec := range allAgentSpecs {
-		want, decided := wantFormat[spec.Name]
-		require.True(t, decided, "agent spec %s needs a stream format decision", spec.Name)
-		wantSchema, decided := wantUsage[spec.Name]
-		require.True(t, decided, "agent spec %s needs a usage schema decision", spec.Name)
-		assert.Equal(t, wantSchema, agentname.UsageSchemaOf(spec.Name), spec.Name)
-		for _, alias := range spec.Aliases {
-			assert.Equal(t, wantSchema, agentname.UsageSchemaOf(alias), alias)
-		}
-		assert.Equal(t, want, agentname.FormatOf(spec.Name), spec.Name)
-		assert.Equal(t, want != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
-		for _, alias := range spec.Aliases {
-			assert.Equal(t, want, agentname.FormatOf(alias), alias)
+		want, decided := decisions[spec.Name]
+		require.True(t, decided, "agent spec %s needs a stream format and usage schema decision", spec.Name)
+		assert.Equal(t, want.format != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
+		for _, name := range append([]string{spec.Name}, spec.Aliases...) {
+			assert.Equal(t, want.format, agentname.FormatOf(name), name)
+			assert.Equal(t, want.usage, agentname.UsageSchemaOf(name), name)
 		}
 	}
 }
