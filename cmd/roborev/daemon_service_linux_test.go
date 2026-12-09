@@ -562,12 +562,49 @@ func TestLookupDaemonService(t *testing.T) {
 		assert.Equal(&daemonService{unit: "fixture.service", executable: "/opt/roborev current/bin/roborev", mainPID: 1234, serviceType: "notify", remainAfterExit: true}, owner)
 	})
 	t.Run("wrapper child", func(t *testing.T) {
+		oldRule := unitRunsRoborev
+		t.Cleanup(func() { unitRunsRoborev = oldRule })
+		unitRunsRoborev = func(string) bool { return true }
 		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200, 1200: 1100}, "MainPID=1100\nType=exec\nRemainAfterExit=no\nTransient=no\nExecStart={ path=/opt/roborev current/bin/roborev ; argv[]=/opt/roborev current/bin/roborev daemon run ; ignore_errors=no ; }\n", nil)
 		owner, err := lookupDaemonService(t.Context(), 1234)
 		require.NoError(t, err)
 		require.NotNil(t, owner)
 		assert.Equal(t, 1100, owner.mainPID)
 		require.NoError(t, owner.supported())
+	})
+	t.Run("foreign unit wrapper child with unreadable parent", func(t *testing.T) {
+		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200}, "MainPID=1100\nType=exec\nExecStart=\n", nil)
+		base := readServiceProcessFile
+		readServiceProcessFile = func(path string) ([]byte, error) {
+			if path == "/proc/1200/stat" {
+				return nil, os.ErrPermission
+			}
+			return base(path)
+		}
+		owner, err := lookupDaemonService(t.Context(), 1234)
+		require.NoError(t, err)
+		assert.False(t, serviceOwnsDaemon(owner, 1234))
+	})
+	t.Run("foreign unit wrapper child without ExecStart", func(t *testing.T) {
+		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1100}, "MainPID=1100\nType=exec\nExecStart=\n", nil)
+		owner, err := lookupDaemonService(t.Context(), 1234)
+		require.NoError(t, err)
+		assert.False(t, serviceOwnsDaemon(owner, 1234))
+	})
+	t.Run("roborev unit wrapper child with unreadable parent still fails", func(t *testing.T) {
+		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1200}, "MainPID=1100\n", nil)
+		oldRule := unitRunsRoborev
+		t.Cleanup(func() { unitRunsRoborev = oldRule })
+		unitRunsRoborev = func(string) bool { return true }
+		base := readServiceProcessFile
+		readServiceProcessFile = func(path string) ([]byte, error) {
+			if path == "/proc/1200/stat" {
+				return nil, os.ErrPermission
+			}
+			return base(path)
+		}
+		_, err := lookupDaemonService(t.Context(), 1234)
+		require.ErrorIs(t, err, os.ErrPermission)
 	})
 	t.Run("unrelated process in service cgroup", func(t *testing.T) {
 		stubServiceProcesses(t, userCgroup, map[int]int{1234: 900, 900: 1}, "MainPID=1100\nType=exec\nRemainAfterExit=no\nTransient=no\nExecStart={ path=/opt/roborev current/bin/roborev ; argv[]=/opt/roborev current/bin/roborev daemon run ; ignore_errors=no ; }\n", nil)
