@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // archiveSem serializes in-process list-then-add pairs across clients so
@@ -70,35 +71,63 @@ func (c *CLIClient) ResolveArchiveIssue(ctx context.Context, project, ref string
 	return ArchiveIssue{UID: result.Issue.UID, ShortID: result.Issue.ShortID}, nil
 }
 
-// ArchiveRubric serializes the list/add pair for a resolved issue and an exact
-// file name.
-func (c *CLIClient) ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error {
-	sem := archiveSem
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-ctx.Done():
-		return ctx.Err()
+// supportsAttachmentReuse caches only successful help probes. A failed probe
+// is retried by the next archive attempt.
+func (c *CLIClient) supportsAttachmentReuse(ctx context.Context) (bool, error) {
+	if state := c.archiveReuse.Load(); state != 0 {
+		return state == 2, nil
 	}
-	ref := issue.ShortID
-	out, err := c.run(ctx, c, []string{"docbank", "attachments", "ls", "--json", "--project", project, "--", ref}, nil)
+	out, err := c.run(ctx, c, []string{"docbank", "attachments", "add", "--help"}, nil)
 	if err != nil {
-		return fmt.Errorf("list attachments: %w", err)
+		return false, fmt.Errorf("probe attachment reuse: %w", err)
 	}
-	var listed struct {
-		Attachments map[string]struct {
-			Name string `json:"name"`
-		} `json:"attachments"`
+	state := uint32(1)
+	for line := range strings.SplitSeq(string(out), "\n") {
+		// Kata's flag library prints a boolean flag as --name[=true|false].
+		fields := strings.Fields(line)
+		if len(fields) > 0 && strings.HasPrefix(fields[0], "--reuse-existing[=") {
+			state = 2
+			break
+		}
 	}
-	if err := json.Unmarshal(out, &listed); err != nil {
-		return fmt.Errorf("parse attachments: %w", err)
+	c.archiveReuse.Store(state)
+	return state == 2, nil
+}
+
+// ArchiveRubric uses atomic reuse when available, or serializes the legacy
+// list/add pair within this process.
+func (c *CLIClient) ArchiveRubric(ctx context.Context, project string, issue ArchiveIssue, name string, data []byte) error {
+	reuse, err := c.supportsAttachmentReuse(ctx)
+	if err != nil {
+		return err
 	}
-	if listed.Attachments == nil {
-		return fmt.Errorf("parse attachments: missing attachments")
-	}
-	for _, item := range listed.Attachments {
-		if item.Name == name {
-			return nil
+	if !reuse {
+		sem := archiveSem
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		out, err := c.run(ctx, c, []string{"docbank", "attachments", "ls", "--json", "--project", project, "--", issue.ShortID}, nil)
+		if err != nil {
+			return fmt.Errorf("list attachments: %w", err)
+		}
+		var listed struct {
+			Attachments map[string]struct {
+				Name string `json:"name"`
+			} `json:"attachments"`
+		}
+		if err := json.Unmarshal(out, &listed); err != nil {
+			return fmt.Errorf("parse attachments: %w", err)
+		}
+		if listed.Attachments == nil {
+			return fmt.Errorf("parse attachments: missing attachments")
+		}
+		for _, item := range listed.Attachments {
+			if item.Name == name {
+				return nil
+			}
 		}
 	}
 	dir, err := os.MkdirTemp("", "roborev-rubric-*")
@@ -110,7 +139,12 @@ func (c *CLIClient) ArchiveRubric(ctx context.Context, project string, issue Arc
 	if err := os.WriteFile(file, data, 0o600); err != nil {
 		return fmt.Errorf("write rubric: %w", err)
 	}
-	out, err = c.run(ctx, c, []string{"docbank", "attachments", "add", "--json", "--project", project, "--", ref, file}, nil)
+	args := []string{"docbank", "attachments", "add", "--json", "--project", project}
+	if reuse {
+		args = append(args, "--reuse-existing")
+	}
+	args = append(args, "--", issue.ShortID, file)
+	out, err := c.run(ctx, c, args, nil)
 	if err != nil {
 		return fmt.Errorf("add attachment: %w", err)
 	}

@@ -2,16 +2,28 @@ package kata
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func stubArchiveHelp(c *CLIClient, help string) {
+	run := c.run
+	c.run = func(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) ([]byte, error) {
+		if len(args) == 4 && args[3] == "--help" {
+			return []byte(help), nil
+		}
+		return run(ctx, c, args, stdin)
+	}
+}
 
 func TestResolveArchiveIssueRequiresCurrentProjectIdentity(t *testing.T) {
 	for _, tc := range []struct {
@@ -71,6 +83,7 @@ func TestArchiveRubricListsAndAddsExactBytes(t *testing.T) {
 		assert.Equal(t, []byte("rubric\n"), data)
 		return []byte(`{"results":[{"attachment_id":"attachment.test"}]}`), nil
 	}
+	stubArchiveHelp(c, "Usage: add")
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	require.NoError(t, c.ArchiveRubric(t.Context(), "demo", issue, "roborev-rubric.example.0123456789abcdef.md", []byte("rubric\n")))
 	assert.Equal(t, 2, calls)
@@ -86,6 +99,7 @@ func TestArchiveRubricReportsAddFailure(t *testing.T) {
 		}
 		return nil, ErrDocbankNotConfigured
 	}
+	stubArchiveHelp(c, "Usage: add")
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	require.ErrorIs(t, c.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")), ErrDocbankNotConfigured)
 }
@@ -120,6 +134,8 @@ func TestArchiveRubricSerializesConcurrentAdds(t *testing.T) {
 	}
 	firstClient.run = run
 	secondClient.run = run
+	stubArchiveHelp(firstClient, "Usage: add")
+	stubArchiveHelp(secondClient, "Usage: add")
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	synctest.Test(t, func(t *testing.T) {
 		prev := archiveSem
@@ -157,14 +173,119 @@ func TestArchiveRubricCancelWaitingForLock(t *testing.T) {
 		}
 		return nil, nil
 	}
+	stubArchiveHelp(firstClient, "Usage: add")
 	secondClient.run = firstClient.run
 	issue := ArchiveIssue{UID: "uid1", ShortID: "abc4"}
 	done := make(chan error, 1)
 	go func() { done <- firstClient.ArchiveRubric(t.Context(), "demo", issue, "rubric.md", []byte("rubric\n")) }()
 	<-started
+	_, err := secondClient.supportsAttachmentReuse(t.Context())
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, secondClient.ArchiveRubric(ctx, "demo", issue, "rubric.md", []byte("rubric\n")), context.Canceled)
 	close(release)
 	require.NoError(t, <-done)
+}
+
+func TestAttachmentReuseDetection(t *testing.T) {
+	for _, tc := range []struct {
+		help string
+		want bool
+	}{
+		{"      --reuse-existing[=true|false]   reuse an attachment\n", true},
+		{"  --reuse-existing-extra[=true|false]  no\n", false},
+		{"Use --reuse-existing[=true|false] to reuse\n", false},
+	} {
+		t.Run(tc.help, func(t *testing.T) {
+			c := NewCLIClient(t.TempDir())
+			calls := 0
+			c.run = func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+				calls++
+				assert.Equal(t, []string{"docbank", "attachments", "add", "--help"}, args)
+				return []byte(tc.help), nil
+			}
+			got, err := c.supportsAttachmentReuse(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			got, err = c.supportsAttachmentReuse(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestAttachmentReuseProbeFailure(t *testing.T) {
+	t.Run("retries after failure", func(t *testing.T) {
+		c := NewCLIClient(t.TempDir())
+		calls := 0
+		c.run = func(_ context.Context, _ *CLIClient, _ []string, _ io.Reader) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return nil, ErrUnavailable
+			}
+			return []byte("  --reuse-existing[=true|false]  reuse\n"), nil
+		}
+		_, err := c.supportsAttachmentReuse(t.Context())
+		require.ErrorIs(t, err, ErrUnavailable)
+		got, err := c.supportsAttachmentReuse(t.Context())
+		require.NoError(t, err)
+		assert.True(t, got)
+		assert.Equal(t, 2, calls)
+	})
+
+	t.Run("archive probes with caller context", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := NewCLIClient(t.TempDir())
+			var calls []string
+			c.run = func(ctx context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+				calls = append(calls, args[0])
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			err := c.ArchiveRubric(ctx, "demo", ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", nil)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, []string{"docbank"}, calls)
+		})
+	})
+}
+
+func TestArchiveRubricAtomicConcurrentClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prev := archiveSem
+		archiveSem = make(chan struct{}, 1)
+		defer func() { archiveSem = prev }()
+		entered := make(chan []string, 2)
+		release := make(chan struct{})
+		results := make(chan error, 2)
+		run := func(_ context.Context, _ *CLIClient, args []string, _ io.Reader) ([]byte, error) {
+			if args[2] != "add" {
+				return nil, fmt.Errorf("unexpected attachment command: %v", args)
+			}
+			entered <- append([]string(nil), args...)
+			<-release
+			return []byte(`{"results":[{"attachment_id":"attachment.test"}]}`), nil
+		}
+		for range 2 {
+			c := NewCLIClient(t.TempDir())
+			c.run = run
+			stubArchiveHelp(c, "  --reuse-existing[=true|false]  reuse\n")
+			go func() {
+				results <- c.ArchiveRubric(t.Context(), "demo", ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", []byte("rubric\n"))
+			}()
+		}
+		synctest.Wait()
+		assert.Len(t, entered, 2)
+		close(release)
+		require.NoError(t, <-results)
+		require.NoError(t, <-results)
+		for range 2 {
+			args := <-entered
+			require.Len(t, args, 10)
+			assert.Equal(t, []string{"docbank", "attachments", "add", "--json", "--project", "demo", "--reuse-existing", "--", "abc4", args[9]}, args)
+		}
+	})
 }

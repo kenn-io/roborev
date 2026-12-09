@@ -4,8 +4,14 @@ package kata_test
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +29,62 @@ func TestCLIClientE2E(t *testing.T) {
 	if _, err := exec.LookPath("kata"); err != nil {
 		t.Skip("kata not on PATH")
 	}
+	t.Run("archive attachment reuse", func(t *testing.T) {
+		for _, tc := range []struct {
+			version    string
+			wantErr    error
+			wantUpload bool
+		}{
+			{version: "0.47.0", wantUpload: true},
+			{version: "0.46.0", wantErr: kata.ErrDaemonAPITooOld},
+		} {
+			t.Run(tc.version, func(t *testing.T) {
+				var body, reuse, name string
+				uploads := 0
+				var mu sync.Mutex
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v1/health":
+						fmt.Fprintf(w, `{"ok":true,"api_schema_version":%q}`, tc.version)
+					case "/api/v1/projects/resolve":
+						_, _ = io.WriteString(w, `{"project":{"id":1,"name":"demo"}}`)
+					case "/api/v1/projects/1/issues/abc4/attachments":
+						data, _ := io.ReadAll(r.Body)
+						mu.Lock()
+						uploads++
+						body = string(data)
+						reuse = r.URL.Query().Get("reuse_existing")
+						name = r.URL.Query().Get("name")
+						mu.Unlock()
+						_, _ = io.WriteString(w, `{"attachment_id":"attachment.test"}`)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+
+				home := t.TempDir()
+				env := append(katatest.IsolatedEnv(os.Environ(), home, t.TempDir()), "KATA_SERVER="+server.URL)
+				c := kata.NewCLIClientWithEnv(home, env)
+				err := c.ArchiveRubric(t.Context(), "demo", kata.ArchiveIssue{UID: "uid1", ShortID: "abc4"}, "rubric.md", []byte("rubric\n"))
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				mu.Lock()
+				uploadsGot, bodyGot, reuseGot, nameGot := uploads, body, reuse, name
+				mu.Unlock()
+				assert.Equal(t, tc.wantUpload, uploadsGot > 0)
+				if tc.wantUpload {
+					assert.Equal(t, "rubric\n", bodyGot)
+					assert.Equal(t, "true", reuseGot)
+					assert.Equal(t, "rubric.md", nameGot)
+				}
+			})
+		}
+	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	closedAddr := listener.Addr().String()

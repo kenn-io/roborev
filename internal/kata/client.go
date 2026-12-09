@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
@@ -25,6 +26,7 @@ import (
 
 // CLIClient implements Client by shelling out to the kata CLI.
 type CLIClient struct {
+	archiveReuse atomic.Uint32
 	bin          string
 	workdir      string
 	env          []string
@@ -99,6 +101,8 @@ func realRun(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) 
 					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDocbankNotConfigured, stderr)
 				case "daemon_unavailable":
 					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDaemonUnavailable, stderr)
+				case "daemon_api_too_old":
+					return nil, fmt.Errorf("kata %s: exit %d: %w: %s", verb, ee.ExitCode(), ErrDaemonAPITooOld, stderr)
 				}
 			}
 			return nil, fmt.Errorf("kata %s: exit %d: %s", verb, ee.ExitCode(), stderr)
