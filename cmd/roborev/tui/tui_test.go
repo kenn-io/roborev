@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/tui/splitlayout"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -1662,6 +1663,41 @@ func TestNewModelLoadsSplitListWidthFromConfig(t *testing.T) { //nolint:parallel
 	t.Cleanup(func() { close(m.sseStop) })
 	assert.Equal(t, 72, m.splitListWidth,
 		"expected newModel to load tui.split_list_width from config")
+}
+
+func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
+	tests := []struct {
+		value      string
+		wantLocked bool
+		wantLayout splitlayout.Mode
+	}{
+		{value: "stacked", wantLocked: true, wantLayout: splitlayout.Stacked},
+		{value: "split", wantLocked: true, wantLayout: splitlayout.Split},
+		{value: "", wantLocked: false},
+		{value: "sideways", wantLocked: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			tmpDir := setupTuiTestEnv(t)
+			body := fmt.Sprintf("[tui]\nlayout = %q\n", tt.value)
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte(body), 0o644))
+
+			m := newModel(testEndpoint)
+			t.Cleanup(func() { close(m.sseStop) })
+			assert.Equal(t, tt.wantLocked, m.layoutLocked)
+			if tt.wantLocked {
+				assert.Equal(t, tt.wantLayout, m.preferredLayout)
+			}
+
+			// A stacked preference wins over a terminal wide enough to split.
+			m.width, m.height = 200, 50
+			if tt.value == "stacked" {
+				assert.Equal(t, splitlayout.Stacked, m.resolveLayout())
+			} else {
+				assert.Equal(t, splitlayout.Split, m.resolveLayout())
+			}
+		})
+	}
 }
 
 func TestTUISelection(t *testing.T) {

@@ -179,9 +179,10 @@ const WebAuthModeProxy = "proxy"
 
 // TUIConfig holds terminal UI preferences. Unset filters default to on.
 type TUIConfig struct {
-	FilterRepo     *bool `toml:"filter_repo" comment:"Filter the TUI queue to the current repo on startup (default: true)."`
-	FilterBranch   *bool `toml:"filter_branch" comment:"Filter the TUI queue to the current branch on startup (default: true)."`
-	SplitListWidth int   `toml:"split_list_width" comment:"Border-box width of the split-screen queue pane; 0 uses the automatic width."`
+	FilterRepo     *bool  `toml:"filter_repo" comment:"Filter the TUI queue to the current repo on startup (default: true)."`
+	FilterBranch   *bool  `toml:"filter_branch" comment:"Filter the TUI queue to the current branch on startup (default: true)."`
+	SplitListWidth int    `toml:"split_list_width" comment:"Border-box width of the split-screen queue pane; 0 uses the automatic width."`
+	Layout         string `toml:"layout" comment:"Queue layout on startup: split, stacked, or empty to choose by terminal size. L still switches it for the session."`
 }
 
 type WebConfig struct {

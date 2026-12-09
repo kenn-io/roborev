@@ -281,7 +281,8 @@ func (m model) handleGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // handleToggleLayoutKey toggles between split and stacked layout, locking
-// the user's preference so it survives subsequent resizes.
+// the user's preference so it survives subsequent resizes. The lock lasts for
+// the session; [tui] layout sets the one the TUI starts with.
 func (m model) handleToggleLayoutKey() (tea.Model, tea.Cmd) {
 	if m.currentView != viewQueue && m.currentView != viewReview {
 		return m, nil
