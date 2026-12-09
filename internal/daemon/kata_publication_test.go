@@ -387,13 +387,29 @@ func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
 	fake.Token = "synthetic-kata-credential"
 	fake.Principal = "bot-one"
 
-	// Explicit issue read with truncated comments and zero recognized roots still warns.
+	// Explicit issue read with truncated comments and zero recognized roots still warns,
+	// rejects numbered replies, and allows replies to an exact returned comment handle.
 	plain := fake.AddIssue(7, "ab12", "Plain issue", "Body")
+	plain.Comments = append(plain.Comments, gen.CommentOut{
+		ID: 1, IssueID: plain.Out.ID, UID: "C0000000000000000000000001",
+		Handle: new("c:000001"), Author: "alice", Body: "Early comment", CreatedAt: time.Now().UTC(),
+	})
 	plain.CommentsTruncated = true
 	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, "/api/kata/discussion?issue=reviews%23ab12", nil)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "issue", shown.State)
 	assert.Contains(t, shown.Message, "truncated")
+
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		Issue: "reviews#ab12", Target: "1", Kind: "reply", Body: "Numbered reply must fail on truncated list.",
+	})
+	assert.Equal(t, http.StatusConflict, code)
+
+	code, directReply := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		Issue: "reviews#ab12", Target: "c:000001", Kind: "reply", Body: "Direct handle reply works on truncated list.",
+	})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "C0000000000000000000000001", directReply.ReplyToUID)
 
 	// Resuming an interrupted publication under a different authenticated Kata
 	// principal fails explicitly with 409 Conflict instead of silently looping partial.

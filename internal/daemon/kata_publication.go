@@ -322,10 +322,7 @@ func postKataReply(
 	// Let Kata check idempotency receipts before enforcing open-issue status so
 	// retries of an already-committed reply succeed even if the issue closed.
 	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
-	if truncated {
-		return KataCommentResponse{}, fmt.Errorf("%w: Kata returned a truncated comment list; cannot safely resolve reply target", kata.ErrConflict)
-	}
-	analysis := kata.AnalyzeThread(reviewID, findingCount, shown.Issue, shown.Comments, false)
+	analysis := kata.AnalyzeThread(reviewID, findingCount, shown.Issue, shown.Comments, truncated)
 	target, err := kata.ResolveReplyTarget(analysis, shown.Comments, targetRef)
 	if err != nil {
 		return KataCommentResponse{}, err

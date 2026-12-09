@@ -657,6 +657,9 @@ func ResolveReplyTarget(analysis ThreadAnalysis, comments []gen.CommentOut, targ
 		return gen.CommentOut{}, fmt.Errorf("%w: reply target is required", ErrRequestRejected)
 	}
 	if n, err := strconv.Atoi(target); err == nil {
+		if analysis.Truncated {
+			return gen.CommentOut{}, fmt.Errorf("%w: Kata returned a truncated comment list; target a specific comment UID or handle instead of finding number %d", ErrConflict, n)
+		}
 		if n <= 0 || n > len(analysis.Roots) {
 			return gen.CommentOut{}, fmt.Errorf("%w: finding %d not found on this issue", ErrNotFound, n)
 		}
@@ -677,6 +680,9 @@ func ResolveReplyTarget(analysis ThreadAnalysis, comments []gen.CommentOut, targ
 	}
 	switch len(matched) {
 	case 0:
+		if analysis.Truncated {
+			return gen.CommentOut{}, fmt.Errorf("%w: Kata returned a truncated comment list and comment %q was not in the returned comments", ErrConflict, target)
+		}
 		return gen.CommentOut{}, fmt.Errorf("%w: comment %q not found on this issue", ErrNotFound, target)
 	case 1:
 		return matched[0], nil
