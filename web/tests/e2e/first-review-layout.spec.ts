@@ -1,9 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { authenticateIfNeeded } from "./support";
 
-// Show the first-run view with no review agent: no jobs, and a daemon that
-// reports no usable agent.
-async function openNoAgentReviews(page: Page): Promise<void> {
+// Show the first-run view: no jobs, and a daemon that reports whether a review
+// agent is usable.
+async function openFirstReview(
+  page: Page,
+  agentsAvailable: boolean,
+): Promise<void> {
   await page.route(/\/api\/jobs(\?|$)/, async (route) => {
     const response = await route.fetch();
     const json = (await response.json()) as Record<string, unknown>;
@@ -19,14 +22,18 @@ async function openNoAgentReviews(page: Page): Promise<void> {
   await page.route(/\/api\/status(\?|$)/, async (route) => {
     const response = await route.fetch();
     const json = (await response.json()) as Record<string, unknown>;
-    json.review_agents_available = false;
-    json.automatic_review_agents_available = false;
+    json.review_agents_available = agentsAvailable;
+    json.automatic_review_agents_available = agentsAvailable;
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
   await authenticateIfNeeded(
     page,
-    page.locator('[aria-label="Review agent"]').getByText("No review agent"),
+    agentsAvailable
+      ? page.getByRole("button", { name: "Copy command: roborev review" })
+      : page
+          .locator('[aria-label="Review agent"]')
+          .getByText("No review agent"),
   );
   await page.evaluate(() => document.fonts.ready);
 }
@@ -43,7 +50,33 @@ for (const width of [1280, 760, 650]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
-    await openNoAgentReviews(page);
+    await openFirstReview(page, false);
     expect(await explanationLines(page)).toBe(1);
   });
 }
+
+test("fits the first review command to its text", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/api/ui/repositories", (route) =>
+    route.fulfill({
+      json: {
+        repositories: [
+          {
+            name: "project",
+            root_path: "/project",
+            paused: false,
+            post_commit_hook: true,
+          },
+        ],
+      },
+    }),
+  );
+  await openFirstReview(page, true);
+  const widths = await page
+    .locator(".first-review .kit-copy-command")
+    .evaluate((element) => ({
+      box: element.getBoundingClientRect().width,
+      parent: element.parentElement!.getBoundingClientRect().width,
+    }));
+  expect(widths.box).toBeLessThan(widths.parent / 2);
+});

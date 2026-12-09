@@ -193,7 +193,7 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the recorded command collapsed on every tab", async () => {
+  it("collapses the recorded command until opened and keeps it across tabs", async () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";

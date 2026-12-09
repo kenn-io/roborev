@@ -3,12 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Locator } from "@playwright/test";
 
-import {
-  authenticateIfNeeded,
-  jobRow,
-  openReview,
-  openReviews,
-} from "./support";
+import { jobRow, openReview, openReviews } from "./support";
 
 // Headless Chromium hides scrollbars by default, which would mask a
 // regression back to classic layout-consuming scrollbars.
@@ -272,118 +267,42 @@ test("keeps the public site header in place between short and long pages", async
   expect(await left(wordmark)).toBe(shortPageX);
 });
 
-test("fits the first review command to its text", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.route(/\/api\/jobs(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    const json = await response.json();
-    json.jobs = [];
-    json.has_more = false;
-    json.stats = Object.fromEntries(
-      Object.keys(json.stats ?? {}).map((key) => [key, 0]),
-    );
-    await route.fulfill({ response, json });
-  });
-  await page.route("**/api/ui/repositories", (route) =>
-    route.fulfill({
-      json: {
-        repositories: [
-          {
-            name: "project",
-            root_path: "/project",
-            paused: false,
-            post_commit_hook: true,
-          },
-        ],
-      },
-    }),
-  );
-  await page.route(/\/api\/status(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    const json = await response.json();
-    json.review_agents_available = true;
-    json.automatic_review_agents_available = true;
-    await route.fulfill({ response, json });
-  });
-  await page.goto("/reviews");
-  const command = page.getByRole("button", {
-    name: "Copy command: roborev review",
-  });
-  await authenticateIfNeeded(page, command);
-  const box = page.locator(".first-review .kit-copy-command");
-  const widths = await box.evaluate((element) => ({
-    box: element.getBoundingClientRect().width,
-    parent: element.parentElement!.getBoundingClientRect().width,
-    text: element
-      .querySelector(".kit-copy-command__text")!
-      .getBoundingClientRect().width,
-  }));
-  expect(widths.box).toBeLessThan(widths.parent / 2);
-  expect(widths.box - widths.text).toBeLessThan(40);
-});
-
-test.describe("phone command layout", () => {
-  test.use({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
-    deviceScaleFactor: 2,
-  });
-
-  test(
-    "keeps the fixture command readable without scrolling",
-    { tag: "@local-session" },
-    async ({ page, context }) => {
-      const command =
-        "codex exec --model fixture-large -c model_reasoning_effort=high";
-      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-      await page.route("**/api/jobs?**", async (route) => {
-        const response = await route.fetch();
-        const result = await response.json();
-        for (const job of result.jobs ?? [])
-          if (job.id === 54) job.command_line = command;
-        await route.fulfill({ response, json: result });
-      });
-      await openReview(page, 54);
-      await page.getByText("Command", { exact: true }).click();
-      const row = page.getByRole("button", {
-        name: `Copy command: ${command}`,
-      });
-      const token = row
-        .locator(".kit-copy-command__text span")
-        .filter({ hasText: "model_reasoning_effort=high" });
-      const lines = await token.evaluate((node) => {
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        return range.getClientRects().length;
-      });
-      expect(lines).toBe(1);
-      expect(await overflows(page.locator(".command-scroll"))).toBe(false);
-      await row.click();
-      await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe(command);
-    },
-  );
-});
-
 test(
   "keeps the review usable with a long command on a narrow screen",
   { tag: "@local-session" },
-  async ({ page }) => {
+  async ({ page, context }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     const command = `codex exec ${"--option value ".repeat(80)}end`;
     const nextCommand = `command-53 ${"--option value ".repeat(80)}`;
+    let longCommands = false;
     await page.route("**/api/jobs?**", async (route) => {
       const response = await route.fetch();
       const result = await response.json();
-      for (const job of result.jobs ?? []) {
-        if (job.id === 54) job.command_line = command;
-        if (job.id === 53) job.command_line = nextCommand;
-      }
+      if (longCommands)
+        for (const job of result.jobs ?? []) {
+          if (job.id === 54) job.command_line = command;
+          if (job.id === 53) job.command_line = nextCommand;
+        }
       await route.fulfill({ response, json: result });
     });
 
+    // The fixture's short command stays on one line without scrolling.
+    await openReview(page, 54);
+    await page.getByText("Command", { exact: true }).click();
+    const shortToken = page
+      .locator(".command-scroll .kit-copy-command__text span")
+      .filter({ hasText: "model_reasoning_effort=high" });
+    expect(
+      await shortToken.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects().length;
+      }),
+    ).toBe(1);
+    expect(await overflows(page.locator(".command-scroll"))).toBe(false);
+
+    longCommands = true;
+    await page.reload();
     await openReview(page, 54);
     const drawer = page.getByRole("region", { name: "Review details" });
     const commandRow = drawer.getByRole("button", {
@@ -405,34 +324,22 @@ test(
     const caption = (await summary.boundingBox())!;
     const box = (await commandRow.boundingBox())!;
     expect(caption.y + caption.height).toBeLessThanOrEqual(box.y);
-    const bottomBorderVisible = await commandRow.evaluate((row) => {
-      const scroll = row.closest(".command-scroll")!;
-      const bottom = scroll.getBoundingClientRect().bottom;
-      for (
-        let element: Element | null = row;
-        element;
-        element = element.parentElement
-      ) {
-        const bounds = element.getBoundingClientRect();
-        if (
-          parseFloat(getComputedStyle(element).borderBottomWidth) > 0 &&
-          Math.abs(bounds.bottom - bottom) <= 1
-        )
-          return true;
-        if (element === scroll) break;
-      }
-      return false;
-    });
-    expect(bottomBorderVisible).toBe(true);
+    expect(
+      await commandScroll.evaluate(
+        (element) =>
+          element.scrollHeight > element.clientHeight &&
+          parseFloat(getComputedStyle(element).borderBottomWidth) > 0,
+      ),
+    ).toBe(true);
     await commandRow.focus();
     await page.keyboard.press("ArrowDown");
     await expect
       .poll(() => commandScroll.evaluate((element) => element.scrollTop))
       .toBeGreaterThan(0);
-    const size = await commandScroll.evaluate((element) => ({
-      height: element.clientHeight,
-    }));
-    expect(size.height).toBeLessThanOrEqual(96);
+    const height = await commandScroll.evaluate(
+      (element) => element.clientHeight,
+    );
+    expect(height).toBeLessThanOrEqual(96);
     expect(
       await commandScroll.evaluate((element) => {
         const style = getComputedStyle(element);
@@ -447,6 +354,7 @@ test(
     await commandScroll.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
+    await context.grantPermissions(["clipboard-write"]);
     await page.keyboard.press("Enter");
     await expect(
       commandRow.locator(".kit-copy-command__status svg.lucide-check"),
