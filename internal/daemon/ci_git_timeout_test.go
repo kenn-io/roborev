@@ -140,7 +140,7 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	otherPath := t.TempDir()
 	other := testutil.InitTestGitRepo(t, otherPath)
 	other.RunGit("remote", "add", "origin", server.URL+"/second")
-	_, err := h.DB.GetOrCreateRepo(otherPath, "https://github.com/acme/web.git")
+	otherRepo, err := h.DB.GetOrCreateRepo(otherPath, "https://github.com/acme/web.git")
 	require.NoError(t, err)
 
 	var firstFetches, secondFetches atomic.Int32
@@ -153,7 +153,7 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 				<-fetchCtx.Done()
 				firstTimedOut.Store(errors.Is(fetchCtx.Err(), context.DeadlineExceeded))
 				return fetchCtx.Err()
-			case otherPath:
+			case otherRepo.RootPath:
 				secondFetches.Add(1)
 				<-fetchCtx.Done()
 				secondTimedOut.Store(errors.Is(fetchCtx.Err(), context.DeadlineExceeded))
