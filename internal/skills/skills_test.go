@@ -46,9 +46,6 @@ func setupTestEnv(t *testing.T) string {
 	// Clear config-dir overrides so tests never touch a real agent config.
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CODEX_HOME", "")
-	for _, name := range []string{"PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
-		t.Setenv(name, "")
-	}
 
 	return tmpHome
 }

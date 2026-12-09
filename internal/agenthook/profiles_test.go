@@ -31,13 +31,18 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 	} {
 		t.Setenv(name, filepath.Join(root, "agent-homes", dir))
 	}
-	clearOmpEnv(t)
 
 	gemini := filepath.Join(bin, "gemini")
 	if runtime.GOOS == "windows" {
 		gemini += ".bat"
 	}
 	require.NoError(t, os.WriteFile(gemini, []byte("exit 0\n"), 0o755))
+	// pi is a kit profile roborev does not install; its config directory must
+	// not select it. PI_CODING_AGENT_DIR is unset (testenv), so omp is not
+	// detected here either.
+	pi, err := kitagenthook.ConfigPath(kitagenthook.AgentPi)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(pi), 0o755))
 	t.Setenv("PATH", bin)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "agent-homes", "qwen"), 0o755))
 
@@ -50,13 +55,6 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 	}, agents)
 }
 
-func clearOmpEnv(t *testing.T) {
-	t.Helper()
-	for _, name := range []string{"PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
-		t.Setenv(name, "")
-	}
-}
-
 func TestSelectProfilesDetectsOmpByExecutableOrExtensionsDirectory(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
@@ -65,7 +63,6 @@ func TestSelectProfilesDetectsOmpByExecutableOrExtensionsDirectory(t *testing.T)
 	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
 		t.Setenv(name, filepath.Join(root, "agent-homes", name))
 	}
-	clearOmpEnv(t)
 	bin := filepath.Join(root, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
 	t.Setenv("PATH", bin)

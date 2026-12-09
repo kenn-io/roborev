@@ -145,28 +145,37 @@ func lookupAgent(agent Agent) (agentSpec, bool) {
 	return agentSpec{}, false
 }
 
-func agentConfigDir(home string, spec agentSpec) string {
+// agentConfigDir returns the agent's configuration directory. omp can fail:
+// an invalid OMP_PROFILE has no directory, and guessing ~/.omp/agent would
+// install into a directory omp never reads.
+func agentConfigDir(home string, spec agentSpec) (string, error) {
 	if spec.agent == AgentOmp {
 		// omp resolves its agent directory from PI_CONFIG_DIR, OMP_PROFILE,
 		// PI_PROFILE and PI_CODING_AGENT_DIR; kit owns that logic so hooks,
 		// skills and MCP agree.
-		if path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp); err == nil {
-			return filepath.Dir(filepath.Dir(path))
+		path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp)
+		if err != nil {
+			return "", err
 		}
+		return filepath.Dir(filepath.Dir(path)), nil
 	}
 	if spec.configDirEnv != "" {
 		if dir := os.Getenv(spec.configDirEnv); dir != "" {
 			if spec.agent == AgentGemini {
-				return filepath.Join(dir, ".gemini")
+				return filepath.Join(dir, ".gemini"), nil
 			}
-			return dir
+			return dir, nil
 		}
 	}
-	return filepath.Join(home, spec.configDirName)
+	return filepath.Join(home, spec.configDirName), nil
 }
 
-func agentSkillsDir(home string, spec agentSpec) string {
-	return filepath.Join(agentConfigDir(home, spec), "skills")
+func agentSkillsDir(home string, spec agentSpec) (string, error) {
+	dir, err := agentConfigDir(home, spec)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "skills"), nil
 }
 
 func homeDirForAgent(spec agentSpec) (string, error) {
@@ -247,7 +256,10 @@ func currentInstalledSkillFilePaths(home string, spec agentSpec) ([]string, erro
 		return nil, err
 	}
 
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir, err := agentSkillsDir(home, spec)
+	if err != nil {
+		return nil, err
+	}
 	paths := make([]string, 0, len(dirNames))
 	for _, name := range dirNames {
 		paths = append(paths, skillInstallPath(skillsDir, name))
@@ -264,7 +276,10 @@ func legacyInstalledSkillFilePaths(skillsDir string) []string {
 }
 
 func installedSkillFilePaths(home string, spec agentSpec) ([]string, error) {
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir, err := agentSkillsDir(home, spec)
+	if err != nil {
+		return nil, err
+	}
 	current, err := currentInstalledSkillFilePaths(home, spec)
 	if err != nil {
 		return nil, err
@@ -329,14 +344,17 @@ func installAgent(spec agentSpec, mcp *bool) (InstallResult, error) {
 		return result, fmt.Errorf("get home dir: %w", err)
 	}
 
-	configDir := agentConfigDir(home, spec)
+	configDir, err := agentConfigDir(home, spec)
+	if err != nil {
+		return result, err
+	}
 	result.ConfigDir = configDir
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
 		result.Skipped = true
 		return result, nil
 	}
 
-	result, err = installSkills(spec, agentSkillsDir(home, spec), mcp)
+	result, err = installSkills(spec, filepath.Join(configDir, "skills"), mcp)
 	result.ConfigDir = configDir
 	return result, err
 }
@@ -418,6 +436,7 @@ type AgentStatus struct {
 	MCP       bool // Whether the installed fix skill uses MCP.
 	Agent     Agent
 	Available bool                  // Whether the agent config dir exists
+	Err       error                 // Why the config dir could not be resolved
 	Skills    map[string]SkillState // keyed by dir name (e.g. "roborev-fix")
 }
 
@@ -489,7 +508,11 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		Skills: make(map[string]SkillState),
 	}
 
-	configDir := agentConfigDir(home, spec)
+	configDir, err := agentConfigDir(home, spec)
+	if err != nil {
+		status.Err = err
+		return status
+	}
 	if _, err := os.Stat(configDir); err != nil {
 		return status
 	}
@@ -500,7 +523,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		return status
 	}
 
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)
@@ -581,7 +604,7 @@ func ConfigDir(agent Agent) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return agentConfigDir(home, spec), nil
+	return agentConfigDir(home, spec)
 }
 
 func renderAgentSkill(spec agentSpec, content []byte) []byte {

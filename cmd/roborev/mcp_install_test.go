@@ -56,7 +56,7 @@ func TestMCPInstallValidatesBeforeAgentDetection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR"} {
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME"} {
 		t.Setenv(key, filepath.Join(home, key))
 	}
 
@@ -65,4 +65,26 @@ func TestMCPInstallValidatesBeforeAgentDetection(t *testing.T) {
 		cmd.SetArgs(args)
 		require.Error(t, cmd.Execute())
 	}
+}
+
+func TestMCPInstallDetectionReportsInvalidOmpProfileAndContinues(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OMP_PROFILE", "Work")
+	codexHome := filepath.Join(home, "codex")
+	require.NoError(t, os.MkdirAll(codexHome, 0o755))
+	t.Setenv("CODEX_HOME", codexHome)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".omp", "agent"), 0o755))
+
+	cmd := mcpCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"install", "--binary", "roborev"})
+	err := cmd.Execute()
+
+	require.ErrorContains(t, err, "omp:")
+	require.ErrorContains(t, err, "Work")
+	assert.FileExists(t, filepath.Join(codexHome, "config.toml"))
+	assert.NoFileExists(t, filepath.Join(home, ".omp", "agent", "mcp.json"))
 }

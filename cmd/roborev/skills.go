@@ -14,7 +14,7 @@ func skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skills",
 		Short: "Manage AI agent skills",
-		Long:  "Install and manage roborev skills for AI agents (Claude Code, Codex, Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, Qwen)",
+		Long:  "Install and manage roborev skills for AI agents (Claude Code, Codex, Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Qwen, ZCode)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			available, err := skills.ListSkills()
 			if err != nil {
@@ -42,7 +42,7 @@ func skillsCmd() *cobra.Command {
 				{skills.AgentCursor, "Cursor", "/"},
 				{skills.AgentGemini, "Gemini", "/"},
 				{skills.AgentHermes, "Hermes", "/"},
-				{skills.AgentOmp, "omp", "/"},
+				{skills.AgentOmp, "omp", "/skill:"},
 				{skills.AgentQwen, "Qwen", "/"},
 				{skills.AgentZcode, "ZCode", "/"},
 			}
@@ -79,7 +79,9 @@ func skillsCmd() *cobra.Command {
 					case skills.SkillOutdated:
 						badge = "outdated"
 					case skills.SkillMissing:
-						if as != nil && !as.Available {
+						if as != nil && as.Err != nil {
+							badge = "error: " + as.Err.Error()
+						} else if as != nil && !as.Available {
 							badge = "no agent"
 						} else {
 							badge = "not installed"
@@ -129,7 +131,8 @@ Skills are installed for agents whose config directories exist:
   - Grok Build: ~/.grok/skills/ (or $GROK_HOME/skills/ if set)
   - Copilot, Cursor, Gemini, Qwen: ~/.<agent>/skills/
   - Hermes: ~/.hermes/skills/ (or $HERMES_HOME/skills/ if set)
-  - omp: ~/.omp/agent/skills/ (follows OMP_PROFILE and PI_CODING_AGENT_DIR)
+  - omp: ~/.omp/agent/skills/ (follows PI_CONFIG_DIR, OMP_PROFILE, PI_PROFILE
+    and PI_CODING_AGENT_DIR)
   - ZCode: ~/.zcode/skills/
 
 Use --path to install directly into a custom final skills directory. Custom
@@ -166,11 +169,14 @@ This command is idempotent - running it multiple times is safe.`,
 			}
 
 			// formatSkills formats skill names with the correct invocation prefix per agent
-			// Claude uses /skill-name, Codex uses $skill-name
+			// Claude uses /skill-name, Codex uses $skill-name, omp uses /skill:skill-name
 			formatSkills := func(agent skills.Agent, skillNames []string) string {
 				prefix := "/"
-				if agent == skills.AgentCodex {
+				switch agent {
+				case skills.AgentCodex:
 					prefix = "$"
+				case skills.AgentOmp:
+					prefix = "/skill:"
 				}
 				formatted := make([]string, len(skillNames))
 				for i, name := range skillNames {
@@ -215,6 +221,8 @@ This command is idempotent - running it multiple times is safe.`,
 						fmt.Println("  Factory Droid: /roborev-review, /roborev-review-branch, /roborev-design-review, /roborev-design-review-branch, /roborev-lookahead-review, /roborev-lookahead-review-branch, /roborev-fix, /roborev-respond")
 					case skills.AgentGrok:
 						fmt.Println("  Grok Build: /roborev-review, /roborev-review-branch, /roborev-design-review, /roborev-design-review-branch, /roborev-lookahead-review, /roborev-lookahead-review-branch, /roborev-fix, /roborev-refine, /roborev-respond")
+					case skills.AgentOmp:
+						fmt.Println("  omp: /skill:roborev-review, /skill:roborev-fix, /skill:roborev-respond, /skill:roborev-snooze")
 					default:
 						fmt.Printf("  %s: /roborev-review, /roborev-fix, /roborev-respond, /roborev-snooze\n", agent)
 					}

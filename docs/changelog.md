@@ -46,7 +46,9 @@ All notable changes to roborev, grouped by minor release.
     supported for omp. `roborev agent hook dump` now refuses the same agents
     `install` refuses. `roborev agent skills install` and `roborev mcp install`
     also include omp when `~/.omp/agent` exists, or the directory chosen by
-    `OMP_PROFILE` or `PI_CODING_AGENT_DIR`. See [omp](/docs/agent-hook/#omp).
+    `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, or `PI_CODING_AGENT_DIR`. An
+    invalid omp profile name is reported instead of falling back to
+    `~/.omp/agent`. See [omp](/docs/agent-hook/#omp).
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review

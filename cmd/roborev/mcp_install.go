@@ -43,7 +43,8 @@ func mcpInstallCmd() *cobra.Command {
 				if selected == "" {
 					dir, err := skills.ConfigDir(a)
 					if err != nil {
-						return err
+						errs = append(errs, fmt.Errorf("%s: %w", a, err))
+						continue
 					}
 					info, err := os.Stat(dir)
 					if os.IsNotExist(err) {

@@ -674,9 +674,6 @@ func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
 			t.Setenv("USERPROFILE", tmpHome)
 			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
 			t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
-			for _, name := range []string{"PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
-				t.Setenv(name, "")
-			}
 
 			agentHome := filepath.Join(tmpHome, tc.dir)
 			t.Setenv(tc.envKey, agentHome)

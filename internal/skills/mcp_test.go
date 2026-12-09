@@ -64,3 +64,43 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestOmpProfileSelectsAgentDirectory(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "work")
+	agentDir := filepath.Join(home, ".omp", "profiles", "work", "agent")
+	require.NoError(t, os.MkdirAll(agentDir, 0o755))
+
+	dir, err := ConfigDir(AgentOmp)
+	require.NoError(t, err)
+	assert.Equal(t, agentDir, dir)
+
+	_, err = Install(nil)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"))
+	assert.NoDirExists(t, filepath.Join(home, ".omp", "agent"))
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}
+
+func TestOmpInvalidProfileDoesNotFallBackToDefaultDirectory(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "Work")
+	defaultDir := filepath.Join(home, ".omp", "agent")
+	require.NoError(t, os.MkdirAll(defaultDir, 0o755))
+
+	_, err := ConfigDir(AgentOmp)
+	require.ErrorContains(t, err, "Work")
+
+	_, err = Install(nil)
+	require.ErrorContains(t, err, "omp skills")
+	require.ErrorContains(t, err, "Work")
+	assert.NoDirExists(t, filepath.Join(defaultDir, "skills"))
+
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+	require.ErrorContains(t, status.Err, "Work")
+	assert.False(t, IsInstalled(AgentOmp))
+}

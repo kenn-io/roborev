@@ -414,7 +414,10 @@ configuration use the same directory.
     omp's own `PATH` or an absolute path. `--command` is rejected for omp.
 - omp reports the same session ID from several terminals that share a session,
     so those terminals share reminder counters.
-- Hook events need omp 19.2.1 or later, and `session_stop` needs 16.1.0.
+- The hook needs omp 19.2.1 or later.
+- Hook auto-detection finds omp by the `omp` executable or an existing
+    `<agent dir>/extensions` directory. Skills and MCP installation need only
+    `<agent dir>` itself to exist.
 
 ### Cursor
 

@@ -94,7 +94,7 @@ func TestRunInstallAllInstallsSupportedProfiles(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("LOCALAPPDATA", filepath.Join(home, "local"))
-			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
+			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
 				t.Setenv(name, "")
 			}
 			require.NoError(t, RunInstall(InstallOptions{Agent: "all", Executable: "/opt/bin/roborev", MCP: mcp}, &bytes.Buffer{}))
@@ -172,9 +172,6 @@ func TestRunInstallOmpFollowsProfileDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	t.Setenv("PI_PROFILE", "")
-	t.Setenv("PI_CONFIG_DIR", "")
 	t.Setenv("OMP_PROFILE", "work")
 	agentDir := filepath.Join(home, ".omp", "profiles", "work", "agent")
 
@@ -200,7 +197,7 @@ func TestRunInstallRejectsCommandForOmp(t *testing.T) {
 		ConfigPath: path,
 	}, &bytes.Buffer{})
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "omp hooks need Executable and Arguments")
 	_, statErr := os.Stat(path)
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
@@ -222,6 +219,7 @@ func TestRunDumpPrintsOmpModule(t *testing.T) {
 		Agent: "omp", Executable: "/opt/bin/roborev", ConfigPath: filepath.Join(t.TempDir(), "agenthook-omp.js"),
 	}, &stdout)
 	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), "export default function (omp)")
 	assert.Contains(t, stdout.String(), "agent-hook")
 	assert.False(t, strings.HasPrefix(strings.TrimSpace(stdout.String()), "{"))
 }
@@ -296,7 +294,7 @@ func TestRunInstallMCPMergesSharedSettingsAndInstallsSkill(t *testing.T) {
 }
 
 func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
-	for _, agent := range []string{"gemini", "qwen", "hermes", "codex"} {
+	for _, agent := range []string{"gemini", "qwen", "hermes", "codex", "omp"} {
 		t.Run(agent, func(t *testing.T) {
 			root := t.TempDir()
 			name := "settings.json"
@@ -305,6 +303,9 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			}
 			if agent == "codex" {
 				name = "hooks.json"
+			}
+			if agent == "omp" {
+				name = filepath.Join("extensions", "agenthook-omp.js")
 			}
 			path := filepath.Join(root, name)
 			opts := InstallOptions{Agent: agent, ConfigPath: path, MCP: true, DryRun: true, Executable: "/opt/bin/roborev"}
@@ -318,6 +319,9 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			mcpPath := path
 			if agent == "codex" {
 				mcpPath = filepath.Join(root, "config.toml")
+			}
+			if agent == "omp" {
+				mcpPath = filepath.Join(root, "mcp.json")
 			}
 			installed, err := os.ReadFile(mcpPath)
 			require.NoError(t, err)
@@ -360,4 +364,19 @@ func TestMCPHookRejectsUnusableDaemonURL(t *testing.T) {
 		opts := InstallOptions{Agent: "qwen", ConfigPath: filepath.Join(t.TempDir(), "settings.json"), MCP: true, MCPTransport: "http", MCPURL: url}
 		require.Error(t, RunInstall(opts, &bytes.Buffer{}))
 	}
+}
+
+func TestRunInstallOmpMCPFollowsProfileDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OMP_PROFILE", "work")
+	agentDir := filepath.Join(home, ".omp", "profiles", "work", "agent")
+
+	require.NoError(t, RunInstall(InstallOptions{
+		Agent: "omp", Executable: "/opt/bin/roborev", Timeout: 10 * time.Second, MCP: true,
+	}, &bytes.Buffer{}))
+
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+	assert.NoDirExists(t, filepath.Join(home, ".omp", "agent"))
 }
