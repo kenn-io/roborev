@@ -292,20 +292,22 @@ Set the absolute paths and an agent, then run the evaluation:
 export ROBOREV_QUALITY_BASELINE_BIN=/absolute/path/baseline/roborev
 export ROBOREV_QUALITY_CANDIDATE_BIN=/absolute/path/candidate/roborev
 export ROBOREV_QUALITY_AGENT=codex
+export ROBOREV_QUALITY_OUT=/absolute/path/new-output-directory
 make test-review-quality-eval
 ```
 
 `ROBOREV_QUALITY_MODEL`, `ROBOREV_QUALITY_REASONING`, and
 `ROBOREV_QUALITY_PROVIDER` optionally pass through to the CLI.
-`ROBOREV_QUALITY_REPEATS` defaults to three. Set `ROBOREV_QUALITY_OUT` to an
-absolute path to a new directory to save each review or failure for inspection.
-Set `ROBOREV_QUALITY_CONFIG` to an absolute config.toml path to use configured
-agents in each arm.
+`ROBOREV_QUALITY_REPEATS` defaults to three. `ROBOREV_QUALITY_OUT` is required
+and must be an absolute path to a directory that does not yet exist; each review
+or failure is saved there for inspection.
 
-Each arm uses a separate temporary `ROBOREV_DATA_DIR` and stops its daemon when
-finished. The harness preserves `HOME` and the agent's credentials. The run
-spends model tokens; agent tools can read the host filesystem, and the harness
-does not blind the model.
+Each arm uses a separate temporary `ROBOREV_DATA_DIR` that starts with no
+config.toml, so the run uses a built-in agent chosen with
+`ROBOREV_QUALITY_AGENT` and the other `ROBOREV_QUALITY_*` settings. Each arm
+stops its daemon when finished. The harness preserves `HOME` and the agent's
+credentials. The run spends model tokens; agent tools can read the host
+filesystem, and the harness does not blind the model.
 Use only a trusted agent configuration.
 
 A failing verdict indicates a finding, but does not establish that it identifies

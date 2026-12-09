@@ -61,21 +61,10 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		require.False(t, info.IsDir())
 		require.NotZero(t, info.Mode()&0o111, "binary must be executable: %s", bin)
 	}
-	var config []byte
-	if path := os.Getenv("ROBOREV_QUALITY_CONFIG"); path != "" {
-		require.True(t, filepath.IsAbs(path), "config path must be absolute")
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		require.True(t, info.Mode().IsRegular(), "config must be a regular file")
-		config, err = os.ReadFile(path)
-		require.NoError(t, err)
-	}
 	agent := strings.TrimSpace(os.Getenv("ROBOREV_QUALITY_AGENT"))
 	require.NotEmpty(t, agent)
 	out := os.Getenv("ROBOREV_QUALITY_OUT")
-	if out != "" {
-		require.True(t, filepath.IsAbs(out), "output directory must be absolute")
-	}
+	require.True(t, filepath.IsAbs(out), "output directory must be absolute")
 	repeats := 3
 	if value := os.Getenv("ROBOREV_QUALITY_REPEATS"); value != "" {
 		var err error
@@ -85,15 +74,10 @@ func TestReviewQualityEvaluation(t *testing.T) {
 	}
 	mechanisms, err := qualityMechanisms()
 	require.NoError(t, err)
-	if out != "" {
-		require.NoError(t, os.Mkdir(out, 0o700))
-	}
+	require.NoError(t, os.Mkdir(out, 0o700))
 	for _, arm := range []struct{ name, bin string }{{"baseline", baseline}, {"candidate", candidate}} {
 		t.Run(arm.name, func(t *testing.T) {
 			data := t.TempDir()
-			if config != nil {
-				require.NoError(t, os.WriteFile(filepath.Join(data, "config.toml"), config, 0o600))
-			}
 			env := make([]string, 0, len(os.Environ())+1)
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "ROBOREV_DATA_DIR=") {
@@ -144,7 +128,7 @@ func TestReviewQualityEvaluation(t *testing.T) {
 							var showErr error
 							saved, showErr = show.Output()
 							if showErr != nil {
-								saved = []byte(fmt.Sprintf("show failed: %v", showErr))
+								saved = []byte(fmt.Sprintf("show failed: %v\nreview output:\n%s", showErr, reviewOutput))
 							} else {
 								result, showErr = parseShow(saved)
 								if showErr != nil {
@@ -154,17 +138,12 @@ func TestReviewQualityEvaluation(t *testing.T) {
 							}
 						}
 						cases[mechanism+"/"+variant] = append(cases[mechanism+"/"+variant], result)
-						if out != "" {
-							require.NoError(t, os.WriteFile(filepath.Join(out, fmt.Sprintf("%s-%s-%s-%d.json", arm.name, mechanism, variant, n)), saved, 0o600))
-						}
+						require.NoError(t, os.WriteFile(filepath.Join(out, fmt.Sprintf("%s-%s-%s-%d.json", arm.name, mechanism, variant, n)), saved, 0o600))
 					}
 				}
 			}
-			t.Log("\n" + report(arm.name, mechanisms, cases))
-			failed := 0
-			for _, runs := range cases {
-				failed += score(runs).Failed
-			}
+			summary, failed := report(arm.name, mechanisms, cases)
+			t.Log("\n" + summary)
 			if failed > 0 {
 				t.Errorf("%d review runs failed", failed)
 			}

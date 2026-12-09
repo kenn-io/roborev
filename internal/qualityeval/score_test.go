@@ -43,7 +43,7 @@ func score(runs []run) tally {
 	return result
 }
 
-func report(arm string, mechanisms []string, cases map[string][]run) string {
+func report(arm string, mechanisms []string, cases map[string][]run) (string, int) {
 	var lines []string
 	var vulnerable, controls, failures tally
 	for _, mechanism := range mechanisms {
@@ -62,7 +62,7 @@ func report(arm string, mechanisms []string, cases map[string][]run) string {
 		}
 	}
 	lines = append(lines, fmt.Sprintf("%s: vulnerable flagged %d/%d; fixed+safe flagged %d/%d; failed %d", arm, vulnerable.Flagged, vulnerable.Runs, controls.Flagged, controls.Runs, failures.Failed))
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), failures.Failed
 }
 
 func TestQualityScore(t *testing.T) {
@@ -73,6 +73,7 @@ func TestQualityScore(t *testing.T) {
 	missing, err := parseShow([]byte(`{"job":{"status":"done"}}`))
 	require.NoError(t, err)
 	assert.Equal(t, tally{Runs: 4, Failed: 2, Flagged: 1}, score([]run{f, p, missing, {Status: "failed"}}))
-	got := report("baseline", []string{"invoice", "cursor"}, map[string][]run{"invoice/vulnerable": {p, missing}, "invoice/fixed": {f}})
+	got, failed := report("baseline", []string{"invoice", "cursor"}, map[string][]run{"invoice/vulnerable": {p, missing}, "invoice/fixed": {f}})
 	assert.Contains(t, got, "vulnerable flagged 0/2; fixed+safe flagged 1/1; failed 1")
+	assert.Equal(t, 1, failed)
 }
