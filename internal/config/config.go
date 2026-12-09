@@ -832,8 +832,14 @@ func (c *Config) Validate() (err error) {
 	return ValidateEffectiveReviewConfig(c, nil)
 }
 
+// RepoAgentHookConfig holds optional repository reminder settings.
+type RepoAgentHookConfig struct {
+	ReviewFlow string `toml:"review_flow,omitempty"`
+}
+
 // RepoConfig holds per-repo overrides
 type RepoConfig struct {
+	AgentHook                       RepoAgentHookConfig `toml:"agent_hook,omitempty"`
 	experimentOverlay               map[string]any
 	Agent                           string                          `toml:"agent" comment:"Default agent for this repo when no workflow-specific agent is set."`
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)

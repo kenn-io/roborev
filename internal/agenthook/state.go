@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -418,7 +419,7 @@ func (s *StateStore) recordUserPrompt(ctx context.Context, req Request) (Respons
 	}
 	if failedReviewTriggered {
 		resp.TriggeredBy = "failed_reviews"
-		resp.Reason = buildUserPromptReason(req, scope, openFailedJobs, actionableReviewIDs)
+		resp.Reason = appendRepositoryReviewFlow(ctx, buildUserPromptReason(req, scope, openFailedJobs, actionableReviewIDs), req.Instruction, scope.WorktreeRoot)
 	}
 	return resp, nil
 }
@@ -567,10 +568,10 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 	switch {
 	case failedReviewTriggered:
 		resp.TriggeredBy = "failed_reviews"
-		resp.Reason = buildFailedReviewReason(req, st, actionableReviewIDs)
+		resp.Reason = appendRepositoryReviewFlow(ctx, buildFailedReviewReason(req, st, actionableReviewIDs), req.Instruction, scope.WorktreeRoot)
 	case stopTriggered:
 		resp.TriggeredBy = "stop"
-		resp.Reason = buildStopReason(req, stopCountSincePrompt, actionableReviewIDs)
+		resp.Reason = appendRepositoryReviewFlow(ctx, buildStopReason(req, stopCountSincePrompt, actionableReviewIDs), req.Instruction, scope.WorktreeRoot)
 	}
 	return resp, nil
 }
@@ -877,10 +878,10 @@ func (s *StateStore) recordPostToolUse(ctx context.Context, req Request) (Respon
 	switch {
 	case failedReviewTriggered:
 		resp.TriggeredBy = "failed_reviews"
-		resp.Reason = buildFailedReviewReason(req, st, actionableReviewIDs)
+		resp.Reason = appendRepositoryReviewFlow(ctx, buildFailedReviewReason(req, st, actionableReviewIDs), req.Instruction, scope.WorktreeRoot)
 	case commitTriggered:
 		resp.TriggeredBy = "commit"
-		resp.Reason = buildCommitReason(req, triggeringCommitCount, scope.WorktreeRoot, actionableReviewIDs)
+		resp.Reason = appendRepositoryReviewFlow(ctx, buildCommitReason(req, triggeringCommitCount, scope.WorktreeRoot, actionableReviewIDs), req.Instruction, scope.WorktreeRoot)
 	}
 	return resp, nil
 }
@@ -1166,7 +1167,7 @@ func (s *StateStore) deliverPendingReminder(
 			ReminderPromptCount:   st.ReminderPromptCount,
 			Triggered:             true,
 			TriggeredBy:           pending.TriggeredBy,
-			Reason:                pending.Reason,
+			Reason:                appendRepositoryReviewFlow(ctx, pending.Reason, pending.Instruction, pending.WorktreeRoot),
 		}
 		if fixSession != nil {
 			response.FixSessionID = new(fixSession.ID)
@@ -1714,6 +1715,32 @@ func buildPromptReason(req Request, detail string) string {
 		return reason
 	}
 	return reason + "\n\n" + strings.TrimSpace(detail)
+}
+
+func appendRepositoryReviewFlow(ctx context.Context, reason, instruction, repoPath string) string {
+	if repoPath == "" || !IsBuiltinInstruction(instruction) {
+		return reason
+	}
+	flow, err := config.LoadAgentHookReviewFlow(ctx, repoPath)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("agent hook: omitting repository review flow for %s: %v", repoPath, err)
+		}
+		return reason
+	}
+	if flow.Text == "" {
+		return reason
+	}
+	source := "the working tree"
+	if flow.Ref != "" {
+		source = quotedLabel(flow.Ref)
+	}
+	fence := "~~~"
+	for strings.Contains(flow.Text, fence) {
+		fence += "~"
+	}
+	return reason + "\n\nRepository review flow from .roborev.toml on " + source +
+		". It refines the disposition step above:\n\n" + fence + "dot\n" + flow.Text + "\n" + fence
 }
 
 func countPhrase(count int, singular, plural string) string {

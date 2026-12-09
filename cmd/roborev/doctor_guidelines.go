@@ -60,6 +60,15 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
+	if flow, err := config.LoadAgentHookReviewFlow(env.ctx, env.repoPath); err != nil {
+		c.Details = append(c.Details, "Agent Hook review flow could not be loaded: "+err.Error())
+	} else if flow.Text != "" {
+		source := "the working tree"
+		if flow.Ref != "" {
+			source = flow.Ref
+		}
+		c.Details = append(c.Details, "Agent Hook review flow loaded from "+source)
+	}
 	return []doctorCheck{c}
 }
 

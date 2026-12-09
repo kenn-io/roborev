@@ -180,7 +180,7 @@ Skip any reviews where `closed` is `true`, unless the user explicitly provided t
 
 If all discovered reviews are passed, closed, or otherwise skipped, inform the user there is nothing to fix.
 
-If the review has `comments`, respect any developer feedback (false positives, preferred approaches).
+If the review has `comments`, respect any developer feedback (false positives, preferred approaches). If the review was published to Kata, run `roborev kata --from-skill show <job>` before triage to read any confirmed, refuted, or contested finding replies.
 
 The candidate review set is exactly the non-skipped failing job IDs collected in
 steps 1-2. Keep this original job list separate from jobs created later by

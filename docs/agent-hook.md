@@ -143,6 +143,37 @@ preamble. A reminder separates the preamble, instruction, and trigger facts with
 blank lines. When it starts a fix session, roborev adds the completion command
 after those facts.
 
+### Repository review flow
+
+A repository can add its own DOT flow to reminders that use the built-in
+instruction, telling the fixing agent which sources each reviewer checks and
+what it may change. Set `review_flow` under `[agent_hook]` in `.roborev.toml`:
+
+```toml
+[agent_hook]
+review_flow = '''
+digraph {
+  finding -> "Cites a file in exhibits/?";
+  "Cites a file in exhibits/?" -> "Correct the draft. Never edit exhibits/." [label="yes"];
+  "Cites a file in exhibits/?" -> "Triage as usual" [label="no"];
+}
+'''
+```
+
+Roborev trims surrounding whitespace and passes the text through as written
+without checking DOT syntax (run `dot -Tnull` locally if Graphviz is installed).
+
+- Stop, commit, failed-review, deferred, and injected reminders append the flow
+    after their trigger facts to refine the disposition step. Fix-session
+    continuations do not repeat it, and a custom `instruction` omits it.
+- Reminders read `.roborev.toml` from the default branch, falling back to the
+    working tree only when no default branch resolves or it has no
+    `.roborev.toml`. Errors reading or parsing the default branch config omit
+    the flow without falling back to disk.
+- Reminders still require
+    [repository review guidelines](#review-guidelines-are-required).
+    `roborev doctor` notes the loaded flow source in its guidelines check.
+
 ### Coordinating hook-triggered fixes
 
 Agent Hook allows one active fix session for each physical worktree. The daemon

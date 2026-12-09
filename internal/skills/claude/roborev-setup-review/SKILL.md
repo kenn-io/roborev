@@ -171,6 +171,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
+| An agent handling findings through the Agent Hook knows sources and edit boundaries | `review_flow` under `[agent_hook]` in `.roborev.toml`: a bare DOT `graph` or `digraph`. See <https://roborev.io/docs/agent-hook/#repository-review-flow> |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"`; add `findings = "comments"` (or `"summary"`) with `[integrations.kata] enabled = true` to publish one comment per finding so replies feed into later fixes and reviews |
 | Several agents check each finding in Kata before anyone acts | A `type = "kata"` hook, then run `/roborev-kata-swarm` |
@@ -293,6 +294,12 @@ Rules that matter:
     they apply only after the setup is pushed there. CI reads everything from
     its trusted base ref. Commit the whole setup to the default branch so all
     three agree, and tell the user the guidelines wait on that push.
+- A repository review flow (`[agent_hook] review_flow`) is optional. Propose a
+    bare DOT graph when an agent handles findings through the Agent Hook,
+    naming the sources each reviewer checks and what the agent may or may not
+    edit. Reminders read it from the default branch (falling back to the
+    working tree when the default branch has no `.roborev.toml`) and omit it
+    when a custom Agent Hook `instruction` is set.
 - For GitHub Actions reviews, `roborev init gh-action` generates a workflow
     that skips draft PRs and reviews them when marked ready. Use
     `--include-drafts` to review drafts too. Both modes cancel overlapping runs
