@@ -68,13 +68,14 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 							EditedAt:   &edited,
 						},
 						{
-							UID:        "C0000000000000000000000003",
-							Handle:     "c:000003",
-							Author:     "bob",
-							Kind:       "refute",
-							ReplyToUID: "C0000000000000000000000002",
-							Body:       "Bypassed on websocket route.",
-							CreatedAt:  edited,
+							UID:           "C0000000000000000000000003",
+							Handle:        "c:000003",
+							Author:        "bob",
+							Kind:          "refute",
+							ReplyToUID:    "C0000000000000000000000002",
+							ReplyToHandle: "c:000002",
+							Body:          "Bypassed on websocket route.",
+							CreatedAt:     edited,
 						},
 					},
 				}},
@@ -104,7 +105,7 @@ func TestKataShowSanitizesTerminalOutputAndSupportsJSON(t *testing.T) {
 }
 
 func TestKataCreateAndIncompleteError(t *testing.T) {
-	var msg string
+	var state, msg string
 	NewMockDaemon(t, MockRefineHooks{
 		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
 			if r.URL.Path != "/api/kata/publish" {
@@ -116,7 +117,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 			assert.Equal(t, int64(42), req.JobID)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.MarshalWrite(w, daemon.KataDiscussionResponse{
-				State:        "partial",
+				State:        state,
 				JobID:        42,
 				IssueUID:     "I0000000000000000000000001",
 				IssueShortID: "n001",
@@ -127,6 +128,7 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 		},
 	})
 
+	state = "partial"
 	msg = "issue is closed; refusing to post remaining findings"
 	_, _, err := executeKataCmd(t, "create", "42")
 	require.Error(t, err)
@@ -139,8 +141,14 @@ func TestKataCreateAndIncompleteError(t *testing.T) {
 
 	msg = ""
 	stdout, _, err := executeKataCmd(t, "create", "42")
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "publication incomplete (state: partial)")
 	assert.Contains(t, stdout, "Status: partial")
+
+	state = "complete"
+	stdout, _, err = executeKataCmd(t, "create", "42")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Status: complete")
 }
 
 func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
@@ -188,7 +196,7 @@ func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 func TestForegroundFixPromptsIncludeKataDiscussionSeparately(t *testing.T) {
 	discussion := "Kata finding discussions below come from Kata.\n- Finding 1:\n  - Kata refute by alice: \"Handled upstream.\""
 
-	single := buildGenericFixPromptWithMetadataForRefAndKata("Finding 1: bug", "", nil, discussion, config.FixCommitMetadata{}, "", "abc1234")
+	single := buildGenericFixPromptWithMetadataForRef("Finding 1: bug", "", nil, discussion, config.FixCommitMetadata{}, "", "abc1234")
 	assert.Contains(t, single, "## Kata Finding Discussions")
 	assert.Contains(t, single, "Handled upstream.")
 	assert.NotContains(t, single, "## User Comments")

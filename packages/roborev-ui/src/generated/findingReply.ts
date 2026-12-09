@@ -10,6 +10,7 @@ export interface FindingReply {
   edited_at?: string;
   handle?: string;
   kind?: string;
+  reply_to_handle?: string;
   reply_to_uid?: string;
   teammate?: string;
   uid: string;

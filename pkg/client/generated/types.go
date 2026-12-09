@@ -2775,16 +2775,17 @@ func (f FindingOutcomeCounts) Validate() error {
 }
 
 type FindingReply struct {
-	Author     string     `json:"author" validate:"required"`
-	Backlinks  []string   `json:"backlinks,omitempty"`
-	Body       string     `json:"body" validate:"required"`
-	CreatedAt  time.Time  `json:"created_at" validate:"required"`
-	EditedAt   *time.Time `json:"edited_at,omitempty"`
-	Handle     *string    `json:"handle,omitempty"`
-	Kind       *string    `json:"kind,omitempty"`
-	ReplyToUID *string    `json:"reply_to_uid,omitempty"`
-	Teammate   *string    `json:"teammate,omitempty"`
-	UID        string     `json:"uid" validate:"required"`
+	Author        string     `json:"author" validate:"required"`
+	Backlinks     []string   `json:"backlinks,omitempty"`
+	Body          string     `json:"body" validate:"required"`
+	CreatedAt     time.Time  `json:"created_at" validate:"required"`
+	EditedAt      *time.Time `json:"edited_at,omitempty"`
+	Handle        *string    `json:"handle,omitempty"`
+	Kind          *string    `json:"kind,omitempty"`
+	ReplyToHandle *string    `json:"reply_to_handle,omitempty"`
+	ReplyToUID    *string    `json:"reply_to_uid,omitempty"`
+	Teammate      *string    `json:"teammate,omitempty"`
+	UID           string     `json:"uid" validate:"required"`
 }
 
 func (f FindingReply) Validate() error {

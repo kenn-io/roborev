@@ -64,23 +64,6 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 			}
 		}
 		b.WriteString(":\n")
-		labelByUID := make(map[string]string, len(root.Replies)+1)
-		if root.UID != "" {
-			ref := sanitizePromptLabel(root.Handle)
-			if ref == "" {
-				ref = sanitizePromptLabel(root.UID)
-			}
-			labelByUID[strings.ToLower(root.UID)] = ref
-		}
-		for _, r := range root.Replies {
-			if r.UID != "" {
-				ref := sanitizePromptLabel(r.Handle)
-				if ref == "" {
-					ref = sanitizePromptLabel(r.UID)
-				}
-				labelByUID[strings.ToLower(r.UID)] = ref
-			}
-		}
 		for _, reply := range root.Replies {
 			kind := sanitizePromptLabel(reply.Kind)
 			if kind == "" {
@@ -99,7 +82,7 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 				fmt.Fprintf(&b, " (%s)", handle)
 			}
 			if reply.ReplyToUID != "" && !strings.EqualFold(reply.ReplyToUID, root.UID) {
-				parent := labelByUID[strings.ToLower(reply.ReplyToUID)]
+				parent := sanitizePromptLabel(reply.ReplyToHandle)
 				if parent == "" {
 					parent = sanitizePromptLabel(reply.ReplyToUID)
 				}

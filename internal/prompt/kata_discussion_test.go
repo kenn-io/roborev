@@ -214,8 +214,8 @@ func TestBuilderInjectsKataDiscussionIntoAddressAndPlanPrompts(t *testing.T) {
 	assert.Contains(t, plan, "Handled upstream.")
 	assert.NotContains(t, plan, "## User Comments")
 
-	// Also confirm direct BuildFixPlanPromptWithKataDiscussion includes it.
-	directPlan, err := BuildFixPlanPromptWithKataDiscussion(repo, nil, "Finding 1: bug", "", nil, discussion, "")
+	// Also confirm direct BuildFixPlanPrompt includes it.
+	directPlan, err := BuildFixPlanPrompt(repo, nil, "Finding 1: bug", "", nil, discussion, "")
 	require.NoError(t, err)
 	assert.Contains(t, directPlan, "## Kata Finding Discussions")
 }

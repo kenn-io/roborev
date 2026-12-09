@@ -19,7 +19,7 @@ func TestFixPlanContext(t *testing.T) {
 	p, err := BuildFixPlanPrompt(repo, &config.Config{FixGuidelines: "Verify findings before changing code"}, "Missing cancellation check", "high", []storage.Response{
 		{Responder: "roborev-plan", Response: "Earlier proposed approach"},
 		{Responder: "developer", Response: "Keep the public API"},
-	}, "Check the worker")
+	}, "", "Check the worker")
 	require.NoError(t, err)
 	a := assert.New(t)
 	a.Contains(p, "Preserve cancellation behavior")
@@ -61,7 +61,7 @@ func TestFixPlanSuperpowersSymlinks(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
 		require.NoError(t, os.Symlink(source, target))
 	}
-	p, err := BuildFixPlanPrompt(repo, nil, "finding", "", nil, "")
+	p, err := BuildFixPlanPrompt(repo, nil, "finding", "", nil, "", "")
 	require.NoError(t, err)
 	assert.Contains(t, p, "## Superpowers")
 	assert.Contains(t, p, "brainstorming")

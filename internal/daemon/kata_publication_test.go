@@ -414,6 +414,71 @@ func TestKataTruncatedExplicitIssueAndResumeAuthorMismatch(t *testing.T) {
 	assert.Contains(t, errBody["detail"], "differs from the issue author")
 }
 
+func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "init")
+	bindToReviews(t, repo, fake)
+
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "a.go:1", File: "a.go", StartLine: 1, EndLine: 1, Problem: "Bug", Fix: "Fix"},
+	}
+	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	// Conflicting automatic publication hooks (summary vs comments) must be
+	// rejected before any write occurs, matching manual publication.
+	server.configWatcher.Config().Hooks = []config.HookConfig{
+		{Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary},
+		{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments},
+	}
+	writesBefore := countKataWrites(fake.Requests())
+	server.broadcaster.Broadcast(Event{
+		Type: "review.completed", JobID: job.ID, Repo: repo.Path(), RepoName: "demo",
+		SHA: sha, Verdict: "F",
+	})
+	server.hookRunner.WaitUntilIdle()
+	assert.Equal(t, writesBefore, countKataWrites(fake.Requests()), "conflicting automatic hooks must not write")
+
+	// Manual publish also rejects conflicting hooks with 409 Conflict.
+	code, _ := doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	assert.Equal(t, http.StatusConflict, code)
+
+	// Switch to one unambiguous hook and publish.
+	server.configWatcher.Config().Hooks = []config.HookConfig{
+		{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments},
+	}
+	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "complete", pub.State)
+
+	// Commit a typed reply, then close the issue; replaying the exact same
+	// reply must still succeed via Kata's idempotency receipt, while a new
+	// reply on the closed issue is rejected by Kata with 409.
+	req := KataCommentRequest{
+		JobID:  job.ID,
+		Target: "1",
+		Kind:   "confirm",
+		Body:   "Reproduced locally with go test ./pkg/... on HEAD.",
+	}
+	code, first := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, first.Changed)
+
+	stored := fake.FindByUID(pub.IssueUID)
+	require.NotNil(t, stored)
+	stored.Out.Status = "closed"
+
+	code, replayed := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", req)
+	require.Equal(t, http.StatusOK, code)
+	assert.False(t, replayed.Changed)
+	assert.Equal(t, first.CommentUID, replayed.CommentUID)
+
+	req.Body = "A brand new reply after the issue closed must be rejected."
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", req)
+	assert.Equal(t, http.StatusConflict, code)
+}
+
 func countKataWrites(reqs []katafake.Request) int {
 	n := 0
 	for _, r := range reqs {

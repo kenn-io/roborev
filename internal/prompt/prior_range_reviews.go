@@ -95,8 +95,9 @@ func (b *Builder) priorRangeReviewViews(
 	}
 	currentEnd := commits[len(commits)-1]
 	type selected struct {
-		view  priorRangeReview
-		index int
+		review *storage.Review
+		view   priorRangeReview
+		index  int
 	}
 	selectedByEnd := make(map[string]selected)
 	var refs []string
@@ -149,18 +150,17 @@ func (b *Builder) priorRangeReviewViews(
 				continue
 			}
 			view := priorRangeReview{
-				Range:          gitrepo.ShortSHA(resolvedStart) + ".." + gitrepo.ShortSHA(resolvedEnd),
-				Agent:          review.Agent,
-				When:           review.CreatedAt.Format("2006-01-02 15:04"),
-				Output:         review.Output,
-				KataDiscussion: b.lookupKataDiscussion(review),
+				Range:  gitrepo.ShortSHA(resolvedStart) + ".." + gitrepo.ShortSHA(resolvedEnd),
+				Agent:  review.Agent,
+				When:   review.CreatedAt.Format("2006-01-02 15:04"),
+				Output: review.Output,
 			}
 			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
 				for _, response := range storage.PromptTrustedResponses(responses) {
 					view.Comments = append(view.Comments, priorRangeReviewComment{Responder: response.Responder, Response: response.Response})
 				}
 			}
-			selectedByEnd[resolvedEnd] = selected{view: view, index: index}
+			selectedByEnd[resolvedEnd] = selected{review: review, view: view, index: index}
 		}
 	}
 	selectedViews := make([]selected, 0, len(selectedByEnd))
@@ -173,7 +173,9 @@ func (b *Builder) priorRangeReviewViews(
 	}
 	views := make([]priorRangeReview, 0, len(selectedViews))
 	for _, candidate := range selectedViews {
-		views = append(views, candidate.view)
+		view := candidate.view
+		view.KataDiscussion = b.lookupKataDiscussion(candidate.review)
+		views = append(views, view)
 	}
 	return views
 }

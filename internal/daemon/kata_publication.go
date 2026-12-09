@@ -274,14 +274,17 @@ func (s *Server) humaKataComment(ctx context.Context, in *KataCommentInput) (*Ka
 		if doc != nil {
 			findingCount = len(doc.Findings)
 		}
-		shown, projectName, err = s.findIssueForReview(ctx, apiClient, req.JobID, review)
+		lookup, err := s.findIssueForReview(ctx, apiClient, req.JobID, review)
 		if err != nil {
 			return nil, mapKataHumaError(err)
 		}
-		if shown == nil {
+		if lookup.deletedPin {
+			return nil, huma.Error404NotFound(fmt.Sprintf("pinned Kata issue %s was deleted or is no longer accessible", lookup.localState.IssueUID))
+		}
+		if lookup.shown == nil {
 			return nil, huma.Error404NotFound("no published Kata issue found for this review")
 		}
-		out, err := postKataReply(ctx, apiClient, kataCfg, shown, projectName, reviewID, findingCount, targetRef, kataKind, req.Body, req.Force)
+		out, err := postKataReply(ctx, apiClient, kataCfg, lookup.shown, lookup.projectName, reviewID, findingCount, targetRef, kataKind, req.Body, req.Force)
 		if err != nil {
 			return nil, mapKataHumaError(err)
 		}
@@ -316,9 +319,8 @@ func postKataReply(
 	body string,
 	force bool,
 ) (KataCommentResponse, error) {
-	if shown.Issue.Status != "open" {
-		return KataCommentResponse{}, fmt.Errorf("%w: Kata issue %s is %s; replies require an open issue", kata.ErrConflict, shown.Issue.ShortID, shown.Issue.Status)
-	}
+	// Let Kata check idempotency receipts before enforcing open-issue status so
+	// retries of an already-committed reply succeed even if the issue closed.
 	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
 	if truncated {
 		return KataCommentResponse{}, fmt.Errorf("%w: Kata returned a truncated comment list; cannot safely resolve reply target", kata.ErrConflict)
@@ -563,10 +565,6 @@ func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (KataDi
 	}
 	now := s.currentKataTime()
 	expired := !review.CreatedAt.IsZero() && now.Sub(review.CreatedAt) > kata.PublicationRetryWindow
-	localState, err := s.db.GetReviewKataPublication(ctx, jobID)
-	if err != nil {
-		return KataDiscussionResponse{}, fmt.Errorf("read local kata publication state: %w", err)
-	}
 
 	apiClient, _, err := s.kataAPIClient(effectiveJobWorkdir(job))
 	if err != nil {
@@ -576,79 +574,44 @@ func (s *Server) readKataJobDiscussion(ctx context.Context, jobID int64) (KataDi
 		return KataDiscussionResponse{}, err
 	}
 
-	if localState.IssueUID != "" {
-		shown, showErr := apiClient.ShowIssueByUID(ctx, localState.IssueUID)
-		if showErr != nil {
-			if errors.Is(showErr, kata.ErrNotFound) {
-				return KataDiscussionResponse{
-					State:      "deleted",
-					Expired:    expired,
-					Policy:     localState.Policy,
-					JobID:      jobID,
-					ReviewUUID: review.UUID,
-					IssueUID:   localState.IssueUID,
-					Roots:      []kata.FindingRoot{},
-					Message:    fmt.Sprintf("pinned Kata issue %s was deleted or is no longer accessible", localState.IssueUID),
-				}, nil
-			}
-			return KataDiscussionResponse{}, showErr
-		}
-		projectName, nameErr := apiClient.ProjectName(ctx, shown.Issue.ProjectID)
-		if nameErr != nil {
-			log.Printf("kata discussion (job %d): resolve project %d name: %v", jobID, shown.Issue.ProjectID, nameErr)
-		}
-		reviewID := uuid.Nil()
-		if review.UUID != nil {
-			reviewID = *review.UUID
-		}
-		findingCount := 0
-		if doc != nil {
-			findingCount = len(doc.Findings)
-		}
-		truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
-		analysis := kata.AnalyzeThread(reviewID, findingCount, shown.Issue, shown.Comments, truncated)
-		return buildDiscussionResponse(jobID, review, doc, shown, projectName, analysis, now), nil
-	}
-
-	if review.UUID == nil {
-		return KataDiscussionResponse{
-			State:   "not_published",
-			Expired: expired,
-			Policy:  localState.Policy,
-			JobID:   jobID,
-			Roots:   []kata.FindingRoot{},
-		}, nil
-	}
-	found, err := apiClient.FindReviewIssue(ctx, *review.UUID)
+	lookup, err := s.findIssueForReview(ctx, apiClient, jobID, review)
 	if err != nil {
 		return KataDiscussionResponse{}, err
 	}
-	if found == nil {
+	if lookup.deletedPin {
+		return KataDiscussionResponse{
+			State:      "deleted",
+			Expired:    expired,
+			Policy:     lookup.localState.Policy,
+			JobID:      jobID,
+			ReviewUUID: review.UUID,
+			IssueUID:   lookup.localState.IssueUID,
+			Roots:      []kata.FindingRoot{},
+			Message:    fmt.Sprintf("pinned Kata issue %s was deleted or is no longer accessible", lookup.localState.IssueUID),
+		}, nil
+	}
+	if lookup.shown == nil {
 		msg := ""
-		if localState.Policy != "" && !expired {
+		if lookup.localState.Policy != "" && !expired {
 			msg = fmt.Sprintf("publication was authorized but has not created an issue yet; run `roborev kata create %d` to resume", jobID)
 		}
 		return KataDiscussionResponse{
 			State:      "not_published",
 			Expired:    expired,
-			Policy:     localState.Policy,
+			Policy:     lookup.localState.Policy,
 			JobID:      jobID,
 			ReviewUUID: review.UUID,
 			Roots:      []kata.FindingRoot{},
 			Message:    msg,
 		}, nil
 	}
-	shown, err := apiClient.ShowIssueByUID(ctx, found.UID)
-	if err != nil {
-		return KataDiscussionResponse{}, err
-	}
 	findingCount := 0
 	if doc != nil {
 		findingCount = len(doc.Findings)
 	}
-	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
-	analysis := kata.AnalyzeThread(*review.UUID, findingCount, shown.Issue, shown.Comments, truncated)
-	return buildDiscussionResponse(jobID, review, doc, shown, found.ProjectName, analysis, now), nil
+	truncated := lookup.shown.CommentsTruncated != nil && *lookup.shown.CommentsTruncated
+	analysis := kata.AnalyzeThread(*review.UUID, findingCount, lookup.shown.Issue, lookup.shown.Comments, truncated)
+	return buildDiscussionResponse(jobID, review, doc, lookup.shown, lookup.projectName, analysis, now), nil
 }
 
 func (s *Server) readKataIssueDiscussion(ctx context.Context, workdir, ref string) (KataDiscussionResponse, error) {
@@ -665,34 +628,53 @@ func (s *Server) readKataIssueDiscussion(ctx context.Context, workdir, ref strin
 	return buildDiscussionResponse(0, nil, nil, shown, projectName, analysis, s.currentKataTime()), nil
 }
 
-func (s *Server) findIssueForReview(ctx context.Context, apiClient *kata.APIClient, jobID int64, review *storage.Review) (*gen.ShowIssueResponseBody, string, error) {
-	localState, err := s.db.GetReviewKataPublication(ctx, jobID)
-	if err != nil {
-		return nil, "", err
+type reviewIssueLookup struct {
+	localState  storage.KataPublicationState
+	shown       *gen.ShowIssueResponseBody
+	projectName string
+	deletedPin  bool
+}
+
+func (s *Server) findIssueForReview(ctx context.Context, apiClient *kata.APIClient, jobID int64, review *storage.Review) (reviewIssueLookup, error) {
+	if review == nil || review.UUID == nil {
+		return reviewIssueLookup{}, nil
 	}
+	localState, err := s.db.GetReviewKataPublicationByUUID(ctx, jobID, *review.UUID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return reviewIssueLookup{}, fmt.Errorf("%w: review changed during Kata lookup", kata.ErrConflict)
+		}
+		return reviewIssueLookup{}, fmt.Errorf("read local kata publication state: %w", err)
+	}
+	res := reviewIssueLookup{localState: localState}
 	if localState.IssueUID != "" {
-		shown, err := apiClient.ShowIssueByUID(ctx, localState.IssueUID)
-		if err != nil {
-			return nil, "", err
+		shown, showErr := apiClient.ShowIssueByUID(ctx, localState.IssueUID)
+		if showErr != nil {
+			if errors.Is(showErr, kata.ErrNotFound) {
+				res.deletedPin = true
+				return res, nil
+			}
+			return reviewIssueLookup{}, showErr
 		}
 		projectName, nameErr := apiClient.ProjectName(ctx, shown.Issue.ProjectID)
 		if nameErr != nil {
 			log.Printf("kata issue lookup (job %d): resolve project %d name: %v", jobID, shown.Issue.ProjectID, nameErr)
 		}
-		return shown, projectName, nil
-	}
-	if review == nil || review.UUID == nil {
-		return nil, "", nil
+		res.shown = shown
+		res.projectName = projectName
+		return res, nil
 	}
 	found, err := apiClient.FindReviewIssue(ctx, *review.UUID)
 	if err != nil || found == nil {
-		return nil, "", err
+		return res, err
 	}
 	shown, err := apiClient.ShowIssueByUID(ctx, found.UID)
 	if err != nil {
-		return nil, "", err
+		return reviewIssueLookup{}, err
 	}
-	return shown, found.ProjectName, nil
+	res.shown = shown
+	res.projectName = found.ProjectName
+	return res, nil
 }
 
 // fetchKataDiscussionForPrompt performs a best-effort, strictly read-only Kata
@@ -718,16 +700,16 @@ func (s *Server) fetchKataDiscussionForPrompt(ctx context.Context, job *storage.
 		log.Printf("fix job for parent %d: kata discussion skipped: %v", job.ID, err)
 		return ""
 	}
-	shown, _, err := s.findIssueForReview(ctx, apiClient, job.ID, review)
+	lookup, err := s.findIssueForReview(ctx, apiClient, job.ID, review)
 	if err != nil {
 		log.Printf("fix job for parent %d: kata discussion lookup failed: %v", job.ID, err)
 		return ""
 	}
-	if shown == nil {
+	if lookup.shown == nil {
 		return ""
 	}
-	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
-	analysis := kata.AnalyzeThread(*review.UUID, len(doc.Findings), shown.Issue, shown.Comments, truncated)
+	truncated := lookup.shown.CommentsTruncated != nil && *lookup.shown.CommentsTruncated
+	analysis := kata.AnalyzeThread(*review.UUID, len(doc.Findings), lookup.shown.Issue, lookup.shown.Comments, truncated)
 	return prompt.FormatKataDiscussion(analysis, doc)
 }
 
@@ -788,11 +770,7 @@ func buildDiscussionResponse(
 }
 
 func (s *Server) loadReviewForKata(ctx context.Context, jobID int64) (*storage.ReviewJob, *storage.Review, *structuredreview.Document, error) {
-	job, err := s.db.GetJobByIDContext(ctx, jobID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, nil, fmt.Errorf("%w: job %d not found", kata.ErrNotFound, jobID)
-		}
+	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
 	review, err := s.db.GetReviewByJobID(jobID)
@@ -803,7 +781,7 @@ func (s *Server) loadReviewForKata(ctx context.Context, jobID int64) (*storage.R
 		return nil, nil, nil, err
 	}
 	doc, _ := decodeReviewDocument(review)
-	return job, review, doc, nil
+	return review.Job, review, doc, nil
 }
 
 func decodeReviewDocument(review *storage.Review) (*structuredreview.Document, bool) {
@@ -872,45 +850,13 @@ func (s *Server) resolveMatchingKataPublicationHook(job *storage.ReviewJob) (con
 		cfg = s.configWatcher.Config()
 	}
 	workdir := effectiveJobWorkdir(job)
-	var hooks []config.HookConfig
-	if cfg != nil {
-		hooks = append(hooks, cfg.Hooks...)
+	hooks := collectConfiguredHooks(cfg, workdir, hasSuppliedReviewSettings(job))
+	chosen, ok, err := selectKataPublicationHook(hooks, job.HookBranch(), job.Source)
+	if err != nil {
+		return config.HookConfig{}, "", mapKataHumaError(err)
 	}
-	if workdir != "" {
-		if repoCfg, err := config.LoadRepoConfig(workdir); err == nil && repoCfg != nil {
-			hooks = append(hooks, repoCfg.Hooks...)
-		}
-	}
-	branch := job.HookBranch()
-	var matched []config.HookConfig
-	for _, h := range hooks {
-		if h.Type != "kata" {
-			continue
-		}
-		f := strings.TrimSpace(h.Findings)
-		if f != config.KataFindingsComments && f != config.KataFindingsSummary {
-			continue
-		}
-		if !matchEvent(h.Event, "review.completed") {
-			continue
-		}
-		if !matchBranch(h.Branches, branch) {
-			continue
-		}
-		if !matchSource(h.Sources, job.Source) {
-			continue
-		}
-		matched = append(matched, h)
-	}
-	if len(matched) == 0 {
+	if !ok {
 		return config.HookConfig{}, "", huma.Error400BadRequest("no configured Kata hook with findings = \"comments\" or \"summary\" matches this review")
-	}
-	chosen := matched[0]
-	for _, other := range matched[1:] {
-		if strings.TrimSpace(other.Findings) != strings.TrimSpace(chosen.Findings) ||
-			strings.TrimSpace(other.Project) != strings.TrimSpace(chosen.Project) {
-			return config.HookConfig{}, "", huma.Error409Conflict("multiple matching Kata hooks disagree on findings policy or project")
-		}
 	}
 	return chosen, workdir, nil
 }

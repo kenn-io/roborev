@@ -47,16 +47,17 @@ const (
 
 // FindingReply is a single Kata comment in a finding's discussion thread.
 type FindingReply struct {
-	UID        string     `json:"uid"`
-	Handle     string     `json:"handle,omitempty"`
-	Author     string     `json:"author"`
-	Teammate   string     `json:"teammate,omitempty"`
-	Kind       string     `json:"kind,omitempty"`
-	ReplyToUID string     `json:"reply_to_uid,omitempty"`
-	Body       string     `json:"body"`
-	CreatedAt  time.Time  `json:"created_at"`
-	EditedAt   *time.Time `json:"edited_at,omitempty"`
-	Backlinks  []string   `json:"backlinks,omitempty"`
+	UID           string     `json:"uid"`
+	Handle        string     `json:"handle,omitempty"`
+	Author        string     `json:"author"`
+	Teammate      string     `json:"teammate,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
+	ReplyToUID    string     `json:"reply_to_uid,omitempty"`
+	ReplyToHandle string     `json:"reply_to_handle,omitempty"`
+	Body          string     `json:"body"`
+	CreatedAt     time.Time  `json:"created_at"`
+	EditedAt      *time.Time `json:"edited_at,omitempty"`
+	Backlinks     []string   `json:"backlinks,omitempty"`
 }
 
 // FindingRoot represents one published (or missing) finding slot on a Kata issue.
@@ -553,7 +554,7 @@ func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOu
 				continue
 			}
 		}
-		reply := toFindingReply(c)
+		reply := toFindingReply(c, commentByUID)
 		if pos, ok := ancestorRootPosition(c, commentByUID, rootPosByUID); ok {
 			analysis.Roots[pos].Replies = append(analysis.Roots[pos].Replies, reply)
 		} else {
@@ -590,18 +591,29 @@ func ancestorRootPosition(c gen.CommentOut, byUID map[string]gen.CommentOut, roo
 	return 0, false
 }
 
-func toFindingReply(c gen.CommentOut) FindingReply {
+func toFindingReply(c gen.CommentOut, byUID map[string]gen.CommentOut) FindingReply {
+	replyToUID := derefStr(c.ReplyToUID)
+	replyToHandle := ""
+	if c.Reply != nil {
+		replyToHandle = derefStr(c.Reply.Handle)
+	}
+	if replyToHandle == "" && replyToUID != "" {
+		if parent, ok := byUID[strings.ToLower(replyToUID)]; ok {
+			replyToHandle = derefStr(parent.Handle)
+		}
+	}
 	return FindingReply{
-		UID:        c.UID,
-		Handle:     derefStr(c.Handle),
-		Author:     c.Author,
-		Teammate:   derefStr(c.Teammate),
-		Kind:       derefStr(c.ReplyKind),
-		ReplyToUID: derefStr(c.ReplyToUID),
-		Body:       c.Body,
-		CreatedAt:  c.CreatedAt,
-		EditedAt:   c.EditedAt,
-		Backlinks:  collectBacklinkHandles(c.Backlinks),
+		UID:           c.UID,
+		Handle:        derefStr(c.Handle),
+		Author:        c.Author,
+		Teammate:      derefStr(c.Teammate),
+		Kind:          derefStr(c.ReplyKind),
+		ReplyToUID:    replyToUID,
+		ReplyToHandle: replyToHandle,
+		Body:          c.Body,
+		CreatedAt:     c.CreatedAt,
+		EditedAt:      c.EditedAt,
+		Backlinks:     collectBacklinkHandles(c.Backlinks),
 	}
 }
 

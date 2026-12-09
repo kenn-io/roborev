@@ -560,6 +560,7 @@ func (f *Server) createComment(w http.ResponseWriter, r *http.Request) {
 	}
 	var replyToUID *string
 	var replyKind *string
+	var replyLink *gen.CommentLink
 	if req.ReplyTo != nil && *req.ReplyTo != "" {
 		if issue.Out.Status != "open" {
 			f.Fail(w, http.StatusConflict, "issue_closed", "cannot reply on a closed issue")
@@ -579,25 +580,12 @@ func (f *Server) createComment(w http.ResponseWriter, r *http.Request) {
 		}
 		uid := foundTarget.UID
 		replyToUID = &uid
+		replyLink = &gen.CommentLink{UID: &uid, Handle: foundTarget.Handle}
 		k := "reply"
 		if req.Kind != nil && *req.Kind != "" {
 			k = string(*req.Kind)
 		}
 		replyKind = &k
-		if (k == "confirm" || k == "refute") && len(strings.Join(strings.Fields(req.Body), " ")) < 40 {
-			f.Fail(w, http.StatusBadRequest, "validation", k+" requires at least 40 characters of evidence")
-			return
-		}
-		if req.Force == nil || !*req.Force {
-			for _, existing := range issue.Comments {
-				if existing.ReplyToUID != nil && *existing.ReplyToUID == uid &&
-					existing.ReplyKind != nil && *existing.ReplyKind == k &&
-					existing.Author == author && deref(existing.Teammate) == deref(req.Teammate) {
-					f.Fail(w, http.StatusConflict, "duplicate_reply_kind", "duplicate "+k+" reply already exists ("+deref(existing.Handle)+")")
-					return
-				}
-			}
-		}
 	}
 	id := f.nextComment
 	f.nextComment++
@@ -606,7 +594,7 @@ func (f *Server) createComment(w http.ResponseWriter, r *http.Request) {
 	co := gen.CommentOut{
 		ID: id, IssueID: issue.Out.ID, UID: uid, Handle: &handle,
 		Author: author, Teammate: req.Teammate, Body: req.Body,
-		ReplyToUID: replyToUID, ReplyKind: replyKind,
+		Reply: replyLink, ReplyToUID: replyToUID, ReplyKind: replyKind,
 		CreatedAt: time.Unix(id, 0).UTC(),
 	}
 	issue.Comments = append(issue.Comments, co)

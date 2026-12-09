@@ -1192,7 +1192,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return err
 	}
 	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, addr, job, review)
-	implementationPrompt := buildGenericFixPromptWithMetadataForRefAndKata(review.Output, minSev, comments, kataDiscussion, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
+	implementationPrompt := buildGenericFixPromptWithMetadataForRef(review.Output, minSev, comments, kataDiscussion, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
 	if opts.plan || opts.planOnly {
 		review.Job = job
 		builder := prompt.NewBuilderWithConfig(nil, fixCfg).ForRepo(repoRoot, 0).WithKataDiscussion(kataDiscussion)
@@ -1578,7 +1578,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		fixPrompt := buildBatchFixPromptWithMetadata(batch, minSev, metadata, cfg.FixGuidelines)
 		if opts.plan || opts.planOnly {
 			findings := batchPlanningContext(ctx, roots.worktreeRoot, batch)
-			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.worktreeRoot, cfg, findings, minSev, nil, "")
+			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.worktreeRoot, cfg, findings, minSev, nil, "", "")
 			if planErr != nil {
 				return planErr
 			}
@@ -1993,22 +1993,11 @@ func buildGenericFixPromptWithMetadata(
 	fixGuidelines string,
 ) string {
 	return buildGenericFixPromptWithMetadataForRef(
-		analysisOutput, minSeverity, responses, metadata, fixGuidelines, "",
+		analysisOutput, minSeverity, responses, "", metadata, fixGuidelines, "",
 	)
 }
 
 func buildGenericFixPromptWithMetadataForRef(
-	analysisOutput, minSeverity string,
-	responses []storage.Response,
-	metadata config.FixCommitMetadata,
-	fixGuidelines, reviewedRef string,
-) string {
-	return buildGenericFixPromptWithMetadataForRefAndKata(
-		analysisOutput, minSeverity, responses, "", metadata, fixGuidelines, reviewedRef,
-	)
-}
-
-func buildGenericFixPromptWithMetadataForRefAndKata(
 	analysisOutput, minSeverity string,
 	responses []storage.Response,
 	kataDiscussion string,

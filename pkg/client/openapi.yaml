@@ -2911,6 +2911,8 @@ components:
           type: string
         kind:
           type: string
+        reply_to_handle:
+          type: string
         reply_to_uid:
           type: string
         teammate:

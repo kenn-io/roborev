@@ -41,14 +41,9 @@ func WithFixPlan(implementationPrompt, plan string) string {
 	return "## Plan\n\n" + plan + "\n\n" + implementationPrompt
 }
 
-// BuildFixPlanPrompt assembles read-only analysis context shared by fix flows.
-func BuildFixPlanPrompt(repoPath string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, instructions string) (string, error) {
-	return buildFixPlanPrompt(repoPath, repoPath, cfg, findings, minSeverity, responses, "", instructions)
-}
-
-// BuildFixPlanPromptWithKataDiscussion is like BuildFixPlanPrompt, adding
-// formatted untrusted Kata finding discussions when non-empty.
-func BuildFixPlanPromptWithKataDiscussion(repoPath string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, kataDiscussion, instructions string) (string, error) {
+// BuildFixPlanPrompt assembles read-only analysis context shared by fix flows,
+// including optional formatted untrusted Kata finding discussions when non-empty.
+func BuildFixPlanPrompt(repoPath string, cfg *config.Config, findings, minSeverity string, responses []storage.Response, kataDiscussion, instructions string) (string, error) {
 	return buildFixPlanPrompt(repoPath, repoPath, cfg, findings, minSeverity, responses, kataDiscussion, instructions)
 }
 

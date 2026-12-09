@@ -1594,13 +1594,10 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
-// findings, optional user-provided instructions, and any comments/responses
-// (split into tool attempts and user comments for proper framing).
-func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, reviewedRef string) string {
-	return buildFixPromptWithKata(reviewOutput, userInstructions, minSeverity, responses, "", reviewedRef)
-}
-
-func buildFixPromptWithKata(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, kataDiscussion, reviewedRef string) string {
+// findings, optional user-provided instructions, optional Kata discussions, and
+// any comments/responses (split into tool attempts and user comments for proper
+// framing).
+func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, kataDiscussion, reviewedRef string) string {
 	toolAttempts, userComments, plans := prompt.SplitResponses(responses)
 	p := "# Fix Request\n\n" +
 		"An analysis was performed and produced the following findings:\n\n"
@@ -4126,7 +4123,7 @@ func (s *Server) humaFixJob(
 			reviewedRef = parentJob.GitRef
 		}
 		kataDiscussion = s.fetchKataDiscussionForPrompt(ctx, parentJob, review)
-		fixPrompt = buildFixPromptWithKata(
+		fixPrompt = buildFixPromptWithInstructions(
 			review.Output, req.Prompt, fixMinSev, comments, kataDiscussion, reviewedRef,
 		)
 		planReview, planComments = review, comments
@@ -4227,7 +4224,7 @@ func (s *Server) humaFixJob(
 			review.Job = parentJob
 			findings = prompt.FixPlanReviewContext(ctx, resolutionPath, &review)
 		}
-		planningPrompt, planErr := prompt.BuildFixPlanPromptWithKataDiscussion(resolutionPath, cfg, findings, fixMinSev, planComments, kataDiscussion, req.Prompt)
+		planningPrompt, planErr := prompt.BuildFixPlanPrompt(resolutionPath, cfg, findings, fixMinSev, planComments, kataDiscussion, req.Prompt)
 		if planErr != nil {
 			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("build fix plan: %v", planErr)})
 		}

@@ -109,7 +109,7 @@ func TestBuildGenericFixPromptIncludesRestorationHistoryGuidance(t *testing.T) {
 
 func TestBuildGenericFixPromptIncludesReviewedRef(t *testing.T) {
 	prompt := buildGenericFixPromptWithMetadataForRef(
-		"Restore the removed constraint", "", nil,
+		"Restore the removed constraint", "", nil, "",
 		config.FixCommitMetadata{}, "", "abc123def456",
 	)
 
