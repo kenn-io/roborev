@@ -125,6 +125,11 @@ All notable changes to roborev, grouped by minor release.
 
 **Bug fixes**
 
+- Automatic daemon recovery on Linux no longer refuses a daemon that runs below
+    another user service, such as a terminal server or an agent harness. It now
+    treats that daemon as unmanaged, as `roborev daemon restart` does, replaces
+    it with a detached daemon, and stops printing a restart command for the
+    unrelated service.
 - Post-commit hooks no longer block `git commit` to wait for running reviews
     when a newer `roborev` binary is installed at the same path; the hook leaves
     the busy daemon running, queues the commit with it, and tells you to run

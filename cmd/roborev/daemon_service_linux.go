@@ -24,8 +24,8 @@ var (
 // binary after an update replaces the installed file.
 //
 // A daemon below another unit's main process (a terminal server, an agent
-// harness) was started by hand or by a client, so restart leaves it
-// unmanaged, as takeOverUnmanagedDaemons does.
+// harness) was started by hand or by a client, so restart and automatic
+// recovery leave it unmanaged, as takeOverUnmanagedDaemons does.
 func init() {
 	restartThroughService = true
 	unitRunsRoborev = func(unit string) bool { return unit == "roborev.service" }

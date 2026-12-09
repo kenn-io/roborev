@@ -2285,8 +2285,12 @@ current liveness and the failure.
 These daemons stay in use while they respond and report an error otherwise:
 
 - A daemon from another installation.
-- A daemon started as a child of the unit's main process, such as by a wrapper
-    script.
+- A daemon started as a child of the main process of `roborev.service`, such as
+    by a wrapper script.
+
+A daemon started below the main process of any other unit, such as a terminal
+server or an agent harness, is treated as unmanaged, the same as for
+`roborev daemon restart`: recovery replaces it with a detached daemon.
 
 A daemon that only shares a unit's cgroup uses ordinary detached recovery. For
 example, `roborev daemon start` in a `Type=oneshot` unit with

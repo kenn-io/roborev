@@ -47,7 +47,7 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 		{outcome: "failed rediscovery", queueCommand: true, paused: true, failDiscovery: true, stops: 1, starts: 1},
 		{outcome: "unpause", queueCommand: true, stops: 1, starts: 1},
 		{outcome: "child responsive"},
-		{outcome: "child failed", probeErr: probeErr, wantError: "service child requires attention: probe failed; run systemctl --user restart fixture.service"},
+		{outcome: "child failed", probeErr: probeErr, wantError: "service child requires attention: probe failed; run systemctl --user restart roborev.service"},
 		{outcome: "replacement outdated", stops: 1, starts: 1},
 		{outcome: "vanished owned", starts: 1},
 		{outcome: "failed", probeErr: probeErr, wantError: "daemon is unresponsive: probe failed; run systemctl --user restart fixture.service"},
@@ -123,6 +123,9 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			}
 			owner := func(pid int) *daemonService {
 				service := &daemonService{unit: "fixture.service", executable: executable, mainPID: pid, serviceType: "notify"}
+				if strings.HasPrefix(tc.outcome, "child") {
+					service.unit = "roborev.service"
+				}
 				switch tc.outcome {
 				case "remain after exit":
 					service.remainAfterExit = true
@@ -247,6 +250,58 @@ func TestRecoverDaemonServiceRecovery(t *testing.T) {
 			}
 			assert.Zero(t, detached)
 			assertRecoveryLock(t, true)
+		})
+	}
+}
+
+func TestRecoverDaemonLeavesUnrelatedWrapperChildUnmanaged(t *testing.T) {
+	probeErr := errors.New("probe failed")
+	for _, tc := range []struct {
+		name, unit string
+		probeErr   error
+	}{
+		{name: "responsive outdated", unit: "foot-server.service"},
+		{name: "unresponsive", unit: "foot-server.service", probeErr: probeErr},
+		{name: "custom-named roborev unit", unit: "roborev-work.service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubServiceRecovery(t)
+			var progress bytes.Buffer
+			lifecycleOut, verbose = &progress, false
+			original := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+			oldList := listAllRuntimes
+			t.Cleanup(func() { listAllRuntimes = oldList })
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return []*daemon.RuntimeInfo{original}, nil }
+			oldProbe := probeDaemonForEnsure
+			t.Cleanup(func() { probeDaemonForEnsure = oldProbe })
+			probeDaemonForEnsure = func(daemon.DaemonEndpoint, time.Duration) (*daemon.PingInfo, error) {
+				return &daemon.PingInfo{Version: "v-old"}, nil
+			}
+			getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+				if tc.probeErr != nil {
+					return nil, os.ErrNotExist
+				}
+				return original, nil
+			}
+			findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+				assert.Equal(t, original.PID, pid)
+				return &daemonService{unit: tc.unit, mainPID: 9999, executable: "/proc/self/exe", serviceType: "notify"}, nil
+			}
+			var drained []int
+			drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+				drained = append(drained, info.PID)
+				return nil
+			}
+			detached := 0
+			startDaemonForEnsure = func() error { detached++; return nil }
+			serviceStarts := 0
+			startDaemonService = func(context.Context, string) error { serviceStarts++; return nil }
+			require.NoError(t, recoverDaemon(original, tc.probeErr, false))
+			assert.Equal(t, []int{original.PID}, drained)
+			assert.Equal(t, 1, detached)
+			assert.Zero(t, serviceStarts)
+			assert.NotContains(t, progress.String(), "Daemon recovery skipped")
+			assert.NotContains(t, progress.String(), "systemctl --user restart")
 		})
 	}
 }
