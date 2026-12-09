@@ -23,6 +23,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1021,6 +1022,8 @@ type sessionStreamingTestAgent struct {
 type sessionStreamingTestAgentState struct {
 	mu              sync.Mutex
 	observedSession string
+	reviewDir       string // repoPath passed to Review
+	checkedDir      string // dir passed to CheckSessionResume
 }
 
 func (a *sessionStreamingTestAgent) Name() string { return a.name }
@@ -1029,6 +1032,7 @@ func (a *sessionStreamingTestAgent) Review(ctx context.Context, repoPath, commit
 	if a.state != nil {
 		a.state.mu.Lock()
 		a.state.observedSession = a.sessionID
+		a.state.reviewDir = repoPath
 		a.state.mu.Unlock()
 	}
 	if output != nil {
@@ -1060,6 +1064,11 @@ func (a *sessionStreamingTestAgent) WithSessionID(sessionID string) agent.Agent 
 }
 
 func (a *sessionStreamingTestAgent) CheckSessionResume(sessionID, dir string) error {
+	if a.state != nil {
+		a.state.mu.Lock()
+		a.state.checkedDir = dir
+		a.state.mu.Unlock()
+	}
 	return a.resumeErr
 }
 
@@ -1081,8 +1090,10 @@ func TestProcessJob_UnresumableSessionStartsFresh(t *testing.T) {
 			state := &sessionStreamingTestAgentState{}
 			agent.RegisterForTest(t, &sessionStreamingTestAgent{name: agentName, sessionCLI: "precheck", resumeErr: tc.resumeErr, state: state})
 
+			linked := filepath.Join(t.TempDir(), "linked")
+			tcxt.GitRepo.RunGit("worktree", "add", "--detach", linked)
 			job := tcxt.createJobWithAgent(t, sha, agentName)
-			_, err := tcxt.DB.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='old-session', session_cli='precheck', session_resumed=1 WHERE id=?`, job.ID)
+			_, err := tcxt.DB.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='old-session', session_cli='precheck', session_resumed=1, resume_source_job_uuid=?, worktree_path=? WHERE id=?`, uuid.New().String(), linked, job.ID)
 			require.NoError(t, err)
 			claimed, err := tcxt.DB.ClaimJob(testWorkerID)
 			require.NoError(t, err)
@@ -1091,11 +1102,16 @@ func TestProcessJob_UnresumableSessionStartsFresh(t *testing.T) {
 
 			updated := tcxt.assertJobStatus(t, job.ID, storage.JobStatusDone)
 			state.mu.Lock()
-			observed := state.observedSession
+			observed, reviewDir, checkedDir := state.observedSession, state.reviewDir, state.checkedDir
 			state.mu.Unlock()
+			// The check must ask about the directory the agent runs in.
+			assert.Equal(t, reviewDir, checkedDir)
+			assert.NotEqual(t, tcxt.TmpDir, checkedDir, "the job's worktree, not its repository")
 			var resumed bool
-			require.NoError(t, tcxt.DB.QueryRowContext(t.Context(), `SELECT session_resumed FROM review_jobs WHERE id=?`, job.ID).Scan(&resumed))
+			var source sql.NullString
+			require.NoError(t, tcxt.DB.QueryRowContext(t.Context(), `SELECT session_resumed, resume_source_job_uuid FROM review_jobs WHERE id=?`, job.ID).Scan(&resumed, &source))
 			if tc.wantResume {
+				assert.True(t, source.Valid, "a resumed job keeps its resume source")
 				assert.Equal(t, "old-session", observed)
 				assert.Equal(t, "old-session", updated.SessionID)
 				assert.True(t, resumed)
@@ -1104,6 +1120,7 @@ func TestProcessJob_UnresumableSessionStartsFresh(t *testing.T) {
 			assert.Empty(t, observed, "an unresumable session must not reach the agent")
 			assert.Empty(t, updated.SessionID)
 			assert.False(t, resumed)
+			assert.False(t, source.Valid, "a cleared session must not keep its resume source")
 		})
 	}
 }

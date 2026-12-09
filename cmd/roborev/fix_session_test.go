@@ -28,12 +28,14 @@ func (a *nonSessionAgent) CommandLine() string                                  
 // checkerSessionAgent is a session agent whose resume check fails with err.
 type checkerSessionAgent struct {
 	nonSessionAgent
-	err error
+	err     error
+	checked []string // directories the resume check was asked about
 }
 
 func (a *checkerSessionAgent) WithSessionID(id string) agent.Agent { return &sessionBoundAgent{id: id} }
 
 func (a *checkerSessionAgent) CheckSessionResume(id, dir string) error {
+	a.checked = append(a.checked, dir)
 	return a.err
 }
 
@@ -63,6 +65,18 @@ func TestFixSessionTracker_UnresumableSessionWarnsOnceAndRunsFresh(t *testing.T)
 	_, resuming := tr.NextAgent(t.TempDir())
 	assert.False(t, resuming)
 	assert.Empty(t, quiet.String())
+}
+
+func TestFixSessionTracker_ChecksResumeInTheRunDirectory(t *testing.T) {
+	base := &checkerSessionAgent{}
+	tr := &fixSessionTracker{enabled: true, base: base}
+	tr.Capture("sess")
+	first, second := t.TempDir(), t.TempDir()
+
+	tr.NextAgent(first)
+	tr.NextAgent(second)
+
+	assert.Equal(t, []string{first, second}, base.checked)
 }
 
 func TestFixSessionTracker_ResumableSessionResumes(t *testing.T) {

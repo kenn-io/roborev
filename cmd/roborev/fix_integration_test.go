@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -236,6 +237,56 @@ func TestRunFix_BatchSizeAndResumeCombined(t *testing.T) {
 	require.Len(t, calls, 2, "6 jobs / batch-size 3 = 2 invocations")
 	assert.Empty(t, calls[0].SessionID)
 	assert.Equal(t, "test-session-1", calls[1].SessionID)
+}
+
+// resumeDirAgent records the directories its resume check is asked about.
+type resumeDirAgent struct {
+	*agent.TestAgent
+	dirs *[]string
+}
+
+func (a resumeDirAgent) CheckSessionResume(sessionID, dir string) error {
+	*a.dirs = append(*a.dirs, dir)
+	return nil
+}
+
+// A batch fix runs its agent in the current checkout, so the resume check must
+// ask about that checkout, not the main repository the jobs were reviewed in.
+func TestRunFixBatch_ChecksResumeInCurrentWorktree(t *testing.T) {
+	withFreshTestAgent(t)
+
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+
+	jobs := []storage.ReviewJob{
+		{ID: 41, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+		{ID: 42, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+	}
+	_ = newMockDaemonBuilder(t).
+		WithJobs(jobs).
+		WithReview(41, "issue 1").
+		WithReview(42, "issue 2").
+		Build()
+
+	var dirs []string
+	_, err := runWithOutput(t, worktree, func(cmd *cobra.Command) error {
+		tracker := &fixSessionTracker{
+			enabled: true,
+			base:    resumeDirAgent{TestAgent: agent.NewTestAgent(), dirs: &dirs},
+			quiet:   true,
+			out:     cmd.OutOrStdout(),
+		}
+		return runFixBatch(cmd, []int64{41, 42}, "", false, false, false, 1, fixOptions{agentName: "test", quiet: true, resume: true}, tracker)
+	})
+	require.NoError(t, err)
+
+	require.Len(t, dirs, 1, "only the second batch has a session to check")
+	want, err := filepath.EvalSymlinks(worktree)
+	require.NoError(t, err)
+	got, err := filepath.EvalSymlinks(dirs[0])
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 // failOnNthAgent wraps an Agent and returns an error on the failOn-th

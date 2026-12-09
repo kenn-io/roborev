@@ -66,7 +66,7 @@ func (a *OmpAgent) WithSessionID(sessionID string) Agent {
 }
 
 // SessionCLI lets the worker replace the queued session id with the one omp
-// reports when it starts a fresh session (see ompResumeArgs), and keeps
+// reports when it starts a fresh session (see ompSessionFile), and keeps
 // sessions apart by CLI as for Gemini.
 func (a *OmpAgent) SessionCLI() string { return "omp" }
 
@@ -120,32 +120,19 @@ func (a *OmpAgent) PlanningCommandLine() string {
 	return a.Command + " " + strings.Join(a.buildArgs(false), " ")
 }
 
-// ompResumeArgs returns the flags that continue sessionID for a run in
-// workDir: --resume with the path of the session file, or no flags, which
-// starts a fresh session. omp resumes in the directory recorded in the
-// session and ignores --cwd, so the file's header cwd must be workDir (after
-// resolving symlinks); a session recorded in another checkout would make omp
-// work in the wrong directory. Such a session starts fresh rather than
-// forking into workDir, because a fork copies the earlier conversation, and
-// its cost, into the new session. An id with no file here also starts fresh:
-// the session may live in another omp store (a profile or PI_CONFIG_DIR). The
-// path, not the id, is passed so omp opens exactly the file checked here; omp
-// treats an argument containing a path separator as a path. Review turns "no
-// flags" into an error for read-only (rebuttal) runs.
-func ompResumeArgs(sessionID, workDir string) []string {
-	if sessionID == "" {
-		return nil
-	}
-	path, err := ompSessionFile(sessionID, workDir)
-	if err != nil {
-		return nil
-	}
-	return []string{"--resume", path}
-}
-
-// ompSessionFile returns the file of session sessionID in omp's default
+// ompSessionFile returns the path of session sessionID in omp's default
 // session store when a run in workDir can resume it, and otherwise an error
-// saying why not.
+// saying why not; Review passes the path as --resume and turns the error into
+// a fresh session, or a failure for read-only (rebuttal) runs. omp resumes in
+// the directory recorded in the session and ignores --cwd, so the file's
+// header cwd must be workDir (after resolving symlinks); a session recorded in
+// another checkout would make omp work in the wrong directory. Such a session
+// starts fresh rather than forking into workDir, because a fork copies the
+// earlier conversation, and its cost, into the new session. An id with no file
+// here also starts fresh: the session may live in another omp store (a profile
+// or PI_CONFIG_DIR). The path, not the id, is passed so omp opens exactly the
+// file checked here; omp treats an argument containing a path separator as a
+// path.
 func ompSessionFile(sessionID, workDir string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
 	if err != nil || len(matches) == 0 {
@@ -240,12 +227,17 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if err != nil {
 		return "", fmt.Errorf("resolve omp working directory: %w", err)
 	}
-	resumeArgs := ompResumeArgs(a.SessionID, workDir)
-	// Only rebuttal assessments run read-only with a session id (planning
-	// clears it), and a fresh session would judge a finding it never produced.
-	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
-		_, reason := ompSessionFile(a.SessionID, workDir)
-		return "", fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
+	var resumeArgs []string
+	if a.SessionID != "" {
+		sessionPath, reason := ompSessionFile(a.SessionID, workDir)
+		if reason == nil {
+			resumeArgs = []string{"--resume", sessionPath}
+		} else if planningReadOnly(ctx) {
+			// Only rebuttal assessments run read-only with a session id
+			// (planning clears it), and a fresh session would judge a
+			// finding it never produced.
+			return "", fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
+		}
 	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {

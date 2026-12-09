@@ -1554,10 +1554,13 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			batchJobIDs[j] = e.jobID
 		}
 
+		if !opts.quiet {
+			cmd.Printf("\n=== Batch %d/%d (jobs %s) ===\n\n", i+1, len(batches), formatJobIDs(batchJobIDs))
+		}
+		// After the header so a "cannot resume" warning belongs to its batch.
 		currentAgent, resuming := tracker.NextAgent(roots.worktreeRoot)
 
 		if !opts.quiet {
-			cmd.Printf("\n=== Batch %d/%d (jobs %s) ===\n\n", i+1, len(batches), formatJobIDs(batchJobIDs))
 			w := cmd.OutOrStdout()
 			for _, e := range batch {
 				cmd.Printf("Job %d findings:\n", e.jobID)

@@ -514,7 +514,12 @@ func TestRebuttalChecksOmpSessionResumable(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", store)
 	t.Cleanup(testutil.MockBinaryInPath(t, "omp", "#!/bin/sh\nexit 0\n"))
 	s, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
+	gitRepo := testutil.NewGitRepo(t)
+	gitRepo.CommitFile("a.txt", "a", "add a")
+	repo, err := db.GetOrCreateRepo(gitRepo.Root)
+	require.NoError(t, err)
+	worktree := filepath.Join(t.TempDir(), "linked")
+	gitRepo.Run("worktree", "add", "--detach", worktree)
 	sessionDir := filepath.Join(store, "sessions", "--encoded--")
 	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
 	writeSession := func(id, cwd string) {
@@ -523,19 +528,28 @@ func TestRebuttalChecksOmpSessionResumable(t *testing.T) {
 	}
 	writeSession("here-session", repo.RootPath)
 	writeSession("elsewhere-session", t.TempDir())
+	writeSession("worktree-session", worktree)
 
+	// The review ran in the worktree when the job recorded one, so the session
+	// must be recorded there, not in the main checkout.
 	for _, tc := range []struct {
-		session string
-		status  int
+		name     string
+		session  string
+		worktree string
+		status   int
 	}{
-		{"here-session", http.StatusCreated},
-		{"elsewhere-session", http.StatusBadRequest},
-		{"missing-session", http.StatusBadRequest},
+		{"here-session", "here-session", "", http.StatusCreated},
+		{"elsewhere-session", "elsewhere-session", "", http.StatusBadRequest},
+		{"missing-session", "missing-session", "", http.StatusBadRequest},
+		{"worktree job with session in worktree", "worktree-session", worktree, http.StatusCreated},
+		{"worktree job with session in repo", "here-session", worktree, http.StatusBadRequest},
 	} {
-		t.Run(tc.session, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
-			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id=?, session_cli='omp' WHERE id=?`, tc.session, parent.ID)
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id=?, session_cli='omp', worktree_path=? WHERE id=?`, tc.session, tc.worktree, parent.ID)
 			require.NoError(t, err)
+			var jobsBefore int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobsBefore))
 			body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
 			rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
 			require.Equal(t, tc.status, rr.Code, rr.Body.String())
@@ -544,6 +558,9 @@ func TestRebuttalChecksOmpSessionResumable(t *testing.T) {
 			if tc.status == http.StatusBadRequest {
 				assert.Contains(t, rr.Body.String(), "cannot resume the review session here")
 				assert.Empty(t, comments, "the explanation must not be saved")
+				var jobsAfter int
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&jobsAfter))
+				assert.Equal(t, jobsBefore, jobsAfter, "no rebuttal job may be queued")
 			}
 		})
 	}
