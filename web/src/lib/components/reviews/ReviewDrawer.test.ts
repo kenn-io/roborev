@@ -203,6 +203,20 @@ describe("ReviewDrawer", () => {
     expect(screen.getByRole("button", copyCommand)).toBeInTheDocument();
   });
 
+  it("keeps the recorded command and Retry in the Prompt tab when the review load fails", async () => {
+    state.loadError = "Failed to load review";
+    state.commandLine = "codex exec --model fixture-large";
+    render(ReviewDrawer);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.getByRole("button", {
+        name: `Copy command: ${state.commandLine}`,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
   it("does not invent missing reasoning or a command", async () => {
     render(ReviewDrawer);
 

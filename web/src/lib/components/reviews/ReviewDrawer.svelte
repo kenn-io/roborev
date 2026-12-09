@@ -304,10 +304,12 @@
       {@render loadRetry()}
     {/if}
   {:else if activeTab === "prompt"}
-    {#if loadFailure && !stores.roborevReview?.getPrompt()}
-      {@render loadRetry()}
-    {:else}
+    {@const promptMissing = loadFailure && !stores.roborevReview?.getPrompt()}
+    {#if selectedJob || !promptMissing}
       <PromptViewer command={selectedJob?.command_line} />
+    {/if}
+    {#if promptMissing}
+      {@render loadRetry()}
     {/if}
   {/if}
 
