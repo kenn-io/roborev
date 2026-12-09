@@ -92,6 +92,11 @@ func (a *GeminiAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *GeminiAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *GeminiAgent) Name() string {
 	return "gemini"
 }
@@ -813,9 +818,4 @@ var _ StructuredReviewAgent = (*GeminiAgent)(nil)
 
 func init() {
 	Register(NewGeminiAgent(""))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *GeminiAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
 }

@@ -53,6 +53,11 @@ func (a *MuseAgent) WithModel(model string) Agent {
 	return a.clone(withClonedModel(model))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *MuseAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *MuseAgent) Name() string        { return "muse" }
 func (a *MuseAgent) CommandName() string { return a.Command }
 
@@ -237,8 +242,3 @@ func museReadOnlySettings(data []byte) ([]byte, error) {
 }
 
 func init() { Register(NewMuseAgent("")) }
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *MuseAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
-}

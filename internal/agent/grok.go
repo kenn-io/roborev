@@ -292,6 +292,11 @@ func (a *GrokAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *GrokAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *GrokAgent) Name() string {
 	return defaultGrokName
 }
@@ -840,9 +845,4 @@ var (
 
 func init() {
 	Register(NewGrokAgent(""))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *GrokAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
 }

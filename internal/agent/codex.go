@@ -117,6 +117,11 @@ func (a *CodexAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *CodexAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 // WithCodexSkillsDisabled returns a copy of agent with Codex skill instructions
 // suppressed when the agent is Codex.
 func WithCodexSkillsDisabled(a Agent, disabled bool) Agent {
@@ -930,8 +935,3 @@ func init() {
 // shell/file tool entirely. Allowing codex to classify untrusted commit
 // text would let a prompt-injected commit read local secrets and
 // exfiltrate them via the JSON `reason` field.
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *CodexAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
-}

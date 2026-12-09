@@ -62,6 +62,11 @@ func (a *DroidAgent) WithModel(model string) Agent {
 	return a.clone(withClonedModel(model))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *DroidAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 // droidReasoningEffort maps ReasoningLevel to droid-specific effort values
 func (a *DroidAgent) droidReasoningEffort() string {
 	switch a.Reasoning {
@@ -159,9 +164,4 @@ func (a *DroidAgent) Review(ctx context.Context, repoPath, commitSHA, prompt str
 
 func init() {
 	Register(NewDroidAgent(""))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *DroidAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
 }
