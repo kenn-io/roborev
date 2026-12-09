@@ -135,11 +135,10 @@ with what you checked and what was missing.
 - facts-codex and facts-claude-code: check the facts reviewer's findings.
 - quotes-codex: checks the quotes reviewer's findings.
 
-Every Kata command in steps 1 to 6 passes `--teammate=<name>`. Never use
-`--force`: Kata refuses a second reply of one kind from one teammate to one
-comment. A name is self-declared attribution, not verified identity or access
-control; checks are independent because the user starts each teammate in a
-separate session.
+Every Kata command passes `--teammate=<name>`. Never use `--force`: Kata
+refuses a second reply of one kind from one teammate to one comment. A name is
+self-declared attribution, not verified identity or access control; checks are
+independent because the user starts each teammate in a separate session.
 
 ## Steps
 
@@ -238,49 +237,24 @@ separate session.
    missing, unsure, withdrawn, or incomplete thread). Contested and unchecked
    findings stay actionable. Unless lead's latest outcome in the thread already
    states this one, lead posts it with `--reply` set to the root, or to that
-   latest outcome when one exists. `outcome-<n>.md` starts with the line
-   `outcome: <confirmed|refuted|contested|unchecked>`, then the reasons:
+   latest outcome when one exists:
 
    ```bash
    kata --teammate=lead comment '<issue>' --reply '<handle>' \
      --body-file outcome-<n>.md --agent
    ```
 6. Lead gives the outcomes to the user or the fixing agent before any edit. A
-   reply never closes a Kata issue or roborev review. A fixing agent can also
-   read the outcomes with step 7.
-7. Reading outcomes (read-only, any agent): given a review job, run step 1's
-   lookup, including its `ci_branch` rule, and take `<result>` as step 2 does
-   from this job's JSON, not from the job the issue names. Find finding
-   `<n>`'s root as step 2 does, read its thread as step 5 does, and take
-   lead's latest reply; its first line `outcome: <word>` is the outcome. The
-   outcome is missing when no root or no lead reply exists, and uncertain when
-   the lookup stops, several roots match, a read fails or stays truncated, or
-   the first line is not `outcome:` with one of the four words. These reads
-   omit `--teammate`.
+   reply never closes a Kata issue or roborev review.
 
 When providers are restricted, name an approved agent for each teammate and
 cite `path:line` instead of quoting evidence.
 ````
 
-## Route outcomes into the review flow
-
-If `.roborev.toml` sets an `[agent_hook] review_flow`, also propose, in full
-and under the approval gate, one step before the flow's disposition step. It
-reads the finding's outcome with the brief's step 7, naming the brief's path;
-sends contested, missing or uncertain outcomes to Ask with the reason; and
-sends confirmed, refuted or unchecked ones on to triage from the sources.
-
-Tell the user that the coding agent reads Kata when a reminder arrives and the
-flow never waits for a swarm: findings nobody has checked yet go to Ask as
-missing. If there is no `review_flow`, tell the user `$roborev-setup-review`
-writes one, and write none here.
-
 ## Build and verify
 
 After the user approves:
 
-1. Write the swarm brief (and any approved `type = "kata"` hook change or
-   `review_flow` step).
+1. Write the swarm brief (and any approved `type = "kata"` hook change).
 2. Run `roborev config --from-skill validate` if configuration changed.
 3. Commit only if the user approves, and hand off with the brief path,
    teammate list, and how the user starts `lead` and each teammate.

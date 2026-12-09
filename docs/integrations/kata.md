@@ -236,15 +236,6 @@ help lists the brief's options, and a hook that
 [files the review's issue](#filing-findings-as-kata-issues). The skill proposes
 a committed brief, such as `review-rubrics/swarm.md`, that holds every command.
 
-Lead posts each outcome as a reply in the finding's thread, starting with the
-line `outcome: <word>`. When `.roborev.toml` sets an
-[`[agent_hook] review_flow`](/docs/agent-hook/#repository-review-flow), the
-skill can also propose one flow step: before each disposition, the coding agent
-reads that finding's outcome for the current review from Kata, using the brief's
-own issue lookup. Contested, missing, or uncertain outcomes go to Ask;
-confirmed, refuted, and unchecked ones continue to triage. The flow never waits
-for a swarm, so findings not yet checked go to Ask.
-
 Limits:
 
 - Teammate names are self-declared attribution, not verified identity.

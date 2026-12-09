@@ -52,9 +52,7 @@ git config --show-origin --get core.hooksPath
 ```
 
 Doctor reports which agents are installed, which agent runs reviews here, and
-whether the Git hooks are installed. It also reports whether Agent Hook
-reminders carry a repository review flow, and notes when the repository lacks
-the review guidelines those reminders need. `core.hooksPath` shows whether the
+whether the Git hooks are installed. `core.hooksPath` shows whether the
 repository's hooks come from somewhere else. Also read `.roborev.toml`,
 `REVIEW.md`, existing rubric files, `.kata.toml` or `.kata.local.toml`, and
 agent instruction files such as CLAUDE.md. A non-empty `[project]` `name` in
@@ -115,9 +113,6 @@ Ground to cover. Treat this as territory, not a script:
     requests.
 - **Who acts on findings:** the user, a writing agent, or someone else, and
     whether findings should also land in Kata when the repository uses it.
-    When a coding agent handles them through the Agent Hook, for reviews after
-    commits or reviews someone runs by hand, find out what it may change and
-    what it must leave alone.
 - **Where the material may go:** see [Confidential material](#confidential-material).
 - **Which agent runs it:** the agent and model they already use and trust. Find
     out which choices they want to make and which they hand to you.
@@ -176,7 +171,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
-| An agent that handles findings through the Agent Hook knows the sources and what it may change | `review_flow` under `[agent_hook]` in `.roborev.toml`: one DOT `graph` or `digraph` in the user's terms. It covers reviews after commits and reviews run by hand. See <https://roborev.io/docs/agent-hook/#repository-review-flow> |
+| An agent handling findings through the Agent Hook knows sources and edit boundaries | `review_flow` under `[agent_hook]` in `.roborev.toml`: a bare DOT `graph` or `digraph`. See <https://roborev.io/docs/agent-hook/#repository-review-flow> |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"`; add `findings = "comments"` (or `"summary"`) with `[integrations.kata] enabled = true` to publish one comment per finding so replies feed into later fixes and reviews |
 | Several agents check each finding in Kata before anyone acts | A `type = "kata"` hook, then run `/roborev-kata-swarm` |
@@ -299,22 +294,12 @@ Rules that matter:
     they apply only after the setup is pushed there. CI reads everything from
     its trusted base ref. Commit the whole setup to the default branch so all
     three agree, and tell the user the guidelines wait on that push.
-- The Agent Hook sends reminders only in a repository with its own
-    `review_guidelines` or `REVIEW.md`; global guidelines do not count. When
-    the user wants the Agent Hook and the repository has none, say so and
-    include guidelines in the proposal.
-- A repository review flow is optional. Propose one when an agent handles
-    findings through the Agent Hook, whether reviews start after commits or by
-    hand. Name the sources each reviewer checks against and what the agent may
-    and may not change. Write any node names, labels, and shapes that fit; the
-    flow does not need to copy the built-in diagram. Reminders read it from
-    `.roborev.toml` on the default branch, and from the checkout's own
-    `.roborev.toml` only when no default branch resolves or the default branch
-    has no `.roborev.toml`; a linked worktree does not inherit the main
-    checkout's file. A non-string flow is left out of reminders and does not
-    block reviews. A custom Agent Hook `instruction` replaces the built-in
-    workflow, so its reminders omit the flow; check `agent_hook.instruction`
-    and `droid_hook.instruction` and tell the user when one is set.
+- A repository review flow (`[agent_hook] review_flow`) is optional. Propose a
+    bare DOT graph when an agent handles findings through the Agent Hook,
+    naming the sources each reviewer checks and what the agent may or may not
+    edit. Reminders read it from the default branch (falling back to the
+    working tree when the default branch has no `.roborev.toml`) and omit it
+    when a custom Agent Hook `instruction` is set.
 - For GitHub Actions reviews, `roborev init gh-action` generates a workflow
     that skips draft PRs and reviews them when marked ready. Use
     `--include-drafts` to review drafts too. Both modes cancel overlapping runs
@@ -570,10 +555,6 @@ After approval:
     - Each template, include, and named source exists and is committed by the
         time you finish.
     - Each template's only `{{` are intended template actions.
-    - When you wrote a review flow, run `dot -Tnull` on its text when
-        Graphviz is installed; roborev does not check DOT syntax. Doctor says
-        whether reminders read it from the default branch or the checkout. A
-        flow that differs from the default branch copy waits on a push.
     - Use doctor to confirm the ordinary-review agent and any default or hook
         panels it reports. Doctor does not report standalone custom types or
         manually selected panels. For those, resolve each member's effective
@@ -647,9 +628,8 @@ Finish with a short summary:
 - How to tune: edit a rubric, commit, and review again.
 - How to add a source document: commit its text where the rubric expects it,
     and update the rubric or include when the path changes.
-- What is still pending, such as hooks, a stopped daemon, guidelines or a
-    review flow waiting on a push to the default branch, missing repository
-    guidelines that Agent Hook reminders need, or the confidentiality decision.
+- What is still pending, such as hooks, a stopped daemon, guidelines waiting
+    on a push to the default branch, or the confidentiality decision.
 
 ## Red flags
 

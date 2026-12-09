@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -90,8 +88,6 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 		{name: "empty review_guidelines", files: map[string]string{".roborev.toml": "agent = \"test\"\n"}, missing: true},
 		{name: "review_guidelines", files: map[string]string{".roborev.toml": "review_guidelines = \"Flag missing tests.\"\n"}},
 		{name: "REVIEW.md fallback", files: map[string]string{"REVIEW.md": "Flag missing tests.\n"}},
-		{name: "non-string review_flow keeps valid guidelines", files: map[string]string{".roborev.toml": "review_guidelines = \"Flag missing tests.\"\n[agent_hook]\nreview_flow = 17\n"}},
-		{name: "invalid default branch config suppresses REVIEW.md", files: map[string]string{".roborev.toml": "review_guidelines = [\n", "REVIEW.md": "Flag missing tests.\n"}, missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, db, _ := newTestServer(t)
@@ -110,30 +106,5 @@ func TestAgentHookSourceReportsMissingReviewGuidelines(t *testing.T) {
 			require.True(t, resolved.Tracked)
 			assert.Equal(t, tc.missing, resolved.ReviewGuidelinesMissing)
 		})
-	}
-}
-
-// Immediate and deferred reminders both reach this gate, which checks repo
-// guidance the way reviews do. A linked worktree whose only guidelines are in
-// the main checkout's untracked .roborev.toml keeps reminders on, because
-// reviews of that worktree use those guidelines.
-func TestAgentHookSourceKeepsInheritedMainCheckoutGuidelines(t *testing.T) {
-	_, db, _ := newTestServer(t)
-	repo := testutil.NewTestRepo(t)
-	repo.CommitFile("base.txt", "base", "initial")
-	worktree := filepath.Join(t.TempDir(), "wt")
-	repo.RunGit("worktree", "add", "-b", "feature", worktree)
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte("review_guidelines = 'guidance'\n"), 0o600))
-	mainRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
-	require.NoError(t, err)
-	_, err = db.GetOrCreateRepo(mainRoot)
-	require.NoError(t, err)
-	src := daemonAgentHookSource{db: db}
-
-	for _, check := range []struct{ path, branch string }{{worktree, "feature"}, {repo.Root, "main"}} {
-		resolved, ok := src.ResolveTrackedRepo(t.Context(), check.path, check.branch)
-		require.True(t, ok)
-		require.True(t, resolved.Tracked)
-		assert.False(t, resolved.ReviewGuidelinesMissing, check.path)
 	}
 }

@@ -6,9 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitrepo "go.kenn.io/kit/git/repo"
-
-	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
 )
@@ -63,22 +60,16 @@ func checkDoctorGuidelines(env *doctorEnv) []doctorCheck {
 		c.Status = doctorOK
 		c.Summary = "review guidelines are configured"
 	}
-	// Reminders need repository guidelines at the tracked root. The summary says
-	// so without changing the status: most repositories never use the hook.
-	if strings.TrimSpace(prompt.LoadGuidelines(env.ctx, doctorTrackedRoot(env))) == "" {
-		c.Summary += fmt.Sprintf("; Agent Hook reminders stay off here: they need repository review guidelines "+
-			"(review_guidelines or REVIEW.md on %s), and none were found", branchNote)
+	if flow, err := config.LoadAgentHookReviewFlow(env.ctx, env.repoPath); err != nil {
+		c.Details = append(c.Details, "Agent Hook review flow could not be loaded: "+err.Error())
+	} else if flow.Text != "" {
+		source := "the working tree"
+		if flow.Ref != "" {
+			source = flow.Ref
+		}
+		c.Details = append(c.Details, "Agent Hook review flow loaded from "+source)
 	}
 	return []doctorCheck{c}
-}
-
-// doctorTrackedRoot returns the main checkout root, which the daemon uses to
-// look up the tracked repository, or the repository path when it has none.
-func doctorTrackedRoot(env *doctorEnv) string {
-	if root, err := gitrepo.MainRoot(env.ctx, env.repoPath); err == nil {
-		return root
-	}
-	return env.repoPath
 }
 
 func mentionsAny(text string, terms []string) bool {
@@ -147,71 +138,4 @@ func isSecurityReviewType(env *doctorEnv, reviewType string) bool {
 	}
 	canonical, err := config.ValidateReviewTypesFromConfig([]string{reviewType}, env.repoCfg, env.global)
 	return err == nil && len(canonical) == 1 && canonical[0] == config.ReviewTypeSecurity
-}
-
-// checkDoctorAgentHookFlow explains which repository flow reminders use and
-// why a working tree flow is not used. It reads the trusted flow even when the
-// working tree config fails, and reports its own trusted load errors.
-func checkDoctorAgentHookFlow(env *doctorEnv) []doctorCheck {
-	if env.repoPath == "" {
-		return nil
-	}
-	c := doctorCheck{ID: "repo.agent_hook_flow", Category: "repo", Status: doctorOK}
-	flow, err := config.LoadAgentHookReviewFlow(env.ctx, env.repoPath)
-	if err != nil {
-		c.Status = doctorWarn
-		c.Summary = "Agent Hook review flow could not be loaded; reminders omit it"
-		c.Details = []string{err.Error()}
-		c.Fix = "fix agent_hook.review_flow in .roborev.toml"
-		if flow.Ref != "" {
-			c.Fix += " and merge the fix into " + flow.Ref
-		}
-		return []doctorCheck{c}
-	}
-	var working string
-	var workingErr error
-	// Reminders read only this checkout's own file, so skip a config that
-	// ordinary loading inherited from the main checkout.
-	if env.repoCfg != nil && config.RepoConfigPath(env.repoPath) == filepath.Join(env.repoPath, ".roborev.toml") {
-		working, workingErr = config.AgentHookFlowValue(env.repoCfg.AgentHook.ReviewFlow)
-	}
-	switch {
-	case flow.Text != "" && flow.Ref != "":
-		c.Summary = "Agent Hook reminders include the review flow from " + flow.Ref + " when they are on"
-	case flow.Text != "":
-		c.Summary = "Agent Hook reminders include the review flow from the working tree when they are on"
-	case working != "" || workingErr != nil:
-		c.Summary = "Agent Hook reminders use no repository review flow"
-	default:
-		c.Summary = "Agent Hook review flow is not set (optional)"
-	}
-	switch {
-	case workingErr != nil:
-		c.Status = doctorWarn
-		c.Details = append(c.Details, "the working tree agent_hook.review_flow is invalid and unused: "+workingErr.Error())
-		c.Fix = "fix agent_hook.review_flow in .roborev.toml"
-	case flow.Ref != "" && working != flow.Text && working != "":
-		c.Status = doctorWarn
-		if flow.Text == "" {
-			c.Details = append(c.Details, "the working tree flow is not on "+flow.Ref+"; reminders use it after it is merged into "+flow.Ref)
-		} else {
-			c.Details = append(c.Details, "the working tree flow differs from the flow on "+flow.Ref+"; reminders use the flow on "+flow.Ref+" until the change is merged")
-		}
-	}
-	if (flow.Text != "" || working != "") && env.global != nil {
-		for _, profile := range []struct{ setting, key, envKey string }{
-			{env.global.AgentHook.Instruction, "agent_hook.instruction", agenthook.InstructionEnv},
-			{env.global.DroidHook.Instruction, "droid_hook.instruction", agenthook.DroidInstructionEnv},
-		} {
-			value := profile.setting
-			if override := os.Getenv(profile.envKey); override != "" {
-				value = override
-			}
-			if !agenthook.IsBuiltinInstruction(value) {
-				c.Status = doctorWarn
-				c.Details = append(c.Details, profile.key+" in global config or "+profile.envKey+" is a custom instruction, so that profile's reminders omit the repository flow")
-			}
-		}
-	}
-	return []doctorCheck{c}
 }
