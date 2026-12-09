@@ -15,9 +15,17 @@ failed reviews and review findings back into Kata as issues.
 - The `kata` CLI must be on `PATH`, unless you
     [connect roborev to Kata's API](#explicit-api-connection). If the CLI is
     missing, both directions are skipped without failing the review.
-- The repo must be bound to a Kata project with a committed `.kata.toml`. With
-    the API connection, hooks can also file issues from an unbound repo into its
-    `default_project`.
+- The repo must be bound to a Kata project. The binding need not be committed.
+    On the CLI path, in each directory from the working directory upward,
+    roborev's check reads `.kata.local.toml` and then `.kata.toml`, so a nearer
+    `.kata.toml` wins over a parent's `.kata.local.toml`, and a
+    `.kata.local.toml` alone is enough. The hook runs `kata create` without a
+    project, so issues land in the project the `kata` CLI resolves for the repo,
+    from its own `.kata.toml` lookup (which stops at the Git root) or the Git
+    remote alias. The API connection reads only `.kata.toml`, up to the Git root
+    (see [Explicit API connection](#explicit-api-connection)), so a repo bound
+    only by `.kata.local.toml` counts as unbound there; hooks can then file its
+    issues into the connection's `default_project`.
 
 ## Explicit API connection
 
@@ -145,14 +153,17 @@ default branch, add `sources = ["ci_branch"]` and use
 `event = "review.completed"`; see
 [Review commits on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch).
 
-The hook uses the repo's committed `.kata.toml` binding by default; set
-`project = "myproj"` to override. Every issue receives the `roborev` label plus
-a marker label (`review-failed` or `review-finding`) and any extra `labels` you
-configure. roborev uses an idempotency key per job/event, so rerunning a job
-does not create a duplicate issue. A review of a commit that landed on the
-default branch is keyed by its repository and commit, so rerunning it or
-renaming the repository with `roborev repo rename` reuses the commit's issue.
-Rerunning any other review panel starts new jobs and can open another issue.
+By default the hook files into the repo's bound project: on the CLI path, the
+project the `kata` CLI resolves; with the API connection, the project resolved
+from `.kata.toml` or `default_project` (see [Prerequisites](#prerequisites) and
+[Explicit API connection](#explicit-api-connection)). Set `project = "myproj"`
+to override. Every issue receives the `roborev` label plus a marker label
+(`review-failed` or `review-finding`) and any extra `labels` you configure.
+roborev uses an idempotency key per job/event, so rerunning a job does not
+create a duplicate issue. A review of a commit that landed on the default branch
+is keyed by its repository and commit, so rerunning it or renaming the
+repository with `roborev repo rename` reuses the commit's issue. Rerunning any
+other review panel starts new jobs and can open another issue.
 
 See [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration)
 in the review hooks guide for hook fields and event patterns.

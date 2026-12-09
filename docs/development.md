@@ -95,7 +95,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `internal/daemon/worker.go` | Worker pool, job processing, retry and failover |
 | `internal/storage/migrations.go` | Numbered SQLite schema migrations |
 | `internal/storage/postgres.go` | PostgreSQL mirror and schema versioning (`internal/storage/schemas/postgres_v*.sql`) |
-| `internal/agent/agent.go` | Agent interface, registry, alias and fallback resolution |
+| `internal/agent/agent.go`, `spec.go` | Agent interface and registry (`agent.go`); built-in agent specs, aliases and fallback order (`spec.go`; alias names also live in `internal/agentname`) |
 | `internal/config/config.go` | Global/repo config structs and `Resolve*` helpers |
 | `internal/prompt/prompt.go`, `prepare.go` | Prompt construction and inline vs. snapshot-file transport |
 | `pkg/structuredreview/document.go` | Canonical JSON review document (public API; no `internal/` or third-party imports) |
@@ -103,8 +103,7 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 
 ## Adding a New Agent
 
-1. Create `internal/agent/newagent.go`.
-1. Implement the `Agent` interface in `internal/agent/agent.go`:
+The `Agent` interface is in `internal/agent/agent.go`:
 
 ```go
 type Agent interface {
@@ -117,7 +116,40 @@ type Agent interface {
 }
 ```
 
-1. Call `Register()` in `init()`.
+To add an agent:
+
+1. Create `internal/agent/newagent.go` implementing `Agent` and `CommandAgent`
+    (`CommandName`), so that `IsAvailable` can check the binary on `PATH`. Call
+    `Register()` in `init()`.
+1. Add an entry to `allAgentSpecs` in `internal/agent/spec.go` with `Name`,
+    `DefaultCommand`, optional `Aliases`, and a `FallbackRank`. Ranks must be
+    unique and numbered 1 to N, or roborev panics when the `internal/agent`
+    package initializes; omit the rank to keep the agent out of the fallback
+    order. Add `CommandOverride` and `CloneWithCommand` if the binary path is
+    configurable.
+1. Add the name, and any aliases, to `canonicalByName` in
+    `internal/agentname/agentname.go`.
+1. If the binary path is configurable, add a `<name>_cmd` field and its default
+    to `internal/config/config.go`, and document it in `docs/configuration.md`.
+1. Check the sites that switch on the agent name, and extend them if your agent
+    shares an output format: `internal/streamfmt/decoder.go`,
+    `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog.go`,
+    `internal/daemon/normalize.go`, `internal/daemon/review_invocations.go` and
+    `internal/tokens/schema_usage.go`.
+1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
+    `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
+    `AgentEnvVar` if it needs an API key) in the same file. Leaving an agent
+    out of `allowedAgents` is deliberate for agents that cannot run in Actions.
+    Update the `--agent` help in `cmd/roborev/ghaction.go` to match.
+1. Add the agent to the `--agent` help strings in `cmd/roborev/init_cmd.go` and
+    `cmd/roborev/review.go`.
+1. Add the agent to `expectedAgents` in
+    `internal/agent/agent_test_assert_helpers_test.go` and to the fallback
+    order in `internal/agent/spec_test.go`. If the spec has a
+    `CommandOverride`, also add it to `expectedOverrides` in
+    `TestAgentSpecsCommandOverrides` in the same file.
+1. Document the agent in `docs/agents/index.md`, and add it to the agent lists
+    in `README.md`, `docs/commands.md` and `docs/integrations/github.md`.
 
 ## Database Schema
 
