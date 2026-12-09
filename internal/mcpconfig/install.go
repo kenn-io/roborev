@@ -93,12 +93,12 @@ func Server(opts Options) agentmcp.Server {
 
 // ConfigPath resolves the destination without reading or parsing configuration.
 func ConfigPath(opts Options) (string, error) {
-	dir, err := skills.ConfigDir(opts.Agent)
-	if err != nil {
-		return "", err
-	}
-	if opts.ConfigDir != "" {
-		dir = opts.ConfigDir
+	dir := opts.ConfigDir
+	if dir == "" && opts.ConfigPath == "" {
+		var err error
+		if dir, err = skills.ConfigDir(opts.Agent); err != nil {
+			return "", err
+		}
 	}
 	name := ""
 	switch opts.Agent {

@@ -380,3 +380,15 @@ func TestRunInstallOmpMCPFollowsProfileDirectory(t *testing.T) {
 	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
 	assert.NoDirExists(t, filepath.Join(home, ".omp", "agent"))
 }
+
+func TestRunInstallOmpExplicitConfigIgnoresInvalidProfile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("OMP_PROFILE", "Work")
+	path := filepath.Join(root, "extensions", "agenthook-omp.js")
+
+	require.NoError(t, RunInstall(InstallOptions{
+		Agent: "omp", Executable: "/opt/bin/roborev", ConfigPath: path, MCP: true,
+	}, &bytes.Buffer{}))
+
+	assert.FileExists(t, filepath.Join(root, "mcp.json"))
+}

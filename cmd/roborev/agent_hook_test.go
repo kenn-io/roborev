@@ -571,6 +571,11 @@ func TestRunAgentHookReportsOmpFixSkillStateInTriggeredReminder(t *testing.T) {
 	}
 }
 
+func TestRunAgentHookSkipsSkillWarningWhenAgentDirectoryUnresolved(t *testing.T) {
+	t.Setenv("OMP_PROFILE", "Work")
+	assert.Equal(t, "instruction", prependAgentHookFixSkillWarning(kitagenthook.AgentOmp, false, "instruction"))
+}
+
 // If kit-backed profiles omit policy composition, most supported hooks keep
 // applying review findings without the user's evaluation policy.
 func TestRunAgentHookAppendsFixGuidelinesToKitOutput(t *testing.T) {

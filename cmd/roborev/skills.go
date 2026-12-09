@@ -151,6 +151,7 @@ This command is idempotent - running it multiple times is safe.`,
 			}
 
 			var results []skills.InstallResult
+			var installErr error
 			if pathChanged {
 				if strings.TrimSpace(installPath) == "" {
 					return fmt.Errorf("--path cannot be empty")
@@ -161,11 +162,7 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 				results = []skills.InstallResult{result}
 			} else {
-				var err error
-				results, err = skills.Install(mode)
-				if err != nil {
-					return err
-				}
+				results, installErr = skills.Install(mode)
 			}
 
 			// formatSkills formats skill names with the correct invocation prefix per agent
@@ -229,7 +226,7 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 			}
 
-			return nil
+			return installErr
 		},
 	}
 
@@ -250,11 +247,10 @@ it only updates existing installations. Used by 'roborev update'.`,
 				mode = &updateMCP
 			}
 			results, err := skills.Update(mode)
-			if err != nil {
-				return err
-			}
-
 			if len(results) == 0 {
+				if err != nil {
+					return err
+				}
 				fmt.Println("No skills to update (none installed)")
 				return nil
 			}
@@ -269,7 +265,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 				}
 			}
 
-			return nil
+			return err
 		},
 	}
 

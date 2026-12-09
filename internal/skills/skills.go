@@ -94,14 +94,16 @@ type InstallResult struct {
 // It is idempotent - running multiple times will update existing skills.
 func Install(mcp *bool) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
+	var errs []error
 	for _, spec := range supportedAgents {
 		result, err := installAgent(spec, mcp)
 		if err != nil {
-			return nil, fmt.Errorf("%s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
+			continue
 		}
 		results = append(results, result)
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // IsInstalled checks if any roborev skills are installed for the given agent
@@ -291,6 +293,7 @@ func installedSkillFilePaths(home string, spec agentSpec) ([]string, error) {
 // and removes legacy skills that are no longer shipped.
 func Update(mcp *bool) ([]InstallResult, error) {
 	var results []InstallResult
+	var errs []error
 	for _, spec := range supportedAgents {
 		home, err := homeDirForAgent(spec)
 		if err != nil {
@@ -298,7 +301,8 @@ func Update(mcp *bool) ([]InstallResult, error) {
 		}
 		installed, err := installedSkillFilePaths(home, spec)
 		if err != nil {
-			return nil, fmt.Errorf("update %s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
+			continue
 		}
 		if !anyFileExists(installed) {
 			continue
@@ -306,12 +310,13 @@ func Update(mcp *bool) ([]InstallResult, error) {
 
 		result, err := installAgent(spec, mcp)
 		if err != nil {
-			return nil, fmt.Errorf("update %s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
+			continue
 		}
 		results = append(results, result)
 	}
 
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // InstallToPath installs one agent's skill variant directly into skillsDir.

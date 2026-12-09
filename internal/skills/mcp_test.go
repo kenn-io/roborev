@@ -104,3 +104,27 @@ func TestOmpInvalidProfileDoesNotFallBackToDefaultDirectory(t *testing.T) {
 	require.ErrorContains(t, status.Err, "Work")
 	assert.False(t, IsInstalled(AgentOmp))
 }
+
+func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "Work")
+	qwen := filepath.Join(home, ".qwen")
+	zcode := filepath.Join(home, ".zcode")
+	require.NoError(t, os.MkdirAll(qwen, 0o755))
+	require.NoError(t, os.MkdirAll(zcode, 0o755))
+
+	results, err := Install(nil)
+	require.ErrorContains(t, err, "omp skills")
+	require.ErrorContains(t, err, "Work")
+	assert.FileExists(t, filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
+	assert.FileExists(t, filepath.Join(zcode, "skills", "roborev-fix", "SKILL.md"))
+	assert.NotEmpty(t, results)
+
+	require.NoError(t, os.WriteFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"), []byte("old"), 0o644))
+	results, err = Update(nil)
+	require.ErrorContains(t, err, "Work")
+	content, readErr := os.ReadFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
+	require.NoError(t, readErr)
+	assert.NotEqual(t, "old", string(content))
+	assert.NotEmpty(t, results)
+}

@@ -174,3 +174,20 @@ func TestInstallWritesOmpMCPJSONWithTransportType(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigPathExplicitOverridesIgnoreInvalidOmpProfile(t *testing.T) {
+	t.Setenv("OMP_PROFILE", "Work")
+	dir := t.TempDir()
+
+	path, err := ConfigPath(Options{Agent: skills.AgentOmp, ConfigDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "mcp.json"), path)
+
+	explicit := filepath.Join(dir, "custom.json")
+	path, err = ConfigPath(Options{Agent: skills.AgentOmp, ConfigPath: explicit})
+	require.NoError(t, err)
+	assert.Equal(t, explicit, path)
+
+	_, err = ConfigPath(Options{Agent: skills.AgentOmp})
+	require.ErrorContains(t, err, "Work")
+}
