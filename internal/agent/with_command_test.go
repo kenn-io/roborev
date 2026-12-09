@@ -42,8 +42,8 @@ func fillNonZero(v reflect.Value) {
 		fillNonZero(p.Elem())
 		v.Set(p)
 	case reflect.Struct:
-		for i := range v.NumField() {
-			fillNonZero(v.Field(i))
+		for _, field := range v.Fields() {
+			fillNonZero(field)
 		}
 	}
 }
