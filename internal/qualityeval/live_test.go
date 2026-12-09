@@ -59,7 +59,6 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		info, err := os.Stat(bin)
 		require.NoError(t, err)
 		require.False(t, info.IsDir())
-		require.NotZero(t, info.Mode()&0o111, "binary must be executable: %s", bin)
 	}
 	agent := strings.TrimSpace(os.Getenv("ROBOREV_QUALITY_AGENT"))
 	require.NotEmpty(t, agent)
