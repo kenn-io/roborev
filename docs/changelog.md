@@ -100,6 +100,11 @@ All notable changes to roborev, grouped by minor release.
 
 **Improvements**
 
+- A rebuttal on an omp review whose session omp cannot resume (recorded in
+    another checkout, or outside omp's default session store) is now refused
+    right away, before your explanation is saved. `roborev fix --resume` warns
+    once and starts a fresh session instead of printing "Resuming session", and
+    queued jobs no longer record a resume that did not happen.
 - Starting roborev as a systemd user service stops a manually started daemon
     using the same data directory, after its running reviews finish.
 - Agent Hook reminders use the same triage diagram for Stop, commit,

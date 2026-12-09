@@ -160,6 +160,14 @@ type SessionAgent interface {
 	WithSessionID(sessionID string) Agent
 }
 
+// SessionResumeChecker is implemented by session agents that can tell, before
+// running, whether a session can be resumed in a directory. CheckSessionResume
+// returns nil when it can and otherwise the reason it cannot. It works on an
+// agent not bound to a session because the session id is an argument.
+type SessionResumeChecker interface {
+	CheckSessionResume(sessionID, dir string) error
+}
+
 // SupportsSessionResume reports whether the registered agent can consume a
 // prior session ID. Unknown agents are not resumable.
 func SupportsSessionResume(name string) bool {

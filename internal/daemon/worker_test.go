@@ -1014,6 +1014,7 @@ type sessionStreamingTestAgent struct {
 	streamLine string
 	sessionCLI string
 	sessionID  string
+	resumeErr  error
 	state      *sessionStreamingTestAgentState
 }
 
@@ -1056,6 +1057,55 @@ func (a *sessionStreamingTestAgent) WithSessionID(sessionID string) agent.Agent 
 	clone := *a
 	clone.sessionID = sessionID
 	return &clone
+}
+
+func (a *sessionStreamingTestAgent) CheckSessionResume(sessionID, dir string) error {
+	return a.resumeErr
+}
+
+func TestProcessJob_UnresumableSessionStartsFresh(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		resumeErr  error
+		wantResume bool
+	}{
+		{name: "unresumable", resumeErr: errors.New("recorded in another directory")},
+		{name: "resumable", wantResume: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tcxt := newWorkerTestContext(t, 1)
+			sha := testutil.GetHeadSHA(t, tcxt.TmpDir)
+			agentName := "session-precheck-" + tc.name
+			state := &sessionStreamingTestAgentState{}
+			agent.RegisterForTest(t, &sessionStreamingTestAgent{name: agentName, sessionCLI: "precheck", resumeErr: tc.resumeErr, state: state})
+
+			job := tcxt.createJobWithAgent(t, sha, agentName)
+			_, err := tcxt.DB.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='old-session', session_cli='precheck', session_resumed=1 WHERE id=?`, job.ID)
+			require.NoError(t, err)
+			claimed, err := tcxt.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.Equal(t, "old-session", claimed.SessionID)
+			tcxt.Pool.processJob(testWorkerID, claimed)
+
+			updated := tcxt.assertJobStatus(t, job.ID, storage.JobStatusDone)
+			state.mu.Lock()
+			observed := state.observedSession
+			state.mu.Unlock()
+			var resumed bool
+			require.NoError(t, tcxt.DB.QueryRowContext(t.Context(), `SELECT session_resumed FROM review_jobs WHERE id=?`, job.ID).Scan(&resumed))
+			if tc.wantResume {
+				assert.Equal(t, "old-session", observed)
+				assert.Equal(t, "old-session", updated.SessionID)
+				assert.True(t, resumed)
+				return
+			}
+			assert.Empty(t, observed, "an unresumable session must not reach the agent")
+			assert.Empty(t, updated.SessionID)
+			assert.False(t, resumed)
+		})
+	}
 }
 
 func TestProcessJob_CapturesSessionID(t *testing.T) {

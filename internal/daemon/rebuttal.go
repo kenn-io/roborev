@@ -60,6 +60,15 @@ func rebuttalAgent(job *storage.ReviewJob, cfg *config.Config) (agent.Agent, err
 	if job.WorktreePath != "" && !gitpkg.ValidateWorktreeForRepo(job.WorktreePath, job.RepoPath) {
 		return nil, fmt.Errorf("original review worktree is no longer available")
 	}
+	if checker, ok := a.(agent.SessionResumeChecker); ok {
+		dir := job.RepoPath
+		if job.WorktreePath != "" {
+			dir = job.WorktreePath
+		}
+		if err := checker.CheckSessionResume(job.SessionID, dir); err != nil {
+			return nil, fmt.Errorf("agent %s cannot resume the review session here (%w); cannot re-evaluate in the original session", job.Agent, err)
+		}
+	}
 	return a, nil
 }
 

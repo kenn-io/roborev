@@ -1223,7 +1223,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		}
 		implementationPrompt = prepared.Prompt
 	}
-	currentAgent, resuming := tracker.NextAgent()
+	currentAgent, resuming := tracker.NextAgent(repoRoot)
 
 	if !opts.quiet {
 		if resuming {
@@ -1554,7 +1554,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			batchJobIDs[j] = e.jobID
 		}
 
-		currentAgent, resuming := tracker.NextAgent()
+		currentAgent, resuming := tracker.NextAgent(roots.worktreeRoot)
 
 		if !opts.quiet {
 			cmd.Printf("\n=== Batch %d/%d (jobs %s) ===\n\n", i+1, len(batches), formatJobIDs(batchJobIDs))

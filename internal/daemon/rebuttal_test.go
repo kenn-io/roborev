@@ -430,8 +430,14 @@ func TestRebuttalJobCarriesSessionCLI(t *testing.T) {
 	binDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	store := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", store)
 	s, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
+	sessionDir := filepath.Join(store, "sessions", "--encoded--")
+	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
+	header := fmt.Sprintf(`{"type":"session","version":3,"id":"original-session","cwd":%q}`+"\n", repo.RootPath)
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "2026-01-02T03-04-05-000Z_original-session.jsonl"), []byte(header), 0o644))
 	parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='original-session', session_cli='omp' WHERE id=?`, parent.ID)
 	require.NoError(t, err)
@@ -494,4 +500,51 @@ func TestRebuttalRefusesSessionWithoutCLIRecord(t *testing.T) {
 		assert.Contains(t, stored.Error, "session record")
 		assert.NoFileExists(t, argsLog, "omp must not run a review for the failed rebuttal")
 	})
+}
+
+// omp resumes a session only in the directory that recorded it, so a rebuttal
+// whose session is missing or recorded elsewhere is refused at enqueue, before
+// the explanation is saved.
+func TestRebuttalChecksOmpSessionResumable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires shell fixture")
+	}
+	testenv.SetDataDir(t)
+	store := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", store)
+	t.Cleanup(testutil.MockBinaryInPath(t, "omp", "#!/bin/sh\nexit 0\n"))
+	s, db, _ := newTestServer(t)
+	repo := testutil.CreateTestRepo(t, db)
+	sessionDir := filepath.Join(store, "sessions", "--encoded--")
+	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
+	writeSession := func(id, cwd string) {
+		header := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"cwd":%q}`+"\n", id, cwd)
+		require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "2026-01-02T03-04-05-000Z_"+id+".jsonl"), []byte(header), 0o644))
+	}
+	writeSession("here-session", repo.RootPath)
+	writeSession("elsewhere-session", t.TempDir())
+
+	for _, tc := range []struct {
+		session string
+		status  int
+	}{
+		{"here-session", http.StatusCreated},
+		{"elsewhere-session", http.StatusBadRequest},
+		{"missing-session", http.StatusBadRequest},
+	} {
+		t.Run(tc.session, func(t *testing.T) {
+			parent := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "omp", "The guard is missing.")
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id=?, session_cli='omp' WHERE id=?`, tc.session, parent.ID)
+			require.NoError(t, err)
+			body := fmt.Appendf(nil, `{"job_id":%d,"finding":"The guard is missing.","comment":"The caller checks it.","commenter":"operator"}`, parent.ID)
+			rr := serveHuma(t, s, http.MethodPost, "/api/rebuttal", body)
+			require.Equal(t, tc.status, rr.Code, rr.Body.String())
+			comments, err := db.GetCommentsForJob(parent.ID)
+			require.NoError(t, err)
+			if tc.status == http.StatusBadRequest {
+				assert.Contains(t, rr.Body.String(), "cannot resume the review session here")
+				assert.Empty(t, comments, "the explanation must not be saved")
+			}
+		})
+	}
 }

@@ -136,15 +136,42 @@ func ompResumeArgs(sessionID, workDir string) []string {
 	if sessionID == "" {
 		return nil
 	}
+	path, err := ompSessionFile(sessionID, workDir)
+	if err != nil {
+		return nil
+	}
+	return []string{"--resume", path}
+}
+
+// ompSessionFile returns the file of session sessionID in omp's default
+// session store when a run in workDir can resume it, and otherwise an error
+// saying why not.
+func ompSessionFile(sessionID, workDir string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(ompDataDir(), "sessions", "*", "*_"+sessionID+".jsonl"))
 	if err != nil || len(matches) == 0 {
-		return nil
+		return "", errors.New("the session is not in omp's default session store")
 	}
 	id, cwd := ompSessionHeader(matches[0])
-	if id != sessionID || cwd == "" || resolveOmpDir(cwd) != resolveOmpDir(workDir) {
-		return nil
+	switch {
+	case id != sessionID:
+		return "", errors.New("the session file has no matching session header")
+	case cwd == "":
+		return "", errors.New("the session header records no directory")
+	case resolveOmpDir(cwd) != resolveOmpDir(workDir):
+		return "", errors.New("the session was recorded in another directory")
 	}
-	return []string{"--resume", matches[0]}
+	return matches[0], nil
+}
+
+// CheckSessionResume reports why a run in dir cannot resume sessionID, or nil
+// when it can.
+func (a *OmpAgent) CheckSessionResume(sessionID, dir string) error {
+	workDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve omp working directory: %w", err)
+	}
+	_, err = ompSessionFile(sessionID, workDir)
+	return err
 }
 
 // resolveOmpDir returns dir with symlinks resolved, or cleaned when they
@@ -217,7 +244,8 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	// Only rebuttal assessments run read-only with a session id (planning
 	// clears it), and a fresh session would judge a finding it never produced.
 	if planningReadOnly(ctx) && a.SessionID != "" && len(resumeArgs) == 0 {
-		return "", errors.New("omp session cannot be resumed in this directory or was not found in omp's default session store; a rebuttal needs the original review conversation")
+		_, reason := ompSessionFile(a.SessionID, workDir)
+		return "", fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
 	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {

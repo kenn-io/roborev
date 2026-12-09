@@ -391,6 +391,21 @@ func TestOmpResumeArgs(t *testing.T) {
 	}
 }
 
+func TestOmpCheckSessionResume(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	workDir := t.TempDir()
+	writeOmpSession(t, root, "here", workDir)
+	writeOmpSession(t, root, "elsewhere", t.TempDir())
+	writeOmpSession(t, root, "nocwd", "")
+	a := NewOmpAgent("omp")
+
+	require.NoError(t, a.CheckSessionResume("here", workDir))
+	assert.ErrorContains(t, a.CheckSessionResume("elsewhere", workDir), "another directory")
+	assert.ErrorContains(t, a.CheckSessionResume("missing", workDir), "not in omp's default session store")
+	assert.ErrorContains(t, a.CheckSessionResume("nocwd", workDir), "no directory")
+}
+
 func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {
 	assert := assert.New(t)
 	orig := NewOmpAgent("omp-cmd").WithModel("anthropic/claude-sonnet-4-5").WithReasoning(ReasoningThorough).WithAgentic(true).(*OmpAgent)
@@ -478,6 +493,7 @@ func TestOmpReadOnlyReviewRequiresResumableSession(t *testing.T) {
 
 	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
 	require.ErrorContains(t, err, "omp session cannot be resumed")
+	require.ErrorContains(t, err, "not in omp's default session store")
 	// The mock CLI runs once at creation; a failing rebuttal starts no review run.
 	assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start without its session")
 

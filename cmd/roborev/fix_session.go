@@ -11,12 +11,13 @@ import (
 // calls within a single roborev fix run and produces the agent to
 // invoke next. See spec for full contract.
 type fixSessionTracker struct {
-	enabled bool        // --resume passed
-	base    agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
-	last    string      // most recent non-empty captured session ID
-	warned  bool        // emit "agent X doesn't support resume" only once
-	quiet   bool        // suppress warnings under --quiet
-	out     io.Writer   // where to write the unsupported-agent warning
+	enabled           bool        // --resume passed
+	base              agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
+	last              string      // most recent non-empty captured session ID
+	warned            bool        // emit "agent X doesn't support resume" only once
+	warnedUnresumable bool        // emit "agent X cannot resume session" only once
+	quiet             bool        // suppress warnings under --quiet
+	out               io.Writer   // where to write the unsupported-agent warning
 }
 
 // NextAgent returns the agent to use for the next invocation along
@@ -28,8 +29,11 @@ type fixSessionTracker struct {
 //  1. !enabled                        → (base, false)
 //  2. !SessionAgent                   → warn once (respect quiet); (base, false)
 //  3. last == ""                      → (base, false)
-//  4. otherwise                       → (sa.WithSessionID(last), true)
-func (t *fixSessionTracker) NextAgent() (agent.Agent, bool) {
+//  4. checker rejects last in dir     → warn once (respect quiet); (base, false)
+//  5. otherwise                       → (sa.WithSessionID(last), true)
+//
+// dir is the directory the next invocation runs in.
+func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool) {
 	if !t.enabled {
 		return t.base, false
 	}
@@ -48,6 +52,20 @@ func (t *fixSessionTracker) NextAgent() (agent.Agent, bool) {
 	}
 	if t.last == "" {
 		return t.base, false
+	}
+	if checker, ok := t.base.(agent.SessionResumeChecker); ok {
+		if err := checker.CheckSessionResume(t.last, dir); err != nil {
+			if !t.warnedUnresumable {
+				t.warnedUnresumable = true
+				if !t.quiet && t.out != nil {
+					fmt.Fprintf(t.out,
+						"Warning: %s cannot resume session %s here (%v); starting a fresh session\n",
+						t.base.Name(), shortSessionID(t.last), err,
+					)
+				}
+			}
+			return t.base, false
+		}
 	}
 	return sa.WithSessionID(t.last), true
 }
