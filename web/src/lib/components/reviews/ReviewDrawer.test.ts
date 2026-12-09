@@ -200,7 +200,7 @@ describe("ReviewDrawer", () => {
     render(ReviewDrawer);
 
     expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
-    const toggle = screen.getByText("Command", { selector: "summary" });
+    const toggle = screen.getByText("Command");
     const details = toggle.closest("details")!;
     expect(details.open).toBe(false);
     await fireEvent.click(toggle);
@@ -216,9 +216,7 @@ describe("ReviewDrawer", () => {
     render(ReviewDrawer);
 
     expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("Command", { selector: "summary" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Command")).not.toBeInTheDocument();
   });
 
   it("summarizes token usage instead of rendering the raw JSON blob", () => {

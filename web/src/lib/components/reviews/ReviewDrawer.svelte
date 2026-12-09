@@ -4,6 +4,7 @@
     BottomDock,
     Button,
     CopyCommand,
+    Disclosure,
     FitStages,
     IconButton,
     overlayScrollbars,
@@ -250,8 +251,7 @@
 
       {#if selectedJob?.command_line}
         {#key selectedJob.id}
-          <details class="command-line">
-            <summary>Command</summary>
+          <Disclosure class="command-line" variant="plain" title="Command">
             <div class="command-frame" bind:this={commandFrame}>
               <div
                 class="command-scroll"
@@ -260,7 +260,7 @@
                 <CopyCommand command={selectedJob.command_line} />
               </div>
             </div>
-          </details>
+          </Disclosure>
         {/key}
       {/if}
 
@@ -503,20 +503,8 @@
     white-space: nowrap;
   }
 
-  .command-line {
-    margin-top: 4px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary);
-  }
-
-  .command-line summary {
-    width: fit-content;
-    cursor: pointer;
-  }
-
   .command-frame {
     position: relative;
-    margin-top: 2px;
   }
 
   .command-scroll {
@@ -529,13 +517,13 @@
     border-radius: var(--radius-md);
   }
 
-  .command-line :global(.kit-copy-command) {
+  .command-scroll :global(.kit-copy-command) {
     border: 0;
     border-radius: 0;
     overflow: clip;
   }
 
-  .command-line :global(.kit-copy-command__status) {
+  .command-scroll :global(.kit-copy-command__status) {
     position: sticky;
     top: 0;
   }

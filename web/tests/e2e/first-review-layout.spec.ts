@@ -72,11 +72,30 @@ test("fits the first review command to its text", async ({ page }) => {
     }),
   );
   await openFirstReview(page, true);
-  const widths = await page
-    .locator(".first-review .kit-copy-command")
-    .evaluate((element) => ({
+  const command = page.locator(".first-review .kit-copy-command");
+  const sizes = await command.evaluate((element) => {
+    const row = element.querySelector(".kit-copy-command__row")!;
+    const text = row.querySelector(".kit-copy-command__text")!;
+    const status = row.querySelector(".kit-copy-command__status")!;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const box = getComputedStyle(element);
+    const rowStyle = getComputedStyle(row);
+    const chrome =
+      parseFloat(box.borderLeftWidth) +
+      parseFloat(box.borderRightWidth) +
+      parseFloat(rowStyle.paddingLeft) +
+      parseFloat(rowStyle.paddingRight) +
+      parseFloat(rowStyle.columnGap) +
+      status.getBoundingClientRect().width;
+    return {
       box: element.getBoundingClientRect().width,
-      parent: element.parentElement!.getBoundingClientRect().width,
-    }));
-  expect(widths.box).toBeLessThan(widths.parent / 2);
+      text: range.getBoundingClientRect().width,
+      chrome,
+      commandFont: box.fontSize,
+      leadInFont: getComputedStyle(element.previousElementSibling!).fontSize,
+    };
+  });
+  expect(sizes.box).toBeLessThanOrEqual(sizes.text + sizes.chrome + 1);
+  expect(sizes.commandFont).toBe(sizes.leadInFont);
 });

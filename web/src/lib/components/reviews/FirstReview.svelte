@@ -452,7 +452,7 @@
         To review the latest commit, run this in the repository on the computer
         hosting this page:
       </p>
-      <CopyCommand command="roborev review" />
+      <CopyCommand class="review-command" command="roborev review" />
     {/if}
     <nav class="docs" aria-label="Documentation">
       <a
@@ -1042,6 +1042,9 @@
   }
   .command code {
     overflow-wrap: anywhere;
+  }
+  .first-review :global(.review-command) {
+    font-size: var(--font-size-sm);
   }
   .agent-prompt {
     display: flex;
