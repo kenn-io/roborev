@@ -1128,3 +1128,50 @@ func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) 
 		})
 	}
 }
+
+func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
+	base := t.TempDir()
+	callerDir := filepath.Join(base, "worktree")
+	dataDir := filepath.Join(base, "data")
+	require.NoError(t, os.MkdirAll(callerDir, 0o755))
+	require.NoError(t, os.MkdirAll(dataDir, 0o700))
+
+	t.Chdir(callerDir)
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+
+	// Place a decoy token file in the caller's directory only; validation must
+	// resolve relative config paths from dataDir so startup validation cannot
+	// read a different file than runtime and config reloads.
+	validToken := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+	require.NoError(t, os.WriteFile(filepath.Join(callerDir, "web-token"), []byte(validToken), 0o600))
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[web]\nauth_token_file = \"web-token\"\n"), 0o600))
+
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{
+		"--db", filepath.Join(dataDir, "reviews.db"),
+		"--config", configPath,
+		"--addr", "127.0.0.1:0",
+	})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "web-token")
+
+	// Once the token file exists in dataDir, validation succeeds from the same
+	// working directory the running daemon uses.
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "web-token"), []byte(validToken), 0o600))
+	stop := errors.New("stop after config validation")
+	origOpenSearch := openDaemonSearchIndex
+	t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })
+	openDaemonSearchIndex = func(context.Context, string) (*searchindex.Index, error) {
+		return nil, stop
+	}
+
+	cmd = daemonRunCmd()
+	cmd.SetArgs([]string{
+		"--db", filepath.Join(dataDir, "reviews.db"),
+		"--config", configPath,
+		"--addr", "127.0.0.1:0",
+	})
+	require.ErrorIs(t, cmd.Execute(), stop)
+}
