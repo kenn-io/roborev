@@ -3,12 +3,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -519,4 +522,67 @@ func TestRunFix_QuietSuppressesResumeAndUnsupportedWarnings(t *testing.T) {
 	assert.Equal(t, 2, stub.calls, "both jobs should reach the agent")
 	assert.NotContains(t, out, "does not support session resume")
 	assert.NotContains(t, out, "Resuming session")
+}
+
+// unresumableTestAgent is the test agent with a resume check that always fails.
+type unresumableTestAgent struct{ *agent.TestAgent }
+
+func (a unresumableTestAgent) CheckSessionResume(id, dir string) error {
+	return errors.New("recorded in another directory")
+}
+
+func TestRunFix_ResumeWarningPrintsInsideTheBatchItAffects(t *testing.T) {
+	withFreshTestAgent(t)
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+
+	jobs := []storage.ReviewJob{
+		{ID: 31, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+		{ID: 32, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+	}
+	_ = newMockDaemonBuilder(t).
+		WithJobs(jobs).
+		WithReview(31, "Issue 1").
+		WithReview(32, "Issue 2").
+		Build()
+
+	// The CLI sends Printf output to stderr and the tracker's to stdout; a
+	// shared buffer shows the order a terminal would.
+	var combined bytes.Buffer
+	chdirMutex.Lock()
+	oldWd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(repo.Dir))
+	defer func() {
+		require.NoError(t, os.Chdir(oldWd))
+		chdirMutex.Unlock()
+	}()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = w, w
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+
+	opts := fixOptions{agentName: "test", resume: true}
+	base, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "test"})
+	require.NoError(t, err)
+	tracker := &fixSessionTracker{
+		enabled: true,
+		base:    unresumableTestAgent{base.(*agent.TestAgent)},
+		out:     cmd.OutOrStdout(),
+	}
+	runErr := runFixBatch(cmd, []int64{31, 32}, "", false, false, false, 1, opts, tracker)
+	os.Stdout, os.Stderr = oldOut, oldErr
+	require.NoError(t, w.Close())
+	_, err = io.Copy(&combined, r)
+	require.NoError(t, err)
+	require.NoError(t, runErr)
+
+	out := combined.String()
+	header2 := strings.Index(out, "=== Batch 2/2")
+	warning := strings.Index(out, "cannot resume session")
+	require.NotEqual(t, -1, header2, out)
+	require.NotEqual(t, -1, warning, out)
+	assert.Greater(t, warning, header2, "warning must follow the header of the batch it affects:\n%s", out)
+	assert.Less(t, warning, strings.Index(out, "Job 32 findings"), out)
 }
