@@ -619,7 +619,12 @@ func renderAgentSkill(spec agentSpec, content []byte) []byte {
 	text := string(content)
 	name, _ := parseFrontmatter(content)
 	text = strings.ReplaceAll(text, ", plugin\n`$roborev:"+name+"`, or structured Codex skill selection", ", or explicit skill selection")
-	text = strings.ReplaceAll(text, "$roborev", "/roborev")
+	invocation := "/roborev"
+	if spec.agent == AgentOmp {
+		// omp invokes skills as /skill:<name>.
+		invocation = "/skill:roborev"
+	}
+	text = strings.ReplaceAll(text, "$roborev", invocation)
 	text = strings.ReplaceAll(text, "`sandbox_permissions: \"require_escalated\"`", "the agent's supported sandbox escalation mechanism")
 	return []byte(text)
 }

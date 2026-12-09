@@ -1462,3 +1462,22 @@ func TestStatusForAgentMode(t *testing.T) {
 	assert.Contains(t, status.Skills, "roborev-review")
 	assert.Equal(t, SkillOutdated, status.Skills["roborev-review"])
 }
+
+func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
+	render := func(agent Agent) string {
+		spec, ok := lookupAgent(agent)
+		require.True(t, ok)
+		embedded, err := embeddedSkillsForAgent(spec)
+		require.NoError(t, err)
+		var out strings.Builder
+		for _, skill := range embedded {
+			out.Write(skill.Content)
+		}
+		return out.String()
+	}
+
+	omp := render(AgentOmp)
+	assert.Contains(t, omp, "/skill:roborev-fix")
+	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	assert.Contains(t, render(AgentQwen), "/roborev-fix")
+}
