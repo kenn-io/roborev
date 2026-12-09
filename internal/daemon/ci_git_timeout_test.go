@@ -120,7 +120,9 @@ func TestCIGitFetchCancelsStalledRemote(t *testing.T) {
 	require.True(t, reachedRemote, "git fetch exited before contacting remote: %v", earlyErr)
 	cancel()
 
-	require.Error(t, <-errCh)
+	err := <-errCh
+	require.Error(t, err)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 	<-canceled
 }
 
