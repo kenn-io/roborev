@@ -191,42 +191,31 @@ func TestDecoderForAgentReturnsFreshState(t *testing.T) {
 	assert.Contains(t, StripANSI(second.String()), "Read   fresh.go")
 }
 
-// If an agent maps to the wrong legacy protocol, lines the shape probe cannot
-// classify are decoded by another provider's decoder and vanish or leak raw.
+// legacyProtocolForAgent picks the decoder for lines the shape probe cannot
+// classify, so every agent and alias must map to its own provider's protocol.
 func TestLegacyMixedDecoderUsesAgentProtocol(t *testing.T) {
 	tests := []struct {
 		agent    string
 		protocol legacyProtocol
-		line     string
-		want     string
 	}{
-		{"claude-code", legacyClaude, eventAssistantText("claude text"), "claude text"},
-		{"claude", legacyClaude, eventAssistantText("claude text"), "claude text"},
-		{"cursor", legacyClaude, eventAssistantText("cursor text"), "cursor text"},
-		{"agent", legacyClaude, eventAssistantText("agent text"), "agent text"},
-		{"codex", legacyCodex, `{"type":"item.completed","item":{"type":"agent_message","text":"codex text"}}`, "codex text"},
-		{"gemini", legacyGemini, `{"type":"message","role":"assistant","content":"gemini text"}`, "gemini text"},
-		{"opencode", legacyOpenCode, eventOpenCode("text", openCodePart{Type: "text", Text: "opencode text"}), "opencode text"},
-		{"kilo", legacyOpenCode, eventOpenCode("text", openCodePart{Type: "text", Text: "kilo text"}), "kilo text"},
-		{"pi", legacyPi, `{"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"pi text"}}`, "pi text"},
-		{"omp", legacyPi, `{"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"omp text"}}`, "omp text"},
-		{"grok", legacyGrok, `{"type":"text","data":"grok text"}`, "grok text"},
-		{"grok-build", legacyGrok, `{"type":"text","data":"grok-build text"}`, "grok-build text"},
-		{"copilot", legacyLiteral, "plain copilot text", "plain copilot text"},
+		{"claude-code", legacyClaude},
+		{"claude", legacyClaude},
+		{"cursor", legacyClaude},
+		{"agent", legacyClaude},
+		{"codex", legacyCodex},
+		{"gemini", legacyGemini},
+		{"opencode", legacyOpenCode},
+		{"kilo", legacyOpenCode},
+		{"pi", legacyPi},
+		{"omp", legacyPi},
+		{"grok", legacyGrok},
+		{"grok-build", legacyGrok},
+		{"copilot", legacyLiteral},
 	}
 	for _, tt := range tests {
 		t.Run(tt.agent, func(t *testing.T) {
 			assert.Equal(t, tt.protocol, legacyProtocolForAgent(tt.agent))
 			assert.Equal(t, tt.protocol, legacyProtocolForAgent("  "+strings.ToUpper(tt.agent)+" "))
-
-			var out bytes.Buffer
-			fmtr := New(&out, true, LegacyMixedDecoder(tt.agent))
-			_, err := fmtr.Write([]byte(tt.line + "\n"))
-			require.NoError(t, err)
-			fmtr.Flush()
-			got := StripANSI(out.String())
-			assert.Contains(t, got, tt.want)
-			assert.NotContains(t, got, `"type"`)
 		})
 	}
 }

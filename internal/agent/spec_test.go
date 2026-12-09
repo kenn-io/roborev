@@ -47,9 +47,32 @@ func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
 		"acp":         agentname.FormatLiteral,
 		"test":        agentname.FormatLiteral,
 	}
+	wantUsage := map[string]agentname.UsageSchema{
+		"claude-code": agentname.UsageSchemaClaude,
+		"cursor":      agentname.UsageSchemaNone,
+		"gemini":      agentname.UsageSchemaNone,
+		"codex":       agentname.UsageSchemaCodex,
+		"opencode":    agentname.UsageSchemaNone,
+		"kilo":        agentname.UsageSchemaNone,
+		"pi":          agentname.UsageSchemaPi,
+		"omp":         agentname.UsageSchemaPi,
+		"grok":        agentname.UsageSchemaNone,
+		"copilot":     agentname.UsageSchemaNone,
+		"kiro":        agentname.UsageSchemaNone,
+		"droid":       agentname.UsageSchemaNone,
+		"muse":        agentname.UsageSchemaNone,
+		"acp":         agentname.UsageSchemaNone,
+		"test":        agentname.UsageSchemaNone,
+	}
 	for _, spec := range allAgentSpecs {
 		want, decided := wantFormat[spec.Name]
 		require.True(t, decided, "agent spec %s needs a stream format decision", spec.Name)
+		wantSchema, decided := wantUsage[spec.Name]
+		require.True(t, decided, "agent spec %s needs a usage schema decision", spec.Name)
+		assert.Equal(t, wantSchema, agentname.UsageSchemaOf(spec.Name), spec.Name)
+		for _, alias := range spec.Aliases {
+			assert.Equal(t, wantSchema, agentname.UsageSchemaOf(alias), alias)
+		}
 		assert.Equal(t, want, agentname.FormatOf(spec.Name), spec.Name)
 		assert.Equal(t, want != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
 		for _, alias := range spec.Aliases {
