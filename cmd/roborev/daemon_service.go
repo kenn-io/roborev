@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -116,6 +117,11 @@ var (
 	serviceRestartCommand = "systemctl --user restart"
 	serviceStartCommand   = "systemctl --user start"
 	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
+	// unitRunsRoborev reports whether explicit restart treats a unit as
+	// roborev's own: a daemon below its main process is its wrapper child, and
+	// a failed lookup of the unit stops the restart. Other units own only a
+	// daemon confirmed as their main process.
+	unitRunsRoborev = func(string) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")
 
@@ -426,19 +432,28 @@ func restartService(ctx context.Context, discover func() ([]*daemon.RuntimeInfo,
 			return nil, nil, release, fmt.Errorf("daemon exited during restart; run it again: %w", err)
 		}
 		if err != nil {
+			var managed *managedRecoveryError
+			if errors.As(err, &managed) && managed.unit != "unknown" && !unitRunsRoborev(managed.unit) {
+				// A failed lookup returns no owner, so it cannot tell this unit
+				// from the terminal or agent session that started the daemon.
+				continue
+			}
 			return nil, nil, release, err
 		}
-		if candidate == nil {
+		if candidate == nil || (candidate.mainPID != info.PID && !unitRunsRoborev(candidate.unit)) {
 			continue
 		}
 		if reason := candidate.keepReason(info.PID); reason != "" {
 			hint := fmt.Sprintf("run %s %s", serviceRestartCommand, candidate.unit)
+			if strings.HasSuffix(reason, hint) {
+				return nil, nil, release, errors.New(reason)
+			}
 			return nil, nil, release, fmt.Errorf("%s; %s", reason, hint)
 		}
 		owner = candidate
 	}
 	if liveCount > 1 && owner != nil {
-		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each job", liveCount)
+		return nil, nil, release, fmt.Errorf("found %d live daemons including a service-owned daemon; stop the others or restart through each %s", liveCount, serviceDescription)
 	}
 	return owner, runtimes, release, nil
 }

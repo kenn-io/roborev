@@ -844,10 +844,12 @@ Requires confirmation before making changes (use --yes to skip).
 Dev builds are not replaced by default. Use --force to install the latest
 official release over a dev build.
 
-Use --no-restart when daemon lifecycle is managed externally, such as by
-systemd or launchd. On macOS, an owned LaunchAgent daemon restarts through its
-job automatically. Use --no-restart to install when the daemon is a wrapper
-child, belongs to another installation, or its job is unreadable.`,
+Use --no-restart when daemon lifecycle is managed externally. On macOS, an
+owned LaunchAgent daemon restarts through its job automatically; on Linux, a
+daemon owned by a systemd user service restarts through its unit. Use
+--no-restart to install when the daemon is a wrapper child, belongs to another
+installation, its unit type cannot be restarted safely, or its job or unit is
+unreadable.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			policy, err := parseRunningReviewPolicy(runningPolicy)
 			if err != nil {

@@ -56,6 +56,7 @@ func stubServiceRecovery(t *testing.T) {
 	oldDiscovery, oldEnsure, oldDetached := getAnyRunningDaemonForStart, startDaemonForEnsure, startDaemonDetached
 	oldPause := pendingStartPause
 	oldRestart, oldCommand, oldIdentity := restartThroughService, serviceRestartCommand, cliExecutableInfo
+	oldUnitRule, oldDescription := unitRunsRoborev, serviceDescription
 	t.Cleanup(func() {
 		lifecycleOut, verbose = oldOut, oldVerbose
 		findDaemonService, serviceMainPID, startDaemonService, drainManagedDaemon = oldFind, oldMainPID, oldStart, oldDrain
@@ -63,6 +64,7 @@ func stubServiceRecovery(t *testing.T) {
 		getAnyRunningDaemonForStart, startDaemonForEnsure, startDaemonDetached = oldDiscovery, oldEnsure, oldDetached
 		pendingStartPause = oldPause
 		restartThroughService, serviceRestartCommand, cliExecutableInfo = oldRestart, oldCommand, oldIdentity
+		unitRunsRoborev, serviceDescription = oldUnitRule, oldDescription
 	})
 }
 

@@ -190,6 +190,16 @@ All notable changes to roborev, grouped by minor release.
     instead of reporting that every review was queued. See
     [Diagnosing Setup](/docs/commands/#diagnosing-setup).
 
+**Bug fixes**
+
+- On Linux, `roborev daemon restart` and `roborev update` restart a daemon owned
+    by a systemd user service through its unit, as macOS does with LaunchAgents.
+    Before, they started a separate daemon outside the unit that stopped when
+    the terminal or agent session that ran the command ended. For a unit they
+    cannot restart safely, they stop before shutdown and print the
+    `systemctl --user restart` command to run, or the lookup error when
+    `roborev.service` cannot be read.
+
 ## 0.77.0
 
 <small>2026-12-01</small>
