@@ -358,6 +358,19 @@ test.describe("recorded command in the Prompt tab", () => {
       await expect(
         commandFrame.locator('.kit-scrollbar--y[data-visible="true"]'),
       ).toBeVisible();
+
+      const handle = drawer.getByRole("separator");
+      await handle.focus();
+      for (let step = 0; step < 12; step++) await handle.press("ArrowUp");
+      await expect
+        .poll(async () => (await drawer.boundingBox())?.height)
+        .toBeGreaterThanOrEqual(0.8 * 640 - 1);
+      expect((await commandFrame.boundingBox())?.height).toBeLessThanOrEqual(
+        0.4 * 640,
+      );
+      expect(
+        (await drawer.locator(".prompt-frame").boundingBox())?.height,
+      ).toBeGreaterThanOrEqual(40);
     },
   );
 });

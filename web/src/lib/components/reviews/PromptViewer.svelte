@@ -31,13 +31,14 @@
 </div>
 
 <style>
-  /* A long command scrolls inside its row once the prompt frame reaches its minimum height. */
+  /* A long command scrolls inside its row past 40% of the viewport, or once the prompt frame reaches its minimum height. */
   .prompt-command-frame {
     position: relative;
     flex: 0 1 auto;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    max-height: 40dvh;
     overflow: clip;
   }
 
