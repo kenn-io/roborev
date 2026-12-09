@@ -250,8 +250,8 @@
 
       {#if selectedJob?.command_line}
         {#key selectedJob.id}
-          <div class="command-line">
-            <span>Command</span>
+          <details class="command-line">
+            <summary>Command</summary>
             <div class="command-frame" bind:this={commandFrame}>
               <div
                 class="command-scroll"
@@ -260,7 +260,7 @@
                 <CopyCommand command={selectedJob.command_line} />
               </div>
             </div>
-          </div>
+          </details>
         {/key}
       {/if}
 
@@ -504,29 +504,19 @@
   }
 
   .command-line {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
     margin-top: 4px;
     font-size: var(--font-size-xs);
     color: var(--text-secondary);
   }
 
-  .command-frame {
-    position: relative;
-    flex: 1;
-    min-width: 0;
+  .command-line summary {
+    width: fit-content;
+    cursor: pointer;
   }
 
-  @media (max-width: 480px) {
-    .command-line {
-      flex-wrap: wrap;
-      row-gap: 2px;
-    }
-
-    .command-frame {
-      flex-basis: 100%;
-    }
+  .command-frame {
+    position: relative;
+    margin-top: 2px;
   }
 
   .command-scroll {

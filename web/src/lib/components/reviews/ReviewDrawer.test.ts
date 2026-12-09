@@ -193,13 +193,18 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
-  it("shows reasoning and the recorded command on every tab", async () => {
+  it("keeps the recorded command collapsed on every tab", async () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";
     render(ReviewDrawer);
 
     expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
+    const toggle = screen.getByText("Command", { selector: "summary" });
+    const details = toggle.closest("details")!;
+    expect(details.open).toBe(false);
+    await fireEvent.click(toggle);
+    expect(details.open).toBe(true);
     const command = screen.getByRole("button", {
       name: `Copy command: ${state.commandLine}`,
     });
@@ -212,7 +217,7 @@ describe("ReviewDrawer", () => {
 
     expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /^Copy command:/ }),
+      screen.queryByText("Command", { selector: "summary" }),
     ).not.toBeInTheDocument();
   });
 

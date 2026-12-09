@@ -607,18 +607,31 @@ test.describe.serial("native review workspace", () => {
   });
 
   test(
-    "shows recorded commands in a local session",
+    "shows and copies recorded commands in a local session",
     { tag: "@local-session" },
-    async ({ page }) => {
+    async ({ page, context }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const command = "acp-agent --name beta\\ ";
+      await page.route("**/api/jobs?**", async (route) => {
+        const response = await route.fetch();
+        const result = await response.json();
+        for (const job of result.jobs ?? [])
+          if (job.id === 54) job.command_line = command;
+        await route.fulfill({ response, json: result });
+      });
       await openReview(page, 54);
       const drawer = page.getByRole("region", { name: "Review details" });
-      const command =
-        "codex exec --model fixture-large -c model_reasoning_effort=high";
       await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
       const commandBox = drawer.getByRole("button", {
-        name: `Copy command: ${command}`,
+        name: `Copy command: ${command.trimEnd()}`,
       });
+      await expect(commandBox).toBeHidden();
+      await drawer.getByText("Command", { exact: true }).click();
       await expect(commandBox).toBeVisible();
+      await commandBox.click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(command);
       await openReview(page, 55);
       await expect(drawer.locator(".command-line")).toHaveCount(0);
       await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
