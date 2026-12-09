@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -877,4 +879,299 @@ api_key_env = "VOYAGE_API_KEY"
 	assert.Contains(t, out, "unknown key(s)")
 	assert.Contains(t, out, "defualt_agent")
 	assert.NotContains(t, out, "unknown key(s) in "+cfgPath+" are ignored: defualt_agent, search.embeddings.api_key_env")
+}
+
+func assertSameDirectory(t *testing.T, expected, actual string) {
+	t.Helper()
+	wantInfo, err := os.Stat(expected)
+	require.NoError(t, err, "stat expected dir %q", expected)
+	gotInfo, err := os.Stat(actual)
+	require.NoError(t, err, "stat actual dir %q", actual)
+	assert.True(t, os.SameFile(wantInfo, gotInfo), "expected directory %q, got %q", expected, actual)
+}
+
+func envLookup(env []string, key string) (string, bool) {
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if (runtime.GOOS == "windows" && strings.EqualFold(k, key)) || k == key {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func TestStartDaemonSetsNeutralWorkingDirectory(t *testing.T) {
+	base := t.TempDir()
+	callerDir := filepath.Join(base, "worktree")
+	dataDir := filepath.Join(base, "data")
+	require.NoError(t, os.MkdirAll(callerDir, 0o755))
+
+	t.Chdir(callerDir)
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	t.Setenv("GIT_DIR", filepath.Join(callerDir, ".git"))
+
+	oldGet, oldStart := getAnyRunningDaemonForStart, startDaemonDetached
+	t.Cleanup(func() { getAnyRunningDaemonForStart, startDaemonDetached = oldGet, oldStart })
+
+	var captured detachedDaemonOptions
+	spawned := false
+	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		if spawned {
+			return &daemon.RuntimeInfo{PID: os.Getpid()}, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		captured = opts
+		spawned = true
+		return nil
+	}
+
+	require.NoError(t, startDaemon())
+	assert := assert.New(t)
+	assert.True(filepath.IsAbs(captured.Dir), "daemon working dir %q must be absolute", captured.Dir)
+	assertSameDirectory(t, dataDir, captured.Dir)
+	_, hasGitDir := envLookup(captured.Env, "GIT_DIR")
+	assert.False(hasGitDir, "GIT_DIR must be stripped from detached daemon env")
+	envDataDir, hasDataDir := envLookup(captured.Env, "ROBOREV_DATA_DIR")
+	require.True(t, hasDataDir)
+	assertSameDirectory(t, dataDir, envDataDir)
+}
+
+func TestStartUpdatedDaemonSetsNeutralWorkingDirectory(t *testing.T) {
+	base := t.TempDir()
+	callerDir := filepath.Join(base, "worktree")
+	dataDir := filepath.Join(base, "data")
+	binDir := filepath.Join(base, "bin")
+	require.NoError(t, os.MkdirAll(callerDir, 0o755))
+
+	t.Chdir(callerDir)
+	t.Setenv("ROBOREV_DATA_DIR", filepath.Join("..", "data"))
+	t.Setenv("GIT_WORK_TREE", callerDir)
+
+	oldStart := startDaemonDetached
+	t.Cleanup(func() { startDaemonDetached = oldStart })
+	var captured detachedDaemonOptions
+	startDaemonDetached = func(_ context.Context, opts detachedDaemonOptions) error {
+		captured = opts
+		return nil
+	}
+
+	require.NoError(t, startUpdatedDaemon(binDir))
+	wantExe := filepath.Join(binDir, "roborev")
+	if runtime.GOOS == "windows" {
+		wantExe += ".exe"
+	}
+	assert := assert.New(t)
+	assert.Equal(wantExe, captured.Executable)
+	assert.Equal([]string{"daemon", "run"}, captured.Args)
+	assert.True(filepath.IsAbs(captured.Dir), "updated daemon working dir %q must be absolute", captured.Dir)
+	assertSameDirectory(t, dataDir, captured.Dir)
+	_, hasGitWorkTree := envLookup(captured.Env, "GIT_WORK_TREE")
+	assert.False(hasGitWorkTree, "GIT_WORK_TREE must be stripped from updated daemon env")
+	envDataDir, hasDataDir := envLookup(captured.Env, "ROBOREV_DATA_DIR")
+	require.True(t, hasDataDir)
+	assert.True(filepath.IsAbs(envDataDir))
+	assertSameDirectory(t, dataDir, envDataDir)
+}
+
+func TestStartDetachedDaemonUsesRequestedWorkingDirectory(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	base := t.TempDir()
+	callerDir := filepath.Join(base, "worktree")
+	targetDir := filepath.Join(base, "data")
+	require.NoError(t, os.MkdirAll(callerDir, 0o755))
+	require.NoError(t, os.MkdirAll(targetDir, 0o700))
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	origDir, err := os.Getwd()
+	require.NoError(t, err)
+	t.Chdir(callerDir)
+
+	exited := make(chan error, 1)
+	env := append(os.Environ(), "ROBOREV_TEST_DETACHED_CWD_ADDR="+ln.Addr().String())
+	err = startDetachedDaemon(t.Context(), detachedDaemonOptions{
+		Executable: exe,
+		Dir:        targetDir,
+		Env:        env,
+		Exited:     func(err error) { exited <- err },
+	})
+	require.NoError(t, err)
+
+	// Leave callerDir in the parent so only a leaked cwd handle in the
+	// detached child could keep callerDir locked on Windows.
+	require.NoError(t, os.Chdir(origDir))
+
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptResult, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		accepted <- acceptResult{conn: conn, err: acceptErr}
+	}()
+
+	var (
+		conn       net.Conn
+		connectErr error
+		joined     bool
+	)
+	select {
+	case res := <-accepted:
+		conn, connectErr = res.conn, res.err
+	case exitErr := <-exited:
+		joined = true
+		connectErr = fmt.Errorf("detached child exited before connecting: %w", exitErr)
+	case <-time.After(15 * time.Second):
+		connectErr = errors.New("timed out waiting for detached child to connect")
+	}
+	require.NoError(t, connectErr)
+	t.Cleanup(func() {
+		_ = conn.Close()
+		if !joined {
+			select {
+			case <-exited:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	childWD := strings.TrimSpace(line)
+	assertSameDirectory(t, targetDir, childWD)
+
+	// The detached child is still blocked reading from conn; removing
+	// callerDir must succeed even on Windows.
+	require.NoError(t, os.Remove(callerDir))
+	_, statErr := os.Stat(callerDir)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	require.NoError(t, conn.Close())
+	var waitErr error
+	select {
+	case waitErr = <-exited:
+		joined = true
+	case <-time.After(10 * time.Second):
+		waitErr = errors.New("timed out waiting for detached child to exit")
+	}
+	require.NoError(t, waitErr)
+}
+
+func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) {
+	for _, removeCaller := range []bool{true, false} {
+		name := "restores caller dir on return"
+		if removeCaller {
+			name = "allows removing caller dir while running"
+		}
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			callerDir := filepath.Join(base, "worktree")
+			dataDir := filepath.Join(base, "data")
+			require.NoError(t, os.MkdirAll(callerDir, 0o755))
+			require.NoError(t, os.MkdirAll(dataDir, 0o700))
+
+			t.Chdir(callerDir)
+
+			relDataDir := filepath.Join("..", "data")
+			relConfigPath := filepath.Join(relDataDir, "config.toml")
+			relDBPath := filepath.Join(relDataDir, "custom.db")
+			require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte("max_workers = 1\n"), 0o600))
+			t.Setenv("ROBOREV_DATA_DIR", relDataDir)
+
+			stop := errors.New("stop after daemon working directory switch")
+			origOpenSearch := openDaemonSearchIndex
+			t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })
+			var observedWD string
+			var observedDBPath string
+			openDaemonSearchIndex = func(_ context.Context, path string) (*searchindex.Index, error) {
+				var wdErr error
+				observedWD, wdErr = os.Getwd()
+				require.NoError(t, wdErr)
+				observedDBPath = path
+				if removeCaller {
+					// On Windows this fails if daemon run still holds callerDir as cwd.
+					require.NoError(t, os.Remove(callerDir))
+				}
+				return nil, stop
+			}
+
+			cmd := daemonRunCmd()
+			cmd.SetArgs([]string{
+				"--db", relDBPath,
+				"--config", relConfigPath,
+				"--addr", "127.0.0.1:0",
+			})
+			require.ErrorIs(t, cmd.Execute(), stop)
+
+			assertSameDirectory(t, dataDir, observedWD)
+			assert.True(t, filepath.IsAbs(observedDBPath), "search sidecar path %q should come from absolute db path", observedDBPath)
+			assert.FileExists(t, filepath.Join(dataDir, "custom.db"))
+			if removeCaller {
+				_, statErr := os.Stat(callerDir)
+				require.ErrorIs(t, statErr, os.ErrNotExist)
+			} else {
+				afterWD, wdErr := os.Getwd()
+				require.NoError(t, wdErr)
+				assertSameDirectory(t, callerDir, afterWD)
+			}
+		})
+	}
+}
+
+func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
+	base := t.TempDir()
+	callerDir := filepath.Join(base, "worktree")
+	dataDir := filepath.Join(base, "data")
+	require.NoError(t, os.MkdirAll(callerDir, 0o755))
+	require.NoError(t, os.MkdirAll(dataDir, 0o700))
+
+	t.Chdir(callerDir)
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+
+	// Place a decoy token file in the caller's directory only; validation must
+	// resolve relative config paths from dataDir so startup validation cannot
+	// read a different file than runtime and config reloads.
+	validToken := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+	require.NoError(t, os.WriteFile(filepath.Join(callerDir, "web-token"), []byte(validToken), 0o600))
+	configPath := filepath.Join(dataDir, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[web]\nauth_token_file = \"web-token\"\n"), 0o600))
+
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{
+		"--db", filepath.Join(dataDir, "reviews.db"),
+		"--config", configPath,
+		"--addr", "127.0.0.1:0",
+	})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "web-token")
+
+	// Once the token file exists in dataDir, validation succeeds from the same
+	// working directory the running daemon uses.
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "web-token"), []byte(validToken), 0o600))
+	stop := errors.New("stop after config validation")
+	origOpenSearch := openDaemonSearchIndex
+	t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })
+	openDaemonSearchIndex = func(context.Context, string) (*searchindex.Index, error) {
+		return nil, stop
+	}
+
+	cmd = daemonRunCmd()
+	cmd.SetArgs([]string{
+		"--db", filepath.Join(dataDir, "reviews.db"),
+		"--config", configPath,
+		"--addr", "127.0.0.1:0",
+	})
+	require.ErrorIs(t, cmd.Execute(), stop)
 }
