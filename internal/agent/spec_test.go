@@ -40,9 +40,16 @@ func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
 		"pi":          agentname.FormatPi,
 		"omp":         agentname.FormatPi,
 		"grok":        agentname.FormatGrok,
+		"copilot":     agentname.FormatLiteral,
+		"kiro":        agentname.FormatLiteral,
+		"droid":       agentname.FormatLiteral,
+		"muse":        agentname.FormatLiteral,
+		"acp":         agentname.FormatLiteral,
+		"test":        agentname.FormatLiteral,
 	}
 	for _, spec := range allAgentSpecs {
-		want := wantFormat[spec.Name]
+		want, decided := wantFormat[spec.Name]
+		require.True(t, decided, "agent spec %s needs a stream format decision", spec.Name)
 		assert.Equal(t, want, agentname.FormatOf(spec.Name), spec.Name)
 		assert.Equal(t, want != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
 		for _, alias := range spec.Aliases {

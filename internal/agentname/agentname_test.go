@@ -1,9 +1,11 @@
 package agentname
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStreamProfiles(t *testing.T) {
@@ -43,6 +45,10 @@ func TestStreamProfiles(t *testing.T) {
 
 func TestStreamProfilesAreKeyedByCanonicalNames(t *testing.T) {
 	for name := range streamProfiles {
+		canonical, builtIn := BuiltIn(name)
+		require.True(t, builtIn, "profile key %q is not a built-in agent name", name)
+		assert.Equal(t, name, canonical)
 		assert.Equal(t, name, Canonical(name))
+		assert.Equal(t, strings.ToLower(name), name)
 	}
 }

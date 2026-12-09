@@ -245,3 +245,18 @@ func TestParseJobLogUsageFileReadsTheLogOwnersFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, usage)
 }
+
+// Pi and omp job logs hold usage in the codex event shape; routing them to the
+// schema parser would drop it.
+func TestParseJobLogUsageFileReadsPiAndOmpLogsAsCodexEvents(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "job.log")
+	require.NoError(t, os.WriteFile(log, []byte(
+		`{"type":"turn.completed","thread_id":"thread-p","usage":{"input_tokens":9,"output_tokens":8}}`+"\n"), 0o600))
+	for _, agent := range []string{"pi", "omp"} {
+		usage, err := ParseJobLogUsageFile(agent, log)
+		require.NoError(t, err, agent)
+		require.NotNil(t, usage, agent)
+		assert.Equal(t, int64(8), usage.OutputTokens, agent)
+		assert.Equal(t, "thread-p", usage.ThreadID, agent)
+	}
+}
