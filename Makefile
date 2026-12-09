@@ -210,7 +210,7 @@ test-codex-skill-eval:
 	ROBOREV_RUN_CODEX_SKILL_EVAL=1 ROBOREV_CODEX_SKILL_EVAL_MODELS="$(CODEX_SKILL_EVAL_MODELS)" go test -tags=codexeval ./internal/skills -run TestCodexSkillExplicitInvocation -count=1 -v
 
 test-review-quality-eval:
-	ROBOREV_RUN_QUALITY_EVAL=1 go test -tags=qualityeval ./internal/qualityeval -run '^TestReviewQualityEvaluation$$' -count=1 -v -timeout=0
+	ROBOREV_RUN_QUALITY_EVAL=1 go test ./internal/qualityeval -run '^TestReviewQualityEvaluation$$' -count=1 -v -timeout=0
 
 # Unit + slow integration tests (no postgres required)
 test-integration:

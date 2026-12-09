@@ -5,7 +5,6 @@ run:
   build-tags:
     - postgres
     - growth
-    - qualityeval
 linters:
   default: none
   enable:

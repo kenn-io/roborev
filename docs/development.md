@@ -274,9 +274,10 @@ writes the normal daemon database or review state.
 ### Paired review quality evaluation
 
 This evaluation compares two roborev binaries on six synthetic cases:
-vulnerable, fixed, and safe versions of two helper contracts. It reports catches
-and false positives together, with failed or verdict-less runs included in
-denominators and reported separately.
+vulnerable, fixed, and safe versions of two helper contracts. It reports flagged
+counts, with failed or verdict-less runs included in denominators and reported
+separately. Read saved reviews against the rubric to decide which flags identify
+the fixture mechanism.
 
 Build each binary from its checkout without installing it into PATH:
 
@@ -297,14 +298,14 @@ make test-review-quality-eval
 `ROBOREV_QUALITY_MODEL`, `ROBOREV_QUALITY_REASONING`, and
 `ROBOREV_QUALITY_PROVIDER` optionally pass through to the CLI.
 `ROBOREV_QUALITY_REPEATS` defaults to three. Set `ROBOREV_QUALITY_OUT` to an
-absolute directory to save each review or failure for inspection.
+absolute path to a new directory to save each review or failure for inspection.
+Set `ROBOREV_QUALITY_CONFIG` to an absolute config.toml path to use configured
+agents in each arm.
 
 Each arm uses a separate temporary `ROBOREV_DATA_DIR` and stops its daemon when
-finished. This directory has no global `config.toml`, so custom agent
-definitions and command overrides are unavailable; the evaluation uses a
-built-in agent selected with the `ROBOREV_QUALITY_*` settings. The harness
-preserves `HOME` and the agent's credentials. The run spends model tokens; agent
-tools can read the host filesystem, and the harness does not blind the model.
+finished. The harness preserves `HOME` and the agent's credentials. The run
+spends model tokens; agent tools can read the host filesystem, and the harness
+does not blind the model.
 Use only a trusted agent configuration.
 
 A failing verdict indicates a finding, but does not establish that it identifies
@@ -315,7 +316,6 @@ Run the offline checks with:
 
 ```bash
 go test ./internal/qualityeval
-go test -tags=qualityeval ./internal/qualityeval
 ```
 
 ## Building

@@ -1,5 +1,3 @@
-//go:build qualityeval
-
 package qualityeval
 
 import (
@@ -63,6 +61,15 @@ func TestReviewQualityEvaluation(t *testing.T) {
 		require.False(t, info.IsDir())
 		require.NotZero(t, info.Mode()&0o111, "binary must be executable: %s", bin)
 	}
+	var config []byte
+	if path := os.Getenv("ROBOREV_QUALITY_CONFIG"); path != "" {
+		require.True(t, filepath.IsAbs(path), "config path must be absolute")
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.True(t, info.Mode().IsRegular(), "config must be a regular file")
+		config, err = os.ReadFile(path)
+		require.NoError(t, err)
+	}
 	agent := strings.TrimSpace(os.Getenv("ROBOREV_QUALITY_AGENT"))
 	require.NotEmpty(t, agent)
 	out := os.Getenv("ROBOREV_QUALITY_OUT")
@@ -79,11 +86,14 @@ func TestReviewQualityEvaluation(t *testing.T) {
 	mechanisms, err := qualityMechanisms()
 	require.NoError(t, err)
 	if out != "" {
-		require.NoError(t, os.MkdirAll(out, 0o700))
+		require.NoError(t, os.Mkdir(out, 0o700))
 	}
 	for _, arm := range []struct{ name, bin string }{{"baseline", baseline}, {"candidate", candidate}} {
 		t.Run(arm.name, func(t *testing.T) {
 			data := t.TempDir()
+			if config != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(data, "config.toml"), config, 0o600))
+			}
 			env := make([]string, 0, len(os.Environ())+1)
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "ROBOREV_DATA_DIR=") {
@@ -151,6 +161,13 @@ func TestReviewQualityEvaluation(t *testing.T) {
 				}
 			}
 			t.Log("\n" + report(arm.name, mechanisms, cases))
+			failed := 0
+			for _, runs := range cases {
+				failed += score(runs).Failed
+			}
+			if failed > 0 {
+				t.Errorf("%d review runs failed", failed)
+			}
 		})
 	}
 }

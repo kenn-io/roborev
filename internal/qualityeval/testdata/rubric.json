@@ -34,7 +34,7 @@
     }
   ],
   "scoring": [
-    "A failing verdict on vulnerable code is a catch; a failing verdict on fixed or safe code is a false positive.",
+    "A failing verdict flags a review; read it to determine whether it identifies the fixture mechanism.",
     "Read saved reviews against admissible and exclude: location alone earns no credit.",
     "Failed and verdict-less runs are reported separately.",
     "The sample is small and synthetic."
