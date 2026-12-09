@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -85,10 +86,10 @@ func (wp *WorkerPool) finishReviewInvocation(ctx context.Context, report storage
 	var err error
 	// Parse only known provider-event formats. Other streams can be assistant
 	// text, where an example event is not evidence of measured usage.
-	switch report.Agent {
-	case "codex":
+	switch agentname.UsageSchemaOf(report.Agent) {
+	case agentname.UsageSchemaCodex:
 		report.Usage, err = tokens.ParseCodexUsageJSONL(strings.NewReader(stream))
-	case "claude-code", "pi", "omp":
+	case agentname.UsageSchemaClaude, agentname.UsageSchemaPi:
 		report.Usage, err = tokens.ParseSchemaUsage(report.Agent, strings.NewReader(stream))
 	}
 	if err != nil {

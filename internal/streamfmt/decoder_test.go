@@ -28,6 +28,11 @@ func TestAgentUsesJSONL(t *testing.T) {
 	assert.False(t, AgentUsesJSONL("acp.opencode"))
 	assert.True(t, AgentUsesJSONL("codex"))
 	assert.True(t, AgentUsesJSONL("grok"))
+	assert.True(t, AgentUsesJSONL(" CODEX "))
+	assert.True(t, AgentUsesJSONL("Claude"))
+	assert.False(t, AgentUsesJSONL(""))
+	assert.False(t, AgentUsesJSONL("acp"))
+	assert.True(t, AgentUsesJSONL("agent"))
 }
 
 // If unknown-agent JSON is rendered as Markdown, diagnostic delimiters are
@@ -124,6 +129,18 @@ func TestDecoderAliasesRenderCompatibleProviders(t *testing.T) {
 			want: "kilo output",
 		},
 		{
+			name:  "AgentAliasIsCursor",
+			agent: "agent",
+			line:  eventAssistantText("agent alias output"),
+			want:  "agent alias output",
+		},
+		{
+			name:  "UppercasePadded",
+			agent: "  Claude-Code ",
+			line:  eventAssistantText("padded output"),
+			want:  "padded output",
+		},
+		{
 			name:  "GrokBuild",
 			agent: "grok-build",
 			line:  `{"type":"text","data":"grok-build output"}`,
@@ -138,7 +155,11 @@ func TestDecoderAliasesRenderCompatibleProviders(t *testing.T) {
 			_, err := fmtr.Write([]byte(tt.line + "\n"))
 			require.NoError(t, err)
 			fmtr.Flush()
-			assert.Contains(t, StripANSI(out.String()), tt.want)
+			got := StripANSI(out.String())
+			assert.Contains(t, got, tt.want)
+			// The literal decoder echoes the raw event, which also contains
+			// the text; a rendered line does not carry the JSON envelope.
+			assert.NotContains(t, got, `"type"`)
 		})
 	}
 }

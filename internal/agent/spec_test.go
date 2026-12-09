@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
@@ -20,6 +21,32 @@ func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
 		assert.Equal(t, spec.Name, resolveAlias(spec.Name), "canonical name should resolve to itself: %s", spec.Name)
 		for _, alias := range spec.Aliases {
 			assert.Equal(t, spec.Name, resolveAlias(alias), "alias %s should resolve to %s", alias, spec.Name)
+		}
+	}
+}
+
+// If a new agent spec is added without deciding its stream format, its job
+// log renders as plain text and its usage is silently never read.
+func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
+	t.Parallel()
+
+	wantFormat := map[string]agentname.Format{
+		"claude-code": agentname.FormatClaude,
+		"cursor":      agentname.FormatClaude,
+		"gemini":      agentname.FormatGemini,
+		"codex":       agentname.FormatCodex,
+		"opencode":    agentname.FormatOpenCode,
+		"kilo":        agentname.FormatOpenCode,
+		"pi":          agentname.FormatPi,
+		"omp":         agentname.FormatPi,
+		"grok":        agentname.FormatGrok,
+	}
+	for _, spec := range allAgentSpecs {
+		want := wantFormat[spec.Name]
+		assert.Equal(t, want, agentname.FormatOf(spec.Name), spec.Name)
+		assert.Equal(t, want != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
+		for _, alias := range spec.Aliases {
+			assert.Equal(t, want, agentname.FormatOf(alias), alias)
 		}
 	}
 }
