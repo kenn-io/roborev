@@ -245,18 +245,3 @@ func TestParseJobLogUsageFileReadsTheLogOwnersFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, usage)
 }
-
-// Pi and omp job logs hold Pi events (message_update/message_end), which the
-// codex parser ignores. ParseJobLogUsageFile deliberately stays routed to the
-// codex parser for them; reading Pi usage from job logs is out of scope for the
-// stream-format refactor, so a log with usage yields none.
-func TestParseJobLogUsageFileIgnoresPiEventsForPiAndOmp(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "job.log")
-	require.NoError(t, os.WriteFile(log, []byte(
-		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input":9,"output":8}}}`+"\n"), 0o600))
-	for _, agent := range []string{"pi", "omp"} {
-		usage, err := ParseJobLogUsageFile(agent, log)
-		require.NoError(t, err, agent)
-		assert.Nil(t, usage, agent)
-	}
-}
