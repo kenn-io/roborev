@@ -15,10 +15,14 @@ failed reviews and review findings back into Kata as issues.
 - The `kata` CLI must be on `PATH`, unless you
     [connect roborev to Kata's API](#explicit-api-connection). If the CLI is
     missing, both directions are skipped without failing the review.
-- The repo must be bound to a Kata project by a `.kata.toml` binding. The CLI
-    path also reads a `.kata.local.toml` override first, looking in each parent
-    directory in turn. With the API connection, hooks can also file issues from
-    an unbound repo into its `default_project`.
+- The repo must be bound to a Kata project. The binding need not be committed:
+    in each directory, from the working directory upward, roborev's check reads
+    `.kata.local.toml` and then `.kata.toml`, so a nearer `.kata.toml` wins over
+    a parent's `.kata.local.toml`, and a `.kata.local.toml` alone is enough. The
+    hook runs `kata create` without a project, so issues land in the project the
+    `kata` CLI resolves for the repo, from its own `.kata.toml` lookup (which
+    stops at the Git root) or the Git remote alias. With the API connection,
+    hooks can also file issues from an unbound repo into its `default_project`.
 
 ## Explicit API connection
 
@@ -146,9 +150,9 @@ default branch, add `sources = ["ci_branch"]` and use
 `event = "review.completed"`; see
 [Review commits on the default branch](/docs/integrations/github/#review-commits-on-the-default-branch).
 
-The hook uses the repo's `.kata.toml` binding by default (the CLI path also
-reads `.kata.local.toml`); set `project = "myproj"` to override. Every issue
-receives the `roborev` label plus a marker label (`review-failed` or
+The hook uses the project the `kata` CLI resolves for the repo by default (see
+[Prerequisites](#prerequisites)); set `project = "myproj"` to override. Every
+issue receives the `roborev` label plus a marker label (`review-failed` or
 `review-finding`) and any extra `labels` you configure. roborev uses an
 idempotency key per job/event, so rerunning a job does not create a duplicate
 issue. A review of a commit that landed on the default branch is keyed by its
