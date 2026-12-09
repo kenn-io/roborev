@@ -58,7 +58,7 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 	if err != nil || owner == nil {
 		return nil
 	}
-	if owner.unit == "roborev.service" {
+	if takeoverUnitIsRoborev(owner.unit) {
 		if owner.supported() != nil {
 			return nil
 		}
@@ -80,7 +80,7 @@ func takeOverUnmanagedDaemons(ctx context.Context, drain func(*daemon.RuntimeInf
 			if err != nil {
 				return fmt.Errorf("find service for daemon pid %d: %w", info.PID, err)
 			}
-			if service != nil && (service.unit == "roborev.service" || service.mainPID == info.PID) {
+			if takeoverOwnsDaemon(service, info.PID) {
 				return fmt.Errorf("daemon pid %d belongs to %s %s", info.PID, serviceDescription, service.unit)
 			}
 			holders = append(holders, info)
@@ -118,10 +118,12 @@ var (
 	serviceStartCommand   = "systemctl --user start"
 	cliExecutableInfo     = func() (os.FileInfo, error) { return os.Stat("/proc/self/exe") }
 	// unitRunsRoborev reports whether a unit is roborev's own. Automatic
-	// recovery and explicit restart treat a daemon below its main process
-	// as its wrapper child, and a failed lookup of the unit stops the
-	// restart. Other units own only a daemon confirmed as their main
-	// process; a wrapper child of one is unmanaged.
+	// recovery, explicit restart and takeover treat a daemon below its main
+	// process as its wrapper child. A daemon that runs as a wrapper child of
+	// any other unit is treated like one outside any service. Restart stops
+	// on a failed lookup of the unit; recovery still reports an unreadable
+	// unit, because restart runs detached while recovery cannot tell it from
+	// roborev's own.
 	unitRunsRoborev = func(string) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")

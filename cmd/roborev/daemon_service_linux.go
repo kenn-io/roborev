@@ -143,3 +143,10 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 		serviceType: values["Type"], remainAfterExit: values["RemainAfterExit"] == "yes", transient: values["Transient"] == "yes",
 	}, nil
 }
+
+// takeoverUnitIsRoborev follows the shared unit rule used by restart and
+// recovery.
+func takeoverUnitIsRoborev(unit string) bool { return unitRunsRoborev(unit) }
+
+// takeoverOwnsDaemon reports whether a service owns the daemon at pid.
+func takeoverOwnsDaemon(s *daemonService, pid int) bool { return serviceOwnsDaemon(s, pid) }

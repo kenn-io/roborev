@@ -674,3 +674,33 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 		})
 	}
 }
+
+func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stubServiceRecovery(t)
+		unitRunsRoborev = func(unit string) bool {
+			return unit == "roborev.service" || unit == "roborev-work.service"
+		}
+		oldList := listAllRuntimes
+		t.Cleanup(func() { listAllRuntimes = oldList })
+		holderPID := os.Getppid()
+		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+			return []*daemon.RuntimeInfo{{PID: holderPID}}, nil
+		}
+		findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+			if pid == os.Getpid() {
+				return ownedDaemonService(t), nil
+			}
+			return &daemonService{unit: "roborev-work.service", mainPID: -1}, nil
+		}
+		drained := false
+		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+			drained = true
+			return nil
+		}
+		err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "roborev-work.service")
+		assert.False(t, drained)
+	})
+}
