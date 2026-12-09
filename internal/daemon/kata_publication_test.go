@@ -172,13 +172,26 @@ func TestKataPublicationHookAndRecoveryAndReplies(t *testing.T) {
 	assert.Equal(t, replyResp.CommentUID, replayResp.CommentUID)
 
 	// Repeating the exact same target, kind, and body with Force=true must post a
-	// distinct override reply rather than replaying the non-forced receipt.
+	// distinct override reply rather than replaying the non-forced receipt, and
+	// must forward force=true in the outgoing Kata comment request body.
+	reqsBeforeForce := len(fake.Requests())
 	forcedReq := replyReq
 	forcedReq.Force = true
 	code, forcedResp := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
 	require.Equal(t, http.StatusOK, code)
 	assert.True(t, forcedResp.Changed)
 	assert.NotEqual(t, replyResp.CommentUID, forcedResp.CommentUID)
+
+	var sawForcedBody bool
+	for _, r := range fake.Requests()[reqsBeforeForce:] {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/comments") {
+			var body gen.CommentRequestBody
+			require.NoError(t, json.Unmarshal(r.Body, &body))
+			assert.True(t, body.Force != nil && *body.Force, "POST /api/kata/comment must forward force=true to Kata")
+			sawForcedBody = true
+		}
+	}
+	assert.True(t, sawForcedBody)
 
 	// Retrying the forced command itself remains idempotent.
 	code, forcedReplay := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", forcedReq)
@@ -477,6 +490,65 @@ func TestKataConflictingHooksAndClosedIssueReceiptReplay(t *testing.T) {
 	req.Body = "A brand new reply after the issue closed must be rejected."
 	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", req)
 	assert.Equal(t, http.StatusConflict, code)
+}
+
+func TestKataCrossMachinePolicyMismatchDoesNotPoisonLocalState(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Token = "synthetic-kata-credential"
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("p.go", "package p\n", "init")
+	bindToReviews(t, repo, fake)
+
+	// Machine 1 publishes a summary issue.
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary,
+	}}
+	findings := []structuredreview.Finding{
+		{Severity: "high", Kind: structuredreview.KindDefect, Confidence: 0.9, Location: "p.go:1", File: "p.go", StartLine: 1, EndLine: 1, Problem: "Bug", Fix: "Fix"},
+	}
+	_, review1 := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+	code, pub1 := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: 1})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "complete", pub1.State)
+
+	// Machine 2 has the synced review UUID but no local publication state, and
+	// initially has a mismatched "comments" hook.
+	secondServer, _, _ := newTestServer(t)
+	enableKataConnection(secondServer, fake)
+	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
+	}}
+	job2, _ := seedFailedStructuredReview(t, secondServer.db, repo.Path(), sha, findings)
+	_, err := secondServer.db.ExecContext(t.Context(), `UPDATE reviews SET uuid = ? WHERE job_id = ?`, review1.UUID.String(), job2.ID)
+	require.NoError(t, err)
+
+	code, _ = doDaemonJSON[map[string]any](t, secondServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job2.ID})
+	require.Equal(t, http.StatusConflict, code)
+
+	// After correcting the hook to "summary", resume succeeds without DB cleanup.
+	secondServer.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary,
+	}}
+	code, pub2 := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job2.ID})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "complete", pub2.State)
+	assert.Equal(t, pub1.IssueUID, pub2.IssueUID)
+
+	// Duplicate finding root comments from the issue author surface as partial
+	// (ambiguous) even when all findings are present.
+	stored := fake.FindByUID(pub1.IssueUID)
+	require.NotNil(t, stored)
+	stored.Comments = append(stored.Comments, gen.CommentOut{
+		ID: 99, IssueID: stored.Out.ID, UID: "C0000000000000000000000099",
+		Handle: new("c:000099"), Author: stored.Out.Author,
+		Body: stored.Comments[0].Body, CreatedAt: time.Now().UTC(),
+	})
+	code, dupShown := doDaemonJSON[KataDiscussionResponse](t, secondServer, http.MethodGet, "/api/kata/discussion?job_id=1", nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "partial", dupShown.State)
+	assert.Contains(t, dupShown.Message, "duplicate")
+	require.Len(t, dupShown.Roots, 1)
+	assert.Equal(t, "ambiguous", dupShown.Roots[0].State)
 }
 
 func countKataWrites(reqs []katafake.Request) int {

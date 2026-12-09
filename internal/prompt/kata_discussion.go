@@ -20,10 +20,10 @@ const (
 )
 
 // FormatKataDiscussion renders finding replies from a Kata issue as untrusted
-// evidence. It returns "" when no finding has any replies and the thread is not
-// truncated.
+// evidence. It returns "" when no finding has any replies and the thread has no
+// truncation or duplicate-root ambiguity to report.
 func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Document) string {
-	if !analysis.HasReplies() {
+	if !analysis.HasReplies() && !analysis.HasAmbiguousRoots() {
 		if analysis.Truncated {
 			return kataDiscussionTruncatedTrustNotice
 		}
@@ -37,7 +37,7 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 	}
 	b.WriteString("\n")
 	for _, root := range analysis.Roots {
-		if len(root.Replies) == 0 {
+		if len(root.Replies) == 0 && root.State != "ambiguous" {
 			continue
 		}
 		fmt.Fprintf(&b, "\n- Finding %d", root.Position+1)
@@ -48,6 +48,9 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 		}
 		if root.Handle != "" {
 			fmt.Fprintf(&b, " [%s]", sanitizePromptLabel(root.Handle))
+		}
+		if root.State == "ambiguous" {
+			b.WriteString(" [ambiguous: duplicate roots]")
 		}
 		if root.Edited {
 			b.WriteString(" [root edited]")
@@ -62,6 +65,10 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 			if len(sanitized) > 0 {
 				fmt.Fprintf(&b, " [backlinks: %s]", strings.Join(sanitized, ", "))
 			}
+		}
+		if len(root.Replies) == 0 {
+			b.WriteString(": duplicate finding root comments exist.\n")
+			continue
 		}
 		b.WriteString(":\n")
 		for _, reply := range root.Replies {

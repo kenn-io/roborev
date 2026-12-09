@@ -141,13 +141,28 @@ func TestAnalyzeThreadAnomaliesAndBodyLimit(t *testing.T) {
 		assert.Contains(t, a.BlockedReason, "unmarked top-level comment")
 	})
 
-	t.Run("duplicate position blocks resume", func(t *testing.T) {
+	t.Run("duplicate position marks root ambiguous, preserves replies, and rejects numeric target", func(t *testing.T) {
 		comments := []gen.CommentOut{
-			{UID: "c1", Author: "roborev", Body: marker0},
-			{UID: "c2", Author: "roborev", Body: marker0},
+			{UID: "c1", Handle: new("c:000001"), Author: "roborev", Body: marker0},
+			{UID: "c2", Handle: new("c:000002"), Author: "roborev", Body: marker0},
+			{UID: "c3", Handle: new("c:000003"), Author: "alice", ReplyToUID: new("c1"), ReplyKind: new("confirm"), Body: "First reply"},
+			{UID: "c4", Handle: new("c:000004"), Author: "bob", ReplyToUID: new("c2"), ReplyKind: new("refute"), Body: "Second reply"},
 		}
 		a := AnalyzeThread(reviewID, 1, issue, comments, false)
 		assert.Contains(t, a.BlockedReason, "duplicate")
+		assert.True(t, a.HasAmbiguousRoots())
+		require.Len(t, a.Roots, 1)
+		assert.Equal(t, "ambiguous", a.Roots[0].State)
+		assert.Empty(t, a.MissingPositions())
+		assert.Len(t, a.Roots[0].Replies, 2)
+		assert.Len(t, a.GeneralComments, 2)
+
+		_, err := ResolveReplyTarget(a, comments, "1")
+		require.ErrorIs(t, err, ErrConflict)
+
+		direct, err := ResolveReplyTarget(a, comments, "c:000002")
+		require.NoError(t, err)
+		assert.Equal(t, "c2", direct.UID)
 	})
 
 	t.Run("foreign review marker blocks resume", func(t *testing.T) {

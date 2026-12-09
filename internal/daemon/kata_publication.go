@@ -460,12 +460,6 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		return nil
 	}
 
-	if localState.Policy == "" {
-		if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, ""); err != nil {
-			return KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
-		}
-	}
-
 	var shown *gen.ShowIssueResponseBody
 	if localState.IssueUID != "" {
 		shown, err = apiClient.ShowIssueByUID(ctx, localState.IssueUID)
@@ -477,6 +471,11 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		}
 		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
 			return KataDiscussionResponse{}, err
+		}
+		if localState.Policy == "" {
+			if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, ""); err != nil {
+				return KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
+			}
 		}
 	} else {
 		existing, err := apiClient.FindReviewIssue(ctx, reviewID)
@@ -492,6 +491,13 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 		} else {
 			if err := checkWindow(); err != nil {
 				return KataDiscussionResponse{}, err
+			}
+			// Record authorization before creating a new issue so an
+			// interrupted first create can be resumed without changing policy.
+			if localState.Policy == "" {
+				if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, ""); err != nil {
+					return KataDiscussionResponse{}, fmt.Errorf("record kata publication policy: %w", err)
+				}
 			}
 			created, createErr := apiClient.CreatePublicationIssue(ctx, projectID, issueReq, kata.IssueIdempotencyKey(reviewID))
 			if createErr != nil {
@@ -513,15 +519,15 @@ func (s *Server) publishJobToKata(ctx context.Context, jobID int64, hook config.
 				issueUID = created.Issue.UID
 			}
 		}
-		if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, issueUID); err != nil {
-			return KataDiscussionResponse{}, fmt.Errorf("record kata issue UID: %w", err)
-		}
 		shown, err = apiClient.ShowIssueByUID(ctx, issueUID)
 		if err != nil {
 			return KataDiscussionResponse{}, err
 		}
 		if err := verifyIssueMatchesPublication(shown.Issue, reviewID, projectID, policy); err != nil {
 			return KataDiscussionResponse{}, err
+		}
+		if err := s.db.SetReviewKataPublication(ctx, jobID, reviewID, policy, issueUID); err != nil {
+			return KataDiscussionResponse{}, fmt.Errorf("record kata issue UID: %w", err)
 		}
 	}
 
@@ -754,6 +760,12 @@ func buildDiscussionResponse(
 	case analysis.Truncated:
 		resp.State = "partial"
 		resp.Message = analysis.BlockedReason
+	case analysis.HasAmbiguousRoots():
+		resp.State = "partial"
+		resp.Message = analysis.BlockedReason
+		if resp.Message == "" {
+			resp.Message = "duplicate finding root comments found on this Kata issue"
+		}
 	case len(missing) > 0:
 		resp.State = "partial"
 		if analysis.BlockedReason != "" {

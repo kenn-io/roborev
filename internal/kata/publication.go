@@ -97,6 +97,17 @@ func (a ThreadAnalysis) HasReplies() bool {
 	return false
 }
 
+// HasAmbiguousRoots reports whether any finding slot has multiple top-level
+// root comments from the issue author.
+func (a ThreadAnalysis) HasAmbiguousRoots() bool {
+	for _, r := range a.Roots {
+		if r.State == "ambiguous" {
+			return true
+		}
+	}
+	return false
+}
+
 // MissingPositions returns the 0-based finding indices whose root comments are
 // not yet present on the issue.
 func (a ThreadAnalysis) MissingPositions() []int {
@@ -472,6 +483,7 @@ func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOu
 	}
 
 	rootByPos := map[int]*gen.CommentOut{}
+	dupPositions := map[int]bool{}
 	rootPosByUID := map[string]int{}
 	commentByUID := make(map[string]gen.CommentOut, len(comments))
 	maxObservedPos := -1
@@ -510,6 +522,10 @@ func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOu
 			continue
 		}
 		if _, dup := rootByPos[pos]; dup {
+			dupPositions[pos] = true
+			if c.UID != "" {
+				rootPosByUID[strings.ToLower(c.UID)] = pos
+			}
 			block(fmt.Sprintf("duplicate finding root comment for finding %d", pos+1))
 			continue
 		}
@@ -531,7 +547,9 @@ func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOu
 	analysis.Roots = make([]FindingRoot, slotCount)
 	for pos := range slotCount {
 		root := FindingRoot{Position: pos, State: "missing"}
-		if c, ok := rootByPos[pos]; ok {
+		if dupPositions[pos] {
+			root.State = "ambiguous"
+		} else if c, ok := rootByPos[pos]; ok {
 			root.State = "complete"
 			root.Comment = c
 			root.UID = c.UID
@@ -546,11 +564,11 @@ func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOu
 	}
 
 	// Attach replies to their ancestor finding root, and preserve general
-	// comments so `show` never hides discussion.
+	// comments (including duplicate roots) so `show` never hides discussion.
 	for i := range comments {
 		c := comments[i]
 		if c.UID != "" {
-			if _, isRoot := rootPosByUID[strings.ToLower(c.UID)]; isRoot {
+			if pos, isRoot := rootPosByUID[strings.ToLower(c.UID)]; isRoot && !dupPositions[pos] {
 				continue
 			}
 		}
@@ -643,6 +661,9 @@ func ResolveReplyTarget(analysis ThreadAnalysis, comments []gen.CommentOut, targ
 			return gen.CommentOut{}, fmt.Errorf("%w: finding %d not found on this issue", ErrNotFound, n)
 		}
 		root := analysis.Roots[n-1]
+		if root.State == "ambiguous" {
+			return gen.CommentOut{}, fmt.Errorf("%w: finding %d has duplicate root comments; target a specific comment UID or handle instead", ErrConflict, n)
+		}
 		if root.Comment == nil {
 			return gen.CommentOut{}, fmt.Errorf("%w: finding %d has not been published yet", ErrNotFound, n)
 		}

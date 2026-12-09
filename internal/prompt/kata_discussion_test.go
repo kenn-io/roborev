@@ -79,6 +79,27 @@ func TestFormatKataDiscussionFramesUntrustedAndQuotesBody(t *testing.T) {
 	truncFormatted := FormatKataDiscussion(truncAnalysis, doc)
 	assert.Contains(t, truncFormatted, "truncated")
 	assert.NotContains(t, truncFormatted, "Conflicting replies are all shown")
+
+	// Duplicate finding root comments disclose ambiguity and include replies
+	// beneath every duplicate root with their parent handles.
+	dupComments := []gen.CommentOut{
+		comments[0],
+		{
+			UID: "C0000000000000000000000009", Handle: new("c:000009"), Author: "roborev",
+			Body: kata.BuildFindingCommentBody(reviewID, 0, doc.Findings[0], config.KataFindingsComments),
+		},
+		comments[1],
+		{
+			UID: "C0000000000000000000000010", Author: "dave",
+			ReplyToUID: new("C0000000000000000000000009"), ReplyKind: &confirmKind,
+			Body: "Confirmed on the duplicate root thread.",
+		},
+	}
+	dupFormatted := FormatKataDiscussion(kata.AnalyzeThread(reviewID, 1, issue, dupComments, false), doc)
+	assert.Contains(t, dupFormatted, "[ambiguous: duplicate roots]")
+	assert.Contains(t, dupFormatted, "[in reply to c:000001]")
+	assert.Contains(t, dupFormatted, "[in reply to c:000009]")
+	assert.Contains(t, dupFormatted, "Confirmed on the duplicate root thread.")
 }
 
 func TestFormatKataDiscussionEmptyWithoutReplies(t *testing.T) {
