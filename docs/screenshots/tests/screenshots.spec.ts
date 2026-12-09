@@ -13,7 +13,19 @@ test("review workspace with an open finding", async ({ page }) => {
   if (screenshotNow) {
     await page.clock.setFixedTime(new Date(screenshotNow));
   }
+  // The documentation shows a working installation, so fail the capture
+  // rather than publish a header that says no review agent can run. The
+  // header shows "Connected" until the first status arrives, so read the
+  // daemon's answer from that response instead.
+  const firstStatus = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/status",
+  );
   await page.goto("/reviews");
+  const status = await (await firstStatus).json();
+  expect(
+    status.review_agents_available,
+    "daemon reports no review agent; check the /repos/roborev checkout",
+  ).toBe(true);
 
   const jobs = page.getByRole("region", { name: "Review jobs" });
   await expect(jobs).toBeVisible();
@@ -25,6 +37,7 @@ test("review workspace with an open finding", async ({ page }) => {
   ).toBeVisible();
   await expect(page.locator(".review-content")).toBeVisible();
   await page.waitForTimeout(750);
+  await expect(page.getByTitle("Connected", { exact: true })).toBeVisible();
 
   await page.screenshot({
     path: join(outputDir, "web-ui.png"),

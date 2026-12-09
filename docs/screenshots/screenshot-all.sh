@@ -88,9 +88,20 @@ echo "==> Generating documentation screenshots..."
 CONTAINER_ID=$(docker create -e ROBOREV_DATA_DIR=/data \
     -e ROBOREV_SCREENSHOT_NOW="${ROBOREV_SCREENSHOT_NOW:-}" \
     "$IMAGE_NAME" /screenshots/generate-screenshots.sh /output)
-trap 'docker rm -f "$CONTAINER_ID" >/dev/null 2>&1 || true' EXIT
+REPO_COPY_DIR=""
+trap 'docker rm -f "$CONTAINER_ID" >/dev/null 2>&1 || true; [[ -z "$REPO_COPY_DIR" ]] || rm -rf "$REPO_COPY_DIR"' EXIT
 docker cp "$DEMO_DATA_DIR/." "$CONTAINER_ID:/data"
-docker cp "$REPO/." "$CONTAINER_ID:/repos/roborev"
+# The daemon reads the watched checkout to decide whether a review agent can
+# run. A linked worktree's .git file points into a host repository the
+# container cannot see, so copy a standalone clone of the same commit instead.
+REPO_SOURCE="$REPO"
+if [[ -f "$REPO/.git" ]]; then
+    REPO_COPY_DIR="$(mktemp -d)"
+    REPO_SOURCE="$REPO_COPY_DIR/roborev"
+    git clone --quiet --no-checkout "$REPO" "$REPO_SOURCE"
+    git -C "$REPO_SOURCE" checkout --quiet --detach "$(git -C "$REPO" rev-parse HEAD)"
+fi
+docker cp "$REPO_SOURCE/." "$CONTAINER_ID:/repos/roborev"
 docker start -a "$CONTAINER_ID"
 docker cp "$CONTAINER_ID:/output/." "$OUTPUT_DIR/"
 

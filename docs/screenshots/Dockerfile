@@ -57,9 +57,13 @@ RUN npm ci && npx playwright install --with-deps chromium
 COPY docs/screenshots/ ./
 
 # Create config pointing to local daemon, plus the parent directory that
-# screenshot-all.sh copies the source repo into
+# screenshot-all.sh copies the source repo into. docker cp keeps the host
+# owner, and git refuses a checkout owned by another user, so trust the copy.
+# Otherwise the daemon finds no usable checkout and the browser shows
+# "No review agent".
 RUN mkdir -p /root/.roborev /repos && \
-    echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml
+    echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml && \
+    git config --system --add safe.directory /repos/roborev
 
 # Mock xclip for clipboard operations (atotto/clipboard uses this on Linux)
 RUN printf '#!/bin/sh\ncat > /dev/null\n' > /usr/local/bin/xclip && \
