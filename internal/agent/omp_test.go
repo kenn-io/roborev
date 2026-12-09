@@ -401,9 +401,9 @@ func TestOmpCheckSessionResume(t *testing.T) {
 	a := NewOmpAgent("omp")
 
 	require.NoError(t, a.CheckSessionResume("here", workDir))
-	assert.ErrorContains(t, a.CheckSessionResume("elsewhere", workDir), "another directory")
-	assert.ErrorContains(t, a.CheckSessionResume("missing", workDir), "not in omp's default session store")
-	assert.ErrorContains(t, a.CheckSessionResume("nocwd", workDir), "no directory")
+	require.ErrorContains(t, a.CheckSessionResume("elsewhere", workDir), "another directory")
+	require.ErrorContains(t, a.CheckSessionResume("missing", workDir), "not in omp's default session store")
+	require.ErrorContains(t, a.CheckSessionResume("nocwd", workDir), "no directory")
 }
 
 func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {

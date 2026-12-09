@@ -32,6 +32,7 @@ type checkerSessionAgent struct {
 }
 
 func (a *checkerSessionAgent) WithSessionID(id string) agent.Agent { return &sessionBoundAgent{id: id} }
+
 func (a *checkerSessionAgent) CheckSessionResume(id, dir string) error {
 	return a.err
 }
