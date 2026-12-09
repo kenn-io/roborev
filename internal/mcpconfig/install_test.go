@@ -198,3 +198,15 @@ func TestConfigPathRejectsUnknownAgentWithExplicitOverrides(t *testing.T) {
 	_, err = ConfigPath(Options{Agent: "bogus", ConfigDir: t.TempDir()})
 	require.ErrorContains(t, err, `unsupported agent "bogus"`)
 }
+
+func TestConfigPathClaudeExplicitPathNeedsNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	explicit := filepath.Join(t.TempDir(), "claude.json")
+
+	path, err := ConfigPath(Options{Agent: skills.AgentClaude, ConfigPath: explicit})
+
+	require.NoError(t, err)
+	assert.Equal(t, explicit, path)
+}

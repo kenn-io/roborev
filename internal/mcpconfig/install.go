@@ -94,48 +94,42 @@ func Server(opts Options) agentmcp.Server {
 
 // ConfigPath resolves the destination without reading or parsing configuration.
 func ConfigPath(opts Options) (string, error) {
+	if !slices.Contains(skills.Agents(), opts.Agent) {
+		return "", fmt.Errorf("unsupported agent %q", opts.Agent)
+	}
+	if opts.ConfigPath != "" {
+		return opts.ConfigPath, nil
+	}
 	dir := opts.ConfigDir
-	if dir == "" && opts.ConfigPath == "" {
+	if dir == "" {
 		var err error
 		if dir, err = skills.ConfigDir(opts.Agent); err != nil {
 			return "", err
 		}
-	} else if !slices.Contains(skills.Agents(), opts.Agent) {
-		return "", fmt.Errorf("unsupported agent %q", opts.Agent)
 	}
-	name := ""
 	switch opts.Agent {
 	case skills.AgentClaude:
-		name = ".claude.json"
 		if opts.ConfigDir != "" || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-			name = filepath.Join(dir, ".claude.json")
-		} else {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-			name = filepath.Join(home, name)
+			return filepath.Join(dir, ".claude.json"), nil
 		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, ".claude.json"), nil
 	case skills.AgentCodex, skills.AgentGrok:
-		name = "config.toml"
+		return filepath.Join(dir, "config.toml"), nil
 	case skills.AgentDroid, skills.AgentCursor, skills.AgentOmp:
-		name = "mcp.json"
+		return filepath.Join(dir, "mcp.json"), nil
 	case skills.AgentCopilot:
-		name = "mcp-config.json"
+		return filepath.Join(dir, "mcp-config.json"), nil
 	case skills.AgentGemini, skills.AgentQwen:
-		name = "settings.json"
+		return filepath.Join(dir, "settings.json"), nil
 	case skills.AgentHermes:
-		name = "config.yaml"
-	case skills.AgentZcode:
-		name = filepath.Join("cli", "config.json")
+		return filepath.Join(dir, "config.yaml"), nil
+	default: // skills.AgentZcode, the only agent left
+		return filepath.Join(dir, "cli", "config.json"), nil
 	}
-	if !filepath.IsAbs(name) {
-		name = filepath.Join(dir, name)
-	}
-	if opts.ConfigPath != "" {
-		name = opts.ConfigPath
-	}
-	return name, nil
 }
 
 // Merge adds the MCP entry to configuration bytes without accessing the filesystem.

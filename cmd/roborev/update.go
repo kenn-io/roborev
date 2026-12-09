@@ -387,8 +387,8 @@ func installedSkillsNeedUpdate() bool {
 	// An agent whose directory cannot be resolved counts, so `skills update`
 	// runs and its error reaches the user instead of "not installed".
 	return slices.ContainsFunc(skills.Agents(), func(agent skills.Agent) bool {
-		status, _ := skills.StatusForAgent(agent)
-		return skills.IsInstalled(agent) || status.Err != nil
+		_, err := skills.ConfigDir(agent)
+		return err != nil || skills.IsInstalled(agent)
 	})
 }
 
