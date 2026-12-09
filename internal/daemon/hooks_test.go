@@ -40,34 +40,51 @@ func TestHookRunnerShutdownStopsHungShellHook(t *testing.T) {
 		{"child holds output", " exit 7", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shellFile := filepath.Join(t.TempDir(), "shell")
-			childFile := filepath.Join(t.TempDir(), "child")
-			command := fmt.Sprintf("echo $$ > %s; echo $((20+22)); sleep 5 & echo $! > %s;%s", ShellEscape(shellFile), ShellEscape(childFile), tc.suffix)
+			dir := t.TempDir()
+			pidsTmp := filepath.Join(dir, "pids.tmp")
+			pidsFile := filepath.Join(dir, "pids")
+			command := fmt.Sprintf(
+				"echo $((20+22)); sleep 30 & printf '%%d %%d\\n' \"$$\" \"$!\" > %s && mv %s %s;%s",
+				ShellEscape(pidsTmp), ShellEscape(pidsTmp), ShellEscape(pidsFile), tc.suffix,
+			)
 			cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
 			var logs bytes.Buffer
 			b := NewBroadcaster()
 			hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
 			hr.shutdownGrace = 200 * time.Millisecond
+			shutdown := sync.OnceFunc(hr.Shutdown)
+			t.Cleanup(shutdown)
 			b.Broadcast(Event{Type: "review.completed"})
-			require.Eventually(t, func() bool { _, err := os.Stat(shellFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
-			require.Eventually(t, func() bool { _, err := os.Stat(childFile); return err == nil }, 3*time.Second, 10*time.Millisecond)
-			childPID, err := os.ReadFile(childFile)
-			require.NoError(t, err)
-			pid, err := strconv.Atoi(strings.TrimSpace(string(childPID)))
-			require.NoError(t, err)
-			child, err := os.FindProcess(pid)
+			// External subprocesses are invisible to testing/synctest.
+			var shellPID, childPID int
+			require.Eventually(t, func() bool {
+				data, err := os.ReadFile(pidsFile)
+				if err != nil {
+					return false
+				}
+				fields := strings.Fields(string(data))
+				if len(fields) != 2 {
+					return false
+				}
+				var parseErr error
+				shellPID, parseErr = strconv.Atoi(fields[0])
+				if parseErr != nil {
+					return false
+				}
+				childPID, parseErr = strconv.Atoi(fields[1])
+				return parseErr == nil
+			}, 3*time.Second, 10*time.Millisecond)
+			child, err := os.FindProcess(childPID)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
-			shellPID, err := os.ReadFile(shellFile)
-			require.NoError(t, err)
 			shellAlive := func() bool {
-				return exec.CommandContext(t.Context(), "sh", "-c", "kill -0 "+strings.TrimSpace(string(shellPID))).Run() == nil
+				return exec.CommandContext(t.Context(), "sh", "-c", "kill -0 "+strconv.Itoa(shellPID)).Run() == nil
 			}
 			if tc.exitsNaturally {
 				require.Eventually(t, func() bool { return !shellAlive() }, 3*time.Second, 10*time.Millisecond)
 			}
 			done := make(chan struct{})
-			go func() { hr.Shutdown(); close(done) }()
+			go func() { shutdown(); close(done) }()
 			require.Eventually(t, func() bool {
 				select {
 				case <-done:
@@ -129,10 +146,11 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 		t.Skip("requires PowerShell on Windows")
 	}
 	dir := t.TempDir()
+	markerTmp := filepath.Join(dir, "started.tmp")
 	marker := filepath.Join(dir, "started")
 	finished := filepath.Join(dir, "finished")
 	script := filepath.Join(dir, "child.ps1")
-	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(marker) + ", [string]$PID); Start-Sleep -Seconds 30; [IO.File]::WriteAllText(" + ShellEscape(finished) + ", 'done')"
+	childScript := "Write-Output child-ready; [IO.File]::WriteAllText(" + ShellEscape(markerTmp) + ", [string]$PID); [IO.File]::Move(" + ShellEscape(markerTmp) + ", " + ShellEscape(marker) + "); Start-Sleep -Seconds 30; [IO.File]::WriteAllText(" + ShellEscape(finished) + ", 'done')"
 	require.NoError(t, os.WriteFile(script, []byte(childScript), 0o600))
 	command := "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + ShellEscape(script)
 	cfg := &config.Config{Hooks: []config.HookConfig{{Event: "review.completed", Command: command}}}
@@ -140,17 +158,25 @@ func TestHookRunnerShutdownStopsPowerShellHook(t *testing.T) {
 	b := NewBroadcaster()
 	hr := NewHookRunner(NewStaticConfig(cfg), b, log.New(&logs, "", 0))
 	hr.shutdownGrace = 200 * time.Millisecond
+	shutdown := sync.OnceFunc(hr.Shutdown)
+	t.Cleanup(shutdown)
 	b.Broadcast(Event{Type: "review.completed"})
-	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 10*time.Second, 10*time.Millisecond)
-	data, err := os.ReadFile(marker)
-	require.NoError(t, err)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	require.NoError(t, err)
+	// External subprocesses are invisible to testing/synctest.
+	var pid int
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			return false
+		}
+		var parseErr error
+		pid, parseErr = strconv.Atoi(strings.TrimSpace(string(data)))
+		return parseErr == nil
+	}, 10*time.Second, 10*time.Millisecond)
 	child, err := os.FindProcess(pid)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = child.Kill(); _ = child.Release() })
 	done := make(chan struct{})
-	go func() { hr.Shutdown(); close(done) }()
+	go func() { shutdown(); close(done) }()
 	require.Eventually(t, func() bool {
 		select {
 		case <-done:
