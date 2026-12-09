@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Locator } from "@playwright/test";
 
-import { jobRow, openReview, openReviews } from "./support";
+import { openReview, openReviews } from "./support";
 
 // Headless Chromium hides scrollbars by default, which would mask a
 // regression back to classic layout-consuming scrollbars.
@@ -267,107 +267,53 @@ test("keeps the public site header in place between short and long pages", async
   expect(await left(wordmark)).toBe(shortPageX);
 });
 
-test(
-  "keeps the review usable with a long command on a narrow screen",
-  { tag: "@local-session" },
-  async ({ page, context }) => {
-    await page.setViewportSize({ width: 360, height: 640 });
-    const command = `codex exec ${"--option value ".repeat(80)}end`;
-    const nextCommand = `command-53 ${"--option value ".repeat(80)}`;
-    let longCommands = false;
-    await page.route("**/api/jobs?**", async (route) => {
-      const response = await route.fetch();
-      const result = await response.json();
-      if (longCommands)
-        for (const job of result.jobs ?? []) {
-          if (job.id === 54) job.command_line = command;
-          if (job.id === 53) job.command_line = nextCommand;
-        }
-      await route.fulfill({ response, json: result });
-    });
+test.describe("recorded command in the Prompt tab", () => {
+  test.use({ hasTouch: true });
 
-    // The fixture's short command stays on one line without scrolling.
-    await openReview(page, 54);
-    await page.getByText("Command", { exact: true }).click();
-    const shortToken = page
-      .locator(".command-scroll .kit-copy-command__text span")
-      .filter({ hasText: "model_reasoning_effort=high" });
-    expect(
-      await shortToken.evaluate((node) => {
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        return range.getClientRects().length;
-      }),
-    ).toBe(1);
-    expect(await overflows(page.locator(".command-scroll"))).toBe(false);
+  test(
+    "fits the command to the tab on a phone and to its text on desktop",
+    { tag: "@local-session" },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 640 });
+      await openReview(page, 54);
+      const drawer = page.getByRole("region", { name: "Review details" });
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      const box = drawer.locator(".prompt-command");
+      await expect(box).toBeVisible();
+      const widths = () =>
+        box.evaluate((element) => {
+          const row = element.parentElement!;
+          const style = getComputedStyle(row);
+          return {
+            box: element.getBoundingClientRect().width,
+            tab:
+              row.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight),
+          };
+        });
 
-    longCommands = true;
-    await page.reload();
-    await openReview(page, 54);
-    const drawer = page.getByRole("region", { name: "Review details" });
-    const commandRow = drawer.getByRole("button", {
-      name: `Copy command: ${command}`,
-    });
-    const commandScroll = drawer.locator(".command-scroll");
-    const summary = drawer.getByText("Command", { exact: true });
-    await summary.click();
-    await expect(commandRow).toBeVisible();
-    const close = drawer.getByRole("button", { name: "Close review details" });
-    const jobId = drawer.locator(".job-id");
-    const middle = async (element: Locator) => {
-      const box = (await element.boundingBox())!;
-      return box.y + box.height / 2;
-    };
-    expect(
-      Math.abs((await middle(close)) - (await middle(jobId))),
-    ).toBeLessThanOrEqual(1);
-    const caption = (await summary.boundingBox())!;
-    const box = (await commandRow.boundingBox())!;
-    expect(caption.y + caption.height).toBeLessThanOrEqual(box.y);
-    expect(
-      await commandScroll.evaluate(
-        (element) =>
-          element.scrollHeight > element.clientHeight &&
-          parseFloat(getComputedStyle(element).borderBottomWidth) > 0,
-      ),
-    ).toBe(true);
-    await commandRow.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect
-      .poll(() => commandScroll.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(0);
-    const height = await commandScroll.evaluate(
-      (element) => element.clientHeight,
-    );
-    expect(height).toBeLessThanOrEqual(96);
-    expect(
-      await commandScroll.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return (
-          element.offsetWidth -
-          element.clientWidth -
-          parseFloat(style.borderLeftWidth) -
-          parseFloat(style.borderRightWidth)
-        );
-      }),
-    ).toBe(0);
-    await commandScroll.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
-    await context.grantPermissions(["clipboard-write"]);
-    await page.keyboard.press("Enter");
-    await expect(
-      commandRow.locator(".kit-copy-command__status svg.lucide-check"),
-    ).toBeInViewport();
-    await jobRow(page, 53).click();
-    await expect(drawer.locator(".job-id")).toHaveText("#53");
-    const nextRow = drawer.getByRole("button", {
-      name: `Copy command: ${nextCommand}`,
-    });
-    await summary.click();
-    await expect(nextRow).toBeVisible();
-    expect(await commandScroll.evaluate((element) => element.scrollTop)).toBe(
-      0,
-    );
-  },
-);
+      const phone = await widths();
+      expect(Math.abs(phone.box - phone.tab)).toBeLessThanOrEqual(1);
+      const token = box
+        .locator(".kit-copy-command__text span")
+        .filter({ hasText: "model_reasoning_effort=high" });
+      expect(
+        await token.evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getClientRects().length;
+        }),
+      ).toBe(1);
+      expect(await overflows(box)).toBe(false);
+      await expect(box.locator(".kit-copy-command__status")).toHaveCSS(
+        "opacity",
+        "1",
+      );
+
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const desktop = await widths();
+      expect(desktop.box).toBeLessThan(desktop.tab);
+    },
+  );
+});

@@ -11,9 +11,6 @@ vi.mock("./ResponseList.svelte", async () => ({
 vi.mock("./LogViewer.svelte", async () => ({
   default: (await import("./ReviewDrawerTestContent.svelte")).default,
 }));
-vi.mock("./PromptViewer.svelte", async () => ({
-  default: (await import("./ReviewDrawerTestContent.svelte")).default,
-}));
 
 const state = vi.hoisted(() => ({
   selectedJobId: 42 as number | undefined,
@@ -193,30 +190,27 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
-  it("collapses the recorded command until opened and keeps it across tabs", async () => {
+  it("shows the recorded command in the Prompt tab instead of the header", async () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";
     render(ReviewDrawer);
 
     expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
-    const toggle = screen.getByText("Command");
-    const details = toggle.closest("details")!;
-    expect(details.open).toBe(false);
-    await fireEvent.click(toggle);
-    expect(details.open).toBe(true);
-    const command = screen.getByRole("button", {
-      name: `Copy command: ${state.commandLine}`,
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Log" }));
-    expect(command).toBeInTheDocument();
+    const copyCommand = { name: `Copy command: ${state.commandLine}` };
+    expect(screen.queryByRole("button", copyCommand)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(screen.getByRole("button", copyCommand)).toBeInTheDocument();
   });
 
-  it("does not invent missing reasoning or a command", () => {
+  it("does not invent missing reasoning or a command", async () => {
     render(ReviewDrawer);
 
     expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Command")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.queryByRole("button", { name: /Copy command/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("summarizes token usage instead of rendering the raw JSON blob", () => {

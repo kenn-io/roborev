@@ -1,10 +1,16 @@
 <script lang="ts">
-  import { overlayScrollbars } from "@kenn-io/kit-ui";
+  import { CopyCommand, overlayScrollbars } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
+  let { command }: { command?: string } = $props();
   const stores = getReviewStores();
   let frame = $state<HTMLDivElement>();
 </script>
 
+{#if command}
+  <div class="prompt-command-row">
+    <CopyCommand class="prompt-command" {command} />
+  </div>
+{/if}
 <div class="prompt-frame" bind:this={frame}>
   <div
     class="prompt-viewer"
@@ -19,6 +25,15 @@
 </div>
 
 <style>
+  .prompt-command-row {
+    flex: none;
+    padding: 12px 16px;
+  }
+
+  .prompt-command-row :global(.prompt-command) {
+    font-size: var(--font-size-sm);
+  }
+
   .prompt-frame {
     position: relative;
     flex: 1;

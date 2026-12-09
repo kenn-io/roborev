@@ -1,14 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import {
-    BottomDock,
-    Button,
-    CopyCommand,
-    Disclosure,
-    FitStages,
-    IconButton,
-    overlayScrollbars,
-  } from "@kenn-io/kit-ui";
+  import { BottomDock, Button, FitStages, IconButton } from "@kenn-io/kit-ui";
   import BanIcon from "@lucide/svelte/icons/ban";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -56,7 +48,6 @@
   const readable = $derived(selectedJob?.readable ?? false);
   let visibleJobId = $state<number>();
   let activity = $state(0);
-  let commandFrame = $state<HTMLDivElement>();
   onMount(() => {
     function returned(): void {
       if (!document.hidden) activity++;
@@ -249,21 +240,6 @@
         {/if}
       </div>
 
-      {#if selectedJob?.command_line}
-        {#key selectedJob.id}
-          <Disclosure class="command-line" variant="plain" title="Command">
-            <div class="command-frame" bind:this={commandFrame}>
-              <div
-                class="command-scroll"
-                {@attach overlayScrollbars({ axis: "y", host: commandFrame })}
-              >
-                <CopyCommand command={selectedJob.command_line} />
-              </div>
-            </div>
-          </Disclosure>
-        {/key}
-      {/if}
-
       {#if panelHeader}
         <div class="panel-line">
           {panelHeader}
@@ -331,7 +307,7 @@
     {#if loadFailure && !stores.roborevReview?.getPrompt()}
       {@render loadRetry()}
     {:else}
-      <PromptViewer />
+      <PromptViewer command={selectedJob?.command_line} />
     {/if}
   {/if}
 
@@ -437,12 +413,6 @@
     border-top: 2px solid var(--accent-blue);
   }
 
-  /* A wrapped command grows the header; keep close beside the first row,
-     which .job-id makes as tall as close so their centers match. */
-  :global(.review-drawer .kit-bottom-dock__header) {
-    align-items: flex-start;
-  }
-
   .review-header-content {
     display: flex;
     flex-direction: column;
@@ -461,7 +431,6 @@
   .job-id {
     font-size: var(--font-size-md);
     font-weight: 600;
-    line-height: var(--control-height-sm);
     color: var(--text-primary);
     white-space: nowrap;
   }
@@ -501,31 +470,6 @@
     border: 1px solid var(--border-muted);
     border-radius: var(--radius-sm);
     white-space: nowrap;
-  }
-
-  .command-frame {
-    position: relative;
-  }
-
-  .command-scroll {
-    box-sizing: border-box;
-    width: fit-content;
-    max-width: 100%;
-    max-height: 6rem;
-    overflow-y: auto;
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-  }
-
-  .command-scroll :global(.kit-copy-command) {
-    border: 0;
-    border-radius: 0;
-    overflow: clip;
-  }
-
-  .command-scroll :global(.kit-copy-command__status) {
-    position: sticky;
-    top: 0;
   }
 
   .panel-line {
