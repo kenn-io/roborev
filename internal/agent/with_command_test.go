@@ -111,7 +111,7 @@ func TestWithCommandChangesOnlyCommand(t *testing.T) {
 			t.Run(name+"/"+variant, func(t *testing.T) {
 				orig := reflect.New(reflect.TypeOf(a).Elem())
 				(&filler{visited: map[reflect.Type]bool{}}).fill(orig.Elem())
-				if c, ok := orig.Interface().(*ClaudeAgent); ok {
+				if c, ok := reflect.TypeAssert[*ClaudeAgent](orig); ok {
 					if variant == "non-strict" {
 						c.strictPolicy = nil
 					}
