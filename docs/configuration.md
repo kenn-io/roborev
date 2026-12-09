@@ -2293,7 +2293,8 @@ such as a terminal server or an agent harness, is treated like a daemon outside
 any service: recovery prints no skipped message and no advice to restart that
 unit, and takeover at daemon start follows the same rule. A responsive daemon
 still follows the usual rules for daemons outside a service. If the other unit
-cannot be read, recovery still reports it, because `roborev daemon restart` runs
+cannot be read, recovery still reports it, because it cannot tell whether that
+unit runs the daemon directly. `roborev daemon restart` restarts such a daemon
 detached.
 
 A daemon that only shares a unit's cgroup uses ordinary detached recovery. For

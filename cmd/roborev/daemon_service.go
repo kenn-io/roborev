@@ -122,8 +122,8 @@ var (
 	// process as its wrapper child. A daemon that runs as a wrapper child of
 	// any other unit is treated like one outside any service. Restart stops
 	// on a failed lookup of the unit; recovery still reports an unreadable
-	// unit, because restart runs detached while recovery cannot tell it from
-	// roborev's own.
+	// unit, because it cannot tell whether that unit runs the daemon
+	// directly. Restart restarts such a daemon detached.
 	unitRunsRoborev = func(string) bool { return true }
 
 	errRecoveryLock = errors.New("wait for daemon recovery lock")

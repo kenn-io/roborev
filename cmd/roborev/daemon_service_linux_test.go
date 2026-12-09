@@ -676,31 +676,51 @@ func TestSystemdRestartRefusalsAndForeignUnits(t *testing.T) {
 }
 
 func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		stubServiceRecovery(t)
-		unitRunsRoborev = func(unit string) bool {
-			return unit == "roborev.service" || unit == "roborev-work.service"
-		}
-		oldList := listAllRuntimes
-		t.Cleanup(func() { listAllRuntimes = oldList })
-		holderPID := os.Getppid()
-		listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-			return []*daemon.RuntimeInfo{{PID: holderPID}}, nil
-		}
-		findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
-			if pid == os.Getpid() {
-				return ownedDaemonService(t), nil
-			}
-			return &daemonService{unit: "roborev-work.service", mainPID: -1}, nil
-		}
-		drained := false
-		drainManagedDaemon = func(*daemon.RuntimeInfo) error {
-			drained = true
-			return nil
-		}
-		err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "roborev-work.service")
-		assert.False(t, drained)
-	})
+	for _, tc := range []struct {
+		name      string
+		self      func(*testing.T) *daemonService
+		holder    *daemonService
+		wantDrain bool
+	}{
+		{name: "holder wrapper child of accepted unit is owned", self: ownedDaemonService,
+			holder: &daemonService{unit: "roborev-work.service", mainPID: -1}},
+		{name: "self wrapper child of accepted unit proceeds", self: func(t *testing.T) *daemonService {
+			s := ownedDaemonService(t)
+			s.unit, s.mainPID, s.serviceType = "roborev-work.service", -1, "exec"
+			return s
+		}, holder: &daemonService{unit: "terminal.service", mainPID: -1}, wantDrain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stubServiceRecovery(t)
+				unitRunsRoborev = func(unit string) bool {
+					return unit == "roborev.service" || unit == "roborev-work.service"
+				}
+				oldList := listAllRuntimes
+				t.Cleanup(func() { listAllRuntimes = oldList })
+				listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+					return []*daemon.RuntimeInfo{{PID: os.Getppid()}}, nil
+				}
+				findDaemonService = func(_ context.Context, pid int) (*daemonService, error) {
+					if pid == os.Getpid() {
+						return tc.self(t), nil
+					}
+					return tc.holder, nil
+				}
+				drained := false
+				drainManagedDaemon = func(*daemon.RuntimeInfo) error {
+					drained = true
+					return nil
+				}
+				err := takeOverUnmanagedDaemons(t.Context(), drainManagedDaemon)
+				if tc.wantDrain {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), tc.holder.unit)
+				}
+				assert.Equal(t, tc.wantDrain, drained)
+			})
+		})
+	}
 }
