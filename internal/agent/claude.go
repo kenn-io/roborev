@@ -950,10 +950,8 @@ var (
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
 
-// npmShims are the claude.cmd texts npm generates for a native executable,
-// minus blank lines, as the lines before and after the invocation line:
-// cmd-shim 4.1 through 6.x (npm 7.x latest and later), then cmd-shim 3.0 and
-// 4.0 (npm 6 and early npm 7).
+// npmShims are the non-blank lines before and after the invocation in the
+// claude.cmd that cmd-shim 4.1 and later, then cmd-shim 3.0 and 4.0, generate.
 var npmShims = [][2][]string{
 	{{"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
 		":start", "SETLOCAL", "CALL :find_dp0"}, nil},
@@ -963,10 +961,8 @@ var npmShims = [][2][]string{
 
 const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
 
-// npmClaudeExe returns the native claude.exe that npm installs beside its
-// generated claude.cmd shim, or resolved unchanged for any other launcher.
-// cmd.exe truncates multi-line arguments such as --json-schema, so schema runs
-// must bypass the shim.
+// npmClaudeExe returns the claude.exe beside npm's generated claude.cmd, or
+// resolved unchanged, since cmd.exe cuts multi-line arguments like --json-schema.
 func npmClaudeExe(resolved string) string {
 	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
 		return resolved

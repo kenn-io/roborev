@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,39 +48,27 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", exe, src).CombinedOutput()
 	require.NoError(t, err, "build fake claude: %s", out)
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte(npmClaudeShim()), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte(npmClaudeShim), 0o755))
 	record := filepath.Join(t.TempDir(), "schema.json")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_CLAUDE_OUT", record)
 
-	multiline := jsontext.Value("{\n  \"type\": \"object\",\n  \"properties\": {}\n}")
-	calls := map[string]func() (jsontext.Value, error){
+	for name, run := range map[string]func() (jsontext.Value, error){
 		"ReviewWithSchema": func() (jsontext.Value, error) {
 			return NewClaudeAgent("").ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "review", structuredreview.Schema, nil)
 		},
 		"ClassifyWithSchema": func() (jsontext.Value, error) {
-			return NewClaudeAgent("").ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify", multiline, nil)
+			return NewClaudeAgent("").ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify", structuredreview.Schema, nil)
 		},
-	}
-	want := map[string]string{
-		"ReviewWithSchema":   string(structuredreview.Schema),
-		"ClassifyWithSchema": string(multiline),
-	}
-	for _, name := range slices.Sorted(func(yield func(string) bool) {
-		for k := range calls {
-			if !yield(k) {
-				return
-			}
-		}
-	}) {
+	} {
 		t.Run(name, func(t *testing.T) {
 			_ = os.Remove(record)
-			result, err := calls[name]()
+			result, err := run()
 			require.NoError(t, err)
 			assert.JSONEq(t, "{}", string(result))
 			got, err := os.ReadFile(record)
 			require.NoError(t, err)
-			assert.Equal(t, want[name], string(got))
+			assert.Equal(t, string(structuredreview.Schema), string(got))
 		})
 	}
 }

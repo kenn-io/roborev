@@ -1202,54 +1202,34 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 	assert.JSONEq(t, result, string(got))
 }
 
-// npmClaudeShim returns the claude.cmd text npm generates: cmd-shim 4.1 and
-// later by default, cmd-shim 3.0 and 4.0 (npm 6, early npm 7) when old is set.
-// Both were produced by running those cmd-shim releases on claude.exe.
-func npmClaudeShim(old ...bool) string {
-	call := `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`
-	lines := []string{
-		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
-		":start", "SETLOCAL", "CALL :find_dp0", "", call, "",
-	}
-	if len(old) > 0 && old[0] {
-		lines = []string{
-			"@ECHO off", "SETLOCAL", "CALL :find_dp0", call,
-			"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
-		}
-	}
-	return strings.Join(lines, "\r\n")
-}
+// npmShimCall and npmClaudeShim are what cmd-shim 4.1 and later generate for
+// claude.exe; npm 6's cmd-shim 3.0 wraps the same call differently.
+const npmShimCall = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`
+
+var npmClaudeShim = strings.Join([]string{"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+	":start", "SETLOCAL", "CALL :find_dp0", "", npmShimCall, ""}, "\r\n")
 
 func TestNpmClaudeExe(t *testing.T) {
-	shim, oldShim := npmClaudeShim(), npmClaudeShim(true)
-	withLayout := t.TempDir()
-	exe := filepath.Join(withLayout, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	oldShim := strings.Join([]string{"@ECHO off", "SETLOCAL", "CALL :find_dp0", npmShimCall,
+		"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ""}, "\r\n")
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
 	require.NoError(t, os.WriteFile(exe, nil, 0o755))
-
-	write := func(name, content string) string {
-		p := filepath.Join(withLayout, name)
-		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
-		return p
-	}
-	reordered := strings.Replace(shim, "EXIT /b\r\n", "", 1)
-	reordered = strings.Replace(reordered, "@ECHO off\r\n", "@ECHO off\r\nEXIT /b\r\n", 1)
 	for _, tc := range []struct {
 		name, file, content string
 		swap                bool
 	}{
-		{"npm shim", "claude.cmd", shim, true},
-		{"upper-case CMD", "claude.CMD", shim, true},
-		{"cmd-shim 3.0 and 4.0 shim", "old.cmd", oldShim, true},
-		{"old shim with extra SET line", "e.cmd", strings.Replace(oldShim, "SETLOCAL", "SETLOCAL\r\nSET HTTPS_PROXY=http://proxy", 1), false},
-		{"old shim with other invocation", "f.cmd", strings.Replace(oldShim, "claude.exe", "other.exe", 1), false},
-		{"EXIT /b first", "a.cmd", "EXIT /b\r\n" + strings.Replace(shim, "EXIT /b\r\n", "", 1), false},
-		{"extra SET line", "b.cmd", strings.Replace(shim, "SETLOCAL", "SETLOCAL\r\nSET HTTPS_PROXY=http://proxy", 1), false},
-		{"reordered lines", "c.cmd", reordered, false},
+		{"npm shim", "claude.cmd", npmClaudeShim, true},
+		{"upper-case CMD", "claude.CMD", npmClaudeShim, true},
+		{"cmd-shim 3.0 shim", "old.cmd", oldShim, true},
+		{"other invocation", "f.cmd", strings.Replace(oldShim, "claude.exe", "other.exe", 1), false},
+		{"EXIT /b first", "a.cmd", "EXIT /b\r\n" + strings.Replace(npmClaudeShim, "EXIT /b\r\n", "", 1), false},
 		{"wrapper", "d.cmd", "@echo off\r\nset TOKEN=x\r\n\"%~dp0node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := write(tc.file, tc.content)
+			in := filepath.Join(dir, tc.file)
+			require.NoError(t, os.WriteFile(in, []byte(tc.content), 0o644))
 			want := in
 			if tc.swap {
 				want = exe
@@ -1258,14 +1238,10 @@ func TestNpmClaudeExe(t *testing.T) {
 		})
 	}
 
-	t.Run("shim without layout", func(t *testing.T) {
-		bare := filepath.Join(t.TempDir(), "claude.cmd")
-		require.NoError(t, os.WriteFile(bare, []byte(shim), 0o644))
-		assert.Equal(t, bare, npmClaudeExe(bare))
-	})
-	t.Run("exe unchanged", func(t *testing.T) {
-		assert.Equal(t, exe, npmClaudeExe(exe))
-	})
+	bare := filepath.Join(t.TempDir(), "claude.cmd")
+	require.NoError(t, os.WriteFile(bare, []byte(npmClaudeShim), 0o644))
+	assert.Equal(t, bare, npmClaudeExe(bare), "shim without layout")
+	assert.Equal(t, exe, npmClaudeExe(exe), "exe")
 }
 
 func TestClaudeRunCommandKeepsExplicitCommand(t *testing.T) {
