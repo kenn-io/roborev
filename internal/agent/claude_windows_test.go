@@ -59,14 +59,12 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_OUT", record)
 
 	multiline := jsontext.Value("{\n  \"type\": \"object\",\n  \"properties\": {}\n}")
-	calls := map[string]func() error{
-		"ReviewWithSchema": func() error {
-			_, err := NewClaudeAgent("").ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "review", structuredreview.Schema, nil)
-			return err
+	calls := map[string]func() (jsontext.Value, error){
+		"ReviewWithSchema": func() (jsontext.Value, error) {
+			return NewClaudeAgent("").ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "review", structuredreview.Schema, nil)
 		},
-		"ClassifyWithSchema": func() error {
-			_, err := NewClaudeAgent("").ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify", multiline, nil)
-			return err
+		"ClassifyWithSchema": func() (jsontext.Value, error) {
+			return NewClaudeAgent("").ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "classify", multiline, nil)
 		},
 	}
 	want := map[string]string{
@@ -82,7 +80,9 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	}) {
 		t.Run(name, func(t *testing.T) {
 			_ = os.Remove(record)
-			_ = calls[name]() // fake result may not satisfy the schema; only the argument matters
+			result, err := calls[name]()
+			require.NoError(t, err)
+			assert.JSONEq(t, "{}", string(result))
 			got, err := os.ReadFile(record)
 			require.NoError(t, err)
 			assert.Equal(t, want[name], string(got))

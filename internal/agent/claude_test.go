@@ -1203,15 +1203,25 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 }
 
 func TestNpmClaudeExe(t *testing.T) {
+	const npmShim = "@ECHO off\r\nSET dp0=%~dp0\r\n" +
+		"\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n"
 	withLayout := t.TempDir()
 	exe := filepath.Join(withLayout, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
 	require.NoError(t, os.WriteFile(exe, nil, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(withLayout, "claude.cmd"), []byte(npmShim), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(withLayout, "claude.CMD"), []byte(npmShim), 0o644))
+	wrapper := t.TempDir()
+	wrapperExe := filepath.Join(wrapper, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(wrapperExe), 0o755))
+	require.NoError(t, os.WriteFile(wrapperExe, nil, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "claude.cmd"), []byte("@echo off\r\nset HTTPS_PROXY=http://proxy\r\nnode wrapper.js %*\r\n"), 0o644))
 	bare := t.TempDir()
 
 	for _, tc := range []struct{ name, in, want string }{
 		{"cmd with layout", filepath.Join(withLayout, "claude.cmd"), exe},
 		{"upper-case CMD with layout", filepath.Join(withLayout, "claude.CMD"), exe},
+		{"custom wrapper beside exe", filepath.Join(wrapper, "claude.cmd"), filepath.Join(wrapper, "claude.cmd")},
 		{"cmd without layout", filepath.Join(bare, "claude.cmd"), filepath.Join(bare, "claude.cmd")},
 		{"exe unchanged", filepath.Join(withLayout, "claude.exe"), filepath.Join(withLayout, "claude.exe")},
 	} {

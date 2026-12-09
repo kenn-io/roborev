@@ -951,15 +951,21 @@ var (
 )
 
 // npmClaudeExe returns the native claude.exe that npm installs beside its
-// claude.cmd launcher, or resolved unchanged when it is not an npm launcher.
+// claude.cmd launcher, or resolved unchanged when it is not npm's launcher.
 // cmd.exe truncates multi-line arguments such as --json-schema, so schema runs
-// must bypass the launcher.
+// must bypass the launcher. A custom wrapper that does not reference the
+// package exe is left alone so its proxy or credential setup still applies.
 func npmClaudeExe(resolved string) string {
 	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
 		return resolved
 	}
+	const shimRef = `node_modules\@anthropic-ai\claude-code\bin\claude.exe`
 	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	if _, err := os.Stat(exe); err != nil {
+		return resolved
+	}
+	shim, err := os.ReadFile(resolved)
+	if err != nil || !strings.Contains(strings.ToLower(string(shim)), strings.ToLower(shimRef)) {
 		return resolved
 	}
 	return exe
