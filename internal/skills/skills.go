@@ -186,22 +186,27 @@ func agentConfigDir(home string, spec agentSpec) (string, error) {
 
 // ConfigDirIsEvidence reports whether an existing configuration directory
 // shows the agent is in use. Auto-detection calls it; an explicitly selected
-// agent does not. A directory that comes only from PI_CODING_AGENT_DIR is also
-// where other Pi-style harnesses keep their data, so for omp it counts only
-// when the omp executable is on PATH.
+// agent does not. A directory that kit resolves from PI_CODING_AGENT_DIR is
+// also where other Pi-style harnesses keep their data, so for omp it counts
+// only when the omp executable is on PATH. A profile or PI_CONFIG_DIR that
+// overrides PI_CODING_AGENT_DIR names omp specifically and always counts.
 func ConfigDirIsEvidence(agent Agent) bool {
 	if agent != AgentOmp {
 		return true
 	}
-	for _, name := range []string{"OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
-		if os.Getenv(name) != "" {
-			return true
-		}
-	}
-	if os.Getenv("PI_CODING_AGENT_DIR") == "" {
+	piDir := os.Getenv("PI_CODING_AGENT_DIR")
+	if piDir == "" {
 		return true
 	}
-	_, err := exec.LookPath("omp")
+	path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp)
+	if err != nil {
+		return true
+	}
+	piDir, err = filepath.Abs(piDir)
+	if err != nil || filepath.Clean(piDir) != filepath.Clean(filepath.Dir(filepath.Dir(path))) {
+		return true
+	}
+	_, err = exec.LookPath("omp")
 	return err == nil
 }
 

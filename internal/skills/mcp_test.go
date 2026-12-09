@@ -203,3 +203,27 @@ func TestOmpDirectoryFromPiAgentDirAloneIsNotAvailableUntilInstalled(t *testing.
 	assert.True(t, status.Available)
 	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
 }
+
+func TestConfigDirIsEvidenceFollowsWhereKitResolvesOmpDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{"pi dir alone", nil, false},
+		{"default profile", map[string]string{"OMP_PROFILE": "default"}, false},
+		{"config dir naming the same directory", map[string]string{"PI_CONFIG_DIR": ".omp"}, false},
+		{"alternate config dir", map[string]string{"PI_CONFIG_DIR": ".omp-alt"}, false},
+		{"named profile", map[string]string{"OMP_PROFILE": "work"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupTestEnv(t)
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".omp", "agent"))
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			assert.Equal(t, tc.want, ConfigDirIsEvidence(AgentOmp))
+		})
+	}
+}
