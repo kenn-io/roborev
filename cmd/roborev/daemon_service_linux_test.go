@@ -682,8 +682,10 @@ func TestTakeOverFollowsSharedUnitRule(t *testing.T) {
 		holder    *daemonService
 		wantDrain bool
 	}{
-		{name: "holder wrapper child of accepted unit is owned", self: ownedDaemonService,
-			holder: &daemonService{unit: "roborev-work.service", mainPID: -1}},
+		{
+			name: "holder wrapper child of accepted unit is owned", self: ownedDaemonService,
+			holder: &daemonService{unit: "roborev-work.service", mainPID: -1},
+		},
 		{name: "self wrapper child of accepted unit proceeds", self: func(t *testing.T) *daemonService {
 			s := ownedDaemonService(t)
 			s.unit, s.mainPID, s.serviceType = "roborev-work.service", -1, "exec"
