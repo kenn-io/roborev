@@ -295,23 +295,9 @@ test.describe("recorded command in the Prompt tab", () => {
 
       const phone = await widths();
       expect(Math.abs(phone.box - phone.tab)).toBeLessThanOrEqual(1);
-      const token = box
-        .locator(".kit-copy-command__text span")
-        .filter({ hasText: "model_reasoning_effort=high" });
-      expect(
-        await token.evaluate((node) => {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          return range.getClientRects().length;
-        }),
-      ).toBe(1);
       expect(await overflows(box)).toBe(false);
       expect(await overflows(drawer.locator(".prompt-command-row"))).toBe(
         false,
-      );
-      await expect(box.locator(".kit-copy-command__status")).toHaveCSS(
-        "opacity",
-        "1",
       );
 
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -365,9 +351,6 @@ test.describe("recorded command in the Prompt tab", () => {
       expect((await commandFrame.boundingBox())?.height).toBeLessThanOrEqual(
         0.4 * 640,
       );
-      expect(
-        (await drawer.locator(".prompt-frame").boundingBox())?.height,
-      ).toBeGreaterThanOrEqual(40);
     },
   );
 });

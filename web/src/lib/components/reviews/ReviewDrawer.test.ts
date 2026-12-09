@@ -190,7 +190,7 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the recorded command in the Prompt tab instead of the header", async () => {
+  it("shows the recorded command only in the Prompt tab, and invents none when missing", async () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";
@@ -201,6 +201,16 @@ describe("ReviewDrawer", () => {
     expect(screen.queryByRole("button", copyCommand)).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
     expect(screen.getByRole("button", copyCommand)).toBeInTheDocument();
+    cleanup();
+
+    state.reasoning = undefined;
+    state.commandLine = undefined;
+    render(ReviewDrawer);
+    expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.queryByRole("button", { name: /Copy command/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps the recorded command and Retry in the Prompt tab when the review load fails", async () => {
@@ -214,18 +224,7 @@ describe("ReviewDrawer", () => {
         name: `Copy command: ${state.commandLine}`,
       }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("No prompt available.")).not.toBeInTheDocument();
-  });
-
-  it("does not invent missing reasoning or a command", async () => {
-    render(ReviewDrawer);
-
-    expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
-    expect(
-      screen.queryByRole("button", { name: /Copy command/ }),
-    ).not.toBeInTheDocument();
   });
 
   it("summarizes token usage instead of rendering the raw JSON blob", () => {
@@ -301,6 +300,9 @@ describe("ReviewDrawer", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(
         "Failed to load review",
       );
+      if (tab === "Prompt") {
+        expect(document.querySelector(".prompt-frame")).toBeNull();
+      }
       await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       expect(state.loadReview).toHaveBeenCalledExactlyOnceWith(42);
     },

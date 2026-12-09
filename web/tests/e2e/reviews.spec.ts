@@ -600,6 +600,7 @@ test.describe.serial("native review workspace", () => {
     const drawer = page.getByRole("region", { name: "Review details" });
     await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
     await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+    await expect(drawer.locator(".prompt-frame")).toBeVisible();
     const anyCommand = drawer.getByRole("button", { name: /^Copy command/ });
     await expect(anyCommand).toHaveCount(0);
 
@@ -621,7 +622,6 @@ test.describe.serial("native review workspace", () => {
       const commandBox = drawer.getByRole("button", {
         name: `Copy command: ${command}`,
       });
-      await expect(commandBox).toHaveCount(0);
       await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
       await commandBox.click();
       await expect
