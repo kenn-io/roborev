@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,6 +51,9 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 			setupTestEnv(t)
 			root := t.TempDir()
 			t.Setenv(tc.env, root)
+			if tc.agent == AgentOmp {
+				putOmpOnPath(t)
+			}
 			dir := filepath.Join(root, tc.subdir)
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 			_, err := Install(new(true))
@@ -127,4 +131,49 @@ func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
 	require.NoError(t, readErr)
 	assert.NotEqual(t, "old", string(content))
 	assert.NotEmpty(t, results)
+}
+
+// putOmpOnPath makes an omp executable the only thing on PATH.
+func putOmpOnPath(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	name := "omp"
+	if runtime.GOOS == "windows" {
+		name += ".bat"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+	t.Setenv("PATH", bin)
+}
+
+func TestInstallIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "extensions"), 0o755))
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Join(root, "skills"))
+	for _, result := range results {
+		if result.Agent == AgentOmp {
+			assert.True(t, result.Skipped)
+		}
+	}
+
+	putOmpOnPath(t)
+	_, err = Install(nil)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
+}
+
+func TestOmpProfileVariablesStayEvidenceWithoutExecutable(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	t.Setenv("OMP_PROFILE", "work")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".omp", "profiles", "work", "agent"), 0o755))
+
+	assert.True(t, ConfigDirIsEvidence(AgentOmp))
+	assert.True(t, ConfigDirIsEvidence(AgentQwen))
 }

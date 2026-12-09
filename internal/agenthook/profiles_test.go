@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -180,4 +181,47 @@ func TestSelectProfilesAutoDetectsZcodeConfigDirectory(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []kitagenthook.Agent{AgentZcode}, agents)
+}
+
+func TestSelectProfilesIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	agentDir := filepath.Join(root, "pi-agent")
+	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "extensions"), 0o755))
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	bin := filepath.Join(root, "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	t.Setenv("PATH", bin)
+
+	_, err := SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+
+	agents, err := SelectProfiles("omp")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
+
+	omp := filepath.Join(bin, "omp")
+	if runtime.GOOS == "windows" {
+		omp += ".bat"
+	}
+	require.NoError(t, os.WriteFile(omp, []byte("exit 0\n"), 0o755))
+	agents, err = SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
+}
+
+func TestRunInstallExplicitOmpHonoursPiAgentDir(t *testing.T) {
+	agentDir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+
+	require.NoError(t, RunInstall(InstallOptions{Agent: "omp", Executable: "/opt/bin/roborev", MCP: true}, &bytes.Buffer{}))
+
+	assert.FileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
 }

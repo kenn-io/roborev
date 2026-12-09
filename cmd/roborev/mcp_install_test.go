@@ -88,3 +88,26 @@ func TestMCPInstallDetectionReportsInvalidOmpProfileAndContinues(t *testing.T) {
 	assert.FileExists(t, filepath.Join(codexHome, "config.toml"))
 	assert.NoFileExists(t, filepath.Join(home, ".omp", "agent", "mcp.json"))
 }
+
+func TestMCPInstallDetectionIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	agentDir := filepath.Join(home, "pi-agent")
+	require.NoError(t, os.MkdirAll(agentDir, 0o755))
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+
+	run := func(args ...string) {
+		cmd := mcpCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetArgs(append([]string{"install", "--binary", binary}, args...))
+		require.NoError(t, cmd.Execute())
+	}
+	run()
+	assert.NoFileExists(t, filepath.Join(agentDir, "mcp.json"))
+	run("--agent", "omp")
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+}

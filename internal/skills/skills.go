@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -96,6 +97,11 @@ func Install(mcp *bool) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
 	var errs []error
 	for _, spec := range supportedAgents {
+		if !ConfigDirIsEvidence(spec.agent) {
+			dir, _ := agentConfigDir("", spec)
+			results = append(results, InstallResult{Agent: spec.agent, ConfigDir: dir, Skipped: true})
+			continue
+		}
 		result, err := installAgent(spec, mcp)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
@@ -170,6 +176,27 @@ func agentConfigDir(home string, spec agentSpec) (string, error) {
 		}
 	}
 	return filepath.Join(home, spec.configDirName), nil
+}
+
+// ConfigDirIsEvidence reports whether an existing configuration directory
+// shows the agent is in use. Auto-detection calls it; an explicitly selected
+// agent does not. A directory that comes only from PI_CODING_AGENT_DIR is also
+// where other Pi-style harnesses keep their data, so for omp it counts only
+// when the omp executable is on PATH.
+func ConfigDirIsEvidence(agent Agent) bool {
+	if agent != AgentOmp {
+		return true
+	}
+	for _, name := range []string{"OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
+		if os.Getenv(name) != "" {
+			return true
+		}
+	}
+	if os.Getenv("PI_CODING_AGENT_DIR") == "" {
+		return true
+	}
+	_, err := exec.LookPath("omp")
+	return err == nil
 }
 
 func agentSkillsDir(home string, spec agentSpec) (string, error) {

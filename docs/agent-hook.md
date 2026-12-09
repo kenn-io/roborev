@@ -417,7 +417,9 @@ configuration use the same directory.
 - The hook needs omp 19.2.1 or later.
 - Hook auto-detection finds omp by the `omp` executable or an existing
     `<agent dir>/extensions` directory. Skills and MCP installation need only
-    `<agent dir>` itself to exist.
+    `<agent dir>` itself to exist. When only `PI_CODING_AGENT_DIR` selects the
+    directory, auto-detection ignores it and needs the `omp` executable on
+    `PATH`; `--agent omp` still uses that directory.
 
 ### Cursor
 

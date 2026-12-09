@@ -10,6 +10,7 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 
 	reviewagent "go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/skills"
 )
 
 const (
@@ -120,6 +121,9 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 		if _, err := exec.LookPath(executable); err == nil {
 			return true
 		}
+	}
+	if !skills.ConfigDirIsEvidence(skills.Agent(agent)) {
+		return false
 	}
 	path := ""
 	var err error

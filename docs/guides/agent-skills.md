@@ -423,10 +423,11 @@ skill status. Agent-hook config discovery is supplied by kit and honors each
 harness's home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit
 reads `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`;
-an invalid profile name is an error, not a fallback to `~/.omp/agent`. Custom
-paths supplied with `roborev agent skills install --path` are direct,
-user-managed destinations and are not included in skill status or update
-operations.
+an invalid profile name is an error, not a fallback to `~/.omp/agent`. When only
+`PI_CODING_AGENT_DIR` selects the omp directory, `skills install` and
+`mcp install` detect omp only if the `omp` executable is on `PATH`. Custom paths
+supplied with `roborev agent skills install --path` are direct, user-managed
+destinations and are not included in skill status or update operations.
 
 The review skills use `--wait` internally so the agent can present results
 inline. The fix skills call `roborev job show --job <id> --json` to fetch review
