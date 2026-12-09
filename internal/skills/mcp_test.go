@@ -43,6 +43,7 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 		{AgentCopilot, "COPILOT_HOME", ""},
 		{AgentGemini, "GEMINI_CLI_HOME", ".gemini"},
 		{AgentHermes, "HERMES_HOME", ""},
+		{AgentOmp, "PI_CODING_AGENT_DIR", ""},
 		{AgentQwen, "QWEN_HOME", ""},
 	} {
 		t.Run(string(tc.agent), func(t *testing.T) {

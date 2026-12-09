@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	kitagenthook "go.kenn.io/kit/agenthook"
 )
 
 //go:generate go run ./generate
@@ -42,6 +44,7 @@ const (
 	AgentCursor  Agent = "cursor"
 	AgentGemini  Agent = "gemini"
 	AgentHermes  Agent = "hermes"
+	AgentOmp     Agent = "omp"
 	AgentQwen    Agent = "qwen"
 	AgentZcode   Agent = "zcode"
 )
@@ -71,6 +74,7 @@ var supportedAgents = []agentSpec{
 	{agent: AgentCursor, configDirName: ".cursor", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentGemini, configDirName: ".gemini", configDirEnv: "GEMINI_CLI_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentHermes, configDirName: ".hermes", configDirEnv: "HERMES_HOME", embedFS: codexSkills, embedDir: "codex"},
+	{agent: AgentOmp, configDirName: filepath.Join(".omp", "agent"), embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentQwen, configDirName: ".qwen", configDirEnv: "QWEN_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentZcode, configDirName: ".zcode", embedFS: codexSkills, embedDir: "codex"},
 }
@@ -142,6 +146,14 @@ func lookupAgent(agent Agent) (agentSpec, bool) {
 }
 
 func agentConfigDir(home string, spec agentSpec) string {
+	if spec.agent == AgentOmp {
+		// omp resolves its agent directory from PI_CONFIG_DIR, OMP_PROFILE,
+		// PI_PROFILE and PI_CODING_AGENT_DIR; kit owns that logic so hooks,
+		// skills and MCP agree.
+		if path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp); err == nil {
+			return filepath.Dir(filepath.Dir(path))
+		}
+	}
 	if spec.configDirEnv != "" {
 		if dir := os.Getenv(spec.configDirEnv); dir != "" {
 			if spec.agent == AgentGemini {

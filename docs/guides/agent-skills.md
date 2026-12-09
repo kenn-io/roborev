@@ -12,8 +12,9 @@ roborev agent skills install
 ```
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
-Cursor, Gemini, Hermes, Qwen, and ZCode. Each agent uses its user configuration
-`skills/` directory, such as `~/.gemini/skills/`. Hermes honors `HERMES_HOME`.
+Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
+configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
+`HERMES_HOME`.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
 completion, install with `roborev agent skills install --mcp` and configure the
@@ -413,6 +414,8 @@ Skills are installed as agent-specific configuration:
 - **Cursor**: `~/.cursor/skills/`
 - **Gemini**: `$GEMINI_CLI_HOME/.gemini/skills/` or `~/.gemini/skills/`
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
+- **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
+    `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
 
 The same resolved directories are used when installing, updating, and checking

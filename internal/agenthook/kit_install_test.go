@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestRunInstallAllInstallsSupportedProfiles(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("LOCALAPPDATA", filepath.Join(home, "local"))
-			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME", "PI_CODING_AGENT_DIR"} {
+			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
 				t.Setenv(name, "")
 			}
 			require.NoError(t, RunInstall(InstallOptions{Agent: "all", Executable: "/opt/bin/roborev", MCP: mcp}, &bytes.Buffer{}))
@@ -133,6 +134,7 @@ func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testin
 		{agent: "cursor", configName: "hooks.json"},
 		{agent: "gemini", configName: "settings.json"},
 		{agent: "hermes", configName: "config.yaml"},
+		{agent: "omp", configName: filepath.Join("extensions", "agenthook-omp.js")},
 		{agent: "qwen", configName: "settings.json"},
 		{agent: "zcode", configName: filepath.Join("cli", "config.json")},
 	}
@@ -164,6 +166,64 @@ func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testin
 			assert.NotEqual(t, []byte("stale"), updated)
 		})
 	}
+}
+
+func TestRunInstallOmpFollowsProfileDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_PROFILE", "")
+	t.Setenv("PI_CONFIG_DIR", "")
+	t.Setenv("OMP_PROFILE", "work")
+	agentDir := filepath.Join(home, ".omp", "profiles", "work", "agent")
+
+	require.NoError(t, RunInstall(InstallOptions{
+		Agent: "omp", Executable: "/opt/bin/roborev", Timeout: 10 * time.Second,
+	}, &bytes.Buffer{}))
+
+	assert.FileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
+	assert.FileExists(t, filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"))
+}
+
+func TestRunInstallRejectsCommandForOmp(t *testing.T) {
+	control := filepath.Join(t.TempDir(), "extensions", "agenthook-omp.js")
+	require.NoError(t, RunInstall(InstallOptions{
+		Agent: "omp", Executable: "/opt/bin/roborev", ConfigPath: control,
+	}, &bytes.Buffer{}))
+
+	path := filepath.Join(t.TempDir(), "extensions", "agenthook-omp.js")
+
+	err := RunInstall(InstallOptions{
+		Agent:      "omp",
+		Command:    "roborev agent-hook run --agent omp",
+		ConfigPath: path,
+	}, &bytes.Buffer{})
+
+	require.Error(t, err)
+	_, statErr := os.Stat(path)
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestRunDumpRefusesProfilesInstallRefuses(t *testing.T) {
+	for _, agent := range []string{"muse", "pi", "opencode", "agy"} {
+		t.Run(agent, func(t *testing.T) {
+			var stdout bytes.Buffer
+			err := RunDump(InstallOptions{Agent: agent, Executable: "/opt/bin/roborev"}, &stdout)
+			require.ErrorContains(t, err, "unsupported agent hook profile")
+			assert.Empty(t, stdout.String())
+		})
+	}
+}
+
+func TestRunDumpPrintsOmpModule(t *testing.T) {
+	var stdout bytes.Buffer
+	err := RunDump(InstallOptions{
+		Agent: "omp", Executable: "/opt/bin/roborev", ConfigPath: filepath.Join(t.TempDir(), "agenthook-omp.js"),
+	}, &stdout)
+	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), "agent-hook")
+	assert.False(t, strings.HasPrefix(strings.TrimSpace(stdout.String()), "{"))
 }
 
 func TestRunInstallRejectsCommandForDifferentProfile(t *testing.T) {

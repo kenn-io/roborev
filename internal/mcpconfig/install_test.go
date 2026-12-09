@@ -152,3 +152,25 @@ func TestInstallPreservesConfigSymlinkAndMode(t *testing.T) {
 	assert.Equal(t, "dark", doc["theme"])
 	assert.Contains(t, doc["mcpServers"], "roborev")
 }
+
+func TestInstallWritesOmpMCPJSONWithTransportType(t *testing.T) {
+	for _, transport := range []string{"stdio", "http"} {
+		t.Run(transport, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := Options{Agent: skills.AgentOmp, ConfigDir: dir, Executable: "/opt/bin/roborev", Transport: transport}
+			if transport == "http" {
+				opts.URL = "http://127.0.0.1:7373/mcp"
+			}
+			result, err := Install(opts)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(dir, "mcp.json"), result.Path)
+
+			data, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal(data, &doc))
+			entry := serversAt(doc, "mcpServers")["roborev"].(map[string]any)
+			assert.Equal(t, transport, entry["type"])
+		})
+	}
+}

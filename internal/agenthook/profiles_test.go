@@ -22,25 +22,22 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
 	for name, dir := range map[string]string{
-		"CODEX_HOME":          "codex",
-		"CLAUDE_CONFIG_DIR":   "claude",
-		"COPILOT_HOME":        "copilot",
-		"GEMINI_CLI_HOME":     "gemini",
-		"HERMES_HOME":         "hermes",
-		"QWEN_HOME":           "qwen",
-		"PI_CODING_AGENT_DIR": "pi",
+		"CODEX_HOME":        "codex",
+		"CLAUDE_CONFIG_DIR": "claude",
+		"COPILOT_HOME":      "copilot",
+		"GEMINI_CLI_HOME":   "gemini",
+		"HERMES_HOME":       "hermes",
+		"QWEN_HOME":         "qwen",
 	} {
 		t.Setenv(name, filepath.Join(root, "agent-homes", dir))
 	}
+	clearOmpEnv(t)
 
 	gemini := filepath.Join(bin, "gemini")
 	if runtime.GOOS == "windows" {
 		gemini += ".bat"
 	}
 	require.NoError(t, os.WriteFile(gemini, []byte("exit 0\n"), 0o755))
-	pi, err := kitagenthook.ConfigPath(kitagenthook.AgentPi)
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(pi), 0o755))
 	t.Setenv("PATH", bin)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "agent-homes", "qwen"), 0o755))
 
@@ -51,6 +48,49 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 		kitagenthook.AgentGemini,
 		kitagenthook.AgentQwen,
 	}, agents)
+}
+
+func clearOmpEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestSelectProfilesDetectsOmpByExecutableOrExtensionsDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	clearOmpEnv(t)
+	bin := filepath.Join(root, "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	t.Setenv("PATH", bin)
+
+	_, err := SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".omp", "agent"), 0o755))
+	_, err = SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".omp", "agent", "extensions"), 0o755))
+	agents, err := SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
+
+	require.NoError(t, os.RemoveAll(filepath.Join(root, ".omp")))
+	omp := filepath.Join(bin, "omp")
+	if runtime.GOOS == "windows" {
+		omp += ".bat"
+	}
+	require.NoError(t, os.WriteFile(omp, []byte("exit 0\n"), 0o755))
+	agents, err = SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
 }
 
 func TestSelectProfilesAllUsesKitOrderThenGrok(t *testing.T) {
@@ -65,6 +105,7 @@ func TestSelectProfilesAllUsesKitOrderThenGrok(t *testing.T) {
 		kitagenthook.AgentDroid,
 		kitagenthook.AgentGemini,
 		kitagenthook.AgentHermes,
+		kitagenthook.AgentOmp,
 		kitagenthook.AgentQwen,
 		AgentGrok,
 		AgentZcode,

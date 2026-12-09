@@ -25,6 +25,7 @@ var profileExecutables = map[kitagenthook.Agent][]string{
 	kitagenthook.AgentDroid:   {"droid"},
 	kitagenthook.AgentGemini:  {"gemini"},
 	kitagenthook.AgentHermes:  {"hermes"},
+	kitagenthook.AgentOmp:     {"omp"},
 	kitagenthook.AgentQwen:    {"qwen"},
 	AgentGrok:                 {"grok"},
 	AgentZcode:                {"zcode"},
