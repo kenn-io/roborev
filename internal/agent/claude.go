@@ -950,11 +950,15 @@ var (
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
 
-// npmShimLines is the claude.cmd that npm generates, minus blank lines and
-// the final invocation line.
-var npmShimLines = []string{
-	"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
-	":start", "SETLOCAL", "CALL :find_dp0",
+// npmShims are the claude.cmd texts npm generates for a native executable,
+// minus blank lines, as the lines before and after the invocation line:
+// cmd-shim 4.1 through 6.x (npm 7.x latest and later), then cmd-shim 3.0 and
+// 4.0 (npm 6 and early npm 7).
+var npmShims = [][2][]string{
+	{{"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
+		":start", "SETLOCAL", "CALL :find_dp0"}, nil},
+	{{"@ECHO off", "SETLOCAL", "CALL :find_dp0"},
+		{"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b"}},
 }
 
 const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
@@ -977,11 +981,16 @@ func npmClaudeExe(resolved string) string {
 			lines = append(lines, l)
 		}
 	}
-	n := len(npmShimLines)
-	if len(lines) != n+1 || !slices.EqualFunc(lines[:n], npmShimLines, strings.EqualFold) {
-		return resolved
+	var call []string
+	for _, sh := range npmShims {
+		n := len(sh[0])
+		if len(lines) == n+1+len(sh[1]) &&
+			slices.EqualFunc(lines[:n], sh[0], strings.EqualFold) &&
+			slices.EqualFunc(lines[n+1:], sh[1], strings.EqualFold) {
+			call = strings.Fields(lines[n])
+			break
+		}
 	}
-	call := strings.Fields(lines[n])
 	if len(call) != 2 || call[1] != "%*" || !strings.EqualFold(call[0], npmShimTarget) {
 		return resolved
 	}

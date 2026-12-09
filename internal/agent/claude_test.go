@@ -1202,17 +1202,26 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 	assert.JSONEq(t, result, string(got))
 }
 
-// npmClaudeShim returns the claude.cmd text that npm generates.
-func npmClaudeShim() string {
-	return strings.Join([]string{
+// npmClaudeShim returns the claude.cmd text npm generates: cmd-shim 4.1 and
+// later by default, cmd-shim 3.0 and 4.0 (npm 6, early npm 7) when old is set.
+// Both were produced by running those cmd-shim releases on claude.exe.
+func npmClaudeShim(old ...bool) string {
+	call := `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`
+	lines := []string{
 		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
-		":start", "SETLOCAL", "CALL :find_dp0", "",
-		`"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`, "",
-	}, "\r\n")
+		":start", "SETLOCAL", "CALL :find_dp0", "", call, "",
+	}
+	if len(old) > 0 && old[0] {
+		lines = []string{
+			"@ECHO off", "SETLOCAL", "CALL :find_dp0", call,
+			"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+		}
+	}
+	return strings.Join(lines, "\r\n")
 }
 
 func TestNpmClaudeExe(t *testing.T) {
-	shim := npmClaudeShim()
+	shim, oldShim := npmClaudeShim(), npmClaudeShim(true)
 	withLayout := t.TempDir()
 	exe := filepath.Join(withLayout, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
@@ -1231,6 +1240,9 @@ func TestNpmClaudeExe(t *testing.T) {
 	}{
 		{"npm shim", "claude.cmd", shim, true},
 		{"upper-case CMD", "claude.CMD", shim, true},
+		{"cmd-shim 3.0 and 4.0 shim", "old.cmd", oldShim, true},
+		{"old shim with extra SET line", "e.cmd", strings.Replace(oldShim, "SETLOCAL", "SETLOCAL\r\nSET HTTPS_PROXY=http://proxy", 1), false},
+		{"old shim with other invocation", "f.cmd", strings.Replace(oldShim, "claude.exe", "other.exe", 1), false},
 		{"EXIT /b first", "a.cmd", "EXIT /b\r\n" + strings.Replace(shim, "EXIT /b\r\n", "", 1), false},
 		{"extra SET line", "b.cmd", strings.Replace(shim, "SETLOCAL", "SETLOCAL\r\nSET HTTPS_PROXY=http://proxy", 1), false},
 		{"reordered lines", "c.cmd", reordered, false},
