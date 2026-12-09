@@ -137,6 +137,8 @@ type Request struct {
 }
 
 type Response struct {
+	reviewFlowRepo        string
+	reviewFlowInstruction string
 	SessionID             string `json:"session_id"`
 	Count                 int    `json:"count"`
 	Threshold             int    `json:"threshold"`

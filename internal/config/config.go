@@ -832,8 +832,14 @@ func (c *Config) Validate() (err error) {
 	return ValidateEffectiveReviewConfig(c, nil)
 }
 
+// RepoAgentHookConfig holds optional repository reminder settings.
+type RepoAgentHookConfig struct {
+	ReviewFlow any `toml:"review_flow,omitempty"`
+}
+
 // RepoConfig holds per-repo overrides
 type RepoConfig struct {
+	AgentHook                       RepoAgentHookConfig `toml:"agent_hook,omitempty"`
 	experimentOverlay               map[string]any
 	Agent                           string                          `toml:"agent" comment:"Default agent for this repo when no workflow-specific agent is set."`
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
@@ -1659,7 +1665,10 @@ func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error)
 
 // LoadRepoConfigWithRawCtx loads repository configuration using ctx for git lookups.
 func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
-	path := RepoConfigPathCtx(ctx, repoPath)
+	return loadRepoConfigWithRawPath(RepoConfigPathCtx(ctx, repoPath))
+}
+
+func loadRepoConfigWithRawPath(path string) (*RepoConfig, map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil // No repo config
@@ -1949,7 +1958,14 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	return loadRepoConfigFromRefWithRawContext(context.Background(), repoPath, ref)
+}
+
+func loadRepoConfigFromRefWithRawContext(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	data, err := git.ReadFile(ctx, repoPath, ref, ".roborev.toml")
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
 	if err != nil {
 		if git.IsMissingPathError(err) {
 			return nil, nil, nil
@@ -1999,9 +2015,18 @@ type RepoConfigSource struct {
 func LoadRepoConfigWithFallback(
 	repoPath, ref string,
 ) (RepoConfigSource, error) {
+	return loadRepoConfigRefOrPath(context.Background(), repoPath, ref, RepoConfigPath(repoPath))
+}
+
+// loadRepoConfigRefOrPath reads .roborev.toml from ref, then from diskPath
+// only when ref is empty or has no .roborev.toml. Errors reading ref never
+// fall back to disk.
+func loadRepoConfigRefOrPath(
+	ctx context.Context, repoPath, ref, diskPath string,
+) (RepoConfigSource, error) {
 	ref = strings.TrimSpace(ref)
 	if ref != "" {
-		cfg, raw, err := LoadRepoConfigFromRefWithRaw(repoPath, ref)
+		cfg, raw, err := loadRepoConfigFromRefWithRawContext(ctx, repoPath, ref)
 		if err != nil {
 			return RepoConfigSource{Ref: ref}, err
 		}
@@ -2009,7 +2034,7 @@ func LoadRepoConfigWithFallback(
 			return RepoConfigSource{Config: cfg, Raw: raw, Ref: ref}, nil
 		}
 	}
-	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
+	cfg, raw, err := loadRepoConfigWithRawPath(diskPath)
 	return RepoConfigSource{Config: cfg, Raw: raw}, err
 }
 

@@ -626,7 +626,7 @@ func formatValue(v reflect.Value) string {
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:
 		return formatMap(v)
-	case reflect.Pointer:
+	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() {
 			return ""
 		}
@@ -805,6 +805,8 @@ func setFieldValue(field reflect.Value, value string) error {
 		return setSelfEncodedValue(field, value)
 	}
 	switch field.Kind() {
+	case reflect.Interface:
+		field.Set(reflect.ValueOf(value))
 	case reflect.String:
 		field.SetString(value)
 	case reflect.Int, reflect.Int64:

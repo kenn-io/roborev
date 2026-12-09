@@ -67,8 +67,14 @@ All notable changes to roborev, grouped by minor release.
     [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
 - Set up an optional Kata swarm with `/roborev-kata-swarm`
     (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
-    independent evidence. See
+    independent evidence, and optionally route recorded outcomes into a
+    repository's `[agent_hook] review_flow`. See
     [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
+- Add an optional repository DOT flow to Agent Hook reminders with
+    `[agent_hook] review_flow` in `.roborev.toml` to tell the fixing agent which
+    sources each reviewer checks and what it may change, with source and drift
+    reporting in `roborev doctor`. See
+    [Repository review flow](/docs/agent-hook/#repository-review-flow).
 - Inspect confirmed and refuted finding outcomes, label coverage, and retained
     spend with `roborev report summary --findings`, grouped by `severity`,
     `review-type`, `agent`, `model`, `arm`, or `member` (voting panel-member

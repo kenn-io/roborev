@@ -334,6 +334,7 @@ max_chars = 50000
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
+| `agent_hook.review_flow` | string | Optional DOT flow added to Agent Hook reminders that use the built-in instruction. Read from the default branch. A non-string value omits the flow without blocking reviews. See [Repository review flow](agent-hook.md#repository-review-flow) |
 | `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
 | `kata_rubrics.mode` | string | Set `off` to opt out of global rubric archiving. Repositories cannot turn it on. See [Kata integration](/docs/integrations/kata/#archiving-custom-rubrics) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |

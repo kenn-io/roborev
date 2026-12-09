@@ -158,6 +158,7 @@ func runDoctorChecks(env *doctorEnv) []doctorCheck {
 		checkDoctorEnqueueFailures,
 		checkDoctorRepo,
 		checkDoctorGuidelines,
+		checkDoctorAgentHookFlow,
 		checkDoctorIntegrations,
 		checkDoctorKataRubrics,
 	}
