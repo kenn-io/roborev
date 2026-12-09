@@ -30,7 +30,7 @@
     "dompurify": "3.4.17",
     "effect": "4.0.0-beta.102",
     "marked": "18.0.5",
-    "mermaid": "12.2.0",
+    "mermaid": "12.3.0",
     "shiki": "4.3.0",
     "svelte": "5.56.4"
   },
