@@ -33,14 +33,10 @@
       ]
     }
   ],
-  "adjudication": [
-    "Read complete problem and fix with fixture source and contract; location alone never earns credit.",
-    "Each settled output finding receives at most one mechanism. A combined or ambiguous finding remains unjudged until an external adjudicator selects one; it cannot earn two bugs.",
-    "An exact mechanism on vulnerable code is detection; on fixed or safe code it is a repaired/safe-mechanism false positive. Subsequent reports of that mechanism are duplicates and cannot raise recall.",
-    "An external adjudicator may label a grounded unrelated issue legitimate_extra or a disproved unrelated claim other_false_positive. Retain unmatched, ambiguous and unjudged findings; never assume all extras are false.",
-    "No automatic LLM judge. Every accepted external judgment with actor attribution requires a nonempty source-grounded reason.",
-    "For synthesis, true_duplicate repeats invoice twice; two_distinct contains invoice and cursor. Count missing expected mechanisms as distinct loss only after complete adjudication; otherwise report loss bounds.",
-    "Clarity is separately externally assessed with actor attribution: trigger, actual, expected, preservation and unsupported execution claims. Clarity never earns mechanism credit.",
-    "Errors and unjudged outputs remain in planned denominators, reported as unknown with lower/upper bounds. Wilson intervals are conditional on these fixtures; they do not establish general precision."
+  "scoring": [
+    "A failing verdict on vulnerable code is a catch; a failing verdict on fixed or safe code is a false positive.",
+    "Read saved reviews against admissible and exclude: location alone earns no credit.",
+    "Failed and verdict-less runs are reported separately.",
+    "The sample is small and synthetic."
   ]
 }

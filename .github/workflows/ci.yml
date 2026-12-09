@@ -42,7 +42,6 @@ jobs:
             go:
               - '*.go'
               - '**/*.go'
-              - 'internal/review/testdata/quality/**'
               - 'go.mod'
               - 'go.sum'
               - 'go.work'

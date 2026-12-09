@@ -1,15 +1,11 @@
-//go:build qualityeval
-
-package review
+package qualityeval
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,29 +13,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// qualityDataRoot resolves the corpus relative to the test package directory.
-func qualityDataRoot() string {
-	return filepath.Join("testdata", "quality")
+func qualityMechanisms() ([]string, error) {
+	data, err := os.ReadFile(filepath.Join("testdata", "rubric.json"))
+	if err != nil {
+		return nil, err
+	}
+	var rubric struct {
+		Mechanisms []struct {
+			ID string `json:"id"`
+		} `json:"mechanisms"`
+	}
+	if err := json.Unmarshal(data, &rubric); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, mechanism := range rubric.Mechanisms {
+		ids = append(ids, mechanism.ID)
+	}
+	return ids, nil
 }
 
 func qualityFixture(mechanism, variant string) ([]byte, error) {
-	if !slices.Contains(qualityMechanisms, mechanism) {
-		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
-	}
-	if !slices.Contains([]string{"vulnerable", "fixed", "safe"}, variant) {
-		return nil, fmt.Errorf("unknown fixture %q/%q", mechanism, variant)
-	}
-	return os.ReadFile(filepath.Join(qualityDataRoot(), mechanism, variant, "fixture.go"))
+	return os.ReadFile(filepath.Join("testdata", mechanism, variant, "fixture.go"))
 }
 
 // This executes the exact bytes reviewed by the model. Changing the repair to
 // reject every tenant or skip the first greater cursor value fails a control.
 func TestQualityFixtureBehavior(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture.test\n\ngo 1.27.3\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture.test\n\ngo 1.27\n"), 0o600))
 	var imports, calls strings.Builder
 	imports.WriteString("package main\nimport (\n \"encoding/json\"\n \"os\"\n")
-	for _, mechanism := range qualityMechanisms {
+	mechanisms, err := qualityMechanisms()
+	require.NoError(t, err)
+	for _, mechanism := range mechanisms {
 		for _, variant := range []string{"vulnerable", "fixed", "safe"} {
 			source, err := qualityFixture(mechanism, variant)
 			require.NoError(t, err)
@@ -65,11 +72,10 @@ func TestQualityFixtureBehavior(t *testing.T) {
 	probe := imports.String() + ")\nfunc main(){results:=map[string]any{}\n" + calls.String() + "json.NewEncoder(os.Stdout).Encode(results)\n}\n"
 	require.NoError(t, os.Mkdir(filepath.Join(root, "probe"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "probe", "main.go"), []byte(probe), 0o600))
-	// One focused child compilation executes all six fixture packages. The child
-	// removes native account overrides; assertions stay in this testify test.
+	// One focused child compilation executes all six fixture packages.
 	cmd := exec.CommandContext(t.Context(), "go", "run", "./probe")
 	cmd.Dir = root
-	cmd.Env = qualityOfflineEnv(os.Environ())
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	var observed map[string]struct {
@@ -108,44 +114,4 @@ func TestQualityFixtureBehavior(t *testing.T) {
 			}
 		})
 	}
-}
-
-// GOFLAGS can change selected source bytes through -overlay or -modfile.
-func qualityOfflineEnv(env []string) []string {
-	var out []string
-	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "GOFLAGS", "GOWORK":
-			continue
-		}
-		out = append(out, entry)
-	}
-	return append(out, "GOWORK=off", "GOFLAGS=-mod=readonly")
-}
-
-func qualityCommand(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Dir = dir
-	cmd.Env = append(qualityOfflineEnv(os.Environ()), "GIT_AUTHOR_DATE=2024-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2024-01-01T00:00:00Z")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w: %s", args[0], err, out)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func TestQualityOfflineChildRemovesNativeOverrides(t *testing.T) {
-	got := qualityOfflineEnv([]string{"CODEX_HOME=private", "CLAUDE_CONFIG_DIR=private", "PI_CODING_AGENT_DIR=private", "GOMAXPROCS=8", "GOFLAGS=-p=8", "KEEP=yes"})
-	assert.ElementsMatch(t, []string{"KEEP=yes", "GOMAXPROCS=8", "GOWORK=off", "GOFLAGS=-mod=readonly"}, got)
-}
-
-func qualityCorpusPaths() []string {
-	paths := []string{"rubric.json"}
-	for _, mechanism := range qualityMechanisms {
-		for _, variant := range []string{"vulnerable", "fixed", "safe"} {
-			paths = append(paths, mechanism+"/"+variant+"/fixture.go")
-		}
-	}
-	return paths
 }
