@@ -77,7 +77,8 @@ Explain to the user that `roborev init` will:
 
 - Install the post-commit and pre-push hooks. If the repository uses a hook
     manager such as Husky through `core.hooksPath`, roborev installs into that
-    directory.
+    directory. For where roborev will and will not write hooks, see
+    [hook maintenance](/docs/guides/repository-management/#git-hook-maintenance).
 - Create `~/.roborev/config.toml` if it does not exist.
 - Add the snapshot directory (`.roborev/` by default) to `.gitignore`. This is a
     change to a tracked file, so the user may want to commit it.
