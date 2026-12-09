@@ -1570,12 +1570,14 @@ Token usage is tracked automatically for completed jobs. Usage appears in the
 TUI review header and `roborev job show` output (e.g. `118.0k ctx · 28.8k out`).
 roborev reads it from two places:
 
-- **The job log.** Codex and Claude Code write their own usage into the per-job
-    log, so these jobs need no other tool. Codex logs token counts. Claude Code
-    logs input, cache read, cache write, and output tokens plus the CLI's own
-    cost figure, summed over every model the run used. If a `claude_code_cmd`
-    wrapper runs the CLI more than once in a job, each run is counted once and
-    the job records their total.
+- **The job log.** Codex, Claude Code, Pi, and omp write their own usage into
+    the per-job log, so these jobs need no other tool. Codex logs token counts.
+    Claude Code logs input, cache read, cache write, and output tokens plus the
+    CLI's own cost figure, summed over every model the run used. If a
+    `claude_code_cmd` wrapper runs the CLI more than once in a job, each run is
+    counted once and the job records their total. Pi and omp log the same four
+    token counts for each assistant message; the job records a logged cost only
+    when every message reports one.
 - **A usage provider.** The local `agentsview` CLI or a configured usage server
     adds peak context size and a cost estimate, and supplies usage for agents
     that do not log it. When a provider reports a price, that price replaces the
