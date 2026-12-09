@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -55,20 +56,12 @@ type dirtyPromptView struct {
 
 type addressAttemptView = AddressAttemptTemplateContext
 
-type addressPromptView struct {
-	ProjectGuidelines *markdownSectionView
-	PreviousPlans     string
-	ToolAttempts      []addressAttemptView
-	UserComments      []addressAttemptView
-	SeverityFilter    string
-	ReviewFindings    string
-	OriginalDiff      string
-	JobID             int64
-}
+type addressPromptView = AddressTemplateContext
 
 type reviewAttemptContext struct {
-	Review    storage.Review
-	Responses []storage.Response
+	Review         storage.Review
+	Responses      []storage.Response
+	KataDiscussion string
 }
 
 type systemPromptView = SystemTemplateContext
@@ -100,77 +93,6 @@ func indentLines(prefix, text string) string {
 	return strings.Join(lines, "\n")
 }
 
-func markdownSectionFromView(view *markdownSectionView) *MarkdownSection {
-	if view == nil {
-		return nil
-	}
-	return &MarkdownSection{Heading: view.Heading, Body: view.Body}
-}
-
-func reviewCommentsFromView(views []reviewCommentView) []ReviewCommentTemplateContext {
-	comments := make([]ReviewCommentTemplateContext, 0, len(views))
-	for _, view := range views {
-		comments = append(comments, ReviewCommentTemplateContext(view))
-	}
-	return comments
-}
-
-func previousReviewsFromView(views []previousReviewView) []PreviousReviewTemplateContext {
-	reviews := make([]PreviousReviewTemplateContext, 0, len(views))
-	for _, view := range views {
-		reviews = append(reviews, PreviousReviewTemplateContext{
-			Commit:    view.Commit,
-			Output:    view.Output,
-			Comments:  reviewCommentsFromView(view.Comments),
-			Available: view.Available,
-		})
-	}
-	return reviews
-}
-
-func reviewAttemptsFromView(views []reviewAttemptView) []ReviewAttemptTemplateContext {
-	attempts := make([]ReviewAttemptTemplateContext, 0, len(views))
-	for _, view := range views {
-		attempts = append(attempts, ReviewAttemptTemplateContext{
-			Label:    view.Label,
-			Agent:    view.Agent,
-			When:     view.When,
-			Output:   view.Output,
-			Comments: reviewCommentsFromView(view.Comments),
-		})
-	}
-	return attempts
-}
-
-func reviewOptionalContextFromView(view optionalSectionsView) ReviewOptionalContext {
-	return ReviewOptionalContext{
-		ProjectGuidelines:     markdownSectionFromView(view.ProjectGuidelines),
-		KataContext:           markdownSectionFromView(view.KataContext),
-		SessionContext:        markdownSectionFromView(view.SessionContext),
-		AdditionalContext:     view.AdditionalContext,
-		DependencyMetadata:    view.DependencyMetadata,
-		Toolchain:             view.Toolchain,
-		PreviousReviews:       previousReviewsFromView(view.PreviousReviews),
-		InRangeReviews:        inRangeReviewsFromView(view.InRangeReviews),
-		PriorRangeReviewsFile: view.PriorRangeReviewsFile,
-		PreviousAttempts:      reviewAttemptsFromView(view.PreviousAttempts),
-	}
-}
-
-func inRangeReviewsFromView(views []InRangeReviewTemplateContext) []InRangeReviewTemplateContext {
-	reviews := make([]InRangeReviewTemplateContext, 0, len(views))
-	for _, view := range views {
-		reviews = append(reviews, InRangeReviewTemplateContext{
-			Commit:   view.Commit,
-			Agent:    view.Agent,
-			Verdict:  view.Verdict,
-			Output:   view.Output,
-			Comments: reviewCommentsFromView(view.Comments),
-		})
-	}
-	return reviews
-}
-
 func fallbackContextFromDiffSection(view diffSectionView) FallbackContext {
 	if view.Fallback == "" {
 		return FallbackContext{}
@@ -179,16 +101,12 @@ func fallbackContextFromDiffSection(view diffSectionView) FallbackContext {
 }
 
 func templateContextFromSingleView(view singlePromptView) TemplateContext {
+	single := view.Current
 	return TemplateContext{
 		Review: &ReviewTemplateContext{
 			Kind:     ReviewKindSingle,
-			Optional: reviewOptionalContextFromView(view.Optional),
-			Subject: SubjectContext{Single: &SingleSubjectContext{
-				Commit:  view.Current.Commit,
-				Subject: view.Current.Subject,
-				Author:  view.Current.Author,
-				Message: view.Current.Message,
-			}},
+			Optional: view.Optional.Clone(),
+			Subject:  SubjectContext{Single: &single},
 			Diff:     DiffContext{Heading: view.Diff.Heading, Body: view.Diff.Body},
 			Fallback: fallbackContextFromDiffSection(view.Diff),
 		},
@@ -196,15 +114,13 @@ func templateContextFromSingleView(view singlePromptView) TemplateContext {
 }
 
 func templateContextFromRangeView(view rangePromptView) TemplateContext {
-	entries := make([]RangeEntryContext, 0, len(view.Current.Entries))
-	for _, entry := range view.Current.Entries {
-		entries = append(entries, RangeEntryContext(entry))
-	}
+	rangeCtx := view.Current
+	rangeCtx.Entries = slices.Clone(view.Current.Entries)
 	return TemplateContext{
 		Review: &ReviewTemplateContext{
 			Kind:     ReviewKindRange,
-			Optional: reviewOptionalContextFromView(view.Optional),
-			Subject:  SubjectContext{Range: &RangeSubjectContext{Count: view.Current.Count, PullRequest: view.Current.PullRequest, Entries: entries}},
+			Optional: view.Optional.Clone(),
+			Subject:  SubjectContext{Range: &rangeCtx},
 			Diff:     DiffContext{Heading: view.Diff.Heading, Body: view.Diff.Body},
 			Fallback: fallbackContextFromDiffSection(view.Diff),
 		},
@@ -218,11 +134,12 @@ func templateContextFromDirtyView(view dirtyPromptView) TemplateContext {
 		fallback.Dirty = &DirtyFallbackContext{Body: fallback.Text}
 		fallback.Text = ""
 	}
+	dirty := view.Current
 	return TemplateContext{
 		Review: &ReviewTemplateContext{
 			Kind:     ReviewKindDirty,
-			Optional: reviewOptionalContextFromView(view.Optional),
-			Subject:  SubjectContext{Dirty: &DirtySubjectContext{Description: view.Current.Description}},
+			Optional: view.Optional.Clone(),
+			Subject:  SubjectContext{Dirty: &dirty},
 			Diff:     DiffContext{Heading: view.Diff.Heading, Body: view.Diff.Body},
 			Fallback: fallback,
 		},
@@ -230,36 +147,13 @@ func templateContextFromDirtyView(view dirtyPromptView) TemplateContext {
 }
 
 func templateContextFromAddressView(view addressPromptView) TemplateContext {
-	toolAttempts := make([]AddressAttemptTemplateContext, 0, len(view.ToolAttempts))
-	for _, attempt := range view.ToolAttempts {
-		toolAttempts = append(toolAttempts, AddressAttemptTemplateContext(attempt))
-	}
-	userComments := make([]AddressAttemptTemplateContext, 0, len(view.UserComments))
-	for _, comment := range view.UserComments {
-		userComments = append(userComments, AddressAttemptTemplateContext(comment))
-	}
-	return TemplateContext{
-		Address: &AddressTemplateContext{
-			ProjectGuidelines: markdownSectionFromView(view.ProjectGuidelines),
-			PreviousPlans:     view.PreviousPlans,
-			ToolAttempts:      toolAttempts,
-			UserComments:      userComments,
-			SeverityFilter:    view.SeverityFilter,
-			ReviewFindings:    view.ReviewFindings,
-			OriginalDiff:      view.OriginalDiff,
-			JobID:             view.JobID,
-		},
-	}
+	addr := view.Clone()
+	return TemplateContext{Address: &addr}
 }
 
 func templateContextFromSystemView(view systemPromptView) TemplateContext {
-	return TemplateContext{System: &SystemTemplateContext{
-		ReviewSubject:                    view.ReviewSubject,
-		NoSkillsInstruction:              view.NoSkillsInstruction,
-		AntiTestSlopInstruction:          view.AntiTestSlopInstruction,
-		ToolchainVerificationInstruction: view.ToolchainVerificationInstruction,
-		CurrentDate:                      view.CurrentDate,
-	}}
+	sys := view
+	return TemplateContext{System: &sys}
 }
 
 func renderSinglePromptContext(ctx TemplateContext) (string, error) {
@@ -435,12 +329,7 @@ func trimOptionalSections(view *optionalSectionsView) bool {
 	if view == nil {
 		return false
 	}
-	ctx := reviewOptionalContextFromView(*view)
-	if !ctx.TrimNext() {
-		return false
-	}
-	*view = ctx
-	return true
+	return view.TrimNext()
 }
 
 func renderSystemPrompt(name string, view systemPromptView) (string, error) {
@@ -497,6 +386,7 @@ func previousReviewViews(contexts []HistoricalReviewContext) []previousReviewVie
 			view.Available = true
 			view.Output = ctx.Review.Output
 		}
+		view.KataDiscussion = ctx.KataDiscussion
 		if len(ctx.Responses) > 0 {
 			view.Comments = make([]reviewCommentView, 0, len(ctx.Responses))
 			for _, resp := range ctx.Responses {
@@ -522,10 +412,11 @@ func inRangeReviewViews(contexts []HistoricalReviewContext) []InRangeReviewTempl
 			verdictLabel = "failed"
 		}
 		view := InRangeReviewTemplateContext{
-			Commit:  gitrepo.ShortSHA(ctx.SHA),
-			Agent:   ctx.Review.Agent,
-			Verdict: verdictLabel,
-			Output:  ctx.Review.Output,
+			Commit:         gitrepo.ShortSHA(ctx.SHA),
+			Agent:          ctx.Review.Agent,
+			Verdict:        verdictLabel,
+			Output:         ctx.Review.Output,
+			KataDiscussion: ctx.KataDiscussion,
 		}
 		if len(ctx.Responses) > 0 {
 			view.Comments = make([]reviewCommentView, 0, len(ctx.Responses))
@@ -567,9 +458,10 @@ func previousAttemptViewsFromContexts(attempts []reviewAttemptContext) []reviewA
 	views := make([]reviewAttemptView, 0, len(attempts))
 	for i, attempt := range attempts {
 		view := reviewAttemptView{
-			Label:  "Review Attempt " + strconv.Itoa(i+1),
-			Agent:  attempt.Review.Agent,
-			Output: attempt.Review.Output,
+			Label:          "Review Attempt " + strconv.Itoa(i+1),
+			Agent:          attempt.Review.Agent,
+			Output:         attempt.Review.Output,
+			KataDiscussion: attempt.KataDiscussion,
 		}
 		if !attempt.Review.CreatedAt.IsZero() {
 			view.When = attempt.Review.CreatedAt.Format("2006-01-02 15:04")

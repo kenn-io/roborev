@@ -30,6 +30,10 @@ type UpdateJobBranchBody = UpdateJobBranchRequest
 
 type BatchJobsBody = BatchJobsRequest
 
+type KataCommentBody = KataCommentRequest
+
+type KataPublishBody = KataPublishRequest
+
 type CleanJobLogsBody = CleanJobLogsInputBody
 
 type ConvertLegacyReviewsBody = ConvertLegacyReviewsInputBody

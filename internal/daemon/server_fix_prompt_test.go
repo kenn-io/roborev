@@ -14,6 +14,7 @@ func TestBuildFixPromptWithInstructionsIncludesRestorationContext(t *testing.T) 
 		"Keep the change narrowly scoped.",
 		"",
 		nil,
+		"",
 		"abc123def456",
 	)
 
@@ -27,7 +28,7 @@ func TestBuildFixPromptWithInstructionsIncludesRestorationContext(t *testing.T) 
 func TestBuildFixPromptSeparatesPreviousPlans(t *testing.T) {
 	body := buildFixPromptWithInstructions("Missing cancellation", "", "", []storage.Response{
 		{Responder: "roborev-plan", Response: "Proposed cancellation check"},
-	}, "")
+	}, "", "")
 	assert := assert.New(t)
 	assert.Contains(body, "## Previous Plans")
 	assert.Contains(body, "Proposed cancellation check")

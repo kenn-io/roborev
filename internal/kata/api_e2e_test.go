@@ -9,13 +9,16 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gen "go.kenn.io/kata/pkg/client/generated"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/kata/katatest"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 // TestAPIClientE2E runs the API client against a real Kata daemon in a
@@ -118,4 +121,106 @@ func TestAPIClientE2E(t *testing.T) {
 	fb, err := forked.Binding(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "e2etest", fb.Project)
+}
+
+func TestPublicationE2E(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	k := katatest.StartReal(t, ctx)
+	cfg := config.KataIntegrationConfig{
+		Enabled: true, Endpoint: k.SocketEndpoint(t, ctx), Teammate: "roborev",
+	}
+	c, err := kata.NewAPIClient(k.Repo, cfg)
+	require.NoError(t, err)
+
+	projectID, projectName, err := c.ResolvePublicationProject(ctx, "", false)
+	require.NoError(t, err)
+	assert.Equal(t, "e2etest", projectName)
+
+	reviewID := uuid.New()
+	findings := []structuredreview.Finding{
+		{Severity: "high", Location: "auth.go:42", Problem: "Missing nil check on session.", Fix: "Return ErrUnauthorized when session is nil."},
+		{Severity: "medium", Location: "db.go:18", Problem: "Unclosed rows handle.", Fix: "Defer rows.Close()."},
+	}
+	issueReq := kata.BuildPublicationIssue(reviewID, "e2e-repo", "abc1234", config.KataFindingsComments, len(findings), nil, new(2))
+	created, err := c.CreatePublicationIssue(ctx, projectID, issueReq, kata.IssueIdempotencyKey(reviewID))
+	require.NoError(t, err)
+
+	// Replaying the same issue key returns the same issue without conflict.
+	replayed, err := c.CreatePublicationIssue(ctx, projectID, issueReq, kata.IssueIdempotencyKey(reviewID))
+	require.NoError(t, err)
+	assert.Equal(t, created.Issue.UID, replayed.Issue.UID)
+
+	teammate := "roborev"
+	for i, f := range findings {
+		commentReq := gen.CommentRequestBody{
+			Actor: new(kata.WriteActor), Teammate: &teammate,
+			Body: kata.BuildFindingCommentBody(reviewID, i, f, config.KataFindingsComments),
+		}
+		posted, err := c.CreateComment(ctx, projectID, created.Issue.UID, commentReq, kata.FindingIdempotencyKey(reviewID, i))
+		require.NoError(t, err)
+		assert.True(t, posted.Changed)
+
+		// Replaying the finding comment key returns the same comment without duplicating.
+		again, err := c.CreateComment(ctx, projectID, created.Issue.UID, commentReq, kata.FindingIdempotencyKey(reviewID, i))
+		require.NoError(t, err)
+		assert.False(t, again.Changed)
+		assert.Equal(t, posted.Comment.UID, again.Comment.UID)
+	}
+
+	// Global cross-machine lookup from an unbound client finds the issue by review UUID.
+	unbound, err := kata.NewAPIClient("", cfg)
+	require.NoError(t, err)
+	found, err := unbound.FindReviewIssue(ctx, reviewID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, created.Issue.UID, found.UID)
+
+	shown, err := unbound.ShowIssueByUID(ctx, found.UID)
+	require.NoError(t, err)
+	analysis := kata.AnalyzeThread(reviewID, len(findings), shown.Issue, shown.Comments, false)
+	assert.Empty(t, analysis.BlockedReason)
+	require.Len(t, analysis.Roots, 2)
+
+	target, err := kata.ResolveReplyTarget(analysis, shown.Comments, "1")
+	require.NoError(t, err)
+	require.NotNil(t, target.Handle)
+
+	// Real Kata rejects a refute shorter than 40 characters.
+	shortReq := gen.CommentRequestBody{
+		Actor: new(kata.WriteActor), Teammate: &teammate,
+		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: "too short",
+	}
+	_, err = unbound.CreateComment(ctx, projectID, found.UID, shortReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", shortReq.Body, false))
+	require.Error(t, err)
+
+	// Real Kata accepts an evidence-bearing refute and deduplicates exact retries.
+	evidence := "Session middleware already rejects nil sessions in middleware.go:24 before reaching auth.go:42."
+	refuteReq := gen.CommentRequestBody{
+		Actor: new(kata.WriteActor), Teammate: &teammate,
+		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: evidence,
+	}
+	key := kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", evidence, false)
+	posted, err := unbound.CreateComment(ctx, projectID, found.UID, refuteReq, key)
+	require.NoError(t, err)
+	assert.True(t, posted.Changed)
+
+	retried, err := unbound.CreateComment(ctx, projectID, found.UID, refuteReq, key)
+	require.NoError(t, err)
+	assert.False(t, retried.Changed)
+	assert.Equal(t, posted.Comment.UID, retried.Comment.UID)
+
+	// Second refute with different body is rejected unless Force is set.
+	second := "Verified with unit test TestSessionNilRejected in auth_test.go:88 covering the exact path."
+	dupReq := gen.CommentRequestBody{
+		Actor: new(kata.WriteActor), Teammate: &teammate,
+		ReplyTo: &target.UID, Kind: new(gen.Refute), Body: second,
+	}
+	_, err = unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second, false))
+	require.Error(t, err)
+
+	dupReq.Force = new(true)
+	forced, err := unbound.CreateComment(ctx, projectID, found.UID, dupReq, kata.ReplyIdempotencyKey(found.UID, target.UID, teammate, "refute", second, true))
+	require.NoError(t, err)
+	assert.True(t, forced.Changed)
 }

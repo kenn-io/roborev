@@ -74,6 +74,7 @@ type = "kata"
 | `project` | string | Kata hook project override. Defaults to the repo's `.kata.toml` binding |
 | `labels` | array | Extra labels for Kata-created issues. `roborev` is always added |
 | `priority` | integer | Kata issue priority (`0`-`4`). Omit to use roborev's defaults |
+| `findings` | string | Kata hook disclosure mode: omit for legacy issue-body filing, `"comments"` for one root comment per structured finding, or `"summary"` for generic notices without finding details |
 
 ### Global vs Per-Repo Hooks
 
@@ -261,6 +262,12 @@ For a [review panel](/docs/advanced/subagent-review-panels/), only the synthesis
 review files an issue, so each panel run opens at most one. Its findings already
 combine the members' findings. When every reviewer fails, the panel's failure
 opens one `review-failed` issue instead.
+
+Set `findings = "comments"` (or `"summary"`) with
+`[integrations.kata] enabled = true` to publish one Kata comment per structured
+finding instead of putting findings in the issue body (ineligible reviews such
+as CI or unstructured reviews are not filed by a `findings` hook); see
+[Individual finding comments and typed replies](/docs/integrations/kata/#individual-finding-comments-and-typed-replies).
 
 The issue title names the reviewed commit and its subject. For a range, that is
 the newest commit. When the repo's `origin` remote is on GitHub, the body links

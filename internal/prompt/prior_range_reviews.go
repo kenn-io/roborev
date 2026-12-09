@@ -17,11 +17,12 @@ import (
 const PriorRangeReviewsFilePathPlaceholder = "/tmp/roborev prior range reviews placeholder"
 
 type priorRangeReview struct {
-	Range    string                    `xml:"range,attr"`
-	Agent    string                    `xml:"agent,attr"`
-	When     string                    `xml:"created-at,attr"`
-	Output   string                    `xml:"output"`
-	Comments []priorRangeReviewComment `xml:"comments>comment"`
+	Range          string                    `xml:"range,attr"`
+	Agent          string                    `xml:"agent,attr"`
+	When           string                    `xml:"created-at,attr"`
+	Output         string                    `xml:"output"`
+	Comments       []priorRangeReviewComment `xml:"comments>comment"`
+	KataDiscussion string                    `xml:"kata-discussion,omitempty"`
 }
 
 type priorRangeReviewComment struct {
@@ -94,8 +95,9 @@ func (b *Builder) priorRangeReviewViews(
 	}
 	currentEnd := commits[len(commits)-1]
 	type selected struct {
-		view  priorRangeReview
-		index int
+		review *storage.Review
+		view   priorRangeReview
+		index  int
 	}
 	selectedByEnd := make(map[string]selected)
 	var refs []string
@@ -158,7 +160,7 @@ func (b *Builder) priorRangeReviewViews(
 					view.Comments = append(view.Comments, priorRangeReviewComment{Responder: response.Responder, Response: response.Response})
 				}
 			}
-			selectedByEnd[resolvedEnd] = selected{view: view, index: index}
+			selectedByEnd[resolvedEnd] = selected{review: review, view: view, index: index}
 		}
 	}
 	selectedViews := make([]selected, 0, len(selectedByEnd))
@@ -171,7 +173,9 @@ func (b *Builder) priorRangeReviewViews(
 	}
 	views := make([]priorRangeReview, 0, len(selectedViews))
 	for _, candidate := range selectedViews {
-		views = append(views, candidate.view)
+		view := candidate.view
+		view.KataDiscussion = b.lookupKataDiscussion(candidate.review)
+		views = append(views, view)
 	}
 	return views
 }

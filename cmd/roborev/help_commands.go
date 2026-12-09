@@ -175,4 +175,16 @@ requiring a repository or running daemon.`, example: `  roborev version
 command names select a specific help topic; no daemon connection is needed.`, example: `  roborev help
   roborev help show
   roborev help config set`},
+	"kata": {long: `Inspect, publish, or reply to structured review findings in Kata through
+the daemon's configured Kata API connection.`, example: `  roborev kata show 42
+  roborev kata create 42
+  roborev kata comment 42 --refute 1 -m 'Evidence explaining why the finding does not apply.'`},
+	"kata show": {long: `Read the Kata issue, finding root comments, and attributed replies for a
+review job or explicit Kata issue reference. Strictly read-only.`, example: `  roborev kata show 42
+  roborev kata show --issue reviews#abc4 --json`},
+	"kata create": {long: `Publish or resume structured finding comments on Kata for an eligible
+failing review within the seven-day publication window.`, example: `  roborev kata create 42`},
+	"kata comment": {long: `Send a typed reply (reply, confirm, refute, or supersede) to a finding
+number, comment UID, or c:<handle> on a Kata issue.`, example: `  roborev kata comment 42 --confirm 1 -m 'Reproduced with TestSessionNil on main.'
+  roborev kata comment reviews#abc4 --refute c:000001 -m 'Guarded by middleware before this handler runs.'`},
 }

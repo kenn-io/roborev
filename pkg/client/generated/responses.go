@@ -236,6 +236,18 @@ type BatchJobsResponse = BatchJobsOutputBody
 
 type BatchJobsErrorResponse = ErrorModel
 
+type KataCommentResponseJSON = KataCommentResponse
+
+type KataCommentErrorResponse = ErrorModel
+
+type KataDiscussionResponseJSON = KataDiscussionResponse
+
+type KataDiscussionErrorResponse = ErrorModel
+
+type KataPublishResponse = KataDiscussionResponse
+
+type KataPublishErrorResponse = ErrorModel
+
 type CleanJobLogsResponse = CleanJobLogsOutputBody
 
 type CleanJobLogsErrorResponse = ErrorModel
@@ -754,6 +766,30 @@ type BatchJobsResp struct {
 	StatusCode                        int
 	JSON200                           *BatchJobsResponse
 	ApplicationProblemPlusJSONDefault *BatchJobsErrorResponse
+}
+
+type KataCommentResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataCommentResponseJSON
+	ApplicationProblemPlusJSONDefault *KataCommentErrorResponse
+}
+
+type KataDiscussionResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataDiscussionResponseJSON
+	ApplicationProblemPlusJSONDefault *KataDiscussionErrorResponse
+}
+
+type KataPublishResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *KataPublishResponse
+	ApplicationProblemPlusJSONDefault *KataPublishErrorResponse
 }
 
 type CleanJobLogsResp struct {
@@ -1653,6 +1689,53 @@ func (c *RawClient) BatchJobsRaw(ctx context.Context, options *BatchJobsRequestO
 	}
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/jobs/batch",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataCommentRaw(ctx context.Context, options *KataCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataCommentRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/kata/comment",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataDiscussionRaw(ctx context.Context, options *KataDiscussionRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataDiscussionRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/kata/discussion",
+		Method:     "GET",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) KataPublishRaw(ctx context.Context, options *KataPublishRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &KataPublishRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/kata/publish",
 		Method:      "POST",
 		Options:     options,
 		ContentType: "application/json",

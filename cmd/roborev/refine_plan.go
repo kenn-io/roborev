@@ -226,9 +226,11 @@ func planRefineReviewAtTarget(
 		a, resolution.PreferredAgent, resolution.BackupAgent,
 		opts.model, planningRepoPath, cfg, "refine", reasoning,
 	)
+	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, getDaemonEndpoint().BaseURL(), &job, review)
 	planningPrompt, err := prompt.NewBuilderWithConfig(nil, cfg).
 		ForRepo(planningRepoPath, 0).
 		WithPlanSkillRoot(repoPath).
+		WithKataDiscussion(kataDiscussion).
 		BuildPlanPrompt(review, comments, minSeverity)
 	if err != nil {
 		return err

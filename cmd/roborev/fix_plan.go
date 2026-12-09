@@ -96,6 +96,7 @@ func batchPlanningContext(ctx context.Context, repoPath string, entries []batchE
 		findings.WriteString(prompt.FormatPlans(plans))
 		findings.WriteString(prompt.FormatToolAttempts(attempts))
 		findings.WriteString(prompt.FormatUserComments(comments))
+		findings.WriteString(prompt.FormatKataDiscussionSection(entry.kataDiscussion))
 	}
 	return findings.String()
 }

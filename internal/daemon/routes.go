@@ -696,6 +696,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 
 	s.registerRepoManagementAPI(api)
 	s.registerMaintenanceAPI(api)
+	s.registerKataAPI(api)
 
 	return api
 }

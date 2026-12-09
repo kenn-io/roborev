@@ -1191,10 +1191,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err := ensureBaseAgent(repoRoot, opts, tracker); err != nil {
 		return err
 	}
-	implementationPrompt := buildGenericFixPromptWithMetadataForRef(review.Output, minSev, comments, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
+	kataDiscussion := fetchKataDiscussionPromptForJob(ctx, addr, job, review)
+	implementationPrompt := buildGenericFixPromptWithMetadataForRef(review.Output, minSev, comments, kataDiscussion, metadata, fixCfg.FixGuidelines, reviewedRefForFix(job))
 	if opts.plan || opts.planOnly {
 		review.Job = job
-		builder := prompt.NewBuilderWithConfig(nil, fixCfg).ForRepo(repoRoot, 0)
+		builder := prompt.NewBuilderWithConfig(nil, fixCfg).ForRepo(repoRoot, 0).WithKataDiscussion(kataDiscussion)
 		planningPrompt, planErr := builder.BuildPlanPrompt(review, comments, minSev)
 		if planErr != nil {
 			return planErr
@@ -1323,10 +1324,11 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 
 // batchEntry holds a fetched job and its review for batch processing.
 type batchEntry struct {
-	jobID    int64
-	job      *storage.ReviewJob
-	review   *storage.Review
-	comments []storage.Response
+	jobID          int64
+	job            *storage.ReviewJob
+	review         *storage.Review
+	comments       []storage.Response
+	kataDiscussion string
 }
 
 // runFixBatch discovers jobs (or uses provided IDs), splits them into batches
@@ -1493,7 +1495,8 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		if commentsErr != nil && !opts.quiet {
 			cmd.Printf("Warning: could not fetch comments for job %d: %v\n", id, commentsErr)
 		}
-		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments})
+		kataDiscussion := fetchKataDiscussionPromptForJob(ctx, batchAddr, job, review)
+		entries = append(entries, batchEntry{jobID: id, job: job, review: review, comments: comments, kataDiscussion: kataDiscussion})
 	}
 
 	if len(entries) == 0 {
@@ -1575,7 +1578,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		fixPrompt := buildBatchFixPromptWithMetadata(batch, minSev, metadata, cfg.FixGuidelines)
 		if opts.plan || opts.planOnly {
 			findings := batchPlanningContext(ctx, roots.worktreeRoot, batch)
-			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.worktreeRoot, cfg, findings, minSev, nil, "")
+			planningPrompt, planErr := prompt.BuildFixPlanPrompt(roots.worktreeRoot, cfg, findings, minSev, nil, "", "")
 			if planErr != nil {
 				return planErr
 			}
@@ -1818,6 +1821,7 @@ func buildBatchFixPromptWithMetadata(
 		sb.WriteString(prompt.FormatPlans(plans))
 		sb.WriteString(prompt.FormatToolAttempts(toolAttempts))
 		sb.WriteString(prompt.FormatUserComments(userComments))
+		sb.WriteString(prompt.FormatKataDiscussionSection(e.kataDiscussion))
 	}
 
 	sb.WriteString(buildBatchPromptFooter(metadata, fixGuidelines))
@@ -1989,13 +1993,14 @@ func buildGenericFixPromptWithMetadata(
 	fixGuidelines string,
 ) string {
 	return buildGenericFixPromptWithMetadataForRef(
-		analysisOutput, minSeverity, responses, metadata, fixGuidelines, "",
+		analysisOutput, minSeverity, responses, "", metadata, fixGuidelines, "",
 	)
 }
 
 func buildGenericFixPromptWithMetadataForRef(
 	analysisOutput, minSeverity string,
 	responses []storage.Response,
+	kataDiscussion string,
 	metadata config.FixCommitMetadata,
 	fixGuidelines, reviewedRef string,
 ) string {
@@ -2013,6 +2018,7 @@ func buildGenericFixPromptWithMetadataForRef(
 	sb.WriteString(prompt.FormatPlans(plans))
 	sb.WriteString(prompt.FormatToolAttempts(toolAttempts))
 	sb.WriteString(prompt.FormatUserComments(userComments))
+	sb.WriteString(prompt.FormatKataDiscussionSection(kataDiscussion))
 	sb.WriteString("## Restoration History\n\n")
 	sb.WriteString(autofix.RestorationHistoryGuidance)
 	sb.WriteString("\n\n")

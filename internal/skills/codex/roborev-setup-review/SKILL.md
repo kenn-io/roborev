@@ -171,7 +171,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
-| Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"` |
+| Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"`; add `findings = "comments"` (or `"summary"`) with `[integrations.kata] enabled = true` to publish one comment per finding so replies feed into later fixes and reviews |
 | Several agents check each finding in Kata before anyone acts | A `type = "kata"` hook, then run `$roborev-kata-swarm` |
 | Reviewers that read changed PDFs, scans, or images | `[review] binary_evidence = true` for built-in reviews or `binary_evidence = true` on a custom type; see <https://roborev.io/docs/advanced/custom-review-types/#binary-evidence> |
 | A reviewer that looks things up through an outside service | A strict `tools` policy on the type that grants exact MCP tools; see <https://roborev.io/docs/advanced/custom-review-types/#granting-mcp-tools> |

@@ -2774,6 +2774,55 @@ func (f FindingOutcomeCounts) Validate() error {
 	return errors
 }
 
+type FindingReply struct {
+	Author        string     `json:"author" validate:"required"`
+	Backlinks     []string   `json:"backlinks,omitempty"`
+	Body          string     `json:"body" validate:"required"`
+	CreatedAt     time.Time  `json:"created_at" validate:"required"`
+	EditedAt      *time.Time `json:"edited_at,omitempty"`
+	Handle        *string    `json:"handle,omitempty"`
+	Kind          *string    `json:"kind,omitempty"`
+	ReplyToHandle *string    `json:"reply_to_handle,omitempty"`
+	ReplyToUID    *string    `json:"reply_to_uid,omitempty"`
+	Teammate      *string    `json:"teammate,omitempty"`
+	UID           string     `json:"uid" validate:"required"`
+}
+
+func (f FindingReply) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
+type FindingRoot struct {
+	Author    *string        `json:"author,omitempty"`
+	Backlinks []string       `json:"backlinks,omitempty"`
+	Body      *string        `json:"body,omitempty"`
+	Edited    *bool          `json:"edited,omitempty"`
+	Handle    *string        `json:"handle,omitempty"`
+	Position  int64          `json:"position"`
+	Replies   []FindingReply `json:"replies,omitempty"`
+	State     string         `json:"state" validate:"required"`
+	Teammate  *string        `json:"teammate,omitempty"`
+	UID       *string        `json:"uid,omitempty"`
+}
+
+func (f FindingRoot) Validate() error {
+	var errors runtime.ValidationErrors
+	for i, item := range f.Replies {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Replies[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(f.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type FindingStats struct {
 	AsOf              time.Time            `json:"as_of" validate:"required"`
 	Cost              CostAggregate        `json:"cost"`
@@ -3146,6 +3195,116 @@ func (j JobWithReview) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type KataCommentRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// Body Reply message or evidence
+	Body string `json:"body" validate:"required"`
+
+	// Force Allow a duplicate reply kind from the same actor and teammate
+	Force *bool `json:"force,omitempty"`
+
+	// Issue Explicit Kata issue reference (project#short, short ID, or UID)
+	Issue *string `json:"issue,omitempty"`
+
+	// JobID Local roborev job ID
+	JobID *int64 `json:"job_id,omitempty"`
+
+	// Kind Reply kind: reply, confirm, refute, or supersede
+	Kind string `json:"kind" validate:"required"`
+
+	// Target 1-based finding number, exact comment UID, or exact c:<handle>
+	Target string `json:"target" validate:"required"`
+
+	// Workdir Optional working directory for resolving a bare Kata short ID
+	Workdir *string `json:"workdir,omitempty"`
+}
+
+func (k KataCommentRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataCommentResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	Author     string  `json:"author" validate:"required"`
+	Changed    bool    `json:"changed"`
+	CommentUID string  `json:"comment_uid" validate:"required"`
+	IssueRef   *string `json:"issue_ref,omitempty"`
+	IssueUID   string  `json:"issue_uid" validate:"required"`
+	Kind       string  `json:"kind" validate:"required"`
+	Project    *string `json:"project,omitempty"`
+	ReplyToUID string  `json:"reply_to_uid" validate:"required"`
+	Teammate   *string `json:"teammate,omitempty"`
+}
+
+func (k KataCommentResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(k))
+}
+
+type KataDiscussionResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema          *string        `json:"$schema,omitempty"`
+	Expired         *bool          `json:"expired,omitempty"`
+	GeneralComments []FindingReply `json:"general_comments,omitempty"`
+	IssueShortID    *string        `json:"issue_short_id,omitempty"`
+	IssueStatus     *string        `json:"issue_status,omitempty"`
+	IssueTitle      *string        `json:"issue_title,omitempty"`
+	IssueUID        *string        `json:"issue_uid,omitempty"`
+	JobID           *int64         `json:"job_id,omitempty"`
+	Message         *string        `json:"message,omitempty"`
+	Policy          *string        `json:"policy,omitempty"`
+	Project         *string        `json:"project,omitempty"`
+	PromptText      *string        `json:"prompt_text,omitempty"`
+	ReviewUUID      *uuid.UUID     `json:"review_uuid,omitempty"`
+	Roots           []FindingRoot  `json:"roots" validate:"required"`
+	State           string         `json:"state" validate:"required"`
+}
+
+func (k KataDiscussionResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	for i, item := range k.GeneralComments {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("GeneralComments[%d]", i), err)
+			}
+		}
+	}
+	if k.ReviewUUID != nil {
+		if v, ok := any(k.ReviewUUID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewUUID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(k.Roots, "required"); err != nil {
+		errors = errors.Append("Roots", err)
+	}
+	for i, item := range k.Roots {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Roots[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(k.State, "required"); err != nil {
+		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type KataPublishRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema *string `json:"$schema,omitempty"`
+
+	// JobID Local roborev job ID to publish or resume
+	JobID int64 `json:"job_id"`
 }
 
 type LegacyConversionReport struct {

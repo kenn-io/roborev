@@ -45,9 +45,12 @@ type Server struct {
 
 	Projects []gen.ProjectOut
 	// aliases maps a registered workspace alias identity to its project.
-	aliases map[string]int64
-	issues  map[int64][]*Issue
-	nextID  int64
+	aliases     map[string]int64
+	issues      map[int64][]*Issue
+	issueKeys   map[string]*Issue
+	commentKeys map[string]gen.CommentOut
+	nextID      int64
+	nextComment int64
 	// ListPages, when set, replaces the issue list with canned pages keyed by
 	// the cursor query value ("" is the first page).
 	ListPages map[string]gen.ListIssuesResponseBody
@@ -55,9 +58,11 @@ type Server struct {
 
 // Issue is a stored issue; tests edit Out, Comments, and Links directly.
 type Issue struct {
-	Out      gen.IssueOut
-	Comments []gen.CommentOut
-	Links    []gen.LinkOut
+	Out               gen.IssueOut
+	Comments          []gen.CommentOut
+	Links             []gen.LinkOut
+	CommentsTruncated bool
+	Deleted           bool
 }
 
 // Request is a recorded request.
@@ -84,21 +89,28 @@ func (r Request) JSON(t *testing.T) map[string]any {
 func New(t *testing.T) *Server {
 	t.Helper()
 	f := &Server{
-		t:         t,
-		APISchema: "0.28.0",
-		aliases:   map[string]int64{},
-		issues:    map[int64][]*Issue{},
-		nextID:    1,
+		t:           t,
+		APISchema:   "0.28.0",
+		aliases:     map[string]int64{},
+		issues:      map[int64][]*Issue{},
+		issueKeys:   map[string]*Issue{},
+		commentKeys: map[string]gen.CommentOut{},
+		nextID:      1,
+		nextComment: 1,
 	}
 	f.AddProject(7, "reviews")
 	f.AddProject(8, "other")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", f.Health)
 	mux.HandleFunc("GET /api/v1/projects", f.ListProjects)
+	mux.HandleFunc("GET /api/v1/projects/{pid}", f.showProject)
 	mux.HandleFunc("POST /api/v1/projects/resolve", f.resolveProject)
+	mux.HandleFunc("GET /api/v1/issues", f.listAllIssues)
+	mux.HandleFunc("GET /api/v1/issues/{uid}", f.showIssueByUID)
 	mux.HandleFunc("GET /api/v1/projects/{pid}/issues", f.listIssues)
 	mux.HandleFunc("POST /api/v1/projects/{pid}/issues", f.createIssue)
 	mux.HandleFunc("GET /api/v1/projects/{pid}/issues/{ref}", f.showIssue)
+	mux.HandleFunc("POST /api/v1/projects/{pid}/issues/{ref}/comments", f.createComment)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
@@ -326,6 +338,9 @@ func (f *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 
 func (f *Server) find(pid int64, ref string) *Issue {
 	for _, issue := range f.issues[pid] {
+		if issue.Deleted {
+			continue
+		}
 		if strings.EqualFold(issue.Out.ShortID, ref) || strings.EqualFold(issue.Out.UID, ref) {
 			return issue
 		}
@@ -333,16 +348,100 @@ func (f *Server) find(pid int64, ref string) *Issue {
 	return nil
 }
 
-func (f *Server) showIssue(w http.ResponseWriter, r *http.Request) {
+// FindByUID returns a stored issue across all projects.
+func (f *Server) FindByUID(uid string) *Issue {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, list := range f.issues {
+		for _, issue := range list {
+			if !issue.Deleted && strings.EqualFold(issue.Out.UID, uid) {
+				return issue
+			}
+		}
+	}
+	return nil
+}
+
+func (f *Server) showProject(w http.ResponseWriter, r *http.Request) {
 	pid, ok := f.project(w, r)
 	if !ok {
 		return
 	}
-	issue := f.find(pid, r.PathValue("ref"))
-	if issue == nil {
-		f.Fail(w, http.StatusNotFound, "issue_not_found", "no such issue")
-		return
+	for _, p := range f.Projects {
+		if p.ID == pid {
+			f.Reply(w, gen.ShowProjectResponseBody{Project: p})
+			return
+		}
 	}
+	f.Fail(w, http.StatusNotFound, "project_not_found", "no such project")
+}
+
+func (f *Server) projectName(pid int64) string {
+	for _, p := range f.Projects {
+		if p.ID == pid {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+func (f *Server) listAllIssues(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	status := r.URL.Query().Get("status")
+	metas := r.URL.Query()["meta"]
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		limit, _ = strconv.Atoi(raw)
+	}
+	var out []gen.ListGlobalIssueOut
+	for pid, list := range f.issues {
+		pName := f.projectName(pid)
+		for _, issue := range list {
+			if issue.Deleted {
+				continue
+			}
+			if status != "" && issue.Out.Status != status {
+				continue
+			}
+			if !matchesMetaFilters(issue.Out.Metadata, metas) {
+				continue
+			}
+			out = append(out, gen.ListGlobalIssueOut{
+				Author: issue.Out.Author, Body: issue.Out.Body, ID: issue.Out.ID,
+				Labels: issue.Out.Labels, Metadata: issue.Out.Metadata,
+				ProjectID: issue.Out.ProjectID, ProjectName: pName,
+				QualifiedID: issue.Out.QualifiedID, Revision: issue.Out.Revision,
+				ShortID: issue.Out.ShortID, Status: issue.Out.Status,
+				Title: issue.Out.Title, UID: issue.Out.UID,
+			})
+			if limit > 0 && len(out) >= limit {
+				f.Reply(w, gen.ListAllIssuesResponseBody{Issues: out, Complete: true})
+				return
+			}
+		}
+	}
+	if out == nil {
+		out = []gen.ListGlobalIssueOut{}
+	}
+	f.Reply(w, gen.ListAllIssuesResponseBody{Issues: out, Complete: true})
+}
+
+func matchesMetaFilters(meta map[string]any, filters []string) bool {
+	for _, f := range filters {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok {
+			continue
+		}
+		got, exists := meta[k].(string)
+		if !exists || got != v {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *Server) replyShowIssue(w http.ResponseWriter, issue *Issue) {
 	out := issue.Out
 	show := gen.ShowIssueOut{
 		Author: out.Author, Body: out.Body, ID: out.ID, Labels: out.Labels, Metadata: out.Metadata,
@@ -353,10 +452,40 @@ func (f *Server) showIssue(w http.ResponseWriter, r *http.Request) {
 	for _, l := range out.Labels {
 		labels = append(labels, gen.IssueLabel{Label: l})
 	}
-	f.Reply(w, gen.ShowIssueResponseBody{
+	resp := gen.ShowIssueResponseBody{
 		Issue: show, Labels: labels, Links: append([]gen.LinkOut{}, issue.Links...),
 		Comments: append([]gen.CommentOut{}, issue.Comments...),
-	})
+	}
+	if issue.CommentsTruncated {
+		resp.CommentsTruncated = new(true)
+	}
+	f.Reply(w, resp)
+}
+
+func (f *Server) showIssueByUID(w http.ResponseWriter, r *http.Request) {
+	issue := f.FindByUID(r.PathValue("uid"))
+	if issue == nil {
+		f.Fail(w, http.StatusNotFound, "issue_not_found", "no such issue")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.replyShowIssue(w, issue)
+}
+
+func (f *Server) showIssue(w http.ResponseWriter, r *http.Request) {
+	pid, ok := f.project(w, r)
+	if !ok {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	issue := f.find(pid, r.PathValue("ref"))
+	if issue == nil {
+		f.Fail(w, http.StatusNotFound, "issue_not_found", "no such issue")
+		return
+	}
+	f.replyShowIssue(w, issue)
 }
 
 func (f *Server) createIssue(w http.ResponseWriter, r *http.Request) {
@@ -373,12 +502,114 @@ func (f *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" {
+		scoped := fmt.Sprintf("%d:%s", pid, key)
+		f.mu.Lock()
+		prev := f.issueKeys[scoped]
+		f.mu.Unlock()
+		if prev != nil {
+			f.Reply(w, gen.MutationResponseBody{Changed: false, Issue: asIssue(prev.Out), Reused: new(true)})
+			return
+		}
+	}
 	short := fmt.Sprintf("n%03d", f.nextID)
 	issue := f.AddIssue(pid, short, req.Title, deref(req.Body), req.Labels...)
+	f.mu.Lock()
 	issue.Out.Author = author
 	issue.Out.Priority = req.Priority
-	reused := false
-	f.Reply(w, gen.MutationResponseBody{Changed: true, Issue: asIssue(issue.Out), Reused: &reused})
+	if req.Metadata != nil {
+		issue.Out.Metadata = req.Metadata
+	}
+	if key != "" {
+		f.issueKeys[fmt.Sprintf("%d:%s", pid, key)] = issue
+	}
+	out := asIssue(issue.Out)
+	f.mu.Unlock()
+	f.Reply(w, gen.MutationResponseBody{Changed: true, Issue: out, Reused: new(false)})
+}
+
+func (f *Server) createComment(w http.ResponseWriter, r *http.Request) {
+	pid, ok := f.project(w, r)
+	if !ok {
+		return
+	}
+	var req gen.CommentRequestBody
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		f.Fail(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	author, ok := f.actor(w, req.Actor)
+	if !ok {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	issue := f.find(pid, r.PathValue("ref"))
+	if issue == nil {
+		f.Fail(w, http.StatusNotFound, "issue_not_found", "no such issue")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" {
+		scoped := fmt.Sprintf("%s:%s", issue.Out.UID, key)
+		if prev, exists := f.commentKeys[scoped]; exists {
+			f.Reply(w, gen.CommentResponseBody{Changed: false, Comment: commentOutToComment(prev), Issue: asIssue(issue.Out)})
+			return
+		}
+	}
+	var replyToUID *string
+	var replyKind *string
+	var replyLink *gen.CommentLink
+	if req.ReplyTo != nil && *req.ReplyTo != "" {
+		if issue.Out.Status != "open" {
+			f.Fail(w, http.StatusConflict, "issue_closed", "cannot reply on a closed issue")
+			return
+		}
+		var foundTarget *gen.CommentOut
+		for i := range issue.Comments {
+			c := &issue.Comments[i]
+			if strings.EqualFold(c.UID, *req.ReplyTo) || (c.Handle != nil && strings.EqualFold(*c.Handle, *req.ReplyTo)) {
+				foundTarget = c
+				break
+			}
+		}
+		if foundTarget == nil {
+			f.Fail(w, http.StatusNotFound, "comment_not_found", "reply target not found")
+			return
+		}
+		uid := foundTarget.UID
+		replyToUID = &uid
+		replyLink = &gen.CommentLink{UID: &uid, Handle: foundTarget.Handle}
+		k := "reply"
+		if req.Kind != nil && *req.Kind != "" {
+			k = string(*req.Kind)
+		}
+		replyKind = &k
+	}
+	id := f.nextComment
+	f.nextComment++
+	uid := fmt.Sprintf("C%025d", id)
+	handle := fmt.Sprintf("c:%06d", id)
+	co := gen.CommentOut{
+		ID: id, IssueID: issue.Out.ID, UID: uid, Handle: &handle,
+		Author: author, Teammate: req.Teammate, Body: req.Body,
+		Reply: replyLink, ReplyToUID: replyToUID, ReplyKind: replyKind,
+		CreatedAt: time.Unix(id, 0).UTC(),
+	}
+	issue.Comments = append(issue.Comments, co)
+	if key != "" {
+		f.commentKeys[fmt.Sprintf("%s:%s", issue.Out.UID, key)] = co
+	}
+	f.Reply(w, gen.CommentResponseBody{Changed: true, Comment: commentOutToComment(co), Issue: asIssue(issue.Out)})
+}
+
+func commentOutToComment(c gen.CommentOut) gen.Comment {
+	return gen.Comment{
+		ID: c.ID, IssueID: c.IssueID, UID: c.UID, Author: c.Author,
+		Teammate: c.Teammate, Body: c.Body, ReplyToUID: c.ReplyToUID,
+		ReplyKind: c.ReplyKind, CreatedAt: c.CreatedAt, EditedAt: c.EditedAt,
+	}
 }
 
 func asIssue(out gen.IssueOut) gen.Issue {

@@ -704,7 +704,7 @@ teammate = "review-bot"
 | `integrations.kata.api_key` | string | empty | Inline bearer credential; masked in config output and omitted from JSON |
 | `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
 | `integrations.kata.default_project` | string | empty | Exact project name that receives hook issues from a repo with no binding. It is not used for review context or goal reviews |
-| `integrations.kata.teammate` | string | `roborev` | Configured teammate handle; does not set issue-write attribution |
+| `integrations.kata.teammate` | string | `roborev` | Teammate handle sent on published finding root comments and replies (`roborev kata comment`). Kata records the authenticated author separately |
 
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
 plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server

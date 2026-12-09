@@ -157,6 +157,74 @@ Rerunning any other review panel starts new jobs and can open another issue.
 See [Built-in: Kata Integration](/docs/guides/hooks/#built-in-kata-integration)
 in the review hooks guide for hook fields and event patterns.
 
+### Individual finding comments and typed replies
+
+With `[integrations.kata] enabled = true` and a Kata server reporting API schema
+`0.28.0` or newer, set `findings` on a `type = "kata"` hook to publish one
+top-level comment per structured finding instead of putting all findings in the
+issue body:
+
+```toml
+[[hooks]]
+event = "review.completed"
+type = "kata"
+findings = "comments" # or "summary"
+```
+
+- `findings = "comments"` files one Kata issue per failing local review (and
+    panel synthesis review) and posts one root comment per structured finding.
+- `findings = "summary"` files a generic notice and placeholder finding comments
+    without disclosing finding text, file paths, or fixes. On a matching
+    `review.failed` event, `summary` also uses a generic title and body,
+    withholding repository, commit, pull request, and error diagnostic details.
+- CI reviews, legacy unstructured reviews, panel member jobs, and rebuttals are
+    excluded and are not filed by a `findings` hook (add a separate hook without
+    `findings` if you want legacy issue-body filing for them).
+- Omit `findings` to keep the legacy single-issue-body hook.
+
+Each published issue records `roborev.review_uuid`, `roborev.policy`, and
+`roborev.finding_count` in its Kata metadata, and each root comment carries a
+correlation marker (`<!-- roborev:v1 review=<uuid> n=<pos> -->`). Every request
+is checked against Kata's 1 MiB body limit before any write so oversized
+findings are never silently clipped.
+
+Use the `roborev kata` commands to inspect, resume, and reply to findings:
+
+```bash
+roborev kata show 42
+roborev kata create 42
+roborev kata comment 42 --refute 1 -m 'Session middleware checks nil in middleware.go:24 before auth.go:42 runs.'
+```
+
+- `roborev kata show <job|issue>` is strictly read-only and never creates issues
+    or posts comments. It works on any machine with the daemon's Kata API
+    connection enabled and a synced review UUID, without local publication
+    state. Pass `--issue` to force issue-ref interpretation (such as
+    `project#short` or a UID), or `--json` for machine-readable output.
+- `roborev kata create <job>` publishes or resumes an interrupted publication
+    when a matching `findings` hook is configured and the review is still within
+    seven days of creation. It checks the seven-day deadline before every write,
+    refuses to recreate a soft-deleted pinned issue, and stops without reposting
+    when comments are truncated, the issue is closed, markers conflict, or the
+    issue author left an unmarked top-level comment.
+- `roborev kata comment <job|issue>` sends a typed reply (`--reply`,
+    `--confirm`, `--refute`, or `--supersede`) targeting a 1-based finding
+    number, exact comment UID, or exact `c:<handle>`. Rerunning the exact same
+    command within Kata's seven-day deduplication window replays safely without
+    creating a duplicate. Pass `--force` to send a second reply of the same kind
+    under the same actor and teammate.
+
+When `[integrations.kata]` is enabled, subsequent `roborev fix` (single, batch,
+and `--plan`), background daemon fixes, `roborev refine`, and later local
+reviews read current Kata replies for failing structured reviews they already
+include. Replies appear in their own untrusted-evidence section with quoted
+bodies and Kata's attribution (`author`/`teammate`, kind, handle, and edited
+state). Conflicting replies remain visible. Fixing, passing, re-reviewing, or
+closing a roborev review never auto-confirms a finding or closes its Kata
+discussion. CI reviews never read Kata finding discussions. Because replies are
+embedded into stored review and fix prompts, any remote reader permitted to
+inspect stored job prompts can see replies included in those prompts.
+
 ## Confirm or refute findings with a swarm
 
 `/roborev-kata-swarm` (`$roborev-kata-swarm` in Codex) sets up an optional
@@ -170,10 +238,9 @@ a committed brief, such as `review-rubrics/swarm.md`, that holds every command.
 
 Limits:
 
-- `roborev fix`, `roborev refine` and later reviews do not read swarm outcomes,
-    and a reply never closes the Kata issue or the review.
 - Teammate names are self-declared attribution, not verified identity.
-- Findings and replies go to each teammate's provider, the Kata server and any
+- A reply never closes the Kata issue or the roborev review.
+- Findings and replies go to each teammate's provider, the Kata server, and any
     hub it federates to.
 
 ## Closing the Loop

@@ -883,3 +883,47 @@ func MergeResponses(primary, extra []Response) []Response {
 	})
 	return primary
 }
+
+// KataPublicationState records local-only Kata finding publication facts for a
+// review. It is never synced: other machines find published issues via Kata
+// issue metadata keyed by the synced review UUID.
+type KataPublicationState struct {
+	Policy   string
+	IssueUID string
+}
+
+// GetReviewKataPublicationByUUID returns the local Kata publication state for
+// jobID only if the current review row still carries reviewUUID.
+func (db *DB) GetReviewKataPublicationByUUID(ctx context.Context, jobID int64, reviewUUID uuid.UUID) (KataPublicationState, error) {
+	var policy, issueUID sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT kata_policy, kata_issue_uid FROM reviews WHERE job_id = ? AND uuid = ?`, jobID, reviewUUID.String()).Scan(&policy, &issueUID)
+	if err != nil {
+		return KataPublicationState{}, err
+	}
+	return KataPublicationState{Policy: policy.String, IssueUID: issueUID.String}, nil
+}
+
+// SetReviewKataPublication updates the local Kata publication columns for
+// jobID and reviewUUID, preserving any existing non-empty value when the
+// argument is empty. Matching reviewUUID prevents a concurrent rerun from
+// pinning an older review's Kata issue onto the replacement review row.
+func (db *DB) SetReviewKataPublication(ctx context.Context, jobID int64, reviewUUID uuid.UUID, policy, issueUID string) error {
+	res, err := db.ExecContext(ctx, `
+		UPDATE reviews
+		SET kata_policy = CASE WHEN ? != '' THEN ? ELSE kata_policy END,
+		    kata_issue_uid = CASE WHEN ? != '' THEN ? ELSE kata_issue_uid END
+		WHERE job_id = ? AND uuid = ?`,
+		policy, policy, issueUID, issueUID, jobID, reviewUUID.String(),
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}

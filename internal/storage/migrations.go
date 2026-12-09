@@ -64,6 +64,7 @@ var schemaMigrations = []schemaMigration{
 	{24, "resume token cost lookups", migrateResumeTokenCostLookups},
 	{25, "rubric digest", migrateRubricDigest},
 	{26, "job sort keys", migrateJobSortKeys},
+	{27, "local kata publication state", migrateKataPublication},
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {
@@ -480,4 +481,20 @@ func migrateJobSortKeys(ctx context.Context, db *DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func migrateKataPublication(ctx context.Context, db *DB) error {
+	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
+		exists, err := hasColumn(ctx, db, "reviews", col)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, `ALTER TABLE reviews ADD COLUMN `+col+` TEXT`); err != nil {
+			return err
+		}
+	}
+	return nil
 }

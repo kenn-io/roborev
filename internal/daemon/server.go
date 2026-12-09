@@ -98,6 +98,9 @@ type Server struct {
 	releaseNotesClient      *github.Client
 	releaseNotesNow         func() time.Time
 	doctorKataHealth        func(ctx context.Context, repo string) (kata.DocbankHealth, error)
+	kataPublishMu           sync.Mutex
+	kataPublishLocks        map[uuid.UUID]*kataPublishLock
+	kataNow                 func() time.Time
 	telemetry               telemetry.Client
 	telemetryOnce           sync.Once
 	telemetryStop           chan struct{}
@@ -258,6 +261,7 @@ func newServerWithLogs(
 		readyCh:            make(chan struct{}),
 	}
 	s.agentHealth.repos = s.watchedRepos
+	s.hookRunner.onKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.captureSetupFinished = s.captureSetupFinishedTelemetry
 	configWatcher.OnReload(func(cfg *config.Config) {
@@ -1590,9 +1594,10 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
-// findings, optional user-provided instructions, and any comments/responses
-// (split into tool attempts and user comments for proper framing).
-func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, reviewedRef string) string {
+// findings, optional user-provided instructions, optional Kata discussions, and
+// any comments/responses (split into tool attempts and user comments for proper
+// framing).
+func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity string, responses []storage.Response, kataDiscussion, reviewedRef string) string {
 	toolAttempts, userComments, plans := prompt.SplitResponses(responses)
 	p := "# Fix Request\n\n" +
 		"An analysis was performed and produced the following findings:\n\n"
@@ -1604,6 +1609,7 @@ func buildFixPromptWithInstructions(reviewOutput, userInstructions, minSeverity 
 	p += prompt.FormatPlans(plans)
 	p += prompt.FormatToolAttempts(toolAttempts)
 	p += prompt.FormatUserComments(userComments)
+	p += prompt.FormatKataDiscussionSection(kataDiscussion)
 	p += "## Restoration History\n\n" +
 		autofix.RestorationHistoryGuidance + "\n\n" +
 		autofix.FormatReviewedRef(reviewedRef)
@@ -4069,6 +4075,7 @@ func (s *Server) humaFixJob(
 	}
 
 	var fixMinSev string
+	var kataDiscussion string
 	if fixPrompt == "" {
 		if !parentJob.IsTaskJob() {
 			effectivePath := parentJob.RepoPath
@@ -4115,8 +4122,9 @@ func (s *Server) humaFixJob(
 		if parentJob.IsReviewJob() && !parentJob.IsDirtyJob() {
 			reviewedRef = parentJob.GitRef
 		}
+		kataDiscussion = s.fetchKataDiscussionForPrompt(ctx, parentJob, review)
 		fixPrompt = buildFixPromptWithInstructions(
-			review.Output, req.Prompt, fixMinSev, comments, reviewedRef,
+			review.Output, req.Prompt, fixMinSev, comments, kataDiscussion, reviewedRef,
 		)
 		planReview, planComments = review, comments
 	}
@@ -4216,7 +4224,7 @@ func (s *Server) humaFixJob(
 			review.Job = parentJob
 			findings = prompt.FixPlanReviewContext(ctx, resolutionPath, &review)
 		}
-		planningPrompt, planErr := prompt.BuildFixPlanPrompt(resolutionPath, cfg, findings, fixMinSev, planComments, req.Prompt)
+		planningPrompt, planErr := prompt.BuildFixPlanPrompt(resolutionPath, cfg, findings, fixMinSev, planComments, kataDiscussion, req.Prompt)
 		if planErr != nil {
 			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("build fix plan: %v", planErr)})
 		}

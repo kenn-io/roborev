@@ -48,6 +48,7 @@ type HookRunner struct {
 	cancelShell   context.CancelFunc
 	shutdownGrace time.Duration
 	newKataClient func(workdir string) kata.Client
+	onKataPublish func(ctx context.Context, hook config.HookConfig, event Event, workdir string)
 }
 
 // NewHookRunner creates a new HookRunner that subscribes to events from the broadcaster.
@@ -170,13 +171,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 		}
 	}
 
-	// Collect hooks: copy global slice to avoid aliasing, then append repo-specific.
-	hooks := append([]config.HookConfig{}, cfg.Hooks...)
-	if effectiveRepo != "" && !event.SuppressRepoHooks {
-		if repoCfg, err := config.LoadRepoConfig(effectiveRepo); err == nil && repoCfg != nil {
-			hooks = append(hooks, repoCfg.Hooks...)
-		}
-	}
+	hooks := collectConfiguredHooks(cfg, effectiveRepo, event.SuppressRepoHooks)
 
 	fired := 0
 	for _, hook := range hooks {
@@ -208,6 +203,11 @@ func (hr *HookRunner) handleEvent(event Event) {
 		}
 
 		if hook.Type == "kata" {
+			if event.Type == "review.completed" && isKataPublicationHook(hook) {
+				// Publication hooks are selected once below so conflicting
+				// policies or projects fail deterministically before writing.
+				continue
+			}
 			fired++
 			hr.wg.Add(1)
 			go hr.runKataHook(hook, event, effectiveRepo)
@@ -225,9 +225,74 @@ func (hr *HookRunner) handleEvent(event Event) {
 		go hr.runHook(cmd, effectiveRepo)
 	}
 
+	if event.Type == "review.completed" {
+		pubHook, ok, err := selectKataPublicationHook(hooks, event.Branch, event.Source)
+		if err != nil {
+			hr.logger.Printf("kata hook (job %d): %v", event.JobID, err)
+		} else if ok {
+			fired++
+			hr.wg.Add(1)
+			go hr.runKataHook(pubHook, event, effectiveRepo)
+		}
+	}
+
 	if fired > 0 {
 		hr.logger.Printf("Hooks: fired %d hook(s) for %s (job %d)", fired, event.Type, event.JobID)
 	}
+}
+
+func collectConfiguredHooks(cfg *config.Config, effectiveRepo string, suppressRepoHooks bool) []config.HookConfig {
+	var hooks []config.HookConfig
+	if cfg != nil {
+		hooks = append(hooks, cfg.Hooks...)
+	}
+	if effectiveRepo != "" && !suppressRepoHooks {
+		if repoCfg, err := config.LoadRepoConfig(effectiveRepo); err == nil && repoCfg != nil {
+			hooks = append(hooks, repoCfg.Hooks...)
+		}
+	}
+	return hooks
+}
+
+func isKataPublicationHook(hook config.HookConfig) bool {
+	if hook.Type != "kata" {
+		return false
+	}
+	f := strings.TrimSpace(hook.Findings)
+	return f == config.KataFindingsComments || f == config.KataFindingsSummary
+}
+
+// selectKataPublicationHook resolves the single matching review.completed Kata
+// findings publication hook, rejecting matches that disagree on policy or
+// target project so automatic and manual publication make the same decision.
+func selectKataPublicationHook(hooks []config.HookConfig, branch, source string) (config.HookConfig, bool, error) {
+	var matched []config.HookConfig
+	for _, h := range hooks {
+		if !isKataPublicationHook(h) {
+			continue
+		}
+		if !matchEvent(h.Event, "review.completed") {
+			continue
+		}
+		if !matchBranch(h.Branches, branch) {
+			continue
+		}
+		if !matchSource(h.Sources, source) {
+			continue
+		}
+		matched = append(matched, h)
+	}
+	if len(matched) == 0 {
+		return config.HookConfig{}, false, nil
+	}
+	chosen := matched[0]
+	for _, other := range matched[1:] {
+		if strings.TrimSpace(other.Findings) != strings.TrimSpace(chosen.Findings) ||
+			strings.TrimSpace(other.Project) != strings.TrimSpace(chosen.Project) {
+			return config.HookConfig{}, false, fmt.Errorf("%w: multiple matching Kata hooks disagree on findings policy or project", kata.ErrConflict)
+		}
+	}
+	return chosen, true, nil
 }
 
 // HookEvents are the event types the daemon broadcasts to [[hooks]]. Add an
@@ -752,12 +817,40 @@ func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir s
 		return
 	}
 
+	findingsMode := strings.TrimSpace(hook.Findings)
+	if findingsMode == config.KataFindingsComments || findingsMode == config.KataFindingsSummary {
+		if event.Source == storage.JobSourceCI || event.Source == storage.JobSourceCIBranch || event.Source == storage.JobSourceRebuttal {
+			return
+		}
+		if event.Type == "review.completed" {
+			if hr.onKataPublish != nil {
+				// Run under the daemon-lifetime hook context rather than a 30s timeout
+				// so multi-finding publications finish cleanly.
+				hr.onKataPublish(hr.shellCtx, hook, event, workdir)
+				return
+			}
+			hr.logger.Printf("kata hook (job %d): structured findings publication is unavailable", event.JobID)
+			return
+		}
+	}
+
 	client := hr.newKataClient(workdir)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	req, ok := kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
+	var req kata.CreateReq
+	var ok bool
+	if event.Type == "review.failed" && findingsMode == config.KataFindingsSummary {
+		// Summary mode withholds repo, commit, PR, and error diagnostic details.
+		req, ok = kataCreateRequest(hook, event, kataCommit{})
+		if ok {
+			req.Title = "Roborev review failed"
+			req.Body = "A roborev review failed."
+		}
+	} else {
+		req, ok = kataCreateRequest(hook, event, lookupKataCommit(ctx, workdir, event))
+	}
 	if !ok {
 		return
 	}

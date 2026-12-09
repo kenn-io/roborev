@@ -353,6 +353,17 @@ func (l ListJobsQuery) Validate() error {
 	return errors
 }
 
+type KataDiscussionQuery struct {
+	// JobID Local roborev job ID
+	JobID *int64 `json:"job_id,omitempty"`
+
+	// Issue Explicit Kata issue reference (project#short, short ID, or UID)
+	Issue *string `json:"issue,omitempty"`
+
+	// Workdir Optional working directory for resolving a bare Kata short ID
+	Workdir *string `json:"workdir,omitempty"`
+}
+
 type ListReposQuery struct {
 	// Branch Filter to repos with jobs on this branch
 	Branch *string `json:"branch,omitempty"`

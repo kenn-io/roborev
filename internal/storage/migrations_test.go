@@ -339,6 +339,27 @@ func TestRubricDigestMigration25(t *testing.T) {
 	assert.Equal(t, 25, appliedVersions(t, db)[24])
 }
 
+func TestKataPublicationMigration27(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	require.NoError(t, registerContentFunctions())
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:26]))
+	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
+		exists, err := hasColumn(t.Context(), db, "reviews", col)
+		require.NoError(t, err)
+		assert.False(t, exists)
+	}
+	require.Equal(t, 27, schemaMigrations[26].version)
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:27]))
+	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:27]))
+	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
+		exists, err := hasColumn(t.Context(), db, "reviews", col)
+		require.NoError(t, err)
+		assert.True(t, exists)
+	}
+	assert.Equal(t, 27, appliedVersions(t, db)[26])
+}
+
 func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "reviews.db")
