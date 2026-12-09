@@ -15,14 +15,17 @@ failed reviews and review findings back into Kata as issues.
 - The `kata` CLI must be on `PATH`, unless you
     [connect roborev to Kata's API](#explicit-api-connection). If the CLI is
     missing, both directions are skipped without failing the review.
-- The repo must be bound to a Kata project. The binding need not be committed:
-    in each directory, from the working directory upward, roborev's check reads
-    `.kata.local.toml` and then `.kata.toml`, so a nearer `.kata.toml` wins over
-    a parent's `.kata.local.toml`, and a `.kata.local.toml` alone is enough. The
-    hook runs `kata create` without a project, so issues land in the project the
-    `kata` CLI resolves for the repo, from its own `.kata.toml` lookup (which
-    stops at the Git root) or the Git remote alias. With the API connection,
-    hooks can also file issues from an unbound repo into its `default_project`.
+- The repo must be bound to a Kata project. The binding need not be committed.
+    On the CLI path, in each directory from the working directory upward,
+    roborev's check reads `.kata.local.toml` and then `.kata.toml`, so a nearer
+    `.kata.toml` wins over a parent's `.kata.local.toml`, and a
+    `.kata.local.toml` alone is enough. The hook runs `kata create` without a
+    project, so issues land in the project the `kata` CLI resolves for the repo,
+    from its own `.kata.toml` lookup (which stops at the Git root) or the Git
+    remote alias. The API connection reads only `.kata.toml`, up to the Git root
+    (see [Explicit API connection](#explicit-api-connection)), so a repo bound
+    only by `.kata.local.toml` counts as unbound there; hooks can then file its
+    issues into the connection's `default_project`.
 
 ## Explicit API connection
 

@@ -134,7 +134,7 @@ To add an agent:
 1. Check the sites that switch on the agent name, and extend them if your agent
     shares an output format: `internal/streamfmt/decoder.go`,
     `internal/streamfmt/decoder_legacy.go`, `internal/daemon/joblog.go`,
-    `internal/daemon/review_invocations.go` and
+    `internal/daemon/normalize.go`, `internal/daemon/review_invocations.go` and
     `internal/tokens/schema_usage.go`.
 1. If the agent can run in GitHub Actions, add it to `allowedAgents` in
     `internal/ghaction/ghaction.go`, and to the `AgentInstallCmd` switch (and
