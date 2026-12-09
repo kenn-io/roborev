@@ -950,12 +950,39 @@ var (
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
 
+// npmShimLines is the claude.cmd that npm generates, minus blank lines and
+// the final invocation line.
+var npmShimLines = []string{
+	"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
+	":start", "SETLOCAL", "CALL :find_dp0",
+}
+
+const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
+
 // npmClaudeExe returns the native claude.exe that npm installs beside its
-// claude.cmd launcher, or resolved unchanged when there is none. cmd.exe
-// truncates multi-line arguments such as --json-schema, so schema runs must
-// bypass the launcher.
+// generated claude.cmd shim, or resolved unchanged for any other launcher.
+// cmd.exe truncates multi-line arguments such as --json-schema, so schema runs
+// must bypass the shim.
 func npmClaudeExe(resolved string) string {
 	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+		return resolved
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return resolved
+	}
+	var lines []string
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	n := len(npmShimLines)
+	if len(lines) != n+1 || !slices.EqualFunc(lines[:n], npmShimLines, strings.EqualFold) {
+		return resolved
+	}
+	call := strings.Fields(lines[n])
+	if len(call) != 2 || call[1] != "%*" || !strings.EqualFold(call[0], npmShimTarget) {
 		return resolved
 	}
 	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")

@@ -1202,23 +1202,58 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 	assert.JSONEq(t, result, string(got))
 }
 
+// npmClaudeShim returns the claude.cmd text that npm generates.
+func npmClaudeShim() string {
+	return strings.Join([]string{
+		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+		":start", "SETLOCAL", "CALL :find_dp0", "",
+		`"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`, "",
+	}, "\r\n")
+}
+
 func TestNpmClaudeExe(t *testing.T) {
+	shim := npmClaudeShim()
 	withLayout := t.TempDir()
 	exe := filepath.Join(withLayout, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
 	require.NoError(t, os.WriteFile(exe, nil, 0o755))
-	bare := t.TempDir()
 
-	for _, tc := range []struct{ name, in, want string }{
-		{"cmd with layout", filepath.Join(withLayout, "claude.cmd"), exe},
-		{"upper-case CMD with layout", filepath.Join(withLayout, "claude.CMD"), exe},
-		{"cmd without layout", filepath.Join(bare, "claude.cmd"), filepath.Join(bare, "claude.cmd")},
-		{"exe unchanged", filepath.Join(withLayout, "claude.exe"), filepath.Join(withLayout, "claude.exe")},
+	write := func(name, content string) string {
+		p := filepath.Join(withLayout, name)
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
+		return p
+	}
+	reordered := strings.Replace(shim, "EXIT /b\r\n", "", 1)
+	reordered = strings.Replace(reordered, "@ECHO off\r\n", "@ECHO off\r\nEXIT /b\r\n", 1)
+	for _, tc := range []struct {
+		name, file, content string
+		swap                bool
+	}{
+		{"npm shim", "claude.cmd", shim, true},
+		{"upper-case CMD", "claude.CMD", shim, true},
+		{"EXIT /b first", "a.cmd", "EXIT /b\r\n" + strings.Replace(shim, "EXIT /b\r\n", "", 1), false},
+		{"extra SET line", "b.cmd", strings.Replace(shim, "SETLOCAL", "SETLOCAL\r\nSET HTTPS_PROXY=http://proxy", 1), false},
+		{"reordered lines", "c.cmd", reordered, false},
+		{"wrapper", "d.cmd", "@echo off\r\nset TOKEN=x\r\n\"%~dp0node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, npmClaudeExe(tc.in))
+			in := write(tc.file, tc.content)
+			want := in
+			if tc.swap {
+				want = exe
+			}
+			assert.Equal(t, want, npmClaudeExe(in))
 		})
 	}
+
+	t.Run("shim without layout", func(t *testing.T) {
+		bare := filepath.Join(t.TempDir(), "claude.cmd")
+		require.NoError(t, os.WriteFile(bare, []byte(shim), 0o644))
+		assert.Equal(t, bare, npmClaudeExe(bare))
+	})
+	t.Run("exe unchanged", func(t *testing.T) {
+		assert.Equal(t, exe, npmClaudeExe(exe))
+	})
 }
 
 func TestClaudeRunCommandKeepsExplicitCommand(t *testing.T) {

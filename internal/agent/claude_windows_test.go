@@ -39,7 +39,7 @@ func main() {
 `
 
 // TestClaudeWindowsNpmLauncherKeepsSchema runs the default "claude" through an
-// npm-style claude.cmd shim and asserts the multi-line schema arrives whole.
+// npm-generated claude.cmd shim and asserts the multi-line schema arrives whole.
 func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(t.TempDir(), "fake.go")
@@ -49,9 +49,7 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", exe, src).CombinedOutput()
 	require.NoError(t, err, "build fake claude: %s", out)
 
-	// A plain launcher that forwards its arguments, as npm's shim does.
-	shim := "@echo off\r\n\"%~dp0node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte(shim), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte(npmClaudeShim()), 0o755))
 	record := filepath.Join(t.TempDir(), "schema.json")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_CLAUDE_OUT", record)
