@@ -336,6 +336,12 @@ func daemonRunCmd() *cobra.Command {
 				}
 			}
 
+			// Resolve relative paths before switching working directory away
+			// from the caller's directory (for example, a git worktree).
+			if err := resolveDaemonStartupPaths(&dbPath, &configPath); err != nil {
+				return err
+			}
+
 			// An explicitly selected config must exist; never silently start an
 			// unauthenticated daemon because its credential file is missing.
 			if cmd.Flags().Changed("config") {
@@ -382,6 +388,13 @@ func daemonRunCmd() *cobra.Command {
 				return err
 			}
 			defer func() { runErr = errors.Join(runErr, closeLogs()) }()
+			// Defense-in-depth: leave the caller's working directory so a
+			// manually started daemon does not hold a worktree handle on Windows.
+			// Restoring on return keeps in-process tests from being left in a
+			// deleted temporary directory.
+			if restoreDir := enterDaemonWorkingDir(config.DataDir()); restoreDir != nil {
+				defer restoreDir()
+			}
 			log.Printf("Starting roborev daemon (version %s)...", version.Version)
 			extendDaemonPATH()
 
@@ -539,6 +552,61 @@ func daemonRunCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+func resolveDaemonStartupPaths(dbPath, configPath *string) error {
+	if rawDataDir := os.Getenv("ROBOREV_DATA_DIR"); rawDataDir != "" && !filepath.IsAbs(rawDataDir) {
+		absDataDir, err := filepath.Abs(rawDataDir)
+		if err != nil {
+			return fmt.Errorf("resolve ROBOREV_DATA_DIR: %w", err)
+		}
+		if err := os.Setenv("ROBOREV_DATA_DIR", absDataDir); err != nil {
+			return fmt.Errorf("set ROBOREV_DATA_DIR: %w", err)
+		}
+	}
+	if dbPath != nil && *dbPath != "" && !filepath.IsAbs(*dbPath) {
+		absDBPath, err := filepath.Abs(*dbPath)
+		if err != nil {
+			return fmt.Errorf("resolve database path: %w", err)
+		}
+		*dbPath = absDBPath
+	}
+	if configPath != nil && *configPath != "" && !filepath.IsAbs(*configPath) {
+		absConfigPath, err := filepath.Abs(*configPath)
+		if err != nil {
+			return fmt.Errorf("resolve config path: %w", err)
+		}
+		*configPath = absConfigPath
+	}
+	return nil
+}
+
+// enterDaemonWorkingDir switches the daemon process's working directory to dir
+// so a manually started daemon does not keep the caller's repository or
+// worktree locked on Windows. It returns a cleanup function that restores the
+// previous working directory if it still exists.
+func enterDaemonWorkingDir(dir string) func() {
+	if !filepath.IsAbs(dir) {
+		return nil
+	}
+	origDir, origErr := os.Getwd()
+	if origErr == nil {
+		if origInfo, err1 := os.Stat(origDir); err1 == nil {
+			if targetInfo, err2 := os.Stat(dir); err2 == nil && os.SameFile(origInfo, targetInfo) {
+				return nil
+			}
+		}
+	}
+	if err := os.Chdir(dir); err != nil {
+		log.Printf("Warning: could not change daemon working directory to %s: %v", dir, err)
+		return nil
+	}
+	if origErr != nil {
+		return nil
+	}
+	return func() {
+		_ = os.Chdir(origDir)
+	}
 }
 
 func stopDaemonWithRetry(stop func() error, retryDelay time.Duration) {

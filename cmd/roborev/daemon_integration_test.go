@@ -748,3 +748,166 @@ func assertDaemonUpdateVersion(
 	require.NoError(t, err)
 	assert.Equal(t, want, info.Version)
 }
+
+// TestDaemonDoesNotLockCallerWorktree verifies issue #1960 end to end across
+// every OS (especially Windows): a linked git worktree from which the daemon
+// was auto-started or directly run can be removed while the daemon is still
+// running.
+func TestDaemonDoesNotLockCallerWorktree(t *testing.T) {
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, "roborev-test")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
+	out, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, "failed to build test binary: %s", out)
+
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("README.md", "hello\n", "initial commit")
+
+	startupTimeout := 30 * time.Second
+	if runtime.GOOS == "windows" {
+		startupTimeout = 2 * time.Minute
+	}
+
+	assertLinuxDaemonCWD := func(t *testing.T, pid int, wantDir string) {
+		t.Helper()
+		if runtime.GOOS != "linux" {
+			return
+		}
+		cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
+		require.NoError(t, err)
+		wantInfo, err := os.Stat(wantDir)
+		require.NoError(t, err)
+		gotInfo, err := os.Stat(cwd)
+		require.NoError(t, err)
+		assert.True(t, os.SameFile(wantInfo, gotInfo), "expected daemon cwd %q, got %q", wantDir, cwd)
+	}
+
+	shutdownDaemon := func(t *testing.T, info *daemon.RuntimeInfo) {
+		t.Helper()
+		ep := info.Endpoint()
+		client := ep.HTTPClient(10 * time.Second)
+		req, err := http.NewRequestWithContext(context.WithoutCancel(t.Context()), http.MethodPost, ep.BaseURL()+"/api/shutdown", nil)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		// Wall-clock wait: waiting for a separate daemon process to exit after HTTP shutdown.
+		require.Eventually(t, func() bool {
+			return !daemon.ProcessExists(info.PID)
+		}, 15*time.Second, 50*time.Millisecond, "daemon pid %d did not exit after shutdown", info.PID)
+	}
+
+	t.Run("auto_start", func(t *testing.T) {
+		dataDir := t.TempDir()
+		t.Setenv("ROBOREV_DATA_DIR", dataDir)
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dataDir, "config.toml"),
+			[]byte("server_addr = \"127.0.0.1:0\"\nmax_workers = 1\n\n[web]\nenabled = false\n"),
+			0o600,
+		))
+		t.Cleanup(func() {
+			runtimes, err := daemon.ListAllRuntimes()
+			if err != nil {
+				return
+			}
+			for _, rt := range runtimes {
+				if daemon.ProcessExists(rt.PID) {
+					shutdownDaemon(t, rt)
+				}
+			}
+		})
+
+		worktreeDir := filepath.Join(t.TempDir(), "wt-autostart")
+		repo.Run("worktree", "add", "-b", "wt-autostart", worktreeDir)
+
+		startCmd := exec.CommandContext(t.Context(), binPath, "daemon", "start")
+		startCmd.Dir = worktreeDir
+		startCmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
+		startOut, startErr := startCmd.CombinedOutput()
+		require.NoError(t, startErr, "daemon start failed:\n%s", startOut)
+
+		info, err := daemon.GetAnyRunningDaemon()
+		require.NoError(t, err)
+
+		probe, err := daemon.ProbeDaemon(info.Endpoint(), 5*time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, info.PID, probe.PID)
+		assertLinuxDaemonCWD(t, info.PID, dataDir)
+
+		// Removing the linked worktree while the auto-started daemon is still
+		// running must succeed on Windows as well as Unix.
+		repo.Run("worktree", "remove", worktreeDir)
+		_, statErr := os.Stat(worktreeDir)
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+	})
+
+	t.Run("direct_run", func(t *testing.T) {
+		dataDir := t.TempDir()
+		t.Setenv("ROBOREV_DATA_DIR", dataDir)
+		configPath := filepath.Join(dataDir, "config.toml")
+		dbPath := filepath.Join(dataDir, "reviews.db")
+		require.NoError(t, os.WriteFile(
+			configPath,
+			[]byte("max_workers = 1\n\n[web]\nenabled = false\n"),
+			0o600,
+		))
+
+		worktreeDir := filepath.Join(t.TempDir(), "wt-direct")
+		repo.Run("worktree", "add", "-b", "wt-direct", worktreeDir)
+
+		// Detach from t.Context() so t.Cleanup shuts the daemon down gracefully
+		// via HTTP instead of Go's test context canceling and SIGKILLing it first.
+		runCmd := exec.CommandContext(context.WithoutCancel(t.Context()), binPath, "daemon", "run",
+			"--db", dbPath,
+			"--config", configPath,
+			"--addr", "127.0.0.1:0",
+		)
+		runCmd.Dir = worktreeDir
+		runCmd.Env = append(os.Environ(), "ROBOREV_DATA_DIR="+dataDir)
+		output := new(syncBuffer)
+		runCmd.Stdout = output
+		runCmd.Stderr = output
+		require.NoError(t, runCmd.Start())
+
+		done := make(chan error, 1)
+		go func() { done <- runCmd.Wait() }()
+		var info *daemon.RuntimeInfo
+		t.Cleanup(func() {
+			if info != nil {
+				shutdownDaemon(t, info)
+			} else {
+				_ = runCmd.Process.Kill()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = runCmd.Process.Kill()
+				<-done
+			}
+		})
+
+		pid := runCmd.Process.Pid
+		// Wall-clock wait: separate daemon subprocess publishing its runtime file.
+		require.Eventually(t, func() bool {
+			read, err := daemon.ReadRuntimeForPID(pid)
+			if err != nil || !daemon.IsDaemonAlive(read.Endpoint()) {
+				return false
+			}
+			info = read
+			return true
+		}, startupTimeout, 50*time.Millisecond, "daemon never became ready:\n%s", output.String())
+
+		assertLinuxDaemonCWD(t, pid, dataDir)
+
+		// Removing the linked worktree while the directly started daemon is
+		// still running must also succeed.
+		repo.Run("worktree", "remove", worktreeDir)
+		_, statErr := os.Stat(worktreeDir)
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+	})
+}
