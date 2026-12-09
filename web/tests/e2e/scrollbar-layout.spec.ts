@@ -306,12 +306,9 @@ test.describe("recorded command in the Prompt tab", () => {
         }),
       ).toBe(1);
       expect(await overflows(box)).toBe(false);
-      expect(
-        await box.evaluate((element) => {
-          const row = element.parentElement!;
-          return row.scrollHeight > row.clientHeight;
-        }),
-      ).toBe(false);
+      expect(await overflows(drawer.locator(".prompt-command-row"))).toBe(
+        false,
+      );
       await expect(box.locator(".kit-copy-command__status")).toHaveCSS(
         "opacity",
         "1",
