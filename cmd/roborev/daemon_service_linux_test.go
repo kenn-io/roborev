@@ -585,6 +585,19 @@ func TestLookupDaemonService(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, serviceOwnsDaemon(owner, 1234))
 	})
+	t.Run("foreign unit daemon vanished", func(t *testing.T) {
+		stubServiceProcesses(t, userCgroup, nil, "MainPID=1100\nType=exec\nExecStart=\n", nil)
+		base := readServiceProcessFile
+		readServiceProcessFile = func(path string) ([]byte, error) {
+			if path == "/proc/1234/stat" {
+				return nil, os.ErrNotExist
+			}
+			return base(path)
+		}
+		owner, err := lookupDaemonService(t.Context(), 1234)
+		assert.Nil(t, owner)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 	t.Run("foreign unit wrapper child without ExecStart", func(t *testing.T) {
 		stubServiceProcesses(t, userCgroup, map[int]int{1234: 1100}, "MainPID=1100\nType=exec\nExecStart=\n", nil)
 		owner, err := lookupDaemonService(t.Context(), 1234)

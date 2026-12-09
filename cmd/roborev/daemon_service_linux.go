@@ -132,6 +132,10 @@ func lookupDaemonService(ctx context.Context, pid int) (*daemonService, error) {
 		}
 		data, err := readServiceProcessFile(fmt.Sprintf("/proc/%d/stat", parent))
 		if err != nil {
+			if parent == pid && errors.Is(err, os.ErrNotExist) {
+				// The daemon itself exited; recovery must see the failure.
+				return fail(fmt.Errorf("read daemon parent: %w", err))
+			}
 			return failWalk(fmt.Errorf("read daemon parent: %w", err))
 		}
 		fields := strings.Fields(string(data)[strings.LastIndexByte(string(data), ')')+1:])
