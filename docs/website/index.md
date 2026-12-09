@@ -57,7 +57,7 @@ own.
   or `post_commit_quiet_period` to combine rapid commits into one review.
 - **Step 2, agent hook.** `roborev agent setup` wires Claude Code and Codex in
   one command, and `roborev agent hook install` adds Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Grok Build, Hermes, Qwen, and ZCode. Once turns,
+  Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Qwen, and ZCode. Once turns,
   commits, or failed reviews hit your threshold, the daemon hands open review
   IDs back to the session to fix and close.
 - **Skills.** Run `/roborev-fix` inside your agent to pull every open failing

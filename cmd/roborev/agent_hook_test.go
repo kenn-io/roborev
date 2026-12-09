@@ -910,3 +910,28 @@ func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {
 	assert.Contains(t, out.String(), `default "built-in triage flow"`)
 	assert.NotContains(t, out.String(), "digraph roborev_triage")
 }
+
+func TestRunAgentHookSkipsSkillWarningWhenOmpIsNotDetected(t *testing.T) {
+	agentDir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+	oldPost := postAgentHook
+	postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
+		return agenthook.Response{Triggered: true, Reason: "Invoke /skill:roborev-fix for review job 17."}, nil
+	}
+	t.Cleanup(func() { postAgentHook = oldPost })
+
+	var stdout bytes.Buffer
+	require.NoError(t, runAgentHook(
+		kitagenthook.AgentOmp, agenthook.DefaultOptions(),
+		strings.NewReader(`{"session_id":"s1","hook_event_name":"Stop"}`),
+		&stdout, io.Discard,
+	))
+
+	var output map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
+	reason, ok := output["reason"].(string)
+	require.True(t, ok)
+	assert.Contains(t, reason, "Invoke /skill:roborev-fix for review job 17.")
+	assert.NotContains(t, reason, agentHookSkillInstallCommand)
+}

@@ -152,7 +152,7 @@ func prependAgentHookFixSkillWarning(agent kitagenthook.Agent, mcp bool, instruc
 	}
 
 	status, found := skills.StatusForAgent(skillAgent)
-	if !found || status.Err != nil {
+	if !found || status.Err != nil || !status.Available {
 		return instruction
 	}
 	installCommand := agentHookSkillInstallCommand
