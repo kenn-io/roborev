@@ -122,7 +122,7 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 			return true
 		}
 	}
-	if !skills.ConfigDirIsEvidence(skills.Agent(agent)) {
+	if !skills.Detected(skills.Agent(agent)) {
 		return false
 	}
 	path := ""

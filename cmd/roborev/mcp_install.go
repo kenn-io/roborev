@@ -41,7 +41,7 @@ func mcpInstallCmd() *cobra.Command {
 			var errs []error
 			for _, a := range agents {
 				if selected == "" {
-					if !skills.ConfigDirIsEvidence(a) {
+					if !skills.Detected(a) {
 						continue
 					}
 					dir, err := skills.ConfigDir(a)

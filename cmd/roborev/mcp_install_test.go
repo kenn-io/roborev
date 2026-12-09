@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/skills"
 )
 
 func TestMCPInstallCommandHTTPAndDryRun(t *testing.T) {
@@ -109,5 +111,25 @@ func TestMCPInstallDetectionIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T)
 	run()
 	assert.NoFileExists(t, filepath.Join(agentDir, "mcp.json"))
 	run("--agent", "omp")
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+}
+
+func TestMCPInstallDetectionKeepsOmpWithInstalledSkillsInPiAgentDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	agentDir := filepath.Join(home, "pi-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+	_, err := skills.InstallToPath(skills.AgentOmp, filepath.Join(agentDir, "skills"), nil)
+	require.NoError(t, err)
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+
+	cmd := mcpCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"install", "--binary", binary})
+	require.NoError(t, cmd.Execute())
+
 	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
 }

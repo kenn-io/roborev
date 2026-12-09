@@ -226,6 +226,21 @@ func agentDetected(home string, spec agentSpec) bool {
 	return err == nil && anyFileExists(installed)
 }
 
+// Detected reports whether auto-detection should treat the agent as in use
+// by its configuration directory: ConfigDirIsEvidence, or roborev skills
+// already installed there. Skills, MCP and hook auto-detection share it.
+func Detected(agent Agent) bool {
+	spec, ok := lookupAgent(agent)
+	if !ok {
+		return false
+	}
+	home, err := homeDirForAgent(spec)
+	if err != nil {
+		return false
+	}
+	return agentDetected(home, spec)
+}
+
 func agentSkillsDir(home string, spec agentSpec) (string, error) {
 	dir, err := agentConfigDir(home, spec)
 	if err != nil {
