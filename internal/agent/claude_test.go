@@ -1201,3 +1201,27 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, result, string(got))
 }
+
+func TestNpmClaudeExe(t *testing.T) {
+	withLayout := t.TempDir()
+	exe := filepath.Join(withLayout, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
+	require.NoError(t, os.WriteFile(exe, nil, 0o755))
+	bare := t.TempDir()
+
+	for _, tc := range []struct{ name, in, want string }{
+		{"cmd with layout", filepath.Join(withLayout, "claude.cmd"), exe},
+		{"upper-case CMD with layout", filepath.Join(withLayout, "claude.CMD"), exe},
+		{"cmd without layout", filepath.Join(bare, "claude.cmd"), filepath.Join(bare, "claude.cmd")},
+		{"exe unchanged", filepath.Join(withLayout, "claude.exe"), filepath.Join(withLayout, "claude.exe")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, npmClaudeExe(tc.in))
+		})
+	}
+}
+
+func TestClaudeRunCommandKeepsExplicitCommand(t *testing.T) {
+	cmd := filepath.Join(t.TempDir(), "claude.cmd")
+	assert.Equal(t, cmd, NewClaudeAgent(cmd).runCommand())
+}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -834,7 +835,7 @@ func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, 
 	} else {
 		args = withUntrustedCheckoutArgs(ctx, args)
 	}
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := a.schemaEnv(ctx, cmd.Environ(), isolated)
 	if err != nil {
@@ -910,7 +911,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {
@@ -948,3 +949,31 @@ var (
 	_ SchemaAgent           = (*ClaudeAgent)(nil)
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
+
+// npmClaudeExe returns the native claude.exe that npm installs beside its
+// claude.cmd launcher, or resolved unchanged when it is not an npm launcher.
+// cmd.exe truncates multi-line arguments such as --json-schema, so schema runs
+// must bypass the launcher.
+func npmClaudeExe(resolved string) string {
+	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+		return resolved
+	}
+	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	if _, err := os.Stat(exe); err != nil {
+		return resolved
+	}
+	return exe
+}
+
+// runCommand is the command used for runs that pass a JSON argument. Only the
+// default "claude" on Windows is rewritten; an explicit claude_code_cmd is kept.
+func (a *ClaudeAgent) runCommand() string {
+	if a.Command != "claude" || runtime.GOOS != "windows" {
+		return a.Command
+	}
+	resolved, err := resolveExecutable(a.Command)
+	if err != nil {
+		return a.Command
+	}
+	return npmClaudeExe(resolved)
+}
