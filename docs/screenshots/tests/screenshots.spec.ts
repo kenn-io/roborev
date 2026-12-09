@@ -17,6 +17,12 @@ test("review workspace with an open finding", async ({ page }) => {
 
   const jobs = page.getByRole("region", { name: "Review jobs" });
   await expect(jobs).toBeVisible();
+  // The documentation shows a working installation, so fail the capture
+  // rather than publish a header that says no review agent can run.
+  await expect(
+    page.getByTitle("Connected", { exact: true }),
+    "daemon reports no review agent; check the /repos/roborev checkout",
+  ).toBeVisible();
   const failingJob = await findFirstFailingJob(page);
   await failingJob.click();
 
