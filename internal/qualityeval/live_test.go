@@ -85,7 +85,7 @@ func TestReviewQualityEvaluation(t *testing.T) {
 					env = append(env, entry)
 				}
 			}
-			env = append(env, "ROBOREV_DATA_DIR="+data, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+			env = append(env, "ROBOREV_DATA_DIR="+data)
 			stop := func() {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 35*time.Minute)
 				defer cancel()
