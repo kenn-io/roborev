@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -545,40 +543,20 @@ func TestRunFix_ResumeWarningPrintsInsideTheBatchItAffects(t *testing.T) {
 		WithReview(32, "Issue 2").
 		Build()
 
-	// The CLI sends Printf output to stderr and the tracker's to stdout; a
-	// shared buffer shows the order a terminal would.
-	var combined bytes.Buffer
-	chdirMutex.Lock()
-	oldWd, err := os.Getwd()
+	out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+		opts := fixOptions{agentName: "test", resume: true}
+		base, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "test"})
+		if err != nil {
+			return err
+		}
+		tracker := &fixSessionTracker{
+			enabled: true,
+			base:    unresumableTestAgent{base.(*agent.TestAgent)},
+			out:     cmd.OutOrStdout(),
+		}
+		return runFixBatch(cmd, []int64{31, 32}, "", false, false, false, 1, opts, tracker)
+	})
 	require.NoError(t, err)
-	require.NoError(t, os.Chdir(repo.Dir))
-	defer func() {
-		require.NoError(t, os.Chdir(oldWd))
-		chdirMutex.Unlock()
-	}()
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	oldOut, oldErr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = w, w
-	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
-
-	opts := fixOptions{agentName: "test", resume: true}
-	base, err := resolveFixAgent(repo.Dir, fixOptions{agentName: "test"})
-	require.NoError(t, err)
-	tracker := &fixSessionTracker{
-		enabled: true,
-		base:    unresumableTestAgent{base.(*agent.TestAgent)},
-		out:     cmd.OutOrStdout(),
-	}
-	runErr := runFixBatch(cmd, []int64{31, 32}, "", false, false, false, 1, opts, tracker)
-	os.Stdout, os.Stderr = oldOut, oldErr
-	require.NoError(t, w.Close())
-	_, err = io.Copy(&combined, r)
-	require.NoError(t, err)
-	require.NoError(t, runErr)
-
-	out := combined.String()
 	header2 := strings.Index(out, "=== Batch 2/2")
 	warning := strings.Index(out, "cannot resume session")
 	require.NotEqual(t, -1, header2, out)
