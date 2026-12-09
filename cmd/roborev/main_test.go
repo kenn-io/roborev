@@ -1275,3 +1275,14 @@ func TestShortJobRef(t *testing.T) {
 		})
 	}
 }
+
+func TestInstalledSkillsNeedUpdateSurfacesUnresolvedOmpProfile(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
+	t.Setenv("OMP_PROFILE", "Work")
+
+	assert.True(t, installedSkillsNeedUpdate())
+}

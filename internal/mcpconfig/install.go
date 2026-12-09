@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -99,6 +100,8 @@ func ConfigPath(opts Options) (string, error) {
 		if dir, err = skills.ConfigDir(opts.Agent); err != nil {
 			return "", err
 		}
+	} else if !slices.Contains(skills.Agents(), opts.Agent) {
+		return "", fmt.Errorf("unsupported agent %q", opts.Agent)
 	}
 	name := ""
 	switch opts.Agent {

@@ -80,7 +80,7 @@ func skillsCmd() *cobra.Command {
 						badge = "outdated"
 					case skills.SkillMissing:
 						if as != nil && as.Err != nil {
-							badge = "error: " + as.Err.Error()
+							badge = "error"
 						} else if as != nil && !as.Available {
 							badge = "no agent"
 						} else {
@@ -104,6 +104,14 @@ func skillsCmd() *cobra.Command {
 					}
 					if state == skills.SkillOutdated {
 						needsUpdate = true
+					}
+				}
+			}
+
+			for _, a := range agents {
+				for _, as := range statuses {
+					if as.Agent == a.agent && as.Err != nil {
+						fmt.Printf("\n%s: %v\n", a.label, as.Err)
 					}
 				}
 			}
@@ -204,9 +212,9 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 			}
 
-			if !anyInstalled {
+			if !anyInstalled && installErr == nil {
 				fmt.Println("\nNo agents found. Create a supported agent configuration directory first, then run this command.")
-			} else {
+			} else if anyInstalled {
 				fmt.Println("\nSkills installed! Try:")
 				for _, agent := range installedAgents {
 					switch agent {

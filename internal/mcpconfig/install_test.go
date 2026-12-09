@@ -191,3 +191,10 @@ func TestConfigPathExplicitOverridesIgnoreInvalidOmpProfile(t *testing.T) {
 	_, err = ConfigPath(Options{Agent: skills.AgentOmp})
 	require.ErrorContains(t, err, "Work")
 }
+
+func TestConfigPathRejectsUnknownAgentWithExplicitOverrides(t *testing.T) {
+	_, err := ConfigPath(Options{Agent: "bogus", ConfigPath: filepath.Join(t.TempDir(), "x.json")})
+	require.ErrorContains(t, err, `unsupported agent "bogus"`)
+	_, err = ConfigPath(Options{Agent: "bogus", ConfigDir: t.TempDir()})
+	require.ErrorContains(t, err, `unsupported agent "bogus"`)
+}
