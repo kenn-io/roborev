@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -75,33 +77,61 @@ func TestCIGitFetchTimeoutIncludesMetadataLock(t *testing.T) {
 	})
 }
 
-func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
-	previous := ciGitFetchTimeout
-	ciGitFetchTimeout = 2 * time.Second
-	t.Cleanup(func() { ciGitFetchTimeout = previous })
-	var firstRequests, secondRequests atomic.Int32
-	firstCanceled := make(chan struct{}, 1)
+func TestCIGitFetchCancelsStalledRemote(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		first := strings.HasPrefix(r.URL.Path, "/first/")
-		if first {
-			firstRequests.Add(1)
-		} else if strings.HasPrefix(r.URL.Path, "/second/") {
-			secondRequests.Add(1)
-		}
+	var startOnce, cancelOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		startOnce.Do(func() { close(started) })
 		select {
 		case <-r.Context().Done():
-			if first {
-				select {
-				case firstCanceled <- struct{}{}:
-				default:
-				}
-			}
+			cancelOnce.Do(func() { close(canceled) })
 		case <-release:
-		case <-time.After(30 * time.Second):
 		}
 	}))
 	t.Cleanup(server.Close)
+
+	repo := testutil.NewTestRepo(t)
+	repo.RunGit("remote", "add", "origin", server.URL)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(done)
+		errCh <- gitFetchCtx(ctx, repo.Root, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		close(release)
+		<-done
+	})
+
+	// Wait until git-remote-http has reached the remote before canceling so
+	// subprocess startup latency cannot race a fixed timeout.
+	var reachedRemote bool
+	var earlyErr error
+	select {
+	case <-started:
+		reachedRemote = true
+	case earlyErr = <-errCh:
+	}
+	require.True(t, reachedRemote, "git fetch exited before contacting remote: %v", earlyErr)
+	cancel()
+
+	require.Error(t, <-errCh)
+	<-canceled
+}
+
+func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
+	var remoteRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		remoteRequests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
 	h, _ := newCIHealthHarness(t)
 	h.stubProcessPRGit()
 	h.Cfg.CI.Repos = []string{"acme/api", "acme/web"}
@@ -112,37 +142,40 @@ func TestCIPollStalledFetchSkipsDefaultBranchRemote(t *testing.T) {
 	other.RunGit("remote", "add", "origin", server.URL+"/second")
 	_, err := h.DB.GetOrCreateRepo(otherPath, "https://github.com/acme/web.git")
 	require.NoError(t, err)
-	h.Poller.gitFetchFn = gitFetchCtx
+
+	var firstFetches, secondFetches atomic.Int32
+	var firstTimedOut, secondTimedOut atomic.Bool
+	h.Poller.gitFetchFn = func(ctx context.Context, repoPath string, _ []string) error {
+		return ciFetchWithLock(ctx, repoPath, func(fetchCtx context.Context) error {
+			switch repoPath {
+			case h.RepoPath:
+				firstFetches.Add(1)
+				<-fetchCtx.Done()
+				firstTimedOut.Store(errors.Is(fetchCtx.Err(), context.DeadlineExceeded))
+				return fetchCtx.Err()
+			case otherPath:
+				secondFetches.Add(1)
+				<-fetchCtx.Done()
+				secondTimedOut.Store(errors.Is(fetchCtx.Err(), context.DeadlineExceeded))
+				return fetchCtx.Err()
+			default:
+				return fmt.Errorf("unexpected repo path %q", repoPath)
+			}
+		})
+	}
 	h.Cfg.CI.ReviewDefaultBranch = true
 	h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
 		return []ghPR{{Number: 1, HeadRefOid: "1111111111111111111111111111111111111111", BaseRefName: "main"}}, nil
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		h.Poller.poll(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		close(release)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("poll did not stop during cleanup")
-		}
+
+	synctest.Test(t, func(t *testing.T) {
+		h.Poller.poll(t.Context())
 	})
-	// Git and the HTTP server are external to synctest's virtual clock.
-	select {
-	case <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("poll did not finish after the stalled fetches")
-	}
-	select {
-	case <-firstCanceled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first remote did not observe cancellation")
-	}
-	assert.Equal(t, int32(1), firstRequests.Load())
-	assert.Equal(t, int32(1), secondRequests.Load())
+
+	assert := assert.New(t)
+	assert.Equal(int32(1), firstFetches.Load())
+	assert.Equal(int32(1), secondFetches.Load())
+	assert.True(firstTimedOut.Load(), "first stalled fetch did not observe deadline cancellation")
+	assert.True(secondTimedOut.Load(), "second stalled fetch did not observe deadline cancellation")
+	assert.Zero(remoteRequests.Load(), "stalled fetch must skip remoteDefaultBranch remote calls")
 }
