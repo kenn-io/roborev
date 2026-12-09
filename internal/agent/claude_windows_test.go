@@ -72,3 +72,15 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 		})
 	}
 }
+
+// TestClaudeRunCommandKeepsExplicitCommand sets up a swappable npm layout, so
+// only the explicit command keeps runCommand from rewriting it to claude.exe.
+func TestClaudeRunCommandKeepsExplicitCommand(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
+	require.NoError(t, os.WriteFile(exe, nil, 0o755))
+	cmd := filepath.Join(dir, "claude.cmd")
+	require.NoError(t, os.WriteFile(cmd, []byte(npmClaudeShim), 0o755))
+	assert.Equal(t, cmd, NewClaudeAgent(cmd).runCommand())
+}

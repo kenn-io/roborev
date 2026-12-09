@@ -1243,8 +1243,3 @@ func TestNpmClaudeExe(t *testing.T) {
 	assert.Equal(t, bare, npmClaudeExe(bare), "shim without layout")
 	assert.Equal(t, exe, npmClaudeExe(exe), "exe")
 }
-
-func TestClaudeRunCommandKeepsExplicitCommand(t *testing.T) {
-	cmd := filepath.Join(t.TempDir(), "claude.cmd")
-	assert.Equal(t, cmd, NewClaudeAgent(cmd).runCommand())
-}
