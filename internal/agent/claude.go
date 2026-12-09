@@ -953,10 +953,14 @@ var (
 // npmShims are the non-blank lines before and after the invocation in the
 // claude.cmd that cmd-shim 4.1 and later, then cmd-shim 3.0 and 4.0, generate.
 var npmShims = [][2][]string{
-	{{"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
-		":start", "SETLOCAL", "CALL :find_dp0"}, nil},
-	{{"@ECHO off", "SETLOCAL", "CALL :find_dp0"},
-		{"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b"}},
+	{{
+		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
+		":start", "SETLOCAL", "CALL :find_dp0",
+	}, nil},
+	{
+		{"@ECHO off", "SETLOCAL", "CALL :find_dp0"},
+		{"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b"},
+	},
 }
 
 const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`

@@ -1206,12 +1206,16 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 // claude.exe; npm 6's cmd-shim 3.0 wraps the same call differently.
 const npmShimCall = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`
 
-var npmClaudeShim = strings.Join([]string{"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
-	":start", "SETLOCAL", "CALL :find_dp0", "", npmShimCall, ""}, "\r\n")
+var npmClaudeShim = strings.Join([]string{
+	"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+	":start", "SETLOCAL", "CALL :find_dp0", "", npmShimCall, "",
+}, "\r\n")
 
 func TestNpmClaudeExe(t *testing.T) {
-	oldShim := strings.Join([]string{"@ECHO off", "SETLOCAL", "CALL :find_dp0", npmShimCall,
-		"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ""}, "\r\n")
+	oldShim := strings.Join([]string{
+		"@ECHO off", "SETLOCAL", "CALL :find_dp0", npmShimCall,
+		"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+	}, "\r\n")
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
