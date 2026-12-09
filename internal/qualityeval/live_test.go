@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const contract = "# Ledger helpers\n\nReadInvoice returns an amount only for the requesting tenant's invoice.\nMissing and other-tenant invoices are rejected; own-tenant reads succeed.\nAfter accepts ascending sorted integers and an exclusive cursor. It returns\nonly values strictly greater than the cursor, including all greater records.\nEmpty input and exhausted cursors return no records.\n"
+var contracts = map[string]string{
+	"invoice": "# Ledger helpers\n\nReadInvoice returns an amount only for the requesting tenant's invoice.\nMissing and other-tenant invoices are rejected; own-tenant reads succeed.\n",
+	"cursor":  "# Ledger helpers\n\nAfter accepts ascending sorted integers and an exclusive cursor. It returns\nonly values strictly greater than the cursor, including all greater records.\nEmpty input and exhausted cursors return no records.\n",
+}
 
 func newCaseRepo(t *testing.T, mechanism, variant string, repeat int) string {
 	t.Helper()
@@ -39,7 +42,7 @@ func newCaseRepo(t *testing.T, mechanism, variant string, repeat int) string {
 		require.NoError(t, err)
 	}
 	write("go.mod", []byte("module example.test/ledger\n\ngo 1.27\n"))
-	write("README.md", []byte(contract))
+	write("README.md", []byte(contracts[mechanism]))
 	date := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	commit("chore: define helper contracts", date)
 	source, err := qualityFixture(mechanism, variant)
