@@ -950,44 +950,16 @@ var (
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
 
-// npmShimLines are the lines npm's cmd-shim generator writes around the
-// invocation line of a claude.cmd launcher, lower-cased.
-var npmShimLines = []string{
-	"@echo off", "goto start", ":find_dp0", "set dp0=%~dp0", "exit /b",
-	":start", "setlocal", "call :find_dp0",
-}
-
 // npmClaudeExe returns the native claude.exe that npm installs beside its
-// claude.cmd launcher, or resolved unchanged when it is not npm's launcher.
-// cmd.exe truncates multi-line arguments such as --json-schema, so schema runs
-// must bypass the launcher. A launcher with any line beyond npm's generated
-// ones, such as a proxy or credential setup, is left alone.
+// claude.cmd launcher, or resolved unchanged when there is none. cmd.exe
+// truncates multi-line arguments such as --json-schema, so schema runs must
+// bypass the launcher.
 func npmClaudeExe(resolved string) string {
 	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
 		return resolved
 	}
 	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	if _, err := os.Stat(exe); err != nil {
-		return resolved
-	}
-	shim, err := os.ReadFile(resolved)
-	if err != nil {
-		return resolved
-	}
-	const invoke = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
-	invoked := false
-	for line := range strings.Lines(strings.ToLower(string(shim))) {
-		line = strings.TrimSpace(line)
-		rest, isInvoke := strings.CutPrefix(line, invoke)
-		switch {
-		case line == "" || slices.Contains(npmShimLines, line):
-		case isInvoke && !invoked && strings.TrimSpace(rest) == "%*":
-			invoked = true
-		default:
-			return resolved
-		}
-	}
-	if !invoked {
 		return resolved
 	}
 	return exe

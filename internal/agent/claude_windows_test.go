@@ -49,11 +49,8 @@ func TestClaudeWindowsNpmLauncherKeepsSchema(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", exe, src).CombinedOutput()
 	require.NoError(t, err, "build fake claude: %s", out)
 
-	// Mirrors npm's generated shim: dp0 is set from %~dp0, then the captured
-	// launch line is used verbatim.
-	shim := "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n" +
-		":start\r\nSETLOCAL\r\nCALL :find_dp0\r\n" +
-		"\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n"
+	// A plain launcher that forwards its arguments, as npm's shim does.
+	shim := "@echo off\r\n\"%~dp0node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte(shim), 0o755))
 	record := filepath.Join(t.TempDir(), "schema.json")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
