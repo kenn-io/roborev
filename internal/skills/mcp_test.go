@@ -227,3 +227,22 @@ func TestConfigDirIsEvidenceFollowsWhereKitResolvesOmpDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+	skillsDir := filepath.Join(root, "skills")
+	_, err := InstallToPath(AgentOmp, skillsDir, nil)
+	require.NoError(t, err)
+	stale := filepath.Join(skillsDir, "roborev-fix", "SKILL.md")
+	require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
+
+	_, err = Install(nil)
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(stale)
+	require.NoError(t, err)
+	assert.NotEqual(t, "stale", string(content))
+}

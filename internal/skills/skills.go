@@ -100,8 +100,12 @@ func Install(mcp *bool) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
 	var errs []error
 	for _, spec := range supportedAgents {
-		if !ConfigDirIsEvidence(spec.agent) {
-			dir, _ := agentConfigDir("", spec)
+		home, err := homeDirForAgent(spec)
+		if err != nil {
+			return nil, fmt.Errorf("get home dir: %w", err)
+		}
+		if !agentDetected(home, spec) {
+			dir, _ := agentConfigDir(home, spec)
 			results = append(results, InstallResult{
 				Agent: spec.agent, ConfigDir: dir, Skipped: true,
 				SkipReason: "the directory is set only by PI_CODING_AGENT_DIR and omp is not on PATH",
@@ -186,10 +190,12 @@ func agentConfigDir(home string, spec agentSpec) (string, error) {
 
 // ConfigDirIsEvidence reports whether an existing configuration directory
 // shows the agent is in use. Auto-detection calls it; an explicitly selected
-// agent does not. A directory that kit resolves from PI_CODING_AGENT_DIR is
-// also where other Pi-style harnesses keep their data, so for omp it counts
-// only when the omp executable is on PATH. A profile or PI_CONFIG_DIR that
-// overrides PI_CODING_AGENT_DIR names omp specifically and always counts.
+// agent does not. For omp, a directory that is just PI_CODING_AGENT_DIR (kit's
+// resolved directory equals it) is also where other Pi-style harnesses keep
+// their data, so it is not evidence unless the omp executable is on PATH. A
+// directory chosen by a profile, or the default ~/.omp/agent, is evidence.
+// Roborev skills already installed in the directory count too; see
+// agentDetected.
 func ConfigDirIsEvidence(agent Agent) bool {
 	if agent != AgentOmp {
 		return true
@@ -208,6 +214,16 @@ func ConfigDirIsEvidence(agent Agent) bool {
 	}
 	_, err = exec.LookPath("omp")
 	return err == nil
+}
+
+// agentDetected combines ConfigDirIsEvidence with an existing roborev skill
+// install, so skills this tool already wrote keep being refreshed and shown.
+func agentDetected(home string, spec agentSpec) bool {
+	if ConfigDirIsEvidence(spec.agent) {
+		return true
+	}
+	installed, err := installedSkillFilePaths(home, spec)
+	return err == nil && anyFileExists(installed)
 }
 
 func agentSkillsDir(home string, spec agentSpec) (string, error) {
@@ -559,11 +575,8 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	if _, err := os.Stat(configDir); err != nil {
 		return status
 	}
-	if !ConfigDirIsEvidence(spec.agent) {
-		// Installed skills still show; install would skip this agent.
-		if installed, err := installedSkillFilePaths(home, spec); err != nil || !anyFileExists(installed) {
-			return status
-		}
+	if !agentDetected(home, spec) {
+		return status
 	}
 	status.Available = true
 
