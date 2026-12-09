@@ -630,6 +630,8 @@ describe("first review", () => {
       screen.queryByRole("button", { name: "Review latest commit" }),
     ).toBeNull();
     expect(screen.queryByRole("link", { name: "Add a repository" })).toBeNull();
-    expect(screen.getByText("roborev review")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Copy command: roborev review" }),
+    ).toBeTruthy();
   });
 });

@@ -599,10 +599,13 @@ test.describe.serial("native review workspace", () => {
     await jobRow(page, 54).click();
     const drawer = page.getByRole("region", { name: "Review details" });
     await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
-    await expect(drawer.locator(".command-line")).toHaveCount(0);
+    await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+    await expect(drawer.locator(".prompt-frame")).toBeVisible();
+    const anyCommand = drawer.getByRole("button", { name: /^Copy command/ });
+    await expect(anyCommand).toHaveCount(0);
 
     await jobRow(page, 55).click();
-    await expect(drawer.locator(".command-line")).toHaveCount(0);
+    await expect(anyCommand).toHaveCount(0);
     await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
   });
 
@@ -616,16 +619,19 @@ test.describe.serial("native review workspace", () => {
       const command =
         "codex exec --model fixture-large -c model_reasoning_effort=high";
       await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
-      await expect(drawer.locator(".command-line code")).toHaveText(command);
-      await drawer.getByRole("button", { name: "Copy command" }).click();
+      const commandBox = drawer.getByRole("button", {
+        name: `Copy command: ${command}`,
+      });
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await commandBox.click();
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe(command);
-      await drawer.getByRole("button", { name: "Log", exact: true }).click();
-      await expect(drawer.locator(".command-line code")).toBeVisible();
-
       await openReview(page, 55);
-      await expect(drawer.locator(".command-line")).toHaveCount(0);
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await expect(
+        drawer.getByRole("button", { name: /^Copy command/ }),
+      ).toHaveCount(0);
       await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
     },
   );

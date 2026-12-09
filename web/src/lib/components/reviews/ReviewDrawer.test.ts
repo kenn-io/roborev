@@ -11,9 +11,6 @@ vi.mock("./ResponseList.svelte", async () => ({
 vi.mock("./LogViewer.svelte", async () => ({
   default: (await import("./ReviewDrawerTestContent.svelte")).default,
 }));
-vi.mock("./PromptViewer.svelte", async () => ({
-  default: (await import("./ReviewDrawerTestContent.svelte")).default,
-}));
 
 const state = vi.hoisted(() => ({
   selectedJobId: 42 as number | undefined,
@@ -193,29 +190,41 @@ describe("ReviewDrawer", () => {
     expect(state.deselectJob).toHaveBeenCalledTimes(1);
   });
 
-  it("shows reasoning and the recorded command on every tab", async () => {
+  it("shows the recorded command only in the Prompt tab, and invents none when missing", async () => {
     state.reasoning = "thorough";
     state.commandLine =
       "codex exec --model fixture-large -c model_reasoning_effort=high";
     render(ReviewDrawer);
 
     expect(screen.getByText("Reasoning: thorough")).toBeInTheDocument();
-    expect(screen.getByText(state.commandLine)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Copy command" }),
-    ).toBeInTheDocument();
+    const copyCommand = { name: `Copy command: ${state.commandLine}` };
+    expect(screen.queryByRole("button", copyCommand)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(screen.getByRole("button", copyCommand)).toBeInTheDocument();
+    cleanup();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Log" }));
-    expect(screen.getByText(state.commandLine)).toBeInTheDocument();
+    state.reasoning = undefined;
+    state.commandLine = undefined;
+    render(ReviewDrawer);
+    expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    expect(
+      screen.queryByRole("button", { name: /Copy command/ }),
+    ).not.toBeInTheDocument();
   });
 
-  it("does not invent missing reasoning or a command", () => {
+  it("keeps the recorded command and Retry in the Prompt tab when the review load fails", async () => {
+    state.loadError = "Failed to load review";
+    state.commandLine = "codex exec --model fixture-large";
     render(ReviewDrawer);
 
-    expect(screen.queryByText(/Reasoning:/)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
     expect(
-      screen.queryByRole("button", { name: "Copy command" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", {
+        name: `Copy command: ${state.commandLine}`,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No prompt available.")).not.toBeInTheDocument();
   });
 
   it("summarizes token usage instead of rendering the raw JSON blob", () => {
@@ -291,6 +300,9 @@ describe("ReviewDrawer", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(
         "Failed to load review",
       );
+      if (tab === "Prompt") {
+        expect(document.querySelector(".prompt-frame")).toBeNull();
+      }
       await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       expect(state.loadReview).toHaveBeenCalledExactlyOnceWith(42);
     },
