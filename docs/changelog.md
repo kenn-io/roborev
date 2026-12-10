@@ -62,7 +62,10 @@ server, and compare experiment arms with `roborev report experiment`.
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. omp resumes sessions for branch session reuse,
-    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
+    `roborev fix`, and rebuttals, but not sessions recorded in another checkout
+    or outside omp's default session store: such a rebuttal is refused before
+    your explanation is saved, and `roborev fix --resume` warns and starts a
+    fresh session. See [omp](/docs/agents/#omp).
 - Include linked coding-agent sessions and, with AgentsView v0.48.0 or later,
     prompt excerpts in local commit and range reviews with global
     `[session_context] mode = "on"`. Repositories can opt out with

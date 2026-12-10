@@ -324,7 +324,7 @@ func writeOmpSession(t *testing.T, root, id, cwd string) string {
 	return path
 }
 
-func TestOmpResumeArgs(t *testing.T) {
+func TestOmpSessionFile(t *testing.T) {
 	workDir := t.TempDir()
 	otherDir := t.TempDir()
 	tests := []struct {
@@ -381,14 +381,36 @@ func TestOmpResumeArgs(t *testing.T) {
 				run = filepath.Join(t.TempDir(), "link")
 				require.NoError(t, os.Symlink(workDir, run))
 			}
-			got := ompResumeArgs(tt.sessionID, run)
+			got, err := ompSessionFile(tt.sessionID, run)
 			if tt.resume {
-				assert.Equal(t, []string{"--resume", path}, got)
+				require.NoError(t, err)
+				assert.Equal(t, path, got)
 			} else {
+				require.Error(t, err)
 				assert.Empty(t, got)
 			}
 		})
 	}
+}
+
+func TestOmpCheckSessionResume(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	workDir := t.TempDir()
+	writeOmpSession(t, root, "here", workDir)
+	writeOmpSession(t, root, "elsewhere", t.TempDir())
+	writeOmpSession(t, root, "nocwd", "")
+	wrongID := writeOmpSession(t, root, "wrongid", workDir)
+	data, err := os.ReadFile(wrongID)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(wrongID, []byte(strings.Replace(string(data), `"id":"wrongid"`, `"id":"other"`, 1)), 0o644))
+	a := NewOmpAgent("omp")
+
+	require.NoError(t, a.CheckSessionResume("here", workDir))
+	require.ErrorContains(t, a.CheckSessionResume("elsewhere", workDir), "another directory")
+	require.ErrorContains(t, a.CheckSessionResume("missing", workDir), "not in omp's default session store")
+	require.ErrorContains(t, a.CheckSessionResume("nocwd", workDir), "no directory")
+	require.ErrorContains(t, a.CheckSessionResume("wrongid", workDir), "no matching session header")
 }
 
 func TestOmpWithSessionIDKeepsOtherFields(t *testing.T) {
@@ -478,6 +500,7 @@ func TestOmpReadOnlyReviewRequiresResumableSession(t *testing.T) {
 
 	_, err := a.Review(WithReadOnlyReview(t.Context()), workDir, "HEAD", "prompt", nil)
 	require.ErrorContains(t, err, "omp session cannot be resumed")
+	require.ErrorContains(t, err, "not in omp's default session store")
 	// The mock CLI runs once at creation; a failing rebuttal starts no review run.
 	assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start without its session")
 

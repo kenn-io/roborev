@@ -557,8 +557,10 @@ instead of resuming when either of these holds:
     moved its data there, otherwise `~/.omp/agent`. This happens when omp keeps
     its sessions elsewhere, such as with an omp profile or `PI_CONFIG_DIR`.
 
-A rebuttal fails in either case, because it must continue the review's own
-session.
+A rebuttal must continue the review's own session, so roborev refuses it with a
+400 error in either case, before saving your explanation or queuing a job.
+`roborev fix --resume` prints one warning that omp cannot resume the session and
+runs a fresh session.
 
 ## Grok Build
 
