@@ -13,6 +13,8 @@ import (
 // HealthObservation reports current failures and their recovery evidence from
 // one durable snapshot. Cached review errors preserve history, while delivery
 // and new worker failures affect health immediately, without another poll.
+// Retryable repository reads count as recovering for ciReadRecoveryWindow
+// after they start failing; every other poll failure blocks recovery.
 func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 	// Hold the lock through the storage read so retry dispatch ownership stays
 	// consistent with the durable snapshot used to report recovery.
@@ -27,20 +29,27 @@ func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 		ci.Message = "waiting for initial poll"
 		return ci
 	}
+	now := time.Now().UTC()
+	var earliest time.Time
+	recovering := true
 	failures := make(map[ciPollTarget]string)
 	for target, failure := range p.pollErrors {
-		if !failure.reviewFailure {
-			failures[target] = failure.message
+		if failure.reviewFailure {
+			continue
+		}
+		failures[target] = failure.message
+		deadline, pending := failure.readRecoveryDeadline(now)
+		if !pending {
+			recovering = false
+		} else if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
 		}
 	}
-	recovering := len(failures) == 0
 	states, err := p.db.GetFailedReviewAttemptStates(p.monitoredRepos)
 	if err != nil {
 		ci.Message = "review health unavailable"
 		return ci
 	}
-	now := time.Now().UTC()
-	var earliest time.Time
 	for _, state := range states {
 		a := state.Attempt
 		target := ciPollTarget{repo: a.GithubRepo, prNumber: a.PRNumber, headSHA: a.HeadSHA}

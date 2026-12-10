@@ -202,9 +202,26 @@ type ciPollTarget struct {
 	headSHA  string // retry health belongs to this exact attempt
 }
 
+// ciReadRecoveryWindow is how long a retryable GitHub read failure for a
+// repository or for discovery counts as pending recovery while later polls
+// retry it. Measured failure: GitHub's pull request list for one repository
+// timed out on every 30-second attempt for about nine minutes, then recovered
+// without intervention. Fifteen minutes covers that with margin and still
+// spans at least three polls at the default five-minute interval.
+const ciReadRecoveryWindow = 15 * time.Minute
+
 type ciPollFailure struct {
 	message       string
-	reviewFailure bool // retained review outcome, not a polling/enqueue/lookup error
+	reviewFailure bool      // retained review outcome, not a polling/enqueue/lookup error
+	since         time.Time // first failure of the current unbroken run for this target
+	retryableRead bool      // repository-level GitHub read failure that the next poll retries
+}
+
+// readRecoveryDeadline returns when a retryable repository read failure stops
+// counting as pending recovery, and whether it still does at now.
+func (f ciPollFailure) readRecoveryDeadline(now time.Time) (time.Time, bool) {
+	deadline := f.since.Add(ciReadRecoveryWindow)
+	return deadline, f.retryableRead && now.Before(deadline)
 }
 
 type ciRepoConfigSource = config.RepoConfigSource
@@ -401,6 +418,8 @@ func (p *CIPoller) HealthCheck() (bool, string) {
 
 // ReadinessCheck reports whether CI can poll for work. Outstanding PR review
 // failures affect HealthCheck until delivery, but do not prevent startup.
+// Retryable repository reads stay ready within ciReadRecoveryWindow so their
+// recovery evidence reaches health consumers.
 func (p *CIPoller) ReadinessCheck() (bool, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -411,9 +430,10 @@ func (p *CIPoller) ReadinessCheck() (bool, string) {
 	if p.initialPollPending {
 		return false, "waiting for initial poll"
 	}
+	now := time.Now()
 	messages := make([]string, 0, len(p.pollErrors))
 	for target, failure := range p.pollErrors {
-		if target.prNumber != 0 {
+		if _, recovering := failure.readRecoveryDeadline(now); target.prNumber != 0 || recovering {
 			continue
 		}
 		messages = append(messages, failure.message)
@@ -439,7 +459,8 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 		delete(p.pollErrors, target)
 		return
 	}
-	if _, exists := p.pollErrors[target]; reviewFailure && exists {
+	previous, exists := p.pollErrors[target]
+	if reviewFailure && exists {
 		return // Reconciliation must not overwrite a newer operational error.
 	}
 	message := "repository discovery failed"
@@ -452,7 +473,16 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 	if detail := ghpkg.ReadErrorSummary(err); detail != "" {
 		message += ": " + detail
 	}
-	p.pollErrors[target] = ciPollFailure{message: message, reviewFailure: reviewFailure}
+	since := time.Now().UTC()
+	if exists {
+		since = previous.since
+	}
+	p.pollErrors[target] = ciPollFailure{
+		message:       message,
+		reviewFailure: reviewFailure,
+		since:         since,
+		retryableRead: prNumber == 0 && ghpkg.IsRetryableRead(err),
+	}
 	if p.errorLog != nil {
 		p.errorLog.LogError("ci", message+"; see daemon log for details", 0)
 	}

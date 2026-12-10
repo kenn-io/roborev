@@ -108,10 +108,13 @@ response alone does not indicate healthy polling.
 
 The `ready` field reports whether the daemon can process work. It requires
 healthy database and workers, configured sync health, and a completed initial CI
-poll without discovery or repository polling errors. Outstanding review failures
-keep `healthy` false while their retries run, but do not prevent `ready` from
-becoming true. Deployment checks may use `ready`; availability monitoring must
-use `healthy`.
+poll without discovery or repository polling errors. A retryable GitHub read
+failure (timeout, connection interruption, rate limit, or HTTP 5xx) for
+discovery or a repository does not block `ready` for its first 15 minutes; a
+later failure of the same read keeps its original start time. Outstanding review
+failures keep `healthy` false while their retries run, but do not prevent
+`ready` from becoming true. Deployment checks may use `ready`; availability
+monitoring must use `healthy`.
 
 A missing cost usage source makes `healthy` false, but does not block `ready` or
 suppress CI recovery information. Reviews can run without cost accounting.
@@ -130,19 +133,21 @@ with no previous failure are healthy. An enqueue error alone can clear once
 polling confirms an active panel. A first attempt that finishes without usable
 output also makes CI unhealthy, including when every reviewer times out.
 
-While every retained CI failure is a transient review failure with a scheduled
-retry, active dispatch, live panel, or output awaiting automatic publication,
-the `ci` component can include `recovery: {observed_at, deadline}`. Both
-timestamps use RFC 3339. The deadline is the earliest affected review's existing
-72-hour retry deadline; retries and health requests do not extend it. A due
-retry remains scheduled while it waits for the next poll. Missing, exhausted, or
-terminal work, genuine failures, operational polling errors, and unhealthy
-daemon components receive no recovery evidence. The daemon reads retry and panel
-state in one snapshot on each health request, so delivery restores health
-immediately and evidence expires even if no further retry completes. Monitoring
-may use current recovery evidence to defer a new incident. It must retain the
-failed health result and require actual recovery before resolving an existing
-incident.
+While every retained CI failure is either a transient review failure with a
+scheduled retry, active dispatch, live panel, or output awaiting automatic
+publication, or a retryable GitHub read failure for discovery or a repository
+within 15 minutes of its first failure, the `ci` component can include
+`recovery: {observed_at, deadline}`. Both timestamps use RFC 3339. The deadline
+is the earliest of each affected review's existing 72-hour retry deadline and
+each read failure's 15-minute window; retries and health requests do not extend
+it. A due retry remains scheduled while it waits for the next poll. Missing,
+exhausted, or terminal work, genuine failures, other operational polling errors,
+and unhealthy daemon components receive no recovery evidence. The daemon reads
+retry and panel state in one snapshot on each health request, so delivery
+restores health immediately and evidence expires even if no further retry
+completes. Monitoring may use current recovery evidence to defer a new incident.
+It must retain the failed health result and require actual recovery before
+resolving an existing incident.
 
 Each error belongs to that commit. A successful review of another commit does
 not clear an older retry's error until the obsolete attempt is removed.

@@ -74,6 +74,7 @@ type readFailure struct {
 	operation string
 	detail    string
 	err       error
+	retryable bool
 }
 
 func (e *readFailure) Error() string { return e.operation + ": " + e.detail }
@@ -86,6 +87,14 @@ func ReadErrorSummary(err error) string {
 		return failure.Error()
 	}
 	return ""
+}
+
+// IsRetryableRead reports whether err is a GitHub read failure that a later read
+// may resolve, such as a timeout, connection interruption, rate limit, or HTTP
+// 5xx. Canceled reads and permanent failures return false.
+func IsRetryableRead(err error) bool {
+	failure, ok := errors.AsType[*readFailure](err)
+	return ok && failure.retryable
 }
 
 // readGitHub owns retries for SDK GET calls. Each invocation creates its own
@@ -105,11 +114,11 @@ func readGitHub[T any](ctx context.Context, operation string, read func() (T, *g
 		if err == nil {
 			return value, nil
 		}
-		failure := &readFailure{operation: operation, detail: readFailureDetail(err, resp), err: err}
+		failure := &readFailure{operation: operation, detail: readFailureDetail(err, resp), err: err, retryable: retryableRead(err, resp)}
 		if ctx.Err() != nil {
 			return zero, backoff.Permanent(&readFailure{operation: operation, detail: readFailureDetail(ctx.Err(), nil), err: ctx.Err()})
 		}
-		if !retryableRead(err, resp) {
+		if !failure.retryable {
 			return zero, backoff.Permanent(failure)
 		}
 		if delay, ok := readRetryAfter(err, resp); ok {
