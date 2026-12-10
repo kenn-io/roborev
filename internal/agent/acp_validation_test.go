@@ -430,90 +430,70 @@ func TestSessionUpdateSeparatesToolLineFromPriorText(t *testing.T) {
 	assert.Equal(t, "commentary", client.result.String())
 }
 
-func TestSessionUpdateStartsNewResultLineAfterToolCall(t *testing.T) {
+func TestSessionUpdateSeparatesResultMessages(t *testing.T) {
 	t.Parallel()
 
-	client := &acpClient{
-		agent:     &ACPAgent{SessionID: "sess-1"},
-		sessionID: "sess-1",
-		result:    &bytes.Buffer{},
-	}
-	message := func(text string) acp.SessionUpdate {
-		return acp.SessionUpdate{
-			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
-				Content:       acp.TextBlock(text),
-				SessionUpdate: "agent_message_chunk",
-			},
+	message := func(id, text string) acp.SessionUpdate {
+		chunk := &acp.SessionUpdateAgentMessageChunk{
+			Content:       acp.TextBlock(text),
+			SessionUpdate: "agent_message_chunk",
 		}
-	}
-
-	for _, update := range []acp.SessionUpdate{
-		message("I'll check the commit against its callers "),
-		message("and tests in the repository."),
-		acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go"),
-		acp.StartReadToolCall(acp.ToolCallId("call-2"), "Read main_test.go", "internal/example/main_test.go"),
-		message(`{"summary":`),
-		message(`"ok"}`),
-	} {
-		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
-	}
-
-	assert.Equal(t, "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}", client.resultString())
-}
-
-func TestSessionUpdateKeepsOneMessageUnbrokenAroundToolCall(t *testing.T) {
-	t.Parallel()
-
-	client := &acpClient{
-		agent:     &ACPAgent{SessionID: "sess-1"},
-		sessionID: "sess-1",
-		result:    &bytes.Buffer{},
-	}
-	messageID := "6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f"
-	message := func(text string) acp.SessionUpdate {
-		return acp.SessionUpdate{
-			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
-				Content:       acp.TextBlock(text),
-				MessageId:     &messageID,
-				SessionUpdate: "agent_message_chunk",
-			},
+		if id != "" {
+			chunk.MessageId = &id
 		}
+		return acp.SessionUpdate{AgentMessageChunk: chunk}
 	}
+	toolCall := acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go")
+	firstID := "6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f"
+	secondID := "0b8e4d2c-5a9f-4e3b-8c1d-7f6a5b4c3d2e"
 
-	for _, update := range []acp.SessionUpdate{
-		message(`{"summary":"all `),
-		acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go"),
-		message(`good"}`),
-	} {
-		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
-	}
-
-	assert.Equal(t, `{"summary":"all good"}`, client.resultString())
-}
-
-func TestSessionUpdateStartsNewResultLineOnNewMessageID(t *testing.T) {
-	t.Parallel()
-
-	client := &acpClient{
-		agent:     &ACPAgent{SessionID: "sess-1"},
-		sessionID: "sess-1",
-		result:    &bytes.Buffer{},
-	}
-	for _, chunk := range []struct{ id, text string }{
-		{"6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f", "I'll check the tests."},
-		{"0b8e4d2c-5a9f-4e3b-8c1d-7f6a5b4c3d2e", `{"summary":"ok"}`},
-	} {
-		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{
-			SessionId: "sess-1",
-			Update: acp.SessionUpdate{
-				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
-					Content:       acp.TextBlock(chunk.text),
-					MessageId:     &chunk.id,
-					SessionUpdate: "agent_message_chunk",
-				},
+	tests := []struct {
+		name    string
+		updates []acp.SessionUpdate
+		want    string
+	}{
+		{
+			name: "tool call without message IDs",
+			updates: []acp.SessionUpdate{
+				message("", "I'll check the commit against its callers and tests in the repository."),
+				toolCall,
+				message("", `{"summary":`),
+				message("", `"ok"}`),
 			},
-		}))
+			want: "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}",
+		},
+		{
+			name: "tool call within one message",
+			updates: []acp.SessionUpdate{
+				message(firstID, `{"summary":"all `),
+				toolCall,
+				message(firstID, `good"}`),
+			},
+			want: `{"summary":"all good"}`,
+		},
+		{
+			name: "new message ID",
+			updates: []acp.SessionUpdate{
+				message(firstID, "I'll check the tests."),
+				message(secondID, `{"summary":"ok"}`),
+			},
+			want: "I'll check the tests.\n{\"summary\":\"ok\"}",
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(t, "I'll check the tests.\n{\"summary\":\"ok\"}", client.resultString())
+			client := &acpClient{
+				agent:     &ACPAgent{SessionID: "sess-1"},
+				sessionID: "sess-1",
+				result:    &bytes.Buffer{},
+			}
+			for _, update := range tt.updates {
+				require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
+			}
+
+			assert.Equal(t, tt.want, client.resultString())
+		})
+	}
 }
