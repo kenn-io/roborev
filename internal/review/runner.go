@@ -107,7 +107,7 @@ func extractTrailingJSONObject(raw string) string {
 	s = strings.TrimSpace(strings.TrimSuffix(s, "```"))
 	offset := 0
 	for line := range strings.Lines(s) {
-		if strings.HasPrefix(line, "{") && jsontext.Value(s[offset:]).IsValid() {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "{") && jsontext.Value(s[offset:]).IsValid() {
 			return s[offset:]
 		}
 		offset += len(line)
