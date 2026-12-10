@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -150,4 +151,11 @@ func TestStopReasonNamesPassedDeadlineAsTimeout(t *testing.T) {
 			assert.Equal(t, tc.wantLogged, logged)
 		})
 	}
+}
+
+// A request the client's own timer cancels reaches the retry log as the
+// transport's bare cancel error, with no deadline error to name it.
+func TestReadFailureDetailNamesClientTimerCancelAsTimeout(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "https://example.com/", Err: errors.New("net/http: request canceled")}
+	assert.Equal(t, "timeout", readFailureDetail(err, nil))
 }
