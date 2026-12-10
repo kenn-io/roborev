@@ -61,12 +61,13 @@ type ParseMarkdownOptions struct {
 //
 // It recognizes three forms:
 //
-//   - The output of Document.Markdown. The result is accepted only when
-//     rendering it again reproduces the input, so conversion never changes
-//     the review's text. A summary that itself ends like rendered structure
-//     can still convert to a different document or be refused: a final
-//     "**Agent assessment:**" line after other summary text is read as the
-//     verdict.
+//   - The output of Document.Markdown, or of released versions that also
+//     rendered a pass or fail "**Agent assessment:**" line. The result is
+//     accepted only when rendering it again in that form reproduces the
+//     input, so conversion drops none of the review's text. A summary that
+//     itself ends like rendered structure can still convert to a different
+//     document or be refused: a final "**Agent assessment:**" line after
+//     other summary text is read as the verdict.
 //   - The findings list older review prompts asked for: a "## Review Findings"
 //     heading, one group of Severity, Location, Problem, and Fix bullets per
 //     finding, and a "## Summary" section.
@@ -120,10 +121,10 @@ const (
 	renderedNoIssues   = "No issues found."
 )
 
-// parseRenderedMarkdown reads the output of Document.Markdown. Summary,
-// problem, and fix are free text that may itself look like structure, so the
-// parse is only a candidate: it is accepted when rendering it reproduces the
-// input exactly.
+// parseRenderedMarkdown reads rendered review documents. Summary, problem,
+// and fix are free text that may itself look like structure, so the parse is
+// only a candidate: it is accepted when storedMarkdown reproduces the input
+// exactly.
 func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOptions) (Document, *MarkdownRefusal) {
 	var first *MarkdownRefusal
 	for _, findingsAt := range renderedFindingsCandidates(lines) {
@@ -134,7 +135,7 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 			}
 			continue
 		}
-		if strings.TrimSpace(doc.Markdown(minSeverity)) == text {
+		if strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
 			return doc, nil
 		}
 	}
@@ -143,6 +144,18 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 	}
 	return Document{}, refuse(RefusalUnrecognizedFormat,
 		"the text starts with a Summary heading but is not what roborev renders for a review document")
+}
+
+// storedMarkdown is Document.Markdown plus the pass or fail agent assessment
+// that released versions rendered below the summary. A document without that
+// verdict renders the same as Document.Markdown.
+func (r Document) storedMarkdown(minSeverity string) string {
+	current := r.Markdown(minSeverity)
+	if r.Verdict == "" || r.UnableToReview() {
+		return current
+	}
+	head := "## Summary\n\n" + strings.TrimSpace(r.Summary)
+	return head + "\n\n" + renderedAssessment + verdictLabel(r.Verdict) + strings.TrimPrefix(current, head)
 }
 
 // renderedFindingsCandidates lists where the findings section may start: each

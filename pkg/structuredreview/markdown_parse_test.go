@@ -84,6 +84,36 @@ func TestParseMarkdownRoundTripsRenderedDocuments(t *testing.T) {
 	}
 }
 
+// Released versions rendered a pass or fail agent verdict, and saved reviews
+// and outside callers still hold that Markdown.
+func TestParseMarkdownReadsReleasedPassAndFailAssessments(t *testing.T) {
+	tests := map[string]struct {
+		markdown string
+		want     Document
+	}{
+		"pass without findings": {
+			markdown: "## Summary\n\nThe change renames a helper.\n\n**Agent assessment:** Pass\n\nNo issues found.\n",
+			want: Document{
+				SchemaVersion: SchemaVersion, Summary: "The change renames a helper.", Verdict: VerdictPass, Findings: []Finding{},
+			},
+		},
+		"fail with findings": {
+			markdown: "## Summary\n\nThe change adds a cache.\n\n**Agent assessment:** Fail\n\n## Findings\n\n### 1. Medium\n\n**Problem:** The cache is never invalidated.\n\n**Fix:** Invalidate on write.\n",
+			want: Document{
+				SchemaVersion: SchemaVersion, Summary: "The change adds a cache.", Verdict: VerdictFail,
+				Findings: []Finding{{Severity: "medium", Problem: "The cache is never invalidated.", Fix: "Invalidate on write."}},
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseMarkdown(tt.markdown, ParseMarkdownOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestParseMarkdownReadsTheLegacyFindingsList(t *testing.T) {
 	markdown := strings.Join([]string{
 		"## Review Findings",

@@ -605,7 +605,7 @@ Roborev reads back these formats, which it defined itself:
 
 | Format | What it looks like |
 |--------|--------------------|
-| Rendered document | The Markdown roborev generates from a JSON review: `## Summary`, an `**Agent assessment:**` line when the agent could not review the change, and `## Findings` with numbered severity headings |
+| Rendered document | The Markdown roborev generates from a JSON review: `## Summary`, an `**Agent assessment:**` line when the agent could not review the change (output from earlier releases also has one for pass or fail), and `## Findings` with numbered severity headings |
 | Findings list | The output older review prompts asked for: `## Review Findings`, one group of `**Severity**`, `**Location**`, `**Problem**`, and `**Fix**` bullets per finding, and a `## Summary` section |
 | No issues | A review whose first or last line is `No issues found.`. The rest of the text becomes the summary |
 | Threshold marker | A review that is only `SEVERITY_THRESHOLD_MET`. The reviewer reported that every finding was below the minimum severity and recorded none, and the summary says so |
@@ -623,9 +623,9 @@ A review stays unstructured, with the reason in `migration_error`, when:
 
 A converted review keeps its identity, job, verdict, closed state, and
 completion time. Its `updated_at` advances, because the stored review changed,
-and it syncs to the PostgreSQL mirror again. Older formats never stated the
-agent's own verdict, so their documents use review schema version 1, which has
-no `verdict` member. The review's pass or fail verdict is unchanged either way.
+and it syncs to the PostgreSQL mirror again. The converted document has a
+`verdict` member only when the text has an `**Agent assessment:**` line. The
+review's pass or fail verdict is unchanged either way.
 
 The deterministic converter is also available through the daemon API.
 `--dry-run` reports which remaining legacy documents it can convert without

@@ -100,10 +100,9 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 	findings := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "findings", legacyFindingsMarkdown, 0, true)
 	clean := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "clean", legacyNoIssuesMarkdown, 1, false)
 	marker := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "marker", "SEVERITY_THRESHOLD_MET", 1, false)
-	rendered := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "rendered", structuredreview.Document{
-		SchemaVersion: 1, Summary: "The change adds a cache.",
-		Findings: []structuredreview.Finding{{Severity: "medium", Problem: "The cache is never invalidated.", Fix: "Invalidate on write."}},
-	}.Markdown(""), 0, false)
+	rendered := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "rendered",
+		"## Summary\n\nThe change adds a cache.\n\n**Agent assessment:** Fail\n\n## Findings\n\n### 1. Medium\n\n**Problem:** The cache is never invalidated.\n\n**Fix:** Invalidate on write.\n",
+		0, false)
 	prose := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "prose", legacyProseMarkdown, 0, false)
 
 	require.NoError(t, env.db.migrateLegacyReviews())
@@ -141,9 +140,9 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 		assert.JSONEq(t, `{"schema_version":4,"summary":"The change renames a helper.","findings":[]}`, got.document)
 	})
 
-	t.Run("rendered Markdown becomes the document it was rendered from", func(t *testing.T) {
+	t.Run("rendered Markdown keeps the stated agent verdict", func(t *testing.T) {
 		got := readStoredReview(t, env.db, rendered.jobID)
-		assert.JSONEq(t, `{"schema_version":4,"summary":"The change adds a cache.","findings":[
+		assert.JSONEq(t, `{"schema_version":4,"summary":"The change adds a cache.","verdict":"fail","findings":[
 			{"severity":"medium","kind":null,"topic":null,"confidence":null,"problem":"The cache is never invalidated.","fix":"Invalidate on write.","file":null,"start_line":null,"end_line":null,"location":null}]}`, got.document)
 	})
 

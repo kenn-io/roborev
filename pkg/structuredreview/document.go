@@ -806,10 +806,8 @@ func (r Document) markdown(minSeverity string, fold bool) string {
 	out.WriteString("## Summary\n\n")
 	out.WriteString(strings.TrimSpace(r.Summary))
 	if r.UnableToReview() {
-		fmt.Fprintf(&out, "\n\n**Agent assessment:** %s", verdictLabel(r.Verdict))
-	}
-	if r.UnableToReview() {
-		return out.String() + "\n"
+		fmt.Fprintf(&out, "\n\n**Agent assessment:** %s\n", verdictLabel(r.Verdict))
+		return out.String()
 	}
 	if len(r.Findings) == 0 {
 		out.WriteString("\n\nNo issues found.\n")
