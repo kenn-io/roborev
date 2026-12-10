@@ -108,14 +108,15 @@ Synthesis avoids extra agent work when it can:
 - If no member produces usable output, the parent job fails without storing a
     review. The member jobs retain their errors for diagnosis.
 
-When a member does not finish, the combined review lists every reviewer and what
-happened to it: completed, skipped (quota, timeout, or unavailable), canceled,
-or failed. A failed or canceled member without `allow_failure` keeps the
-combined review from passing, so `auto_close_passing_reviews` does not close it.
-The findings of the members that finished stay in the review. Quota, timeout,
-and provider outages count as skips and do not fail the panel. CI panels list
-reviewers in the PR comment footer and apply the same rule to their commit
-status.
+When a member does not finish, the combined review lists every reviewer by
+member name and says what happened to it: completed, skipped, canceled, or
+failed. A failed or canceled member without `allow_failure` keeps the combined
+review from passing, so `auto_close_passing_reviews` does not close it. The
+findings of the members that finished stay in the review. An exhausted agent
+quota or a provider outage counts as a skip and does not fail the panel. A
+member that reaches its own `timeout` fails; set `allow_failure` too if that
+reviewer should not block the panel. CI panels list reviewers in the PR comment
+footer and apply the same rule to their commit status.
 
 When a panel uses `min_severity`, member findings below the threshold stay in
 the combined output. The threshold only decides whether the panel passes or

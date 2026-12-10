@@ -67,7 +67,7 @@ func (wp *WorkerPool) processSynthesisJob(
 	// fails a CI panel's commit status. CI keeps the findings verdict because
 	// its commit status already reports the failure.
 	failed, _ := requiredMemberFailures(results)
-	outcome := panelOutcome{results: results, blocked: failed > 0 && !ciPollerJob(job)}
+	outcome := panelOutcome{results: results, labels: panelMemberLabels(rows, results), blocked: failed > 0 && !ciPollerJob(job)}
 
 	switch {
 	case len(succeeded) == 0 && !ciPollerJob(job) && allMembersSkipped(results):
@@ -119,11 +119,25 @@ func (wp *WorkerPool) processSynthesisJob(
 }
 
 // panelOutcome carries what the whole voting panel did into the synthesized
-// review: every member's result for the reviewer status line, and whether a
-// required member failed.
+// review: every member's result and label for the reviewer status line, and
+// whether a required member failed.
 type panelOutcome struct {
 	results []reviewpkg.ReviewResult
+	labels  []string
 	blocked bool
+}
+
+// panelMemberLabels names each member by its configured panel member name, as
+// roborev show does, so members that share an agent stay distinguishable. An
+// unnamed member falls back to its agent and review type.
+func panelMemberLabels(rows []storage.BatchReviewResult, results []reviewpkg.ReviewResult) []string {
+	labels := reviewpkg.SynthesisSourceLabels(results)
+	for i, row := range rows {
+		if name := strings.TrimSpace(row.PanelMemberName); name != "" {
+			labels[i] = name
+		}
+	}
+	return labels
 }
 
 // allMembersSkipped reports whether every member was skipped, for example
@@ -314,8 +328,10 @@ func anyRetainedFindings(succeeded []reviewpkg.ReviewResult) bool {
 }
 
 // requiredMemberFailures counts the failed or canceled members that do not set
-// allow_failure. Quota, timeout, and transient outages count as skips instead
-// of failures. CI commit statuses and local synthesis verdicts share this rule.
+// allow_failure. Quota exhaustion, provider outages, and members CI canceled
+// to post early count as skips instead of failures. A member that reached its
+// own timeout is a failure. CI commit statuses and local synthesis verdicts
+// share this rule.
 func requiredMemberFailures(results []reviewpkg.ReviewResult) (failed, skipped int) {
 	for _, r := range results {
 		if r.AllowFailure || (r.Status != reviewpkg.ResultFailed && r.Status != string(storage.JobStatusCanceled)) {
@@ -333,8 +349,7 @@ func requiredMemberFailures(results []reviewpkg.ReviewResult) (failed, skipped i
 // reviewerStatusLine names each voting member with what happened to it, so a
 // reviewer that never ran cannot read as a reviewer that found nothing. It
 // returns "" when every member produced a review.
-func reviewerStatusLine(results []reviewpkg.ReviewResult) string {
-	labels := reviewpkg.SynthesisSourceLabels(results)
+func reviewerStatusLine(results []reviewpkg.ReviewResult, labels []string) string {
 	parts := make([]string, len(results))
 	missing := false
 	for i, r := range results {
@@ -377,7 +392,7 @@ func annotateLocalPanelOutcome(job *storage.ReviewJob, doc *structuredreview.Doc
 	if ciPollerJob(job) {
 		return
 	}
-	line := reviewerStatusLine(outcome.results)
+	line := reviewerStatusLine(outcome.results, outcome.labels)
 	if line == "" {
 		return
 	}

@@ -682,7 +682,7 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
 	review, err := tc.DB.GetReviewByJobID(synth.ID)
 	require.NoError(t, err)
-	assert.Equal(memberAOutput+"\n\n**Reviewers:** "+memberAgent+" completed; "+memberAgent+" failed, allowed to fail.",
+	assert.Equal(memberAOutput+"\n\n**Reviewers:** m0 completed; m1 failed, allowed to fail.",
 		review.StructuredOutput["summary"], "passthrough retains the member document and lists the missing reviewer")
 	assert.Equal(storage.VerdictPass, storage.ParseVerdict(review.Output), "verdict carried from member output")
 	assert.Equal(memberAgent, review.Agent, "review labeled with the surviving member's agent")
@@ -829,7 +829,7 @@ func TestSynthesisSinglePassingSuccessWithMinSeverityPassthrough(t *testing.T) {
 	assert.Equal(1, *review.VerdictBool, "panel threshold must use the structured findings")
 	assert.Equal(memberAgent, review.Agent, "passthrough remains labeled with the surviving member")
 	require.NotNil(t, review.StructuredOutput, "passthrough keeps the member's structured findings")
-	assert.Equal("The summary claims a high issue.\n\n**Reviewers:** "+memberAgent+" completed; "+memberAgent+" failed, allowed to fail.",
+	assert.Equal("The summary claims a high issue.\n\n**Reviewers:** m0 completed; m1 failed, allowed to fail.",
 		review.StructuredOutput["summary"])
 	assert.False(synthCalled, "passing single-success min-severity panel must not invoke synthesis")
 	memberReview, err := tc.DB.GetReviewByJobID(members[0].ID)
@@ -1778,7 +1778,7 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 			name:     "required failure fails single survivor",
 			members:  2,
 			fail:     failMember,
-			wantLine: "**Reviewers:** %[1]s completed; %[1]s failed. A required reviewer failed, so this review does not pass.",
+			wantLine: "**Reviewers:** m0 completed; m1 failed. A required reviewer failed, so this review does not pass.",
 		},
 		{
 			name:    "required cancellation fails single survivor",
@@ -1788,13 +1788,13 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 				_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET status = 'canceled' WHERE id = ?", jobID)
 				require.NoError(t, err)
 			},
-			wantLine: "**Reviewers:** %[1]s completed; %[1]s canceled. A required reviewer failed, so this review does not pass.",
+			wantLine: "**Reviewers:** m0 completed; m1 canceled. A required reviewer failed, so this review does not pass.",
 		},
 		{
 			name:         "required failure fails synthesized survivors",
 			members:      3,
 			fail:         failMember,
-			wantLine:     "**Reviewers:** %[1]s completed; %[1]s completed; %[1]s failed. A required reviewer failed, so this review does not pass.",
+			wantLine:     "**Reviewers:** m0 completed; m1 completed; m2 failed. A required reviewer failed, so this review does not pass.",
 			wantAgentRun: true,
 		},
 		{
@@ -1803,7 +1803,7 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 			allowFailure: true,
 			fail:         failMember,
 			wantPass:     true,
-			wantLine:     "**Reviewers:** %[1]s completed; %[1]s completed; %[1]s failed, allowed to fail.",
+			wantLine:     "**Reviewers:** m0 completed; m1 completed; m2 failed, allowed to fail.",
 		},
 		{
 			name:    "quota failure is a skip",
@@ -1813,7 +1813,7 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 				failMemberWithError(t, tc, jobID, reviewpkg.QuotaErrorPrefix+"agent quota exhausted")
 			},
 			wantPass: true,
-			wantLine: "**Reviewers:** %[1]s completed; %[1]s skipped (quota).",
+			wantLine: "**Reviewers:** m0 completed; m1 skipped (quota).",
 		},
 		{
 			name:    "outage failure is a skip",
@@ -1823,7 +1823,7 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 				failMemberWithError(t, tc, jobID, reviewpkg.OutageError("provider unavailable"))
 			},
 			wantPass: true,
-			wantLine: "**Reviewers:** %[1]s completed; %[1]s skipped (unavailable).",
+			wantLine: "**Reviewers:** m0 completed; m1 skipped (unavailable).",
 		},
 		{
 			name:     "CI keeps its commit status rule",
@@ -1882,7 +1882,7 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 			if tt.wantLine == "" {
 				assert.NotContains(review.Output, "**Reviewers:**")
 			} else {
-				assert.Contains(review.Output, fmt.Sprintf(tt.wantLine, memberAgent))
+				assert.Contains(review.Output, tt.wantLine)
 			}
 			assert.Equal(tt.wantAgentRun, agentRan, "synthesis agent invocation")
 		})
