@@ -111,9 +111,9 @@ func TestGitHubReadTimingStaysQuietWithoutFailure(t *testing.T) {
 // deadlineContext reports a fixed deadline and error, as a request context does
 // when the client's own timer fires before the context's.
 type deadlineContext struct {
-	context.Context
-	deadline time.Time
-	err      error
+	context.Context //nolint:containedctx // stub standing in for a request context
+	deadline        time.Time
+	err             error
 }
 
 func (c deadlineContext) Deadline() (time.Time, bool) { return c.deadline, true }
