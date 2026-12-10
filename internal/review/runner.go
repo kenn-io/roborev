@@ -98,19 +98,17 @@ func agentReviewJSON(raw string) (jsontext.Value, error) {
 }
 
 // extractTrailingJSONObject returns the JSON object that ends the output,
-// optionally closed by a ``` fence. Only an object that starts a line is
-// tried, so braces inside prose cost nothing. The object must run to the end:
-// text after it, including after a closing fence, is not recovered. Returns ""
-// when no line starts a complete JSON value.
+// optionally closed by a ``` fence. Every brace is tried in order, because an
+// agent may join its narration to the object with no line break. The object
+// must run to the end: text after it, including after a closing fence, is not
+// recovered. Returns "" when no brace starts a complete JSON value.
 func extractTrailingJSONObject(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSpace(strings.TrimSuffix(s, "```"))
-	offset := 0
-	for line := range strings.Lines(s) {
-		if strings.HasPrefix(line, "{") && jsontext.Value(s[offset:]).IsValid() {
-			return s[offset:]
+	for i := range len(s) {
+		if s[i] == '{' && jsontext.Value(s[i:]).IsValid() {
+			return s[i:]
 		}
-		offset += len(line)
 	}
 	return ""
 }
