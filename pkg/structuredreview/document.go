@@ -793,21 +793,31 @@ func FoldLabel(nits, unlikely int) string {
 // agent's pass or fail verdict is left out, since roborev decides the outcome
 // from the findings and the two can disagree; an unable-to-review verdict is
 // shown because it explains why there are no findings.
-func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false) }
+func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false, false) }
 
 // FoldedMarkdown hides nits and unlikely findings while preserving their numbers.
-func (r Document) FoldedMarkdown(minSeverity string) string { return r.markdown(minSeverity, true) }
+func (r Document) FoldedMarkdown(minSeverity string) string {
+	return r.markdown(minSeverity, true, false)
+}
 
-func (r Document) markdown(minSeverity string, fold bool) string {
+// storedMarkdown renders the form older roborev versions stored, which also
+// stated a pass or fail agent verdict.
+func (r Document) storedMarkdown(minSeverity string) string {
+	return r.markdown(minSeverity, false, true)
+}
+
+func (r Document) markdown(minSeverity string, fold, agentVerdict bool) string {
 	if r.Legacy != nil {
 		return "**Unstructured historical review.** Finding counts are unavailable.\n\n" + r.Legacy.Markdown
 	}
 	var out strings.Builder
 	out.WriteString("## Summary\n\n")
 	out.WriteString(strings.TrimSpace(r.Summary))
+	if r.UnableToReview() || (agentVerdict && r.Verdict != "") {
+		fmt.Fprintf(&out, "\n\n**Agent assessment:** %s", verdictLabel(r.Verdict))
+	}
 	if r.UnableToReview() {
-		fmt.Fprintf(&out, "\n\n**Agent assessment:** %s\n", verdictLabel(r.Verdict))
-		return out.String()
+		return out.String() + "\n"
 	}
 	if len(r.Findings) == 0 {
 		out.WriteString("\n\nNo issues found.\n")

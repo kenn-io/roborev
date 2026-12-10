@@ -140,9 +140,9 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 		assert.JSONEq(t, `{"schema_version":4,"summary":"The change renames a helper.","findings":[]}`, got.document)
 	})
 
-	t.Run("rendered Markdown keeps a pass or fail agent assessment line as summary text", func(t *testing.T) {
+	t.Run("rendered Markdown keeps the stated agent verdict", func(t *testing.T) {
 		got := readStoredReview(t, env.db, rendered.jobID)
-		assert.JSONEq(t, `{"schema_version":4,"summary":"The change adds a cache.\n\n**Agent assessment:** Fail","findings":[
+		assert.JSONEq(t, `{"schema_version":4,"summary":"The change adds a cache.","verdict":"fail","findings":[
 			{"severity":"medium","kind":null,"topic":null,"confidence":null,"problem":"The cache is never invalidated.","fix":"Invalidate on write.","file":null,"start_line":null,"end_line":null,"location":null}]}`, got.document)
 	})
 
