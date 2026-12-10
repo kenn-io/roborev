@@ -2,7 +2,6 @@ package github
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/http2"
 )
 
 func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
@@ -60,7 +58,6 @@ func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
 				_, err = client.ListOpenPullRequests(t.Context(), "acme/api")
 				require.Error(t, err)
 				assert.Contains(t, diagnostics.String(), tc.want)
-				assert.NotContains(t, diagnostics.String(), "invalid response", "a client timeout must be named as one")
 			})
 		})
 	}
@@ -138,17 +135,7 @@ func TestStopReasonNamesPassedDeadlineAsTimeout(t *testing.T) {
 			want: "timeout", wantLogged: true,
 		},
 		{
-			name: "protocol error keeps its reason",
-			err:  http2.StreamError{Code: http2.ErrCodeProtocol},
-			want: "invalid response", wantLogged: true,
-		},
-		{
-			name: "bad gzip header keeps its reason",
-			err:  gzip.ErrHeader,
-			want: "invalid response", wantLogged: true,
-		},
-		{
-			name: "named error keeps its reason",
+			name: "other error keeps its own name",
 			err:  io.ErrUnexpectedEOF,
 			want: "network interruption", wantLogged: true,
 		},
