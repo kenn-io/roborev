@@ -623,9 +623,9 @@ A review stays unstructured, with the reason in `migration_error`, when:
 
 A converted review keeps its identity, job, verdict, closed state, and
 completion time. Its `updated_at` advances, because the stored review changed,
-and it syncs to the PostgreSQL mirror again. The converted document has a
-`verdict` member only when the text has an `**Agent assessment:**` line. The
-review's pass or fail verdict is unchanged either way.
+and it syncs to the PostgreSQL mirror again. Older formats never stated the
+agent's own verdict, so their documents use review schema version 1, which has
+no `verdict` member. The review's pass or fail verdict is unchanged either way.
 
 The deterministic converter is also available through the daemon API.
 `--dry-run` reports which remaining legacy documents it can convert without
