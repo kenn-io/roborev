@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -106,6 +107,10 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 	switch {
 	case params.Update.AgentMessageChunk != nil:
 		if params.Update.AgentMessageChunk.Content.Text != nil {
+			messageID := ""
+			if id := params.Update.AgentMessageChunk.MessageId; id != nil {
+				messageID = *id
+			}
 			text := params.Update.AgentMessageChunk.Content.Text.Text
 			if c.output != nil {
 				if _, err := c.output.Write([]byte(text)); err != nil {
@@ -113,9 +118,23 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 				}
 				c.liveLogNeedNL = text != "" && !strings.HasSuffix(text, "\n")
 			}
+			if text != "" {
+				// Message IDs, when both chunks have one, decide the boundary;
+				// otherwise a tool call marks it.
+				newMessage := c.resultNeedNL
+				if messageID != "" && c.resultMessageID != "" {
+					newMessage = messageID != c.resultMessageID
+				}
+				if newMessage && c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
+					c.result.WriteByte('\n')
+				}
+				c.resultNeedNL = false
+				c.resultMessageID = messageID
+			}
 			c.result.WriteString(text)
 		}
 	case params.Update.ToolCall != nil:
+		c.resultNeedNL = true
 		return c.writeLiveLogLocked(formatACPToolCall(params.Update.ToolCall))
 	case params.Update.ToolCallUpdate != nil:
 		return c.writeLiveLogLocked(formatACPToolCallUpdate(params.Update.ToolCallUpdate))

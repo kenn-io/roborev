@@ -293,6 +293,7 @@ func TestExtractTrailingJSONObject(t *testing.T) {
 		{name: "fenced block after narration", raw: narratedReview("Investigating.", valid), want: valid},
 		{name: "fenced block alone", raw: "```json\n" + valid + "\n```", want: valid},
 		{name: "unfenced object after narration", raw: "Investigating.\n" + valid, want: valid},
+		{name: "indented object after narration", raw: "Investigating.\n  " + valid, want: "  " + valid},
 		{name: "complete object earlier in narration", raw: "{\"a\":1} was the old config.\n" + valid, want: valid},
 		{name: "last of two fenced blocks", raw: narratedReview("Draft.", `{"draft":true}`) + "Final:\n```json\n" + valid + "\n```", want: valid},
 		{name: "object on a prose line", raw: "The result is " + valid},

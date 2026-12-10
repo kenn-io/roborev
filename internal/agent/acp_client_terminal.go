@@ -82,7 +82,9 @@ type acpClient struct {
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
-	liveLogNeedNL       bool // true when the last live-log write did not end a line
+	resultNeedNL        bool   // true when a tool call followed the last agent text
+	resultMessageID     string // message ID of the last agent text, if the agent sent one
+	liveLogNeedNL       bool   // true when the last live-log write did not end a line
 	sessionID           string
 	repoRoot            string
 	terminals           map[string]*acpTerminal // Active terminals by ID

@@ -429,3 +429,71 @@ func TestSessionUpdateSeparatesToolLineFromPriorText(t *testing.T) {
 	assert.NotContains(t, got, "commentary[tool]")
 	assert.Equal(t, "commentary", client.result.String())
 }
+
+func TestSessionUpdateSeparatesResultMessages(t *testing.T) {
+	t.Parallel()
+
+	message := func(id, text string) acp.SessionUpdate {
+		chunk := &acp.SessionUpdateAgentMessageChunk{
+			Content:       acp.TextBlock(text),
+			SessionUpdate: "agent_message_chunk",
+		}
+		if id != "" {
+			chunk.MessageId = &id
+		}
+		return acp.SessionUpdate{AgentMessageChunk: chunk}
+	}
+	toolCall := acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go")
+	firstID := "6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f"
+	secondID := "0b8e4d2c-5a9f-4e3b-8c1d-7f6a5b4c3d2e"
+
+	tests := []struct {
+		name    string
+		updates []acp.SessionUpdate
+		want    string
+	}{
+		{
+			name: "tool call without message IDs",
+			updates: []acp.SessionUpdate{
+				message("", "I'll check the commit against its callers and tests in the repository."),
+				toolCall,
+				message("", `{"summary":`),
+				message("", `"ok"}`),
+			},
+			want: "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}",
+		},
+		{
+			name: "tool call within one message",
+			updates: []acp.SessionUpdate{
+				message(firstID, `{"summary":"all `),
+				toolCall,
+				message(firstID, `good"}`),
+			},
+			want: `{"summary":"all good"}`,
+		},
+		{
+			name: "new message ID",
+			updates: []acp.SessionUpdate{
+				message(firstID, "I'll check the tests."),
+				message(secondID, `{"summary":"ok"}`),
+			},
+			want: "I'll check the tests.\n{\"summary\":\"ok\"}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &acpClient{
+				agent:     &ACPAgent{SessionID: "sess-1"},
+				sessionID: "sess-1",
+				result:    &bytes.Buffer{},
+			}
+			for _, update := range tt.updates {
+				require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
+			}
+
+			assert.Equal(t, tt.want, client.resultString())
+		})
+	}
+}
