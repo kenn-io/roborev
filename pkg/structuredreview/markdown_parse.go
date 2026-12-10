@@ -61,9 +61,10 @@ type ParseMarkdownOptions struct {
 //
 // It recognizes three forms:
 //
-//   - The output of Document.Markdown. The result is accepted only when
-//     rendering it again reproduces the input, so conversion never changes
-//     the review's text. A summary that itself ends like rendered structure
+//   - The output of Document.Markdown, or the older rendering that also
+//     stated a pass or fail "**Agent assessment:**" line. The result is
+//     accepted only when rendering it again reproduces the input, so
+//     conversion never changes the review's text. A summary that itself ends like rendered structure
 //     can still convert to a different document or be refused: a final
 //     "**Agent assessment:**" line after other summary text is read as the
 //     verdict.
@@ -120,10 +121,12 @@ const (
 	renderedNoIssues   = "No issues found."
 )
 
-// parseRenderedMarkdown reads the output of Document.Markdown. Summary,
-// problem, and fix are free text that may itself look like structure, so the
-// parse is only a candidate: it is accepted when rendering it reproduces the
-// input exactly.
+// parseRenderedMarkdown reads the output of Document.Markdown or the older
+// rendering with a pass or fail agent verdict. Summary, problem, and fix are
+// free text that may itself look like structure, so the parse is only a
+// candidate: it is accepted when storedMarkdown reproduces the input exactly.
+// storedMarkdown matches Document.Markdown whenever the parsed document has
+// no pass or fail verdict, so it covers both forms.
 func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOptions) (Document, *MarkdownRefusal) {
 	var first *MarkdownRefusal
 	for _, findingsAt := range renderedFindingsCandidates(lines) {
@@ -134,8 +137,7 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 			}
 			continue
 		}
-		if strings.TrimSpace(doc.Markdown(minSeverity)) == text ||
-			strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
+		if strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
 			return doc, nil
 		}
 	}
