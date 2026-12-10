@@ -75,6 +75,18 @@ function defaultRepos() {
   ];
 }
 
+async function copiedCommand(name: string): Promise<string | undefined> {
+  const writeText = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue();
+  try {
+    await fireEvent.click(await screen.findByRole("button", { name }));
+    return writeText.mock.lastCall?.[0];
+  } finally {
+    writeText.mockRestore();
+  }
+}
+
 beforeEach(() => {
   runtime = makeTestAppRuntime();
   onError = vi.fn<(msg: string) => void>();
@@ -366,19 +378,70 @@ describe("first review", () => {
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
   });
 
-  it("lists affected repositories with real init commands for remote hook-missing sessions", async () => {
+  it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
     state.local = false;
-    state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
+    const repos = (roots: string[][]) =>
+      roots.map(([name, root_path]) => ({
+        ...defaultRepos()[0],
+        name,
+        root_path,
+        post_commit_hook: false,
+      }));
+    state.repos = repos([
+      ["quoted", "C:/Users/O'Brien/my \u2018repo\u2019"],
+      ["share", "//server/share/repo"],
+      ["app", "/home/o'brien/app"],
+    ]);
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
-    expect(step("Repository").getByText("project")).toBeTruthy();
     expect(
       step("Repository").queryByRole("button", { name: "Install hook" }),
     ).toBeNull();
     expect(
-      step("Repository").getByText("cd /project && roborev init"),
-    ).toBeTruthy();
+      await copiedCommand("Copy init command for quoted (PowerShell)"),
+    ).toBe(
+      "Set-Location -LiteralPath 'C:/Users/O''Brien/my \u2018\u2018repo\u2019\u2019'; if ($?) { roborev init }",
+    );
+    expect(await copiedCommand("Copy init command for quoted (Git Bash)")).toBe(
+      "cd 'C:/Users/O'\\''Brien/my \u2018repo\u2019' && roborev init",
+    );
+    expect(
+      await copiedCommand("Copy init command for share (PowerShell)"),
+    ).toBe(
+      "Set-Location -LiteralPath '//server/share/repo'; if ($?) { roborev init }",
+    );
+    expect(await copiedCommand("Copy init command for app")).toBe(
+      "cd '/home/o'\\''brien/app' && roborev init",
+    );
+  });
+
+  it("builds generic commands from a typed folder", async () => {
+    state.repos = [];
+    render(FirstReview);
+    const copied = (shell: string) => copiedCommand(`Copy command (${shell})`);
+    const type = (value: string) =>
+      fireEvent.input(
+        screen.getByRole("textbox", { name: "Repository folder" }),
+        { target: { value } },
+      );
+    expect(await copied("PowerShell")).toBe(
+      "Set-Location -LiteralPath 'C:\\path\\to\\repo'; if ($?) { roborev init }",
+    );
+    await type("~/my repo");
+    expect(await copied("macOS / Linux")).toBe(
+      "cd ~/'my repo' && roborev init",
+    );
+    await type("~");
+    expect(await copied("macOS / Linux")).toBe("cd ~ && roborev init");
+    await type("  ");
+    expect(await copied("macOS / Linux")).toBe("cd './  ' && roborev init");
+    await type("repo");
+    expect(await copied("macOS / Linux")).toBe("cd ./repo && roborev init");
+    await type("/work/my repo");
+    expect(await copied("PowerShell")).toBe(
+      "Set-Location -LiteralPath '/work/my repo'; if ($?) { roborev init }",
+    );
   });
 
   it("refreshes repositories and status on window focus while setup is incomplete", async () => {
@@ -497,7 +560,7 @@ describe("first review", () => {
     expect(step("Repository").getByText("None added")).toBeTruthy();
   });
 
-  it("gives remote sessions only the init command", async () => {
+  it("gives remote sessions a folder field for init commands instead of adding a repository", async () => {
     state.local = false;
     state.repos = [];
     render(FirstReview);
@@ -505,6 +568,9 @@ describe("first review", () => {
     expect(
       screen.queryByRole("textbox", { name: "Repository path" }),
     ).toBeNull();
+    expect(
+      step("Repository").getByRole("textbox", { name: "Repository folder" }),
+    ).toBeTruthy();
     expect(
       step("Repository").getByText("cd /path/to/repo && roborev init"),
     ).toBeTruthy();

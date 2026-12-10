@@ -25,19 +25,50 @@
   import { getReviewStores } from "../../stores/context";
 
   const SETUP_POLL_INTERVAL_MS = 5_000;
-  const initCommand = "cd /path/to/repo && roborev init";
   const restartCommand = "roborev daemon restart";
   const setupPrompt =
     "Read https://roborev.io/docs/agent-setup.md and follow it to set up roborev in this repository.";
 
-  function shellQuote(value: string): string {
+  function shellQuote(value: string, anchor = true): string {
+    if (value === "~") return value;
+    if (value.startsWith("~/")) return `~/${shellQuote(value.slice(2), false)}`;
+    // Anchor a relative folder so cd neither reads it as an option, such as
+    // `cd -`, nor looks it up through CDPATH.
+    if (anchor && !/^(?:[/\\]|[A-Za-z]:|\.\/)/.test(value)) {
+      return shellQuote(`./${value}`);
+    }
     if (/^[A-Za-z0-9_./:-]+$/.test(value)) return value;
     return `'${value.replace(/'/g, "'\\''")}'`;
   }
 
-  function repoInitCommand(rootPath: string): string {
-    return `cd ${shellQuote(rootPath)} && roborev init`;
+  // PowerShell treats typographic single quotes like ASCII ones, so double
+  // all of them inside the single-quoted literal.
+  function windowsInitCommand(rootPath: string): string {
+    const quoted = rootPath.replace(/['‘’‚‛]/g, "$&$&");
+    return `Set-Location -LiteralPath '${quoted}'; if ($?) { roborev init }`;
   }
+
+  type InitCommand = { label?: string; command: string };
+
+  // Windows folders get both shells, since Git Bash users run the POSIX form.
+  // A typed folder could be on either system, so it gets both too, even when
+  // it starts with `/`, which PowerShell reads as the current drive's root.
+  function repoInitCommands(rootPath: string, typed = false): InitCommand[] {
+    const posix = `cd ${shellQuote(rootPath)} && roborev init`;
+    const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
+    if (!typed && !windows && rootPath.startsWith("/")) {
+      return [{ command: posix }];
+    }
+    return [
+      { label: "PowerShell", command: windowsInitCommand(rootPath) },
+      { label: windows ? "Git Bash" : "macOS / Linux", command: posix },
+    ];
+  }
+
+  const placeholderInitCommands: InitCommand[] = [
+    { label: "PowerShell", command: windowsInitCommand("C:\\path\\to\\repo") },
+    { label: "macOS / Linux", command: "cd /path/to/repo && roborev init" },
+  ];
 
   function repoSubtitle(repo: WebRepository): string {
     if (repo.head_sha) {
@@ -53,6 +84,12 @@
   let repositories = $state<WebRepository[] | null>(null);
   let loadError = $state(false);
   let path = $state("");
+  let genericFolder = $state("");
+  const genericInitCommands = $derived(
+    genericFolder.length === 0
+      ? placeholderInitCommands
+      : repoInitCommands(genericFolder, true),
+  );
   let adding = $state(false);
   let addError = $state<string | null>(null);
   let checkingAgent = $state(false);
@@ -341,6 +378,33 @@
   });
 </script>
 
+{#snippet genericInit()}
+  <TextInput
+    ariaLabel="Repository folder"
+    placeholder="Repository folder"
+    value={genericFolder}
+    oninput={(value) => (genericFolder = value)}
+  />
+  {@render initCommands(genericInitCommands, "Copy command")}
+{/snippet}
+
+{#snippet initCommands(options: InitCommand[], ariaLabel: string)}
+  {#each options as option (option.command)}
+    <div class="shell-command">
+      {#if option.label}<span class="hint">{option.label}</span>{/if}
+      <span class="command"
+        ><code>{option.command}</code><CopyButton
+          text={option.command}
+          ariaLabel={option.label
+            ? `${ariaLabel} (${option.label})`
+            : ariaLabel}
+          title="Copy command"
+        /></span
+      >
+    </div>
+  {/each}
+{/snippet}
+
 <div class="first-review">
   {#if loadError}
     <Notice
@@ -426,13 +490,10 @@
             <div class="row-feedback">
               <Notice tone="error" variant="inline" message={rowError} />
               {#if hookErrors.has(repo.root_path)}
-                <span class="command"
-                  ><code>{repoInitCommand(repo.root_path)}</code><CopyButton
-                    text={repoInitCommand(repo.root_path)}
-                    ariaLabel={`Copy init command for ${repo.name}`}
-                    title="Copy command"
-                  /></span
-                >
+                {@render initCommands(
+                  repoInitCommands(repo.root_path),
+                  `Copy init command for ${repo.name}`,
+                )}
               {/if}
             </div>
           {/if}
@@ -661,19 +722,13 @@
                 ? "Or run:"
                 : "Run this on the computer hosting this page:"}
             </p>
-            <span class="command"
-              ><code>{initCommand}</code><CopyButton
-                text={initCommand}
-                ariaLabel="Copy command"
-                title="Copy command"
-              /></span
-            >
+            {@render genericInit()}
           {:else if reviewing.length === 0 && missingHook.length > 0}
             <ul class="inline-repos">
               {#each missingHook as repo (repo.root_path)}
                 {@const installing = installingHooks.has(repo.root_path)}
                 {@const hookError = hookErrors.get(repo.root_path)}
-                {@const cmd = repoInitCommand(repo.root_path)}
+                {@const cmds = repoInitCommands(repo.root_path)}
                 <li class="inline-repo">
                   <div class="inline-repo-row">
                     <div class="details">
@@ -696,38 +751,29 @@
                   </div>
                   {#if hookError}
                     <Notice tone="error" variant="inline" message={hookError} />
-                    <span class="command"
-                      ><code>{cmd}</code><CopyButton
-                        text={cmd}
-                        ariaLabel={`Copy init command for ${repo.name}`}
-                        title="Copy command"
-                      /></span
-                    >
+                    {@render initCommands(
+                      cmds,
+                      `Copy init command for ${repo.name}`,
+                    )}
                   {:else if !local}
-                    <span class="command"
-                      ><code>{cmd}</code><CopyButton
-                        text={cmd}
-                        ariaLabel={`Copy init command for ${repo.name}`}
-                        title="Copy command"
-                      /></span
-                    >
+                    {@render initCommands(
+                      cmds,
+                      `Copy init command for ${repo.name}`,
+                    )}
                   {/if}
                 </li>
               {/each}
             </ul>
             {#if local}
               <p class="hint">Or run in the repository:</p>
-              {@const fallbackCmd =
-                missingHook.length === 1
-                  ? repoInitCommand(missingHook[0].root_path)
-                  : initCommand}
-              <span class="command"
-                ><code>{fallbackCmd}</code><CopyButton
-                  text={fallbackCmd}
-                  ariaLabel="Copy command"
-                  title="Copy command"
-                /></span
-              >
+              {#if missingHook.length === 1}
+                {@render initCommands(
+                  repoInitCommands(missingHook[0].root_path),
+                  "Copy command",
+                )}
+              {:else}
+                {@render genericInit()}
+              {/if}
             {:else}
               <p class="hint">
                 Run the command above on the computer hosting this page.
@@ -1046,7 +1092,8 @@
   .first-review :global(.review-command) {
     font-size: var(--font-size-sm);
   }
-  .agent-prompt {
+  .agent-prompt,
+  .shell-command {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
