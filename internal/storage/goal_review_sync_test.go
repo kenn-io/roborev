@@ -12,7 +12,7 @@ import (
 
 const goalReviewDocument = `{"schema_version":2,"summary":"Goal review complete.","verdict":"fail","findings":[{"severity":"medium","problem":"The plan omits a required outcome.","fix":"Add the missing outcome.","location":"plan.md:4"}]}`
 
-const goalReviewMarkdown = "## Summary\n\nGoal review complete.\n\n**Agent assessment:** Fail\n\n## Findings\n\n### 1. Medium\n\n**Location:** plan.md:4\n\n**Problem:** The plan omits a required outcome.\n\n**Fix:** Add the missing outcome.\n"
+const goalReviewMarkdown = "## Summary\n\nGoal review complete.\n\n## Findings\n\n### 1. Medium\n\n**Location:** plan.md:4\n\n**Problem:** The plan omits a required outcome.\n\n**Fix:** Add the missing outcome.\n"
 
 func TestGoalReviewDocumentStorage(t *testing.T) {
 	t.Parallel()

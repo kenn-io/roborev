@@ -103,6 +103,7 @@ func BuildSynthesisPrompt(
 			"Return exactly one JSON object with this shape and no code fence: " +
 			`{"schema_version":4,"summary":"...","verdict":"pass|fail","findings":[{"severity":"critical|high|medium|low","kind":"defect|improvement","topic":"copied from the input finding, or null","confidence":0.8,"unlikely":false,"nit":false,"problem":"...","fix":"...","file":"path or null","start_line":12,"end_line":14,"sources":[1]}]}` + "\n" +
 			"Put a one-line overall summary in `summary` and your overall judgment in `verdict`. " +
+			"Do not say in `summary` whether the change passes or whether issues were found; `verdict` and `findings` say that. " +
 			"List every finding that requires changes in `findings`; " +
 			"return an empty `findings` array if the reviewers agree " + material + " is clean.\n" +
 			"In `sources`, list the numbers of the reviews below (### Review N) " +
