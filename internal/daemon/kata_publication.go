@@ -62,13 +62,15 @@ type KataPublishInput struct {
 }
 
 type KataCommentRequest struct {
-	JobID   int64  `json:"job_id,omitempty" doc:"Local roborev job ID"`
-	Issue   string `json:"issue,omitempty" doc:"Explicit Kata issue reference (project#short, short ID, or UID)"`
-	Workdir string `json:"workdir,omitempty" doc:"Optional working directory for resolving a bare Kata short ID"`
-	Target  string `json:"target" doc:"1-based finding number, exact comment UID, or exact c:<handle>"`
-	Kind    string `json:"kind" doc:"Reply kind: reply, confirm, refute, or supersede"`
-	Body    string `json:"body" doc:"Reply message or evidence"`
-	Force   bool   `json:"force,omitempty" doc:"Allow a duplicate reply kind from the same actor and teammate"`
+	JobID    int64   `json:"job_id,omitempty" doc:"Local roborev job ID"`
+	Issue    string  `json:"issue,omitempty" doc:"Explicit Kata issue reference (project#short, short ID, or UID)"`
+	Workdir  string  `json:"workdir,omitempty" doc:"Optional working directory for resolving a bare Kata short ID"`
+	Target   string  `json:"target" doc:"1-based finding number, exact comment UID, or exact c:<handle>"`
+	Kind     string  `json:"kind" doc:"Reply kind: reply, confirm, refute, or supersede"`
+	Reason   *string `json:"reason,omitempty" doc:"Optional refute classification: false-positive, spurious, or risk-accepted"`
+	Teammate string  `json:"teammate,omitempty" doc:"Optional teammate handle overriding [integrations.kata].teammate"`
+	Body     string  `json:"body" doc:"Reply message or evidence"`
+	Force    bool    `json:"force,omitempty" doc:"Allow a duplicate reply kind from the same actor and teammate"`
 }
 
 type KataCommentInput struct {
@@ -83,6 +85,7 @@ type KataCommentResponse struct {
 	Author     string `json:"author"`
 	Teammate   string `json:"teammate,omitempty"`
 	Kind       string `json:"kind"`
+	Reason     string `json:"reason,omitempty"`
 	ReplyToUID string `json:"reply_to_uid"`
 	Changed    bool   `json:"changed"`
 }
@@ -248,6 +251,20 @@ func (s *Server) humaKataComment(ctx context.Context, in *KataCommentInput) (*Ka
 	if strings.TrimSpace(req.Body) == "" {
 		return nil, huma.Error400BadRequest("body is required")
 	}
+	encodedBody, err := kata.EncodeRefuteReason(kind, req.Body, req.Reason)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	reason := ""
+	if req.Reason != nil {
+		reason = *req.Reason
+	}
+	teammateOverride := strings.TrimSpace(req.Teammate)
+	if teammateOverride != "" {
+		if err := config.ValidateKataTeammate(teammateOverride); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+	}
 
 	workdir := strings.TrimSpace(req.Workdir)
 	var reviewID uuid.UUID
@@ -284,7 +301,7 @@ func (s *Server) humaKataComment(ctx context.Context, in *KataCommentInput) (*Ka
 		if lookup.shown == nil {
 			return nil, huma.Error404NotFound("no published Kata issue found for this review")
 		}
-		out, err := postKataReply(ctx, apiClient, kataCfg, lookup.shown, lookup.projectName, reviewID, findingCount, targetRef, kataKind, req.Body, req.Force)
+		out, err := postKataReply(ctx, apiClient, kataCfg, lookup.shown, lookup.projectName, reviewID, findingCount, targetRef, kataKind, reason, teammateOverride, encodedBody, req.Force)
 		if err != nil {
 			return nil, mapKataHumaError(err)
 		}
@@ -299,7 +316,7 @@ func (s *Server) humaKataComment(ctx context.Context, in *KataCommentInput) (*Ka
 	if err != nil {
 		return nil, mapKataHumaError(err)
 	}
-	out, err := postKataReply(ctx, apiClient, kataCfg, shown, projectName, uuid.Nil(), 0, targetRef, kataKind, req.Body, req.Force)
+	out, err := postKataReply(ctx, apiClient, kataCfg, shown, projectName, uuid.Nil(), 0, targetRef, kataKind, reason, teammateOverride, encodedBody, req.Force)
 	if err != nil {
 		return nil, mapKataHumaError(err)
 	}
@@ -316,6 +333,8 @@ func postKataReply(
 	findingCount int,
 	targetRef string,
 	kind gen.CommentRequestBodyKind,
+	reason string,
+	teammateOverride string,
 	body string,
 	force bool,
 ) (KataCommentResponse, error) {
@@ -327,7 +346,10 @@ func postKataReply(
 	if err != nil {
 		return KataCommentResponse{}, err
 	}
-	teammate := kataCfg.ResolvedTeammate()
+	teammate := teammateOverride
+	if teammate == "" {
+		teammate = kataCfg.ResolvedTeammate()
+	}
 	commentReq := gen.CommentRequestBody{
 		Actor:    new(kata.WriteActor),
 		Teammate: &teammate,
@@ -355,6 +377,7 @@ func postKataReply(
 		Author:     posted.Comment.Author,
 		Teammate:   derefString(posted.Comment.Teammate),
 		Kind:       string(kind),
+		Reason:     reason,
 		ReplyToUID: target.UID,
 		Changed:    posted.Changed,
 	}, nil
@@ -642,7 +665,11 @@ func (s *Server) findIssueForReview(ctx context.Context, apiClient *kata.APIClie
 	if review == nil || review.UUID == nil {
 		return reviewIssueLookup{}, nil
 	}
-	localState, err := s.db.GetReviewKataPublicationByUUID(ctx, jobID, *review.UUID)
+	return s.findReviewIssue(ctx, apiClient, jobID, *review.UUID, true)
+}
+
+func (s *Server) findReviewIssue(ctx context.Context, apiClient *kata.APIClient, jobID int64, reviewID uuid.UUID, resolveProject bool) (reviewIssueLookup, error) {
+	localState, err := s.db.GetReviewKataPublicationByUUID(ctx, jobID, reviewID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return reviewIssueLookup{}, fmt.Errorf("%w: review changed during Kata lookup", kata.ErrConflict)
@@ -659,15 +686,17 @@ func (s *Server) findIssueForReview(ctx context.Context, apiClient *kata.APIClie
 			}
 			return reviewIssueLookup{}, showErr
 		}
-		projectName, nameErr := apiClient.ProjectName(ctx, shown.Issue.ProjectID)
-		if nameErr != nil {
-			log.Printf("kata issue lookup (job %d): resolve project %d name: %v", jobID, shown.Issue.ProjectID, nameErr)
+		if resolveProject {
+			projectName, nameErr := apiClient.ProjectName(ctx, shown.Issue.ProjectID)
+			if nameErr != nil {
+				log.Printf("kata issue lookup (job %d): resolve project %d name: %v", jobID, shown.Issue.ProjectID, nameErr)
+			}
+			res.projectName = projectName
 		}
 		res.shown = shown
-		res.projectName = projectName
 		return res, nil
 	}
-	found, err := apiClient.FindReviewIssue(ctx, *review.UUID)
+	found, err := apiClient.FindReviewIssue(ctx, reviewID)
 	if err != nil || found == nil {
 		return res, err
 	}

@@ -2747,6 +2747,37 @@ type FindingCounts struct {
 	Medium   int64 `json:"medium"`
 }
 
+type FindingKataCoverage struct {
+	Conflicting     int64                    `json:"conflicting"`
+	Edited          int64                    `json:"edited"`
+	Eligible        int64                    `json:"eligible"`
+	Excluded        int64                    `json:"excluded"`
+	ExplicitReasons int64                    `json:"explicit_reasons"`
+	Incomplete      int64                    `json:"incomplete"`
+	Invalid         int64                    `json:"invalid"`
+	Labeled         int64                    `json:"labeled"`
+	Mapped          int64                    `json:"mapped"`
+	Readable        int64                    `json:"readable"`
+	Refutes         int64                    `json:"refutes"`
+	Stale           int64                    `json:"stale"`
+	State           FindingKataCoverageState `json:"state" validate:"required"`
+	Unavailable     int64                    `json:"unavailable"`
+	Unmapped        int64                    `json:"unmapped"`
+}
+
+func (f FindingKataCoverage) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(f.State).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("State", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type FindingOutcomeCounts struct {
 	ClosedReviews  int64                         `json:"closed_reviews"`
 	Confirmed      int64                         `json:"confirmed"`
@@ -2755,6 +2786,7 @@ type FindingOutcomeCounts struct {
 	Findings       int64                         `json:"findings"`
 	Labeled        int64                         `json:"labeled"`
 	RateState      FindingOutcomeCountsRateState `json:"rate_state" validate:"required"`
+	RefuteReasons  RefuteReasonCounts            `json:"refute_reasons"`
 	Refuted        int64                         `json:"refuted"`
 	ResolutionRate *float64                      `json:"resolution_rate"`
 	Superseded     int64                         `json:"superseded"`
@@ -2766,6 +2798,11 @@ func (f FindingOutcomeCounts) Validate() error {
 	if v, ok := any(f.RateState).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("RateState", err)
+		}
+	}
+	if v, ok := any(f.RefuteReasons).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RefuteReasons", err)
 		}
 	}
 	if len(errors) == 0 {
@@ -2780,8 +2817,11 @@ type FindingReply struct {
 	Body          string     `json:"body" validate:"required"`
 	CreatedAt     time.Time  `json:"created_at" validate:"required"`
 	EditedAt      *time.Time `json:"edited_at,omitempty"`
+	Evidence      *string    `json:"evidence,omitempty"`
 	Handle        *string    `json:"handle,omitempty"`
 	Kind          *string    `json:"kind,omitempty"`
+	Reason        *string    `json:"reason,omitempty"`
+	ReasonState   *string    `json:"reason_state,omitempty"`
 	ReplyToHandle *string    `json:"reply_to_handle,omitempty"`
 	ReplyToUID    *string    `json:"reply_to_uid,omitempty"`
 	Teammate      *string    `json:"teammate,omitempty"`
@@ -2829,6 +2869,7 @@ type FindingStats struct {
 	EligibleFindings  int64                `json:"eligible_findings"`
 	GroupBy           FindingStatsGroupBy  `json:"group_by" validate:"required"`
 	InvalidDocuments  int64                `json:"invalid_documents"`
+	Kata              *FindingKataCoverage `json:"kata,omitempty"`
 	LegacyDocuments   int64                `json:"legacy_documents"`
 	LogicalReviews    int64                `json:"logical_reviews"`
 	Members           *MemberStats         `json:"members,omitempty"`
@@ -2854,6 +2895,13 @@ func (f FindingStats) Validate() error {
 	if v, ok := any(f.GroupBy).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("GroupBy", err)
+		}
+	}
+	if f.Kata != nil {
+		if v, ok := any(f.Kata).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Kata", err)
+			}
 		}
 	}
 	if f.Members != nil {
@@ -2900,6 +2948,7 @@ type FindingStatsRow struct {
 	Key               string                   `json:"key" validate:"required"`
 	Labeled           int64                    `json:"labeled"`
 	RateState         FindingStatsRowRateState `json:"rate_state" validate:"required"`
+	RefuteReasons     RefuteReasonCounts       `json:"refute_reasons"`
 	Refuted           int64                    `json:"refuted"`
 	ResolutionRate    *float64                 `json:"resolution_rate"`
 	Reviews           int64                    `json:"reviews"`
@@ -2921,6 +2970,11 @@ func (f FindingStatsRow) Validate() error {
 	if v, ok := any(f.RateState).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("RateState", err)
+		}
+	}
+	if v, ok := any(f.RefuteReasons).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("RefuteReasons", err)
 		}
 	}
 	if len(errors) == 0 {
@@ -3216,8 +3270,14 @@ type KataCommentRequest struct {
 	// Kind Reply kind: reply, confirm, refute, or supersede
 	Kind string `json:"kind" validate:"required"`
 
+	// Reason Optional refute classification: false-positive, spurious, or risk-accepted
+	Reason *string `json:"reason,omitempty"`
+
 	// Target 1-based finding number, exact comment UID, or exact c:<handle>
 	Target string `json:"target" validate:"required"`
+
+	// Teammate Optional teammate handle overriding [integrations.kata].teammate
+	Teammate *string `json:"teammate,omitempty"`
 
 	// Workdir Optional working directory for resolving a bare Kata short ID
 	Workdir *string `json:"workdir,omitempty"`
@@ -3237,6 +3297,7 @@ type KataCommentResponse struct {
 	IssueUID   string  `json:"issue_uid" validate:"required"`
 	Kind       string  `json:"kind" validate:"required"`
 	Project    *string `json:"project,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
 	ReplyToUID string  `json:"reply_to_uid" validate:"required"`
 	Teammate   *string `json:"teammate,omitempty"`
 }
@@ -4002,6 +4063,16 @@ type RebuttalRequest struct {
 
 func (r RebuttalRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type RefuteReasonCounts struct {
+	Absent        int64 `json:"absent"`
+	Conflicting   int64 `json:"conflicting"`
+	FalsePositive int64 `json:"false_positive"`
+	Invalid       int64 `json:"invalid"`
+	RiskAccepted  int64 `json:"risk_accepted"`
+	Spurious      int64 `json:"spurious"`
+	Unspecified   int64 `json:"unspecified"`
 }
 
 type RegisterRepoRequest struct {

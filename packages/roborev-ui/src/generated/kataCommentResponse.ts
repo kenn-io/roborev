@@ -12,6 +12,7 @@ export interface KataCommentResponse {
   issue_uid: string;
   kind: string;
   project?: string;
+  reason?: string;
   reply_to_uid: string;
   teammate?: string;
 }

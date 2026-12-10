@@ -60,6 +60,7 @@ type Server struct {
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
 	preparedStartup         *PreparedStartup       // Resources prepared before takeover.
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
+	findingKataReader       findingKataReader      // Test seam; nil uses live Kata when enabled.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
 	broadcaster             Broadcaster
@@ -2735,6 +2736,9 @@ func (s *Server) humaGetSummary(
 	}
 
 	summary, err := s.db.GetSummary(opts)
+	if err == nil {
+		err = s.enrichFindingStats(ctx, summary.Findings)
+	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("get summary: %v", err),

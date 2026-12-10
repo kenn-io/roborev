@@ -471,6 +471,43 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 	}); len(parts) > 0 {
 		cmd.Printf("  Rebuttals: %s\n", strings.Join(parts, ", "))
 	}
+	if k := f.Kata; k != nil && k.Eligible > 0 {
+		state := k.State
+		if state == "" {
+			state = "unavailable"
+		}
+		cmd.Printf("  Kata replies (%s): %d/%d mapped, %d/%d readable | labeled: %d | explicit reasons: %d/%d refutes\n",
+			state, k.Mapped, k.Eligible, k.Readable, k.Eligible, k.Labeled, k.ExplicitReasons, k.Refutes)
+		if parts := nonZeroFindingCounts([]findingCountPart{
+			{k.Unmapped, "unmapped"},
+			{k.Unavailable, "unavailable"},
+			{k.Incomplete, "incomplete"},
+			{k.Stale, "stale"},
+			{k.Invalid, "invalid"},
+			{k.Conflicting, "conflicting"},
+			{k.Excluded, "superseded"},
+			{k.Edited, "edited"},
+		}); len(parts) > 0 {
+			cmd.Printf("  Kata evidence: %s\n", strings.Join(parts, ", "))
+		}
+		switch state {
+		case "unavailable":
+			cmd.Println("  Kata replies unavailable; displayed outcomes use local rebuttal assessments only.")
+		case "partial":
+			cmd.Println("  Some Kata replies were unavailable; affected findings fall back to local rebuttal assessments.")
+		}
+	}
+	if rr := f.Total.RefuteReasons; f.Total.Refuted > 0 || rr.Invalid > 0 || rr.Conflicting > 0 {
+		cmd.Printf("  Refutes: false-positive: %d | spurious: %d | risk-accepted: %d | unspecified: %d\n",
+			rr.FalsePositive, rr.Spurious, rr.RiskAccepted, rr.Unspecified)
+		if parts := nonZeroFindingCounts([]findingCountPart{
+			{rr.Absent, "absent"},
+			{rr.Invalid, "invalid"},
+			{rr.Conflicting, "conflicting"},
+		}); len(parts) > 0 {
+			cmd.Printf("  Refute reason coverage: %s\n", strings.Join(parts, ", "))
+		}
+	}
 	if f.Cost.JobsTotal > 0 {
 		// The total covers every logical review, including clean ones that
 		// produce no severity row, so it stays visible when the table is empty.
@@ -499,8 +536,19 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 			break
 		}
 	}
+	showRefuteReasons := f.Total.Refuted > 0
+	for _, r := range f.Rows {
+		if r.Refuted > 0 {
+			showRefuteReasons = true
+			break
+		}
+	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled\tConfirmed%\tResolution")
+	fmt.Fprint(w, "  Group\tFindings\tLabeled\tConfirmed\tRefuted\tSuperseded\tUnlabeled")
+	if showRefuteReasons {
+		fmt.Fprint(w, "\tFalse-positive\tSpurious\tRisk-accepted\tUnspecified")
+	}
+	fmt.Fprint(w, "\tConfirmed%\tResolution")
 	if showSpend {
 		fmt.Fprint(w, "\tRetained spend\tCost/confirmed")
 	}
@@ -520,7 +568,11 @@ func printFindingSummary(cmd *cobra.Command, f *storage.FindingStats) {
 		if key == "" {
 			key = "(unspecified)"
 		}
-		fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s", key, r.Findings, r.Labeled, r.Confirmed, r.Refuted, r.Superseded, r.Unlabeled, rate, resolution)
+		fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d", key, r.Findings, r.Labeled, r.Confirmed, r.Refuted, r.Superseded, r.Unlabeled)
+		if showRefuteReasons {
+			fmt.Fprintf(w, "\t%d\t%d\t%d\t%d", r.RefuteReasons.FalsePositive, r.RefuteReasons.Spurious, r.RefuteReasons.RiskAccepted, r.RefuteReasons.Unspecified)
+		}
+		fmt.Fprintf(w, "\t%s\t%s", rate, resolution)
 		if showSpend {
 			spend, per := "-", "-"
 			if r.Cost.HasUsableSpend() {

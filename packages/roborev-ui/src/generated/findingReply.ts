@@ -8,8 +8,11 @@ export interface FindingReply {
   body: string;
   created_at: string;
   edited_at?: string;
+  evidence?: string;
   handle?: string;
   kind?: string;
+  reason?: string;
+  reason_state?: string;
   reply_to_handle?: string;
   reply_to_uid?: string;
   teammate?: string;
