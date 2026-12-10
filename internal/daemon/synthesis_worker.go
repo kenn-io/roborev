@@ -27,7 +27,9 @@ var errSynthesisCanceled = errors.New("synthesis canceled")
 // reviews. It picks one of three branches: all members failed -> failed job
 // without a review (no agent); exactly one member succeeded and the panel has
 // no synthesis instructions -> passthrough that member's output and effective
-// threshold; otherwise -> a single verify+dedupe agent call.
+// threshold; otherwise -> a single verify+dedupe agent call. A local review
+// that some member did not finish lists every reviewer's status, and a failed
+// required member keeps it from passing.
 func (wp *WorkerPool) processSynthesisJob(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 ) {
@@ -61,6 +63,11 @@ func (wp *WorkerPool) processSynthesisJob(
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, err.Error())
 		return
 	}
+	// A required member that failed keeps a local panel from passing, as it
+	// fails a CI panel's commit status. CI keeps the findings verdict because
+	// its commit status already reports the failure.
+	failed, _ := requiredMemberFailures(results)
+	outcome := panelOutcome{results: results, blocked: failed > 0 && !ciPollerJob(job)}
 
 	switch {
 	case len(succeeded) == 0 && !ciPollerJob(job) && allMembersSkipped(results):
@@ -90,24 +97,33 @@ func (wp *WorkerPool) processSynthesisJob(
 		for i := range doc.Findings {
 			doc.Findings[i].Sources = []int{1}
 		}
+		annotateLocalPanelOutcome(job, &doc, outcome)
 		single.StructuredOutput, err = json.Marshal(doc)
 		if err != nil {
 			wp.failSynthesisWithoutReviewContext(ctx, workerID, job, err.Error())
 			return
 		}
 		single.Output = doc.Markdown(job.MinSeverity)
-		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single}, doc, cfg.Check)
+		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, blocked: outcome.blocked}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
 			wp.completeSynthesisDocument(workerID, job, structuredreview.Document{
 				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
-			})
+			}, outcome)
 			return
 		}
 		// Combine and deduplicate via one agent call.
-		wp.synthesizeSucceededResults(ctx, workerID, job, succeeded, neutral, cfg.Instructions, cfg.Check)
+		wp.synthesizeSucceededResults(ctx, workerID, job, succeeded, neutral, cfg.Instructions, cfg.Check, outcome)
 	}
+}
+
+// panelOutcome carries what the whole voting panel did into the synthesized
+// review: every member's result for the reviewer status line, and whether a
+// required member failed.
+type panelOutcome struct {
+	results []reviewpkg.ReviewResult
+	blocked bool
 }
 
 // allMembersSkipped reports whether every member was skipped, for example
@@ -152,6 +168,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 	neutral bool,
 	instructions string,
 	check *ciCheckConfig,
+	outcome panelOutcome,
 ) {
 	// Mirror processJob's quota gate: an agent already in cooldown must fail
 	// over instead of burning another quota-exhausted call. The no-agent
@@ -170,6 +187,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 		// runSynthesisAgent already handled the failure/cancel.
 		return
 	}
+	annotateLocalPanelOutcome(job, &doc, outcome)
 	result, err := synthesisDocumentResult(job, doc)
 	if err != nil {
 		log.Printf("[%s] Error encoding synthesis document for job %d: %v", workerID, job.ID, err)
@@ -179,6 +197,7 @@ func (wp *WorkerPool) synthesizeSucceededResults(
 		review:       result,
 		tokenUsage:   tokenUsage,
 		captureUsage: true,
+		blocked:      outcome.blocked,
 	}, doc, check)
 }
 
@@ -294,6 +313,84 @@ func anyRetainedFindings(succeeded []reviewpkg.ReviewResult) bool {
 	return false
 }
 
+// requiredMemberFailures counts the failed or canceled members that do not set
+// allow_failure. Quota, timeout, and transient outages count as skips instead
+// of failures. CI commit statuses and local synthesis verdicts share this rule.
+func requiredMemberFailures(results []reviewpkg.ReviewResult) (failed, skipped int) {
+	for _, r := range results {
+		if r.AllowFailure || (r.Status != reviewpkg.ResultFailed && r.Status != string(storage.JobStatusCanceled)) {
+			continue
+		}
+		if reviewpkg.IsQuotaFailure(r) || reviewpkg.IsTimeoutCancellation(r) || reviewpkg.IsTransientFailure(r) {
+			skipped++
+		} else {
+			failed++
+		}
+	}
+	return failed, skipped
+}
+
+// reviewerStatusLine names each voting member with what happened to it, so a
+// reviewer that never ran cannot read as a reviewer that found nothing. It
+// returns "" when every member produced a review.
+func reviewerStatusLine(results []reviewpkg.ReviewResult) string {
+	labels := reviewpkg.SynthesisSourceLabels(results)
+	parts := make([]string, len(results))
+	missing := false
+	for i, r := range results {
+		status := "completed"
+		switch {
+		case reviewpkg.IsSubstantiveOutput(r):
+		case r.Skipped || r.Status == reviewpkg.ResultSkipped:
+			status = "skipped"
+		case reviewpkg.IsQuotaFailure(r):
+			status = "skipped (quota)"
+		case reviewpkg.IsTimeoutCancellation(r):
+			status = "skipped (timeout)"
+		case reviewpkg.IsTransientFailure(r):
+			status = "skipped (unavailable)"
+		case r.Status == string(storage.JobStatusCanceled):
+			status = "canceled"
+		case r.Status == reviewpkg.ResultDone:
+			status = "no usable review"
+		default:
+			status = "failed"
+		}
+		if status != "completed" {
+			missing = true
+			if r.AllowFailure {
+				status += ", allowed to fail"
+			}
+		}
+		parts[i] = labels[i] + " " + status
+	}
+	if !missing {
+		return ""
+	}
+	return "**Reviewers:** " + strings.Join(parts, "; ") + "."
+}
+
+// annotateLocalPanelOutcome adds the reviewer status line to a local panel's
+// synthesized document. CI panels are left alone: their PR comment footer
+// lists reviewer status and their commit status reports member failures.
+func annotateLocalPanelOutcome(job *storage.ReviewJob, doc *structuredreview.Document, outcome panelOutcome) {
+	if ciPollerJob(job) {
+		return
+	}
+	line := reviewerStatusLine(outcome.results)
+	if line == "" {
+		return
+	}
+	if outcome.blocked {
+		line += " A required reviewer failed, so this review does not pass."
+	}
+	summary := strings.TrimSpace(doc.Summary)
+	if summary != "" {
+		summary += "\n\n"
+	}
+	doc.Summary = summary + line
+}
+
 // allMembersPassed reports whether every panel member completed successfully
 // with a passing review. A clean panel does not need an extra agent synthesis
 // pass: there are no findings to verify or deduplicate.
@@ -362,6 +459,9 @@ type synthesisResult struct {
 	tokenUsage   sessionTokenUsage
 	captureUsage bool
 	checkerUsage *tokens.Usage
+	// blocked means a required panel member failed, so the review must not
+	// pass whatever its findings say.
+	blocked bool
 }
 
 // completeSynthesisContext stores the synthesis review, guards against the
@@ -388,6 +488,9 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	workerID string, job *storage.ReviewJob, res synthesisResult, tokenUsage *sessionTokenUsage,
 ) {
 	agentName, output := res.review.Agent, res.review.Output
+	if res.blocked && res.review.Verdict == storage.VerdictPass {
+		res.review.Verdict = storage.VerdictFail
+	}
 	completeErr := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
 		Output: output, Verdict: res.review.Verdict, StructuredOutput: res.review.StructuredOutput, MinSeverity: res.review.MinSeverity,
 	})
@@ -724,13 +827,14 @@ func synthesisAgentNameMatches(selectedAgent, configuredAgent string) bool {
 	return agent.CanonicalName(selectedAgent) == agent.CanonicalName(resolvedConfigured.Name())
 }
 
-func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.ReviewJob, doc structuredreview.Document) {
+func (wp *WorkerPool) completeSynthesisDocument(workerID string, job *storage.ReviewJob, doc structuredreview.Document, outcome panelOutcome) {
+	annotateLocalPanelOutcome(job, &doc, outcome)
 	result, err := synthesisDocumentResult(job, doc)
 	if err != nil {
 		wp.failSynthesisWithoutReviewContext(context.Background(), workerID, job, err.Error())
 		return
 	}
-	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result})
+	wp.completeSynthesisContext(workerID, job, synthesisResult{review: result, blocked: outcome.blocked})
 }
 
 func synthesisDocumentResult(job *storage.ReviewJob, doc structuredreview.Document) (reviewpkg.ReviewResult, error) {
