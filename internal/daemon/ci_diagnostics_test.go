@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -23,16 +23,26 @@ type diagnosticTransport func(*http.Request) (*http.Response, error)
 
 func (f diagnosticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func discoveryHTTP503Error(t *testing.T) error {
+// githubReadError returns the error a client read gets from one fixed GitHub
+// response at path.
+func githubReadError(t *testing.T, status int, path string, read func(*ghpkg.Client) error) error {
 	t.Helper()
 	client, err := ghpkg.NewClient("", ghpkg.WithHTTPClient(&http.Client{Transport: diagnosticTransport(func(r *http.Request) (*http.Response, error) {
-		assert.Equal(t, "/orgs/acme/repos", r.URL.Path)
-		return &http.Response{StatusCode: 503, Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"sensitive-provider-text"}`))}, nil
+		assert.Equal(t, path, r.URL.Path)
+		return &http.Response{StatusCode: status, Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"sensitive-provider-text"}`))}, nil
 	})}))
 	require.NoError(t, err)
-	_, readErr := client.ListOwnerRepos(t.Context(), "acme", 100)
+	readErr := read(client)
 	require.Error(t, readErr)
 	return readErr
+}
+
+func discoveryHTTP503Error(t *testing.T) error {
+	t.Helper()
+	return githubReadError(t, 503, "/orgs/acme/repos", func(client *ghpkg.Client) error {
+		_, err := client.ListOwnerRepos(t.Context(), "acme", 100)
+		return err
+	})
 }
 
 func TestCIHealthSafeReadDiagnosticsAndRecovery(t *testing.T) {
@@ -121,35 +131,32 @@ func TestCIHealthRetryableReadRecoveryExpiresAfterWindow(t *testing.T) {
 }
 
 func TestCIHealthPermanentReadFailureHasNoRecovery(t *testing.T) {
-	for name, readErr := range map[string]func(*testing.T) error{
-		"HTTP 404":     func(t *testing.T) error { return listPRsHTTPError(t, 404) },
-		"unclassified": func(*testing.T) error { return errors.New("gh: unavailable") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h, server := newCIHealthHarness(t)
-				h.Cfg.CI.Repos = []string{"acme/api"}
-				err := readErr(t)
-				h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, err }
-				h.Poller.poll(t.Context())
-				health, ci := readCIHealth(t, server)
-				assert.False(t, health.Healthy)
-				assert.False(t, health.Ready)
-				assert.Nil(t, ci.Recovery)
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h, server := newCIHealthHarness(t)
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		readErr := listPRsHTTPError(t, 404)
+		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, readErr }
+		h.Poller.poll(t.Context())
+		health, ci := readCIHealth(t, server)
+		assert.False(t, health.Healthy)
+		assert.False(t, health.Ready)
+		assert.Nil(t, ci.Recovery)
+	})
+}
+
+func TestCIHealthRecoveryCoversOnlyPullRequestListFailures(t *testing.T) {
+	readErr := listPRsHTTPError(t, 503)
+	assert.True(t, recoverableListRead(0, &ciListPRsError{err: readErr}))
+	assert.False(t, recoverableListRead(0, fmt.Errorf("PR #1: %w", readErr)),
+		"a GitHub read failure while processing a pull request can hide other failures")
 }
 
 func listPRsHTTPError(t *testing.T, status int) error {
 	t.Helper()
-	client, err := ghpkg.NewClient("", ghpkg.WithHTTPClient(&http.Client{Transport: diagnosticTransport(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: status, Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"synthetic"}`))}, nil
-	})}))
-	require.NoError(t, err)
-	_, readErr := client.ListOpenPullRequests(t.Context(), "acme/api")
-	require.Error(t, readErr)
-	return readErr
+	return githubReadError(t, status, "/repos/acme/api/pulls", func(client *ghpkg.Client) error {
+		_, err := client.ListOpenPullRequests(t.Context(), "acme/api")
+		return err
+	})
 }
 
 func TestCIHealthSafeDiscoveryDiagnosticsAndRecovery(t *testing.T) {
@@ -161,11 +168,8 @@ func TestCIHealthSafeDiscoveryDiagnosticsAndRecovery(t *testing.T) {
 		h.Poller.poll(t.Context())
 		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 		assert.False(t, health.Healthy)
-		now := time.Now().UTC()
-		assert.Contains(t, health.Components, storage.ComponentHealth{
-			Name: "ci", Healthy: false, Message: "repository discovery failed: list organization repositories: HTTP 503",
-			Recovery: &storage.ComponentRecovery{ObservedAt: now, Deadline: now.Add(15 * time.Minute)},
-		})
+		assert.False(t, health.Ready, "discovery failures alert without a recovery window")
+		assert.Contains(t, health.Components, storage.ComponentHealth{Name: "ci", Healthy: false, Message: "repository discovery failed: list organization repositories: HTTP 503"})
 		require.NotEmpty(t, health.RecentErrors)
 		assert.Contains(t, health.RecentErrors[0].Message, "list organization repositories: HTTP 503")
 		assert.NotContains(t, health.RecentErrors[0].Message, "sensitive-provider-text")

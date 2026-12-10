@@ -41,11 +41,13 @@ func TestGitHubSecondaryCooldownAcrossClients(t *testing.T) {
 		var rate *googlegithub.AbuseRateLimitError
 		require.ErrorAs(t, err, &rate)
 		assert.Equal("list pull requests: rate limit (HTTP 403)", ReadErrorSummary(err))
+		assert.True(IsRecoverableRead(err), "a secondary limit without Retry-After can clear by a later poll")
 		assert.Equal(1, attempts)
 		fresh, err := NewClient(" "+token+" ", WithBaseURL(base), WithHTTPClient(httpClient))
 		require.NoError(t, err)
 		_, err = fresh.ListOpenPullRequests(t.Context(), "acme/other")
 		require.EqualError(t, err, "list pull requests: rate limit cooldown")
+		assert.True(IsRecoverableRead(err), "the cooldown ends before a later poll")
 		err = fresh.SetCommitStatus(t.Context(), "acme/api", "head", "pending", "queued")
 		require.ErrorContains(t, err, "rate limit cooldown")
 		assert.Equal(1, attempts)

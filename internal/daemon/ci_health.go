@@ -13,8 +13,9 @@ import (
 // HealthObservation reports current failures and their recovery evidence from
 // one durable snapshot. Cached review errors preserve history, while delivery
 // and new worker failures affect health immediately, without another poll.
-// Retryable repository reads count as recovering for ciReadRecoveryWindow
-// after they start failing; every other poll failure blocks recovery.
+// Recoverable pull request list failures count as recovering for
+// ciReadRecoveryWindow after they start failing; every other poll failure
+// blocks recovery.
 func (p *CIPoller) HealthObservation() storage.ComponentHealth {
 	// Hold the lock through the storage read so retry dispatch ownership stays
 	// consistent with the durable snapshot used to report recovery.

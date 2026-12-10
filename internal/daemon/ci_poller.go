@@ -202,8 +202,8 @@ type ciPollTarget struct {
 	headSHA  string // retry health belongs to this exact attempt
 }
 
-// ciReadRecoveryWindow is how long a retryable GitHub read failure for a
-// repository or for discovery counts as pending recovery while later polls
+// ciReadRecoveryWindow is how long a recoverable failure to list a
+// repository's pull requests counts as pending recovery while later polls
 // retry it. Measured failure: GitHub's pull request list for one repository
 // timed out on every 30-second attempt for about nine minutes, then recovered
 // without intervention. Fifteen minutes covers that with margin and still
@@ -214,10 +214,18 @@ type ciPollFailure struct {
 	message       string
 	reviewFailure bool      // retained review outcome, not a polling/enqueue/lookup error
 	since         time.Time // first failure of the current unbroken run for this target
-	retryableRead bool      // repository-level GitHub read failure that the next poll retries
+	retryableRead bool      // recoverable pull request list read that the next poll retries
 }
 
-// readRecoveryDeadline returns when a retryable repository read failure stops
+// ciListPRsError marks a repository poll that failed while listing pull
+// requests, before any pull request was processed, so the list read is its only
+// failure. Only this failure can count as pending recovery.
+type ciListPRsError struct{ err error }
+
+func (e *ciListPRsError) Error() string { return "list PRs: " + e.err.Error() }
+func (e *ciListPRsError) Unwrap() error { return e.err }
+
+// readRecoveryDeadline returns when a recoverable pull request list failure stops
 // counting as pending recovery, and whether it still does at now.
 func (f ciPollFailure) readRecoveryDeadline(now time.Time) (time.Time, bool) {
 	deadline := f.since.Add(ciReadRecoveryWindow)
@@ -418,8 +426,8 @@ func (p *CIPoller) HealthCheck() (bool, string) {
 
 // ReadinessCheck reports whether CI can poll for work. Outstanding PR review
 // failures affect HealthCheck until delivery, but do not prevent startup.
-// Retryable repository reads stay ready within ciReadRecoveryWindow so their
-// recovery evidence reaches health consumers.
+// Recoverable pull request list failures stay ready within
+// ciReadRecoveryWindow so their recovery evidence reaches health consumers.
 func (p *CIPoller) ReadinessCheck() (bool, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -481,7 +489,7 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 		message:       message,
 		reviewFailure: reviewFailure,
 		since:         since,
-		retryableRead: prNumber == 0 && ghpkg.IsRetryableRead(err),
+		retryableRead: recoverableListRead(prNumber, err),
 	}
 	if p.errorLog != nil {
 		p.errorLog.LogError("ci", message+"; see daemon log for details", 0)
@@ -585,7 +593,7 @@ func (p *CIPoller) pollRepo(ctx context.Context, ghRepo string, cfg *config.Conf
 	// List open PRs via the GitHub API
 	prs, err := p.callListOpenPRs(ctx, ghRepo)
 	if err != nil {
-		return fmt.Errorf("list PRs: %w", err)
+		return &ciListPRsError{err: err}
 	}
 
 	// Build the open-PR set for the panel lifecycle sweeps below.
@@ -4790,4 +4798,11 @@ func (p *CIPoller) resolveIncludeCosts(ctx context.Context, ghRepo string) bool 
 		}
 	}
 	return config.ResolveCIIncludeCosts(repoCfg, p.cfgGetter.Config())
+}
+
+// recoverableListRead reports whether a repository poll failed only because a
+// recoverable GitHub read of its pull request list failed.
+func recoverableListRead(prNumber int, err error) bool {
+	listErr, ok := errors.AsType[*ciListPRsError](err)
+	return prNumber == 0 && ok && ghpkg.IsRecoverableRead(listErr.err)
 }
