@@ -220,8 +220,18 @@ independent because the user starts each teammate in a separate session.
      -m '<at least 40 characters of evidence>' --agent
    ```
 
-   Use `--refute` the same way, or `--reply` when unsure. If a typed reply
-   fails, stop and report the error.
+   For refutations on roborev-published issues, pass `--reason` via
+   `roborev kata comment` so summary and insights count reasons accurately
+   (`false-positive`, `spurious`, or `risk-accepted`):
+
+   ```bash
+   roborev kata comment '<job-id|issue>' --teammate=facts-codex \
+     --refute '<root handle>' \
+     --reason <false-positive|spurious|risk-accepted> \
+     -m '<at least 40 characters of evidence>'
+   ```
+
+   Use `--reply` when unsure. If a typed reply fails, stop and report the error.
 5. Lead reads each thread with
    `kata --teammate=lead show '<issue>' --thread '<root handle>' --json`; while
    `comments_truncated` is true, repeat with `--since` set to the `handle` of

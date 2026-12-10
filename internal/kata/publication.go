@@ -52,9 +52,12 @@ type FindingReply struct {
 	Author        string     `json:"author"`
 	Teammate      string     `json:"teammate,omitempty"`
 	Kind          string     `json:"kind,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	ReasonState   string     `json:"reason_state,omitempty"`
 	ReplyToUID    string     `json:"reply_to_uid,omitempty"`
 	ReplyToHandle string     `json:"reply_to_handle,omitempty"`
 	Body          string     `json:"body"`
+	Evidence      string     `json:"evidence,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	EditedAt      *time.Time `json:"edited_at,omitempty"`
 	Backlinks     []string   `json:"backlinks,omitempty"`
@@ -620,12 +623,14 @@ func toFindingReply(c gen.CommentOut, byUID map[string]gen.CommentOut) FindingRe
 			replyToHandle = derefStr(parent.Handle)
 		}
 	}
-	return FindingReply{
+	kind := derefStr(c.ReplyKind)
+	decoded := DecodeCommentBody(kind, c.Body)
+	reply := FindingReply{
 		UID:           c.UID,
 		Handle:        derefStr(c.Handle),
 		Author:        c.Author,
 		Teammate:      derefStr(c.Teammate),
-		Kind:          derefStr(c.ReplyKind),
+		Kind:          kind,
 		ReplyToUID:    replyToUID,
 		ReplyToHandle: replyToHandle,
 		Body:          c.Body,
@@ -633,6 +638,15 @@ func toFindingReply(c gen.CommentOut, byUID map[string]gen.CommentOut) FindingRe
 		EditedAt:      c.EditedAt,
 		Backlinks:     collectBacklinkHandles(c.Backlinks),
 	}
+	switch decoded.ReasonState {
+	case ReasonStateExplicit:
+		reply.Reason = decoded.Reason
+		reply.ReasonState = ReasonStateExplicit
+		reply.Evidence = decoded.Evidence
+	case ReasonStateInvalid:
+		reply.ReasonState = ReasonStateInvalid
+	}
+	return reply
 }
 
 func collectBacklinkHandles(links []gen.CommentLink) []string {

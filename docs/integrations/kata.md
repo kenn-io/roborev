@@ -204,7 +204,8 @@ Use the `roborev kata` commands to inspect, resume, and reply to findings:
 ```bash
 roborev kata show 42
 roborev kata create 42
-roborev kata comment 42 --refute 1 -m 'Session middleware checks nil in middleware.go:24 before auth.go:42 runs.'
+roborev kata comment 42 --refute 1 --reason false-positive \
+  -m 'Session middleware checks nil in middleware.go:24 before auth.go:42 runs.'
 ```
 
 - `roborev kata show <job|issue>` is strictly read-only and never creates issues
@@ -220,10 +221,16 @@ roborev kata comment 42 --refute 1 -m 'Session middleware checks nil in middlewa
     issue author left an unmarked top-level comment.
 - `roborev kata comment <job|issue>` sends a typed reply (`--reply`,
     `--confirm`, `--refute`, or `--supersede`) targeting a 1-based finding
-    number, exact comment UID, or exact `c:<handle>`. Rerunning the exact same
-    command within Kata's seven-day deduplication window replays safely without
-    creating a duplicate. Pass `--force` to send a second reply of the same kind
-    under the same actor and teammate.
+    number, exact comment UID, or exact `c:<handle>`. For `--refute`, pass
+    `--reason false-positive`, `--reason spurious`, or `--reason risk-accepted`
+    to classify the refutation beside its evidence; omitted reasons and older
+    replies remain unspecified. The reason marker is stored in the reply body
+    and does not count toward Kata's 40-character normalized Unicode evidence
+    minimum. Rerunning the exact same command within Kata's seven-day
+    deduplication window replays safely without creating a duplicate. Pass
+    `--force` to send a second reply of the same kind under the same actor and
+    teammate, or `--teammate <name>` to override `[integrations.kata].teammate`
+    for this reply (for example, in a multi-teammate swarm).
 
 When `[integrations.kata]` is enabled, subsequent `roborev fix` (single, batch,
 and `--plan`), background daemon fixes, `roborev refine`, and later local

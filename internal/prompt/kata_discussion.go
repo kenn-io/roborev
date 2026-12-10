@@ -95,12 +95,21 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 				}
 				fmt.Fprintf(&b, " [in reply to %s]", parent)
 			}
+			if reply.ReasonState == kata.ReasonStateExplicit && reply.Reason != "" {
+				fmt.Fprintf(&b, " [%s]", sanitizePromptLabel(reply.Reason))
+			} else if reply.ReasonState == kata.ReasonStateInvalid {
+				b.WriteString(" [invalid reason]")
+			}
 			if reply.EditedAt != nil {
 				b.WriteString(" [edited]")
 			}
+			body := reply.Body
+			if reply.ReasonState == kata.ReasonStateExplicit {
+				body = reply.Evidence
+			}
 			// Quote the body so untrusted Kata content cannot forge markdown
 			// headings or prompt instructions.
-			fmt.Fprintf(&b, ": %q\n", reply.Body)
+			fmt.Fprintf(&b, ": %q\n", body)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

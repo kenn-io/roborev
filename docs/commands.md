@@ -1270,9 +1270,11 @@ review's configured threshold.
     quoted finding and review UUID in their stored prompt. Old unbound, stale,
     failed, canceled, malformed and ambiguous assessments do not label findings.
     The latest valid assessment wins. Comments never create labels.
+
 - **Superseded**: Superseded findings remain visible but do not enter the
     labeled denominator. Labeled is confirmed plus refuted; unlabeled is
     separate.
+
 - **Confirmed rate**: Confirmed / labeled, meaning the share of labeled
     rebuttals where the agent stood by its finding. A zero denominator is
     unavailable. `--min-samples` governs only this rate. Fewer than
@@ -1280,19 +1282,45 @@ review's configured threshold.
     preserving every underlying count. This display threshold is adapted from
     [lever's five-example evidence rule](https://github.com/github/lever/blob/f859d0a/automations/precision-review/improver-prompt.md).
     It does not limit reads or agent execution.
+
 - **Review resolution**: Distinct closed failing reviews / distinct failing
     reviews contributing to the cell. Each review counts once per cell. Severity
     cells can overlap: a review with several severities counts in each of its
     cells, so cell counts do not add up to the total. Resolution is not governed
     by `--min-samples`; its percentage is always shown with its closed/failing
     counts. Closure never turns a finding into a confirmed or refuted label.
+
 - **Coverage**: Structured / logical reviews, labeled / total findings,
     `eligible_findings` (structured findings from local standalone reviews
     eligible for rebuttal labeling, without promising every stored session can
-    still be resumed), and rejected rebuttal coverage. Invalid rebuttals include
+    still be resumed), rejected rebuttal coverage (invalid rebuttals include
     failed or canceled assessments, malformed selection headers or assessment
     evidence, and sibling-repo sync drift; unmatched or ambiguous rebuttals are
-    counted separately.
+    counted separately), and Kata reply coverage (`kata`).
+
+- **Refute reasons**: The additive `refute_reasons` block in `total` and each
+    row partitions effective refuted findings into:
+
+    - `false_positive`: the claimed failure cannot happen in the supported path.
+    - `spurious`: the observation is real but has no relevant user consequence.
+    - `risk_accepted`: a real risk remains because fixing it costs more than
+        leaving it (a tradeoff, not technical invalidity).
+    - `unspecified`: unmarked Kata refutes, conflicting Kata refute reasons, and
+        rebuttal refutes. Never inferred as `false_positive`.
+
+    Reason coverage also reports `absent`, `invalid`, and `conflicting` counts.
+    When `[integrations.kata] enabled = true`, local summary and insights reads
+    enrich published failing local reviews from Kata within a shared two-second
+    budget and at most two concurrent reads (without retries). Only direct typed
+    assertions on a verified finding root vote; the newest assertion per author
+    and teammate as of the snapshot cutoff is checked before qualification so an
+    invalid edit cannot revive an older decision or fall back to a local
+    rebuttal. Mixed kinds become unlabeled (`conflicting`), while unanimous
+    refutes with differing or missing reasons remain refuted with `unspecified`
+    reason and `conflicting` coverage. Unavailable, unauthenticated, incomplete,
+    stale, or unmapped Kata reads preserve local rebuttal outcomes; when Kata is
+    disabled or the caller is remote, `kata` is omitted and no Kata requests are
+    made.
 
 Agent and model groups describe the logical parent's configuration, including
 panels that passed through one member's output. Arm groups use experiment ID,
@@ -2133,14 +2161,14 @@ roborev kata show 42                              # Read-only view of findings a
 roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
 roborev kata create 42                            # Publish or resume within the 7-day window
 roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
-roborev kata comment 42 --refute c:000001 -m 'Guarded in middleware.go:24 before handler runs.'
+roborev kata comment 42 --refute c:000001 --reason false-positive -m 'Guarded in middleware.go:24 before handler runs.'
 ```
 
 | Subcommand | Description |
 |------------|-------------|
 | `kata show <job\|issue>` | Read-only inspection of issue status, finding roots, and attributed replies (`--issue`, `--json`) |
 | `kata create <job>` | Publish or resume finding comments for an eligible failing review matching a configured `findings` hook (`--json`) |
-| `kata comment <job\|issue>` | Send a typed `--reply`, `--confirm`, `--refute`, or `--supersede` targeting a 1-based finding number, comment UID, or `c:<handle>` (`-m`, `--issue`, `--force`, `--json`) |
+| `kata comment <job\|issue>` | Send a typed `--reply`, `--confirm`, `--refute`, or `--supersede` targeting a 1-based finding number, comment UID, or `c:<handle>` (`-m`, `--reason`, `--teammate`, `--issue`, `--force`, `--json`) |
 
 See:
 [Kata Integration](/docs/integrations/kata/#individual-finding-comments-and-typed-replies)
