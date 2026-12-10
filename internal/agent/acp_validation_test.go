@@ -490,3 +490,30 @@ func TestSessionUpdateKeepsOneMessageUnbrokenAroundToolCall(t *testing.T) {
 
 	assert.Equal(t, `{"summary":"all good"}`, client.resultString())
 }
+
+func TestSessionUpdateStartsNewResultLineOnNewMessageID(t *testing.T) {
+	t.Parallel()
+
+	client := &acpClient{
+		agent:     &ACPAgent{SessionID: "sess-1"},
+		sessionID: "sess-1",
+		result:    &bytes.Buffer{},
+	}
+	for _, chunk := range []struct{ id, text string }{
+		{"6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f", "I'll check the tests."},
+		{"0b8e4d2c-5a9f-4e3b-8c1d-7f6a5b4c3d2e", `{"summary":"ok"}`},
+	} {
+		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{
+			SessionId: "sess-1",
+			Update: acp.SessionUpdate{
+				AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+					Content:       acp.TextBlock(chunk.text),
+					MessageId:     &chunk.id,
+					SessionUpdate: "agent_message_chunk",
+				},
+			},
+		}))
+	}
+
+	assert.Equal(t, "I'll check the tests.\n{\"summary\":\"ok\"}", client.resultString())
+}

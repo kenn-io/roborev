@@ -118,17 +118,20 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 				}
 				c.liveLogNeedNL = text != "" && !strings.HasSuffix(text, "\n")
 			}
-			if c.resultNeedNL && text != "" {
-				sameMessage := messageID != "" && messageID == c.resultMessageID
-				if !sameMessage && c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
+			if text != "" {
+				// Message IDs, when both chunks have one, decide the boundary;
+				// otherwise a tool call marks it.
+				newMessage := c.resultNeedNL
+				if messageID != "" && c.resultMessageID != "" {
+					newMessage = messageID != c.resultMessageID
+				}
+				if newMessage && c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
 					c.result.WriteByte('\n')
 				}
 				c.resultNeedNL = false
-			}
-			c.result.WriteString(text)
-			if text != "" {
 				c.resultMessageID = messageID
 			}
+			c.result.WriteString(text)
 		}
 	case params.Update.ToolCall != nil:
 		c.resultNeedNL = true
