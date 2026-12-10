@@ -61,13 +61,14 @@ type ParseMarkdownOptions struct {
 //
 // It recognizes three forms:
 //
-//   - The output of Document.Markdown, or the older rendering that also
-//     stated a pass or fail "**Agent assessment:**" line. The result is
-//     accepted only when rendering it again reproduces the input, so
-//     conversion never changes the review's text. A summary that itself ends like rendered structure
+//   - The output of Document.Markdown. The result is accepted only when
+//     rendering it again reproduces the input, so conversion never changes
+//     the review's text. A summary that itself ends like rendered structure
 //     can still convert to a different document or be refused: a final
-//     "**Agent assessment:**" line after other summary text is read as the
-//     verdict.
+//     "**Agent assessment:** Unable to review" line after other summary text
+//     is read as the verdict. A pass or fail "**Agent assessment:**" line,
+//     which older versions rendered, stays in the summary because
+//     Document.Markdown no longer renders one.
 //   - The findings list older review prompts asked for: a "## Review Findings"
 //     heading, one group of Severity, Location, Problem, and Fix bullets per
 //     finding, and a "## Summary" section.
@@ -75,9 +76,8 @@ type ParseMarkdownOptions struct {
 //     text is the summary.
 //
 // The result uses the current [SchemaVersion]. Its findings have no kind or
-// confidence and keep their free-text locations. The older forms never stated
-// the agent's own verdict, so their documents have none; only a rendered
-// "Agent assessment" line sets one.
+// confidence and keep their free-text locations. Its only verdict is an
+// unable-to-review one read from a rendered "Agent assessment" line.
 func ParseMarkdown(markdown string, opts ParseMarkdownOptions) (Document, error) {
 	text := strings.TrimSpace(strings.ReplaceAll(markdown, "\r\n", "\n"))
 	if text == "" {
@@ -121,12 +121,10 @@ const (
 	renderedNoIssues   = "No issues found."
 )
 
-// parseRenderedMarkdown reads the output of Document.Markdown or the older
-// rendering with a pass or fail agent verdict. Summary, problem, and fix are
-// free text that may itself look like structure, so the parse is only a
-// candidate: it is accepted when storedMarkdown reproduces the input exactly.
-// storedMarkdown matches Document.Markdown whenever the parsed document has
-// no pass or fail verdict, so it covers both forms.
+// parseRenderedMarkdown reads the output of Document.Markdown. Summary,
+// problem, and fix are free text that may itself look like structure, so the
+// parse is only a candidate: it is accepted when rendering it reproduces the
+// input exactly.
 func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOptions) (Document, *MarkdownRefusal) {
 	var first *MarkdownRefusal
 	for _, findingsAt := range renderedFindingsCandidates(lines) {
@@ -137,7 +135,7 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 			}
 			continue
 		}
-		if strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
+		if strings.TrimSpace(doc.Markdown(minSeverity)) == text {
 			return doc, nil
 		}
 	}
@@ -179,14 +177,18 @@ func parseRenderedCandidate(lines []string, findingsAt int, opts ParseMarkdownOp
 	doc := Document{SchemaVersion: SchemaVersion, Findings: []Finding{}}
 	// A header that is only an assessment line is summary text: a document
 	// with a verdict always has a non-empty summary rendered above that line.
+	// A pass or fail line stays summary text, since reading it as the verdict
+	// would drop it from the rendered review.
 	if len(header) > 1 {
 		if label, ok := strings.CutPrefix(header[len(header)-1], renderedAssessment); ok {
 			verdict, known := verdictFromLabel(label)
 			if !known {
 				return Document{}, "", refuse(RefusalUnrecognizedContent, "unknown agent assessment %q", label)
 			}
-			doc.Verdict = verdict
-			header = trimBlankLines(header[:len(header)-1])
+			if verdict == VerdictUnableToReview {
+				doc.Verdict = verdict
+				header = trimBlankLines(header[:len(header)-1])
+			}
 		}
 	}
 	doc.Summary = strings.TrimSpace(strings.Join(header, "\n"))
