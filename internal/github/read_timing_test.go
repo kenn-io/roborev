@@ -40,7 +40,6 @@ func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
 			name: "no headers",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
-				panic(http.ErrAbortHandler)
 			},
 			want: "GitHub GET /api/v3/repos/acme/api/pulls: no response after 30s: timeout",
 		},
@@ -80,7 +79,7 @@ func TestGitHubReadTimingStaysQuietWithoutFailure(t *testing.T) {
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if tc.cancel {
 						<-r.Context().Done()
-						panic(http.ErrAbortHandler)
+						return
 					}
 					_, err := w.Write([]byte(`[{"number":1}]`))
 					assert.NoError(t, err)
