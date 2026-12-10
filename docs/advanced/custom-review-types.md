@@ -281,9 +281,9 @@ The agent's `pass` or `fail` verdict is recorded but not shown in the review,
 and it does not change the outcome: the findings and the severity threshold
 decide pass or fail. The exception is `unable_to_review`, which means the agent
 could not assess the change at all. Roborev treats that as an agent failure, so
-normal retry and backup-agent failover apply instead of recording a clean pass. A `fail` verdict
-with no findings is rejected the same way, because the agent has not said what
-is wrong.
+normal retry and backup-agent failover apply instead of recording a clean pass.
+A `fail` verdict with no findings is rejected the same way, because the agent
+has not said what is wrong.
 
 | Agent verdict | Findings | Review outcome |
 |---------------|----------|----------------|
