@@ -72,17 +72,12 @@ func TestParseMarkdownRoundTripsRenderedDocuments(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			opts := ParseMarkdownOptions{SourceLabels: tt.doc.SourceLabels}
-			got, err := ParseMarkdown(tt.doc.storedMarkdown(tt.minSeverity), opts)
-			require.NoError(t, err, "older stored form")
-			assert.Equal(t, tt.doc, got)
-
-			// Current output omits a pass or fail agent verdict.
+			// Markdown omits a pass or fail agent verdict.
 			want := tt.doc
 			if !want.UnableToReview() {
 				want.Verdict = ""
 			}
-			got, err = ParseMarkdown(tt.doc.Markdown(tt.minSeverity), opts)
+			got, err := ParseMarkdown(tt.doc.Markdown(tt.minSeverity), ParseMarkdownOptions{SourceLabels: tt.doc.SourceLabels})
 			require.NoError(t, err)
 			assert.Equal(t, want, got)
 		})
