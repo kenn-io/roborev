@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 )
 
 func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
@@ -121,6 +123,7 @@ func TestStopReasonNamesPassedDeadlineAsTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		ctxErr     error
+		future     bool
 		err        error
 		want       string
 		wantLogged bool
@@ -131,16 +134,45 @@ func TestStopReasonNamesPassedDeadlineAsTimeout(t *testing.T) {
 			want: "timeout", wantLogged: true,
 		},
 		{
+			name: "client timer cancels while waiting for connection",
+			err:  errors.New("net/http: request canceled while waiting for connection"),
+			want: "timeout", wantLogged: true,
+		},
+		{
+			name: "protocol error keeps its reason",
+			err:  http2.StreamError{Code: http2.ErrCodeProtocol},
+			want: "invalid response", wantLogged: true,
+		},
+		{
+			name: "bad gzip header keeps its reason",
+			err:  gzip.ErrHeader,
+			want: "invalid response", wantLogged: true,
+		},
+		{
 			name: "named error keeps its reason",
 			err:  io.ErrUnexpectedEOF,
 			want: "network interruption", wantLogged: true,
 		},
+		{
+			name: "future deadline keeps cancel as invalid response", future: true,
+			err:  errors.New("net/http: request canceled"),
+			want: "invalid response", wantLogged: true,
+		},
+		{
+			name: "expired context names any error timeout", ctxErr: context.DeadlineExceeded,
+			err:  io.ErrUnexpectedEOF,
+			want: "timeout", wantLogged: true,
+		},
 		{name: "caller cancel stays unlogged", ctxErr: context.Canceled, err: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			deadline := time.Now().Add(-time.Second)
+			if tc.future {
+				deadline = time.Now().Add(time.Hour)
+			}
 			ctx := deadlineContext{
-				Context:  context.Background(),
-				deadline: time.Now().Add(-time.Second),
+				Context:  t.Context(),
+				deadline: deadline,
 				err:      tc.ctxErr,
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/", nil)
