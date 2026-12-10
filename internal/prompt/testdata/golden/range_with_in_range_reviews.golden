@@ -67,8 +67,6 @@ Found bug: missing null check in handler
 
 Verdict: FAIL
 
-**Agent assessment:** Fail
-
 ## Findings
 
 ### 1. Medium
@@ -86,8 +84,6 @@ Verdict: FAIL
 No issues found.
 
 Verdict: PASS
-
-**Agent assessment:** Pass
 
 No issues found.
 

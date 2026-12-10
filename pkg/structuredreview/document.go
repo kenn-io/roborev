@@ -744,8 +744,8 @@ func (r Document) UnableToReview() bool {
 
 // Passed reports whether no finding reaches minSeverity. Findings below the
 // threshold are kept in the document and rendered, but do not fail the review.
-// The agent's own verdict is recorded and rendered but does not change the
-// outcome; the findings are the source of truth. Legacy documents return their
+// The agent's own verdict is recorded but does not change the outcome; the
+// findings are the source of truth. Legacy documents return their
 // recorded outcome; an unknown historical outcome returns false.
 func (r Document) Passed(minSeverity string) bool {
 	if r.Legacy != nil {
@@ -789,20 +789,31 @@ func FoldLabel(nits, unlikely int) string {
 
 // Markdown renders the summary and every finding. When minSeverity is set and
 // no finding reaches it, the rendering says so before listing the findings so
-// a reader can see why the review passed without losing the content.
-func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false) }
+// a reader can see why the review passed without losing the content. The
+// agent's pass or fail verdict is left out, since roborev decides the outcome
+// from the findings and the two can disagree; an unable-to-review verdict is
+// shown because it explains why there are no findings.
+func (r Document) Markdown(minSeverity string) string { return r.markdown(minSeverity, false, false) }
 
 // FoldedMarkdown hides nits and unlikely findings while preserving their numbers.
-func (r Document) FoldedMarkdown(minSeverity string) string { return r.markdown(minSeverity, true) }
+func (r Document) FoldedMarkdown(minSeverity string) string {
+	return r.markdown(minSeverity, true, false)
+}
 
-func (r Document) markdown(minSeverity string, fold bool) string {
+// storedMarkdown renders the form older roborev versions stored, which also
+// stated a pass or fail agent verdict.
+func (r Document) storedMarkdown(minSeverity string) string {
+	return r.markdown(minSeverity, false, true)
+}
+
+func (r Document) markdown(minSeverity string, fold, agentVerdict bool) string {
 	if r.Legacy != nil {
 		return "**Unstructured historical review.** Finding counts are unavailable.\n\n" + r.Legacy.Markdown
 	}
 	var out strings.Builder
 	out.WriteString("## Summary\n\n")
 	out.WriteString(strings.TrimSpace(r.Summary))
-	if r.Verdict != "" {
+	if r.UnableToReview() || (agentVerdict && r.Verdict != "") {
 		fmt.Fprintf(&out, "\n\n**Agent assessment:** %s", verdictLabel(r.Verdict))
 	}
 	if r.UnableToReview() {

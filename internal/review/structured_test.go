@@ -76,7 +76,8 @@ func TestStructuredReviewVersionTwoCarriesVerdict(t *testing.T) {
 	assert.Equal(t, "fail", decoded.Verdict)
 	assert.True(t, decoded.Passed("medium"),
 		"the agent verdict is informational; findings decide the outcome")
-	assert.Contains(t, decoded.Markdown("medium"), "**Agent assessment:** Fail")
+	assert.NotContains(t, decoded.Markdown("medium"), "Agent assessment",
+		"a pass or fail agent verdict would contradict roborev's outcome")
 	assert.False(t, decoded.UnableToReview())
 }
 

@@ -155,7 +155,7 @@ func TestRunAgentReviewTreatsUnableToReviewAsFailure(t *testing.T) {
 	require.ErrorContains(t, err, "truncated before any code appeared")
 }
 
-func TestRunAgentReviewRendersAgentVerdict(t *testing.T) {
+func TestRunAgentReviewLeavesAgentVerdictOutOfOutput(t *testing.T) {
 	a := &structuredBatchAgent{
 		name: "structured",
 		result: jsontext.Value(`{
@@ -172,7 +172,7 @@ func TestRunAgentReviewRendersAgentVerdict(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, storage.VerdictPass, got.Verdict)
-	assert.Contains(t, got.Output, "**Agent assessment:** Pass")
+	assert.NotContains(t, got.Output, "Agent assessment")
 	assert.Contains(t, got.Output, "No issues found.")
 }
 

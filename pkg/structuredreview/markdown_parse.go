@@ -134,7 +134,8 @@ func parseRenderedMarkdown(text string, lines []string, opts ParseMarkdownOption
 			}
 			continue
 		}
-		if strings.TrimSpace(doc.Markdown(minSeverity)) == text {
+		if strings.TrimSpace(doc.Markdown(minSeverity)) == text ||
+			strings.TrimSpace(doc.storedMarkdown(minSeverity)) == text {
 			return doc, nil
 		}
 	}
