@@ -58,6 +58,7 @@ func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
 				_, err = client.ListOpenPullRequests(t.Context(), "acme/api")
 				require.Error(t, err)
 				assert.Contains(t, diagnostics.String(), tc.want)
+				assert.NotContains(t, diagnostics.String(), "invalid response", "a client timeout must be named as one")
 			})
 		})
 	}
