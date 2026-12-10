@@ -460,3 +460,33 @@ func TestSessionUpdateStartsNewResultLineAfterToolCall(t *testing.T) {
 
 	assert.Equal(t, "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}", client.resultString())
 }
+
+func TestSessionUpdateKeepsOneMessageUnbrokenAroundToolCall(t *testing.T) {
+	t.Parallel()
+
+	client := &acpClient{
+		agent:     &ACPAgent{SessionID: "sess-1"},
+		sessionID: "sess-1",
+		result:    &bytes.Buffer{},
+	}
+	messageID := "6f1c2a9e-3b7d-4c1a-9e2f-8a5b4c3d2e1f"
+	message := func(text string) acp.SessionUpdate {
+		return acp.SessionUpdate{
+			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+				Content:       acp.TextBlock(text),
+				MessageId:     &messageID,
+				SessionUpdate: "agent_message_chunk",
+			},
+		}
+	}
+
+	for _, update := range []acp.SessionUpdate{
+		message(`{"summary":"all `),
+		acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go"),
+		message(`good"}`),
+	} {
+		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
+	}
+
+	assert.Equal(t, `{"summary":"all good"}`, client.resultString())
+}

@@ -107,6 +107,10 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 	switch {
 	case params.Update.AgentMessageChunk != nil:
 		if params.Update.AgentMessageChunk.Content.Text != nil {
+			messageID := ""
+			if id := params.Update.AgentMessageChunk.MessageId; id != nil {
+				messageID = *id
+			}
 			text := params.Update.AgentMessageChunk.Content.Text.Text
 			if c.output != nil {
 				if _, err := c.output.Write([]byte(text)); err != nil {
@@ -115,12 +119,16 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 				c.liveLogNeedNL = text != "" && !strings.HasSuffix(text, "\n")
 			}
 			if c.resultNeedNL && text != "" {
-				if c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
+				sameMessage := messageID != "" && messageID == c.resultMessageID
+				if !sameMessage && c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
 					c.result.WriteByte('\n')
 				}
 				c.resultNeedNL = false
 			}
 			c.result.WriteString(text)
+			if text != "" {
+				c.resultMessageID = messageID
+			}
 		}
 	case params.Update.ToolCall != nil:
 		c.resultNeedNL = true
