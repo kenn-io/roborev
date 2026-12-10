@@ -82,6 +82,7 @@ type acpClient struct {
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
+	resultNeedNL        bool // true when a tool call ended the previous agent message
 	liveLogNeedNL       bool // true when the last live-log write did not end a line
 	sessionID           string
 	repoRoot            string

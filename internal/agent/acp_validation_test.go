@@ -429,3 +429,34 @@ func TestSessionUpdateSeparatesToolLineFromPriorText(t *testing.T) {
 	assert.NotContains(t, got, "commentary[tool]")
 	assert.Equal(t, "commentary", client.result.String())
 }
+
+func TestSessionUpdateStartsNewResultLineAfterToolCall(t *testing.T) {
+	t.Parallel()
+
+	client := &acpClient{
+		agent:     &ACPAgent{SessionID: "sess-1"},
+		sessionID: "sess-1",
+		result:    &bytes.Buffer{},
+	}
+	message := func(text string) acp.SessionUpdate {
+		return acp.SessionUpdate{
+			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+				Content:       acp.TextBlock(text),
+				SessionUpdate: "agent_message_chunk",
+			},
+		}
+	}
+
+	for _, update := range []acp.SessionUpdate{
+		message("I'll check the commit against its callers "),
+		message("and tests in the repository."),
+		acp.StartReadToolCall(acp.ToolCallId("call-1"), "Read main.go", "internal/example/main.go"),
+		acp.StartReadToolCall(acp.ToolCallId("call-2"), "Read main_test.go", "internal/example/main_test.go"),
+		message(`{"summary":`),
+		message(`"ok"}`),
+	} {
+		require.NoError(t, client.SessionUpdate(t.Context(), acp.SessionNotification{SessionId: "sess-1", Update: update}))
+	}
+
+	assert.Equal(t, "I'll check the commit against its callers and tests in the repository.\n{\"summary\":\"ok\"}", client.resultString())
+}

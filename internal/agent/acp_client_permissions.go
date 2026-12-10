@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -113,9 +114,16 @@ func (c *acpClient) SessionUpdate(ctx context.Context, params acp.SessionNotific
 				}
 				c.liveLogNeedNL = text != "" && !strings.HasSuffix(text, "\n")
 			}
+			if c.resultNeedNL && text != "" {
+				if c.result.Len() > 0 && !bytes.HasSuffix(c.result.Bytes(), []byte("\n")) {
+					c.result.WriteByte('\n')
+				}
+				c.resultNeedNL = false
+			}
 			c.result.WriteString(text)
 		}
 	case params.Update.ToolCall != nil:
+		c.resultNeedNL = true
 		return c.writeLiveLogLocked(formatACPToolCall(params.Update.ToolCall))
 	case params.Update.ToolCallUpdate != nil:
 		return c.writeLiveLogLocked(formatACPToolCallUpdate(params.Update.ToolCallUpdate))
