@@ -74,9 +74,8 @@ type readFailure struct {
 	operation string
 	detail    string
 	err       error
-	// retryable failures are retried at once; recoverable ones may succeed on a
-	// later poll, which also covers secondary rate limits and their cooldown.
-	retryable   bool
+	// recoverable failures may succeed on a later poll, including secondary rate
+	// limits and their cooldown, which are not retried at once.
 	recoverable bool
 }
 
@@ -122,12 +121,12 @@ func readGitHub[T any](ctx context.Context, operation string, read func() (T, *g
 		_, secondaryLimit := errors.AsType[*googlegithub.AbuseRateLimitError](err)
 		failure := &readFailure{
 			operation: operation, detail: readFailureDetail(err, resp), err: err,
-			retryable: retryable, recoverable: retryable || secondaryLimit || errors.Is(err, errSecondaryCooldown),
+			recoverable: retryable || secondaryLimit || errors.Is(err, errSecondaryCooldown),
 		}
 		if ctx.Err() != nil {
 			return zero, backoff.Permanent(&readFailure{operation: operation, detail: readFailureDetail(ctx.Err(), nil), err: ctx.Err()})
 		}
-		if !failure.retryable {
+		if !retryable {
 			return zero, backoff.Permanent(failure)
 		}
 		if delay, ok := readRetryAfter(err, resp); ok {

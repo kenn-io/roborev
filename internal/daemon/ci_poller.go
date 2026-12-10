@@ -481,15 +481,18 @@ func (p *CIPoller) recordCIResult(repo string, prNumber int, headSHA string, err
 	if detail := ghpkg.ReadErrorSummary(err); detail != "" {
 		message += ": " + detail
 	}
-	since := time.Now().UTC()
+	since, retryableRead := time.Now().UTC(), recoverableListRead(err)
 	if exists {
-		since = previous.since
+		// An earlier failure in this unbroken run that was not a recoverable list
+		// read is still unconfirmed, so it keeps blocking recovery until a
+		// successful poll clears the run.
+		since, retryableRead = previous.since, retryableRead && previous.retryableRead
 	}
 	p.pollErrors[target] = ciPollFailure{
 		message:       message,
 		reviewFailure: reviewFailure,
 		since:         since,
-		retryableRead: recoverableListRead(prNumber, err),
+		retryableRead: retryableRead,
 	}
 	if p.errorLog != nil {
 		p.errorLog.LogError("ci", message+"; see daemon log for details", 0)
@@ -4802,7 +4805,7 @@ func (p *CIPoller) resolveIncludeCosts(ctx context.Context, ghRepo string) bool 
 
 // recoverableListRead reports whether a repository poll failed only because a
 // recoverable GitHub read of its pull request list failed.
-func recoverableListRead(prNumber int, err error) bool {
+func recoverableListRead(err error) bool {
 	listErr, ok := errors.AsType[*ciListPRsError](err)
-	return prNumber == 0 && ok && ghpkg.IsRecoverableRead(listErr.err)
+	return ok && ghpkg.IsRecoverableRead(listErr.err)
 }

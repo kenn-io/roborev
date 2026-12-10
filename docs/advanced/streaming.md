@@ -112,11 +112,12 @@ poll without discovery or repository polling errors. When a repository poll
 fails only because listing its pull requests hit a recoverable GitHub error
 (timeout, connection interruption, rate limit including secondary limits, or
 HTTP 5xx), that failure does not block `ready` for its first 15 minutes; a later
-failure of the same list keeps its original start time. Discovery failures and
-failures while processing pull requests block `ready` at once. Outstanding
-review failures keep `healthy` false while their retries run, but do not prevent
-`ready` from becoming true. Deployment checks may use `ready`; availability
-monitoring must use `healthy`.
+failure of the same list keeps its original start time. If the repository had
+another kind of failure first, recovery waits for a successful poll. Discovery
+failures and failures while processing pull requests block `ready` at once.
+Outstanding review failures keep `healthy` false while their retries run, but do
+not prevent `ready` from becoming true. Deployment checks may use `ready`;
+availability monitoring must use `healthy`.
 
 A missing cost usage source makes `healthy` false, but does not block `ready` or
 suppress CI recovery information. Reviews can run without cost accounting.

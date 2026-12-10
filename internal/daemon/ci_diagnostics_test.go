@@ -144,10 +144,24 @@ func TestCIHealthPermanentReadFailureHasNoRecovery(t *testing.T) {
 	})
 }
 
+func TestCIHealthEarlierFailureBlocksLaterListRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, server := newCIHealthHarness(t)
+		h.Cfg.CI.Repos = []string{"acme/api"}
+		readErr := listPRsHTTPError(t, 404)
+		h.Poller.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) { return nil, readErr }
+		h.Poller.poll(t.Context())
+		readErr = listPRsHTTPError(t, 503)
+		h.Poller.poll(t.Context())
+		health, ci := readCIHealth(t, server)
+		assert.False(t, health.Ready)
+		assert.Nil(t, ci.Recovery, "the unconfirmed 404 still needs attention")
+	})
+}
+
 func TestCIHealthRecoveryCoversOnlyPullRequestListFailures(t *testing.T) {
 	readErr := listPRsHTTPError(t, 503)
-	assert.True(t, recoverableListRead(0, &ciListPRsError{err: readErr}))
-	assert.False(t, recoverableListRead(0, fmt.Errorf("PR #1: %w", readErr)),
+	assert.False(t, recoverableListRead(fmt.Errorf("PR #1: %w", readErr)),
 		"a GitHub read failure while processing a pull request can hide other failures")
 }
 
