@@ -183,10 +183,6 @@ func readFailureDetail(err error, resp *googlegithub.Response) string {
 		return "timeout"
 	case errors.As(err, &networkError) && networkError.Timeout():
 		return "timeout"
-	case strings.Contains(err.Error(), "net/http: request canceled"):
-		// The client's own timer cancels the request this way when no
-		// deadline error reaches the caller; a caller's cancel is context.Canceled.
-		return "timeout"
 	case isHTTP2StreamInterruption(err), isHTTP2ConnectionLost(err), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
 		return "network interruption"
 	}
