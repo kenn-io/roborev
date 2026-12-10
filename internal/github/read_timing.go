@@ -85,9 +85,6 @@ func stopReason(req *http.Request, err error) (string, bool) {
 // isClientCancel matches the errors http.Client's own timer produces ahead of
 // the context. net/http exports neither.
 func isClientCancel(err error) bool {
-	if err == nil {
-		return false
-	}
 	msg := err.Error()
 	return msg == "net/http: request canceled" ||
 		msg == "net/http: request canceled while waiting for connection"
