@@ -64,7 +64,8 @@ func (b *timedBody) Read(p []byte) (int, error) {
 
 // stopReason names why an exchange stopped. It prefers the request context's
 // error, because the client reports its own timeout to the transport only as a
-// cancel. It returns false when the caller canceled on purpose.
+// cancel, and its own timer can cancel before the context reports the deadline.
+// It returns false when the caller canceled on purpose.
 func stopReason(req *http.Request, err error) (string, bool) {
 	if ctxErr := req.Context().Err(); ctxErr != nil {
 		err = ctxErr
@@ -72,5 +73,11 @@ func stopReason(req *http.Request, err error) (string, bool) {
 	if errors.Is(err, context.Canceled) {
 		return "", false
 	}
-	return readFailureDetail(err, nil), true
+	reason := readFailureDetail(err, nil)
+	if reason == "invalid response" {
+		if deadline, ok := req.Context().Deadline(); ok && !time.Now().Before(deadline) {
+			return "timeout", true
+		}
+	}
+	return reason, true
 }

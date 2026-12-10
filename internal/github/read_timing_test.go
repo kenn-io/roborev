@@ -3,6 +3,8 @@ package github
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,7 @@ func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
 			name: "no headers",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
+				panic(http.ErrAbortHandler)
 			},
 			want: "GitHub GET /api/v3/repos/acme/api/pulls: no response after 30s: timeout",
 		},
@@ -75,7 +78,7 @@ func TestGitHubReadTimingStaysQuietWithoutFailure(t *testing.T) {
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if tc.cancel {
 						<-r.Context().Done()
-						return
+						panic(http.ErrAbortHandler)
 					}
 					_, err := w.Write([]byte(`[{"number":1}]`))
 					assert.NoError(t, err)
@@ -99,6 +102,52 @@ func TestGitHubReadTimingStaysQuietWithoutFailure(t *testing.T) {
 				assert.Equal(t, tc.cancel, err != nil)
 				assert.NotContains(t, diagnostics.String(), "GitHub GET")
 			})
+		})
+	}
+}
+
+// deadlineContext reports a fixed deadline and error, as a request context does
+// when the client's own timer fires before the context's.
+type deadlineContext struct {
+	context.Context
+	deadline time.Time
+	err      error
+}
+
+func (c deadlineContext) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c deadlineContext) Err() error                  { return c.err }
+
+func TestStopReasonNamesPassedDeadlineAsTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ctxErr     error
+		err        error
+		want       string
+		wantLogged bool
+	}{
+		{
+			name: "client timer cancels first",
+			err:  errors.New("net/http: request canceled"),
+			want: "timeout", wantLogged: true,
+		},
+		{
+			name: "named error keeps its reason",
+			err:  io.ErrUnexpectedEOF,
+			want: "network interruption", wantLogged: true,
+		},
+		{name: "caller cancel stays unlogged", ctxErr: context.Canceled, err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := deadlineContext{
+				Context:  context.Background(),
+				deadline: time.Now().Add(-time.Second),
+				err:      tc.ctxErr,
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/", nil)
+			require.NoError(t, err)
+			got, logged := stopReason(req, tc.err)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantLogged, logged)
 		})
 	}
 }
