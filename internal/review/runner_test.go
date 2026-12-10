@@ -155,27 +155,6 @@ func TestRunAgentReviewTreatsUnableToReviewAsFailure(t *testing.T) {
 	require.ErrorContains(t, err, "truncated before any code appeared")
 }
 
-func TestRunAgentReviewLeavesAgentVerdictOutOfOutput(t *testing.T) {
-	a := &structuredBatchAgent{
-		name: "structured",
-		result: jsontext.Value(`{
-  "schema_version": 4,
-  "summary": "Clean change.",
-  "verdict": "pass",
-  "findings": []
-}`),
-	}
-
-	got, err := RunAgentReview(
-		t.Context(), a, t.TempDir(), "HEAD", "prompt",
-		"default", "", nil, nil,
-	)
-	require.NoError(t, err)
-	assert.Equal(t, storage.VerdictPass, got.Verdict)
-	assert.NotContains(t, got.Output, "Agent assessment")
-	assert.Contains(t, got.Output, "No issues found.")
-}
-
 func TestRunAgentReviewRejectsOldSchemaFromLiveAgent(t *testing.T) {
 	a := &structuredBatchAgent{
 		name:   "structured",

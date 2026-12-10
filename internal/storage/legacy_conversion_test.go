@@ -101,7 +101,7 @@ func TestUpgradeConvertsMarkdownReviewsRoborevWroteAndArchivesTheRest(t *testing
 	clean := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "clean", legacyNoIssuesMarkdown, 1, false)
 	marker := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "marker", "SEVERITY_THRESHOLD_MET", 1, false)
 	rendered := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "rendered", structuredreview.Document{
-		SchemaVersion: 2, Summary: "The change adds a cache.", Verdict: structuredreview.VerdictFail,
+		SchemaVersion: 1, Summary: "The change adds a cache.",
 		Findings: []structuredreview.Finding{{Severity: "medium", Problem: "The cache is never invalidated.", Fix: "Invalidate on write."}},
 	}.Markdown(""), 0, false)
 	prose := seedLegacyMarkdownReview(t, env.db, env.repo.ID, "prose", legacyProseMarkdown, 0, false)
