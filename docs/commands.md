@@ -2023,11 +2023,24 @@ roborev agent hook reset example-session   # Reset one session (or --all)
 If Codex asks for review, run `/hooks` in Codex, then recheck. The MCP check may
 start the configured server, and Codex may update its runtime state.
 
+An app that has obtained the user's consent can run
+`roborev agent setup --agent codex --codex-executable /path/to/codex --approve-new-codex-hooks`.
+This approves only hooks installed by that run. The caller must avoid editing
+hook config while setup runs. If setup reports a foreign hook, rerun the same
+command with `--replace`. If approval fails, the final check reports the hook's state and next step.
+For `untrusted` or `modified`, approve the hook in Codex's `/hooks`. For
+`disabled` or `unknown`, follow the reported next step, then review the hook in
+`/hooks`. A retry treats it as an existing hook. In a terminal, setup may offer
+its usual approval prompt in the same run if its own initial snapshot succeeded
+and the final check finds an enabled, untrusted or modified new hook.
+
 ### Setup flags
 
 | Flag | Description |
 |------|-------------|
 | `--agent <name>` | Select `claude` or `codex`; repeat or use a comma-separated list |
+| `--codex-executable <path>` | Use this Codex executable for setup and checks |
+| `--approve-new-codex-hooks` | Approve newly installed Codex hooks after obtaining the user's consent; cannot be combined with `--check` or `--print` |
 | `--mcp[=false]` | Select MCP or CLI mode; omission keeps the installed mode |
 | `--check` | Check readiness without installing |
 | `--json` | Print the readiness report as JSON |
