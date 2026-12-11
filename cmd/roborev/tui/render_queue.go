@@ -463,20 +463,11 @@ func rightAlignVersion(left string, width int) string {
 	return left
 }
 
-// renderQueueTitle builds line 1 of the queue header. The app name and active
-// filter chips take the prominent left space; the client version is reference
-// info, right-aligned and dimmed, and is the first thing dropped when the line
-// is tight (then the hiding-closed flag, then filter text truncates). On a
-// daemon/client version mismatch the daemon version is shown in red inside the
-// parentheses ("roborev (<client>, Daemon: <daemon>)") in place of the
-// right-aligned version, so the warning is prominent and self-explanatory. A
-// paused queue adds a yellow [PAUSED] marker to the app name.
-func (m model) renderQueueTitle() string {
-	width := m.width
-	if width <= 0 {
-		width = 100
-	}
-
+// titleApp builds the app name that leads the title row. On a daemon/client
+// version mismatch the daemon version is shown in red inside the parentheses
+// ("roborev (<client>, Daemon: <daemon>)"). A paused or snoozed queue adds a
+// yellow marker.
+func (m model) titleApp() string {
 	var app string
 	if m.versionMismatch {
 		daemonVersion := m.daemonVersion
@@ -500,7 +491,21 @@ func (m model) renderQueueTitle() string {
 			snooze.SnoozedUntil.Local().Format("Jan 02 15:04") + "]"
 		app += " " + warningFlashStyle.Render(label)
 	}
+	return app
+}
 
+// renderQueueTitle builds line 1 of the queue header. The app name and active
+// filter chips take the prominent left space; the client version is reference
+// info, right-aligned and dimmed, and is the first thing dropped when the line
+// is tight (then the hiding-closed flag, then filter text truncates). A version
+// mismatch warning replaces the right-aligned version.
+func (m model) renderQueueTitle() string {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+
+	app := m.titleApp()
 	filters := m.titleFilters()
 	hideClosed := ""
 	if m.hideClosed {
@@ -517,12 +522,12 @@ func (m model) renderQueueTitle() string {
 	return fitTitleLeft(app, filters, hideClosed, width)
 }
 
-// compactFlashTitle keeps the app name beside a flash when both fit in width,
-// and otherwise gives the whole row to the flash. A flash wider than the row
-// loses its end, so it still says what happened. The client version stays
-// right-aligned when there is room.
-func compactFlashTitle(flash string, width int) string {
-	if line := titleStyle.Render("roborev") + "  " + flash; xansi.StringWidth(line) <= width {
+// compactFlashTitle keeps the app name, its state markers, and the filters
+// beside a flash when all fit in width, and otherwise gives the whole row to the
+// flash. A flash wider than the row loses its end, so it still says what
+// happened. The client version stays right-aligned when there is room.
+func (m model) compactFlashTitle(flash string, width int) string {
+	if line := m.titleApp() + m.titleFilters() + "  " + flash; xansi.StringWidth(line) <= width {
 		flash = line
 	}
 	return rightAlignVersion(xansi.Truncate(flash, width, "…"), width)
@@ -562,7 +567,7 @@ func (m model) renderQueueView() string {
 
 	// Compact mode hides the status row, so a flash shares the title row.
 	if flash := m.renderFlash(viewQueue); compact && flash != "" {
-		b.WriteString(compactFlashTitle(flash, cmp.Or(m.width, 100)))
+		b.WriteString(m.compactFlashTitle(flash, cmp.Or(m.width, 100)))
 	} else {
 		b.WriteString(m.renderQueueTitle())
 	}

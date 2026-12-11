@@ -150,9 +150,9 @@ func (m model) renderFlash(view viewKind) string {
 		return ""
 	}
 	if m.flashWarning {
-		return warningFlashStyle.Render(m.flashMessage)
+		return warningFlashStyle.Render(strings.Fields(m.flashMessage)...) // Render joins with spaces: one row
 	}
-	return flashStyle.Render(m.flashMessage)
+	return flashStyle.Render(strings.Fields(m.flashMessage)...)
 }
 
 // selectedJob returns the currently selected job (a panel parent / standalone
