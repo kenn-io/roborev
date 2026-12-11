@@ -68,8 +68,8 @@ func agentSetupCmd() *cobra.Command {
 		if approveCodexHooks && (check || printOnly) {
 			return errors.New("--approve-new-codex-hooks cannot be combined with --check or --print")
 		}
-		if codexExecutable != "" {
-			cmd.SetContext(agentsetup.WithCodexExecutable(cmd.Context(), codexExecutable))
+		if err := useCodexExecutable(cmd, codexExecutable); err != nil {
+			return err
 		}
 		err := run(cmd, args)
 		if errors.Is(err, agentsetup.ErrNotReady) {
@@ -78,6 +78,18 @@ func agentSetupCmd() *cobra.Command {
 		return err
 	}
 	return cmd
+}
+
+func useCodexExecutable(cmd *cobra.Command, executable string) error {
+	if executable == "" {
+		return nil
+	}
+	agents, _ := cmd.Flags().GetStringSlice("agent")
+	if !slices.Contains(agents, "codex") {
+		return errors.New("--codex-executable requires --agent codex")
+	}
+	cmd.SetContext(agentsetup.WithCodexExecutable(cmd.Context(), executable))
+	return nil
 }
 
 func unknownAgentItems() []agentsetup.Item {
