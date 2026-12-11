@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -509,4 +510,202 @@ func TestOmpReadOnlyReviewRequiresResumableSession(t *testing.T) {
 	args := readMockArgs(t, mock.ArgsFile)
 	assert.Contains(t, args, "--mode")
 	assert.NotContains(t, args, "--resume")
+}
+
+const (
+	ompSchemaVersionOutput = "omp/19.5.1"
+	ompTestSchema          = `{"type":"object","required":["verdict"],"properties":{"verdict":{"type":"string"}}}`
+)
+
+// ompYieldEvent is the event omp writes when a yield call ends; details is
+// the JSON of the tool result's details.
+func ompYieldEvent(details string, isError bool) string {
+	return `{"type":"tool_execution_end","toolCallId":"call-1","toolName":"yield","result":{"content":[{"type":"text","text":"Result submitted."}],"details":` +
+		details + `},"isError":` + strconv.FormatBool(isError) + `}`
+}
+
+// A schema run keeps the flags of the matching review run, adds the schema as
+// a file, and returns the data of the yield call that ended it. The script
+// copies the schema file out because omp's launch directory, which holds it,
+// is removed after the run.
+func TestOmpReviewWithSchemaArgsAndResult(t *testing.T) {
+	tests := []struct {
+		name     string
+		agentic  bool
+		classify bool
+	}{
+		{name: "review"},
+		{name: "agentic review", agentic: true},
+		{name: "classify", classify: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			dir := t.TempDir()
+			argsLog := filepath.Join(dir, "args")
+			schemaCopy := filepath.Join(dir, "schema")
+			command := writeTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; --version) echo `+ompSchemaVersionOutput+`; exit 0;; esac
+prev=
+for arg in "$@"; do
+  echo "$arg" >> '`+argsLog+`'
+  [ "$prev" = --output-schema ] && cp "$arg" '`+schemaCopy+`'
+  prev="$arg"
+done
+cat <<'EOF'
+{"type":"session","version":3,"id":"omp-session-1"}
+`+ompYieldEvent(`{"data":{"verdict":"pass"},"status":"success"}`, false)+`
+EOF
+`)
+			a := NewOmpAgent(command).WithSessionID("sess-1").WithAgentic(tt.agentic).(*OmpAgent)
+			var output bytes.Buffer
+			var result jsontext.Value
+			var err error
+			if tt.classify {
+				result, err = a.ClassifyWithSchema(t.Context(), dir, "HEAD", "prompt", jsontext.Value(ompTestSchema), &output)
+			} else {
+				result, err = a.ReviewWithSchema(t.Context(), dir, "HEAD", "prompt", jsontext.Value(ompTestSchema), &output)
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.JSONEq(`{"verdict":"pass"}`, string(result))
+			assert.Contains(output.String(), `"id":"omp-session-1"`, "the event stream still reaches the job log")
+			schema, err := os.ReadFile(schemaCopy)
+			require.NoError(t, err)
+			assert.JSONEq(ompTestSchema, string(schema))
+
+			data, err := os.ReadFile(argsLog)
+			require.NoError(t, err)
+			args := strings.Split(strings.TrimSpace(string(data)), "\n")
+			assert.NotEmpty(argAfter(args, "--output-schema"))
+			switch {
+			case tt.classify:
+				assert.Contains(args, "--no-tools")
+				assert.NotContains(args, "--tools", "only the yield tool")
+				assert.Contains(args, "--no-session")
+				assert.NotContains(args, "--resume")
+			case tt.agentic:
+				assert.Equal("yolo", argAfter(args, "--approval-mode"))
+				assert.NotContains(args, "--no-tools")
+			default:
+				assert.Equal("read,grep,glob", argAfter(args, "--tools"))
+				assert.Contains(args, "--no-tools")
+				assert.Equal("always-ask", argAfter(args, "--approval-mode"))
+			}
+		})
+	}
+}
+
+// In --mode json the result is the data of the last successful yield call.
+// A result sent in sections is assembled only in text mode, so a run whose
+// last yield is a section or a finalize fails instead of returning a part.
+func TestOmpReviewWithSchemaResult(t *testing.T) {
+	complete := ompYieldEvent(`{"data":{"verdict":"pass"},"status":"success"}`, false)
+	tests := []struct {
+		name    string
+		events  []string
+		want    string
+		wantErr string
+	}{
+		{name: "complete result", events: []string{complete}, want: `{"verdict":"pass"}`},
+		{
+			name: "later result replaces earlier",
+			events: []string{
+				ompYieldEvent(`{"data":{"verdict":"fail"},"status":"success"}`, false),
+				complete,
+			},
+			want: `{"verdict":"pass"}`,
+		},
+		{
+			name:   "rejected yield leaves the earlier result",
+			events: []string{complete, ompYieldEvent(`{"status":"error"}`, true)},
+			want:   `{"verdict":"pass"}`,
+		},
+		{
+			name: "sections then finalize",
+			events: []string{
+				ompYieldEvent(`{"type":["verdict"],"data":"pass","status":"success"}`, false),
+				ompYieldEvent(`{"type":"result","status":"success"}`, false),
+			},
+			wantErr: "result in sections",
+		},
+		{
+			name: "complete result after sections",
+			events: []string{
+				ompYieldEvent(`{"type":["verdict"],"data":"fail","status":"success"}`, false),
+				complete,
+			},
+			want: `{"verdict":"pass"}`,
+		},
+		{
+			name:    "no yield",
+			events:  []string{`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}`},
+			wantErr: "without a yield result",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := mockAgentCLI(t, MockCLIOpts{Version: ompSchemaVersionOutput, StdoutLines: tt.events})
+			result, err := NewOmpAgent(mock.CmdPath).ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(result))
+		})
+	}
+}
+
+// Exit status 4 means omp has no valid result, even when an earlier yield
+// succeeded; omp says why on stderr.
+func TestOmpReviewWithSchemaNoValidResult(t *testing.T) {
+	mock := mockAgentCLI(t, MockCLIOpts{
+		Version:     ompSchemaVersionOutput,
+		StdoutLines: []string{ompYieldEvent(`{"data":{"verdict":"pass"},"status":"success"}`, false)},
+		StderrLines: []string{"Error: the result does not match the schema"},
+		ExitCode:    4,
+	})
+	_, err := NewOmpAgent(mock.CmdPath).ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+	require.ErrorContains(t, err, "omp ended without a valid result (exit status 4)")
+	assert.Contains(t, err.Error(), "the result does not match the schema")
+}
+
+// Schema runs need --output-schema, which omp has from 19.5.1, agentic runs
+// included; plain reviews keep the read-only minimum.
+func TestOmpSchemaRunRequiresVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		version  string
+		agentic  bool
+		classify bool
+		wantErr  bool
+	}{
+		{name: "review on 19.5.0", version: "omp/19.5.0", wantErr: true},
+		{name: "agentic review on 19.5.0", version: "omp/19.5.0", agentic: true, wantErr: true},
+		{name: "classify on 19.5.0", version: "omp/19.5.0", classify: true, wantErr: true},
+		{name: "review on 19.5.1", version: "omp/19.5.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := mockAgentCLI(t, MockCLIOpts{
+				CaptureArgs: true, Version: tt.version,
+				StdoutLines: []string{ompYieldEvent(`{"data":{"verdict":"pass"},"status":"success"}`, false)},
+			})
+			a := NewOmpAgent(mock.CmdPath).WithAgentic(tt.agentic).(*OmpAgent)
+			var err error
+			if tt.classify {
+				_, err = a.ClassifyWithSchema(t.Context(), t.TempDir(), "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+			} else {
+				_, err = a.ReviewWithSchema(t.Context(), t.TempDir(), "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+			}
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, `need omp 19.5.1 or later, which has --output-schema, but`)
+			assert.Contains(t, err.Error(), `reports "omp/19.5.0"; upgrade omp`)
+			assert.NotContains(t, readMockArgs(t, mock.ArgsFile), "--mode", "omp must not start")
+		})
+	}
 }

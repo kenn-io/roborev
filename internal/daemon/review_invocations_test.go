@@ -395,11 +395,10 @@ func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
 			testenv.SetDataDir(t)
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 			document := string(testutil.ReviewFixtureJSON("No issues found."))
-			encoded, err := json.Marshal(document)
-			require.NoError(t, err)
 			stream := `{"type":"session","id":"fresh-session"}` + "\n" +
-				`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":` + string(encoded) + `}],"stopReason":"stop","usage":{"input":10,"output":3}}}`
-			script := "#!/bin/sh\n[ \"$1\" = --version ] && { echo omp/19.2.1; exit 0; }\ncat >/dev/null\ncat <<'OUTPUT'\n" + stream + "\nOUTPUT\n"
+				`{"type":"tool_execution_end","toolName":"yield","result":{"details":{"data":` + document + `,"status":"success"}},"isError":false}` + "\n" +
+				`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"stop","usage":{"input":10,"output":3}}}`
+			script := "#!/bin/sh\n[ \"$1\" = --version ] && { echo omp/19.5.1; exit 0; }\ncat >/dev/null\ncat <<'OUTPUT'\n" + stream + "\nOUTPUT\n"
 			t.Cleanup(testutil.MockBinaryInPath(t, "omp", script))
 			server, db, _ := newTestServer(t)
 			var usageSessions []string
@@ -410,7 +409,7 @@ func TestOmpFreshSessionReplacesQueuedSession(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			head := repo.CommitFile("file.txt", "target\n", "target")
 			job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), GitRef: head, Agent: "omp"})
-			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='missing-session', session_cli=NULLIF(?, '') WHERE id=?`,
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id='missing-session', session_cli=NULLIF(?, '') WHERE id=?`,
 				tc.cli, job.ID)
 			require.NoError(t, err)
 			claimed, err := db.ClaimJob(testWorkerID)

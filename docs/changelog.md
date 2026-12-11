@@ -7,6 +7,20 @@ All notable changes to roborev, grouped by minor release.
 
 ## Unreleased
 
+**Upgrade notes**
+
+- omp reviews, rebuttals, and classification now need omp 19.5.1 or later;
+    upgrade omp before upgrading roborev. Planning still needs omp 19.2.0 or
+    later, and fix and refine have no minimum.
+
+**New features**
+
+- omp runs [custom review types](/docs/advanced/custom-review-types/) and can be
+    `classify_agent`. roborev passes its review schema with omp's
+    `--output-schema`, which also returns built-in reviews and rebuttal
+    assessments as schema-checked JSON. See
+    [omp Structured Output](/docs/agents/#omp-structured-output).
+
 **Bug fixes**
 
 - On Linux, `roborev daemon restart` and `roborev update` restart a daemon owned

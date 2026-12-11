@@ -29,6 +29,15 @@ const ompReadOnlyTools = "read,grep,glob"
 // Breaking Changes).
 const ompReadOnlyMinVersion = "19.2.0"
 
+// ompSchemaMinVersion is the first omp release with --output-schema, which
+// ends a print-mode run with a yield tool call whose data matches the schema
+// (omp 19.5.1 changelog, Added).
+const ompSchemaMinVersion = "19.5.1"
+
+// ompNoResultExit is the exit status of an --output-schema run that ended
+// without a valid result (omp 19.5.1 cli/output-schema.ts).
+const ompNoResultExit = 4
+
 // ompCostCapExit is the exit status of an omp print-mode run that its cost
 // cap stopped (omp 19.2.1 modes/print-mode.ts).
 const ompCostCapExit = 3
@@ -108,6 +117,17 @@ func (a *OmpAgent) buildArgs(agentic bool) []string {
 	} else {
 		args = append(args, "--tools", ompReadOnlyTools, "--no-tools", "--approval-mode", "always-ask")
 	}
+	return a.appendModelArgs(args)
+}
+
+// classifyArgs returns the flags for a classification turn: --no-tools
+// without --tools leaves only the yield tool that --output-schema adds, and
+// the turn saves no session.
+func (a *OmpAgent) classifyArgs() []string {
+	return a.appendModelArgs([]string{"-p", "--mode", "json", "--no-tools", "--approval-mode", "always-ask", "--no-session"})
+}
+
+func (a *OmpAgent) appendModelArgs(args []string) []string {
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
@@ -220,20 +240,80 @@ func ompSessionHeader(path string) (id, cwd string) {
 }
 
 func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+	result, _, err := a.run(ctx, repoPath, prompt, nil, false, output)
+	if err != nil {
+		return "", err
+	}
+	if result.ParseErr != nil {
+		return result.Result, result.ParseErr
+	}
+	if result.Result == "" {
+		return "No review output generated", nil
+	}
+	return result.Result, nil
+}
+
+// ReviewWithSchema runs a review with omp's --output-schema and returns the
+// data of the yield call that ended it. It uses Review's tools, session and
+// agentic settings.
+func (a *OmpAgent) ReviewWithSchema(
+	ctx context.Context,
+	repoPath, gitRef, prompt string,
+	schema jsontext.Value,
+	out io.Writer,
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, false, out)
+}
+
+// ClassifyWithSchema runs one omp turn whose only tool is yield and returns
+// the data of the yield call that ended it.
+func (a *OmpAgent) ClassifyWithSchema(
+	ctx context.Context,
+	repoPath, gitRef, prompt string,
+	schema jsontext.Value,
+	out io.Writer,
+) (jsontext.Value, error) {
+	return a.runSchema(ctx, repoPath, prompt, schema, true, out)
+}
+
+func (a *OmpAgent) runSchema(ctx context.Context, repoPath, prompt string, schema jsontext.Value, classify bool, out io.Writer) (jsontext.Value, error) {
+	result, stream, err := a.run(ctx, repoPath, prompt, schema, classify, out)
+	if err != nil {
+		return nil, err
+	}
+	if result.ParseErr != nil {
+		return nil, result.ParseErr
+	}
+	switch {
+	case stream.Sectioned:
+		// --mode json prints each yield call but not the result omp
+		// assembles from sections; only text mode prints that.
+		return nil, errors.New("omp returned its result in sections, which its JSON event stream does not assemble")
+	case stream.Result == nil:
+		return nil, errors.New("omp ended without a yield result")
+	}
+	return stream.Result, nil
+}
+
+// run starts one omp print-mode run in repoPath. A non-nil schema adds
+// --output-schema; classify runs a turn with no tools apart from yield and no
+// session.
+func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema jsontext.Value, classify bool, output io.Writer) (streamingCLIResult, ompStream, error) {
+	var stream ompStream
 	// omp has no mode that ignores project configuration: it reads the
 	// checkout's SYSTEM.md, which replaces its system prompt, and merges its
 	// .omp/config.yml.
 	if untrustedCheckout(ctx) {
-		return "", errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
+		return streamingCLIResult{}, stream, errors.New("omp cannot review an untrusted checkout: it has no mode that ignores project configuration")
 	}
 	// --cwd is resolved against the launch directory, so it gets an absolute
 	// path.
 	workDir, err := filepath.Abs(repoPath)
 	if err != nil {
-		return "", fmt.Errorf("resolve omp working directory: %w", err)
+		return streamingCLIResult{}, stream, fmt.Errorf("resolve omp working directory: %w", err)
 	}
 	var resumeArgs []string
-	if a.SessionID != "" {
+	if a.SessionID != "" && !classify {
 		sessionPath, reason := ompSessionFile(a.SessionID, workDir)
 		if reason == nil {
 			resumeArgs = []string{"--resume", sessionPath}
@@ -241,14 +321,14 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 			// Only rebuttal assessments run read-only with a session id
 			// (planning clears it), and a fresh session would judge a
 			// finding it never produced.
-			return "", fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
+			return streamingCLIResult{}, stream, fmt.Errorf("omp session cannot be resumed (%w); a rebuttal needs the original review conversation", reason)
 		}
 	}
 	command := a.Command
 	if !filepath.IsAbs(command) && strings.ContainsAny(command, `/\`) {
 		absCmd, err := filepath.Abs(command)
 		if err != nil {
-			return "", fmt.Errorf("resolve omp command: %w", err)
+			return streamingCLIResult{}, stream, fmt.Errorf("resolve omp command: %w", err)
 		}
 		command = absCmd
 	}
@@ -258,27 +338,50 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	// empty directory.
 	launchDir, err := os.MkdirTemp("", "roborev-omp-")
 	if err != nil {
-		return "", fmt.Errorf("create omp launch directory: %w", err)
+		return streamingCLIResult{}, stream, fmt.Errorf("create omp launch directory: %w", err)
 	}
 	defer os.RemoveAll(launchDir)
-	agentic := effectiveAgentic(ctx, a.Agentic)
-	if !agentic {
-		if err := ompCheckReadOnlyVersion(ctx, command, launchDir); err != nil {
-			return "", err
+	agentic := !classify && effectiveAgentic(ctx, a.Agentic)
+	switch {
+	case schema != nil:
+		if err := ompCheckVersion(ctx, command, launchDir, ompSchemaMinVersion,
+			"schema-constrained omp runs need omp "+ompSchemaMinVersion+" or later, which has --output-schema"); err != nil {
+			return streamingCLIResult{}, stream, err
+		}
+	case !agentic:
+		if err := ompCheckVersion(ctx, command, launchDir, ompReadOnlyMinVersion,
+			"omp reviews need omp "+ompReadOnlyMinVersion+" or later, which limits a run to read-only tools"); err != nil {
+			return streamingCLIResult{}, stream, err
 		}
 	}
 	// omp reads a non-TTY stdin as prompt text, so the prompt goes in a file
 	// and stdin stays empty.
 	promptPath, cleanup, err := createPromptFile("omp", prompt)
 	if err != nil {
-		return "", err
+		return streamingCLIResult{}, stream, err
 	}
 	defer cleanup()
-	args := append(a.buildArgs(agentic), resumeArgs...)
-	args = append(args, "--cwd", workDir,
-		"@"+promptPath, "Please follow the instructions in the attached file to review the code.")
+	var args []string
+	if classify {
+		args = a.classifyArgs()
+	} else {
+		args = append(a.buildArgs(agentic), resumeArgs...)
+	}
+	if schema != nil {
+		// A file keeps a large schema out of argv. omp reads a value that does
+		// not start with "{" as a path.
+		schemaPath := filepath.Join(launchDir, "output-schema.json")
+		if err := os.WriteFile(schemaPath, schema, 0o600); err != nil {
+			return streamingCLIResult{}, stream, fmt.Errorf("write omp output schema: %w", err)
+		}
+		args = append(args, "--output-schema", schemaPath)
+	}
+	instruction := "Please follow the instructions in the attached file to review the code."
+	if classify {
+		instruction = "Please follow the instructions in the attached file."
+	}
+	args = append(args, "--cwd", workDir, "@"+promptPath, instruction)
 
-	var stream ompStream
 	result, err := runStreamingCLI(ctx, streamingCLISpec{
 		Name: "omp", Command: command, Args: args,
 		Dir: launchDir, Output: output, StreamStderr: true, DrainStdout: true,
@@ -290,18 +393,9 @@ func (a *OmpAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		},
 	})
 	if err != nil {
-		return "", err
+		return result, stream, err
 	}
-	if err := ompRunError(result, stream); err != nil {
-		return "", err
-	}
-	if result.ParseErr != nil {
-		return result.Result, result.ParseErr
-	}
-	if result.Result == "" {
-		return "No review output generated", nil
-	}
-	return result.Result, nil
+	return result, stream, ompRunError(result, stream)
 }
 
 // ompRunError reports why an omp run failed. JSON mode writes the provider's
@@ -320,6 +414,10 @@ func ompRunError(result streamingCLIResult, stream ompStream) error {
 		return fmt.Errorf("%s (%w)%s\nstderr: %s", ompCostCapStopped, result.WaitErr, reason, result.Stderr)
 	case stream.Error != "":
 		return fmt.Errorf("omp provider error: %s", stream.Error)
+	case exited && exitErr.ExitCode() == ompNoResultExit:
+		// omp writes why to stderr: no yield call in time, a yield with an
+		// error, or a result that fails the schema.
+		return fmt.Errorf("omp ended without a valid result (%w)%s\nstderr: %s", result.WaitErr, reason, result.Stderr)
 	case result.WaitErr == nil:
 		return nil
 	case reason != "":
@@ -329,16 +427,53 @@ func ompRunError(result streamingCLIResult, stream ompStream) error {
 	}
 }
 
-// ompStream is what an omp --mode json event stream reports: Pi's events, and
-// why omp stopped a run early.
+// ompStream is what an omp --mode json event stream reports: Pi's events, why
+// omp stopped a run early, and the result of an --output-schema run.
 type ompStream struct {
 	piStream
 	StopReason string
+	// Result is the data of the last successful yield call. Sectioned
+	// reports that the last one was a section or a data-less finalize
+	// instead, whose assembled result the stream does not carry.
+	Result    jsontext.Value
+	Sectioned bool
 }
 
 func (s *ompStream) observe(line string) error {
 	s.observeStopReason(line)
+	s.observeYield(line)
 	return s.piStream.observe(line)
+}
+
+// observeYield records the outcome of each successful yield call. A later
+// successful yield replaces an earlier one (omp 19.5.1 docs/cli-reference.md,
+// "Structured output").
+func (s *ompStream) observeYield(line string) {
+	if !strings.Contains(line, `"tool_execution_end"`) || !strings.Contains(line, `"yield"`) {
+		return
+	}
+	var ev struct {
+		Type     string `json:"type"`
+		ToolName string `json:"toolName"`
+		IsError  bool   `json:"isError"`
+		Result   struct {
+			Details struct {
+				Status string         `json:"status"`
+				Type   jsontext.Value `json:"type"`
+				Data   jsontext.Value `json:"data"`
+			} `json:"details"`
+		} `json:"result"`
+	}
+	if json.Unmarshal([]byte(line), &ev) != nil || ev.Type != "tool_execution_end" ||
+		ev.ToolName != "yield" || ev.IsError || ev.Result.Details.Status != "success" {
+		return
+	}
+	details := ev.Result.Details
+	if len(details.Data) == 0 || details.Type.Kind() == '[' {
+		s.Result, s.Sectioned = nil, true
+		return
+	}
+	s.Result, s.Sectioned = details.Data, false
 }
 
 // observeStopReason records the cost gate's refusal or an aborted assistant
@@ -383,13 +518,14 @@ func (s *ompStream) observeStopReason(line string) {
 	}
 }
 
-// ompCheckReadOnlyVersion returns an error unless command is an omp release
-// that honors --no-tools. omp prints its version as "omp/19.2.1". The probe
-// runs before every read-only run, not from a cache keyed on the command
-// file: a wrapper script or a version manager shim can switch the omp behind
-// an unchanged file, or pick a version by directory. It starts in launchDir
-// with the run's environment, so it resolves the same omp as the run.
-func ompCheckReadOnlyVersion(ctx context.Context, command, launchDir string) error {
+// ompCheckVersion returns an error unless command is omp minVersion or later;
+// need says what the run needs that version for. omp prints its version as
+// "omp/19.2.1". The probe runs before every run that needs it, not from a
+// cache keyed on the command file: a wrapper script or a version manager shim
+// can switch the omp behind an unchanged file, or pick a version by
+// directory. It starts in launchDir with the run's environment, so it
+// resolves the same omp as the run.
+func ompCheckVersion(ctx context.Context, command, launchDir, minVersion, need string) error {
 	cmd := exec.CommandContext(ctx, command, "--version")
 	cmd.Dir = launchDir
 	configureSubprocess(ctx, cmd)
@@ -398,10 +534,15 @@ func ompCheckReadOnlyVersion(ctx context.Context, command, launchDir string) err
 		return fmt.Errorf("check omp version: %w", procutil.WithStderr(err))
 	}
 	version := strings.TrimSpace(string(out))
-	if !versionAtLeast(strings.ReplaceAll(version, "/", " "), ompReadOnlyMinVersion) {
-		return fmt.Errorf("omp reviews need omp %s or later, which limits a run to read-only tools, but %q reports %q; upgrade omp", ompReadOnlyMinVersion, command, version)
+	if !versionAtLeast(strings.ReplaceAll(version, "/", " "), minVersion) {
+		return fmt.Errorf("%s, but %q reports %q; upgrade omp", need, command, version)
 	}
 	return nil
 }
 
 func init() { Register(NewOmpAgent("")) }
+
+var (
+	_ StructuredReviewAgent = (*OmpAgent)(nil)
+	_ SchemaAgent           = (*OmpAgent)(nil)
+)

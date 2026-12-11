@@ -494,7 +494,7 @@ Muse uses its own model settings.
 [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) is a fork of Pi with its
 own tools, flags, and session store, so roborev runs it as a separate agent. Set
 `omp_cmd` in global config to a command name on `PATH` or an absolute path. The
-flags were verified against omp 19.2.1.
+flags were verified against omp 19.5.1.
 
 roborev starts omp in an empty temporary directory and passes `--cwd` with the
 repository. omp loads the `.env` in the directory it starts in, so a
@@ -519,9 +519,14 @@ omp -p --mode json --tools read,grep,glob --no-tools --approval-mode always-ask
     as a `read` of an `ssh://` path, because print mode has nobody to answer the
     prompt.
 
-Reviews and planning need omp 19.2.0 or later. Earlier releases accept
-`--no-tools` but still add MCP, extension, and custom tools, so roborev checks
-`omp --version` and fails the review on those releases.
+Reviews, rebuttals, and classification need omp 19.5.1 or later, and planning
+needs omp 19.2.0 or later. roborev checks `omp --version` before each run and
+fails it on an older release:
+
+- 19.2.0 is the first release whose `--no-tools` leaves out MCP, extension, and
+    custom tools. Earlier releases accept the flag but still add them.
+- 19.5.1 is the first release with `--output-schema`, which roborev needs for
+    every review, including built-in review types.
 
 Fix and refine use omp's default tools with `--approval-mode yolo`, whatever
 approval mode your omp settings choose. Per-tool `deny` rules and restricted
@@ -539,8 +544,25 @@ that reaches omp's cost cap goes to the backup agent, or fails, without retries.
 
 roborev refuses to run omp on untrusted checkouts; see
 [Agent configuration in the pull request](/docs/integrations/github/#agent-configuration-in-the-pull-request).
-omp has no structured-output (schema) review or classification support in
-roborev.
+
+### omp Structured Output
+
+omp returns reviews, rebuttal assessments, and classifier decisions as JSON that
+matches roborev's schema, so it can run
+[custom review types](../advanced/custom-review-types.md) and serve as
+`classify_agent`. roborev writes the schema to a file and passes it with
+`--output-schema`:
+
+- Reviews and rebuttals keep the review flags above, so omp still has only
+    `read`, `grep`, and `glob`, plus the `yield` tool that returns the result.
+- Classification adds `--no-tools` without `--tools`, so `yield` is the only
+    tool, and `--no-session`, so the turn saves no session.
+
+roborev reads the result from the last successful `yield` call in omp's event
+stream and accepts it only when omp exits with status 0. A run fails when omp
+exits with status 4, which means it has no valid result, or when the model sent
+its result in sections: omp assembles sections only in its text output, which
+roborev does not read.
 
 omp resumes sessions with `--resume`. roborev uses this for branch session
 reuse, `roborev fix` (its commit retry and `--resume` across calls), and
