@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +22,66 @@ func TestCheckAgentsHonorsConfiguredCodexCommand(t *testing.T) {
 	output := captureOutput(t, cmd.Execute)
 
 	assert.Regexp(t, `(?m)^  \? codex\s+codex-proxy \(`, output)
+}
+
+// TestCheckAgentsRunsStructuredAgentsThroughSchemaMode fakes a claude CLI that
+// logs its arguments and either answers a schema call or, as an install
+// without schema support does, rejects --json-schema while still answering a
+// plain prompt.
+func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+
+	tests := []struct {
+		name         string
+		rejectSchema bool
+		wantOutput   string
+		wantErr      bool
+	}{
+		{name: "schema mode works", wantOutput: "OK ("},
+		{name: "schema mode rejected", rejectSchema: true, wantOutput: "FAIL", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupConfigEnv(t, "", "")
+			binDir := t.TempDir()
+			argsFile := filepath.Join(binDir, "args.log")
+			script := "#!/bin/sh\n" +
+				"cat >/dev/null\n" +
+				"printf '%s\\n' \"$@\" >> '" + argsFile + "'\n" +
+				"for a in \"$@\"; do\n" +
+				"  if [ \"$a\" = --json-schema ]; then\n"
+			if tt.rejectSchema {
+				script += "    echo 'unknown option --json-schema' >&2\n    exit 1\n"
+			} else {
+				script += "    echo '{\"type\":\"result\",\"result\":\"{\\\"ok\\\":true}\"}'\n    exit 0\n"
+			}
+			script += "  fi\n" +
+				"done\n" +
+				"echo '{\"type\":\"result\",\"result\":\"OK\"}'\n"
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o755))
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			cmd := checkAgentsCmd()
+			cmd.SetArgs([]string{"--agent", "claude-code", "--timeout", "10"})
+			var execErr error
+			output := captureOutput(t, func() error {
+				execErr = cmd.Execute()
+				return nil
+			})
+
+			assert.Contains(t, output, tt.wantOutput)
+			if tt.wantErr {
+				require.Error(t, execErr)
+			} else {
+				require.NoError(t, execErr)
+			}
+			args, err := os.ReadFile(argsFile)
+			require.NoError(t, err)
+			assert.Contains(t, string(args), "--json-schema")
+		})
+	}
 }
 
 func TestCheckAgentsDiscoversConfiguredACPAgent(t *testing.T) {
