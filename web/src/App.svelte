@@ -121,7 +121,16 @@
         break;
     }
   }
+
+  // The hidden shell's window keydown listeners must not act behind the login
+  // and error views. Stopping propagation in capture keeps them from seeing
+  // the key; the default action stays so the form and Retry still work.
+  function hideKeysFromShell(event: KeyboardEvent): void {
+    if (view !== "authenticated") event.stopPropagation();
+  }
 </script>
+
+<svelte:window onkeydowncapture={hideKeysFromShell} />
 
 <div class="app-frame" bind:this={frame}>
   <main
