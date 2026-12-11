@@ -118,7 +118,7 @@ func (m model) flashOnScreen() bool {
 	case m.currentView == viewReview:
 		return m.currentReview != nil
 	case m.currentView == viewQueue:
-		return !m.queueCompact()
+		return true
 	}
 	return false
 }
@@ -150,9 +150,9 @@ func (m model) renderFlash(view viewKind) string {
 		return ""
 	}
 	if m.flashWarning {
-		return warningFlashStyle.Render(m.flashMessage)
+		return warningFlashStyle.Render(strings.Fields(m.flashMessage)...) // Render joins with spaces: one row
 	}
-	return flashStyle.Render(m.flashMessage)
+	return flashStyle.Render(strings.Fields(m.flashMessage)...)
 }
 
 // selectedJob returns the currently selected job (a panel parent / standalone

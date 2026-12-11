@@ -6958,7 +6958,7 @@ func TestDistractionFreeForcesStackedAtSplitDims(t *testing.T) {
 	got2, _ := pressKey(got, 'L')
 	assert.Equal(splitlayout.Stacked, got2.layout)
 	assertFlashMessage(t, got2, viewQueue,
-		"Split layout is unavailable in distraction-free mode (press D to exit)")
+		"Press D to exit distraction-free mode before using split layout")
 
 	// Toggling D off restores split at these dimensions.
 	got3, _ := pressKey(got2, 'D')

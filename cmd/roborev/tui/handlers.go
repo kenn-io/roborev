@@ -295,7 +295,7 @@ func (m model) handleToggleLayoutKey() (tea.Model, tea.Cmd) {
 	// enforced here too or L would re-engage the split composition while
 	// the title-plus-list-only contract is active.
 	if target == splitlayout.Split && m.distractionFree {
-		m.setFlash("Split layout is unavailable in distraction-free mode (press D to exit)",
+		m.setFlash("Press D to exit distraction-free mode before using split layout",
 			3*time.Second, m.currentView)
 		return m, nil
 	}

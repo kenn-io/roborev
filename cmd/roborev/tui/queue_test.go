@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/version"
 )
 
 func mouseLeftClick(x, y int) tea.MouseMsg {
@@ -881,6 +882,138 @@ func TestTUIQueueCompactShowsPausedBadge(t *testing.T) {
 	out := stripANSI(m.renderQueueView())
 	assert.Contains(t, out, "[PAUSED]",
 		"compact mode hides the status area but must still surface a paused queue")
+}
+
+func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*model)
+	}{
+		{"short terminal", func(m *model) { m.height = 10 }},
+		{"distraction-free", func(m *model) { m.height = 40; m.distractionFree = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.currentView = viewQueue
+			m.width = 80
+			tc.set(&m)
+			require.True(t, m.queueCompact())
+
+			m.setFlash("flash text", time.Minute, viewQueue)
+
+			first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+			assert.True(t, strings.HasPrefix(first, "roborev  flash text"), "first line: %q", first)
+			assert.True(t, m.flashOnScreen())
+		})
+	}
+}
+
+func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width = 40
+	m.height = 10
+	m.jobs = []storage.ReviewJob{makeJob(12, withAgent("test"))}
+	m.selectedIdx, m.selectedJobID = 0, 12
+	m.pendingReviewOpenJobID = 12
+	m.pendingReviewOpenOrigin = viewQueue
+	m.pendingReviewOpenSeq = m.reviewFetchSeq
+
+	m, _ = updateModel(t, m, reviewErrMsg{
+		jobID: 12, err: errors.New("connection refused while fetching the review"), gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
+	})
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.True(strings.HasPrefix(first, "Could not open review for job #12"), "first line: %q", first)
+	assert.True(m.flashOnScreen())
+}
+
+func TestTUIQueueCompactFlashKeepsVersion(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width, m.height = 120, 10
+	m.setFlash("flash text", time.Minute, viewQueue)
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.True(t, strings.HasPrefix(first, "roborev  flash text"), "first line: %q", first)
+	assert.True(t, strings.HasSuffix(strings.TrimRight(first, " "), version.Version), "first line: %q", first)
+}
+
+func TestTUIQueueCompactFlashKeepsRecoveryHintWhenNarrow(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width, m.height = 40, 40
+	m.distractionFree = true
+
+	m, _ = pressKey(m, 'L')
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.True(t, strings.HasPrefix(first, "Press D to exit"), "first line: %q", first)
+	assert.LessOrEqual(t, len([]rune(first)), 40, "first line: %q", first)
+}
+
+func TestTUIQueueCompactFlashKeepsStatusMarkers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*model)
+		want string
+	}{
+		{"paused", func(m *model) { m.status.QueuePaused = true }, "[PAUSED]"},
+		{"snoozed", func(m *model) {
+			m.cwdRepoRoot, m.cwdBranch, m.cwdWorktreePath = "/repos/app", "feature", "/worktrees/app"
+			m.activeRepoFilter = []string{"/repos/app"}
+			m.activeBranchFilter = "feature"
+			m.status.ActiveSnoozes = []storage.AgentHookSnooze{{
+				RepoPath: "/repos/app", WorktreePath: "/worktrees/app", Branch: "feature",
+				SnoozedUntil: time.Now().Add(time.Hour),
+			}}
+		}, "[SNOOZED until"},
+		{"daemon version mismatch", func(m *model) {
+			m.versionMismatch = true
+			m.daemonVersion = "0.0.1-other"
+		}, "Daemon: 0.0.1-other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.currentView = viewQueue
+			m.width, m.height = 120, 10
+			tc.set(&m)
+			require.True(t, m.queueCompact())
+
+			m.setFlash("Sent to terminal clipboard", time.Minute, viewQueue)
+
+			first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+			assert.Contains(t, first, "Sent to terminal clipboard", "first line: %q", first)
+			assert.Contains(t, first, tc.want, "a flash must not hide persistent queue state; first line: %q", first)
+		})
+	}
+}
+
+func TestTUIQueueCompactMultilineFlashKeepsFrameHeight(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width, m.height = 80, 10
+	for i := range 20 {
+		m.jobs = append(m.jobs, makeJob(int64(500+i)))
+	}
+	m.selectedIdx, m.selectedJobID = 0, 500
+	require.True(t, m.queueCompact())
+	before := strings.Count(m.View().Content, "\n") + 1
+
+	m.setFlash("Job #500 failed: agent exited\nstderr: line one\nstderr: line two", time.Minute, viewQueue)
+
+	out := m.View().Content
+	assert.Equal(t, before, strings.Count(out, "\n")+1, "a multi-line flash must stay on one row")
+	assert.Contains(t, stripANSI(out), "Job #500 failed")
 }
 
 func TestTUITogglePauseKeyFlipsBadgeOptimistically(t *testing.T) {
