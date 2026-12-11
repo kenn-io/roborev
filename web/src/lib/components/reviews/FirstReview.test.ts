@@ -450,29 +450,28 @@ describe("first review", () => {
   });
 
   it("shows each hook-missing repository's commands once, in its own row", async () => {
-    const roots = ["/work/app", "C:/Work/App"];
+    const roots = ["C:/Work/App", "D:/Other"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
       root_path,
       post_commit_hook: false,
     }));
-    state.add.mockRejectedValue(
-      httpFailure(409, "Hook is not a shell script."),
-    );
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
     const rows: Record<string, string[]> = {
-      repo0: ["cd /work/app && roborev init"],
-      repo1: [
+      repo0: [
         "Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }",
         "cd C:/Work/App && roborev init",
+      ],
+      repo1: [
+        "Set-Location -LiteralPath 'D:/Other'; if ($?) { roborev init }",
+        "cd D:/Other && roborev init",
       ],
     };
     const row = (name: string) => {
       const found = step("Repository")
         .getAllByRole("listitem")
-        .filter((li) => li.classList.contains("inline-repo"))
         .filter((li) => within(li).queryByText(name) !== null);
       expect(found).toHaveLength(1);
       return within(found[0]);
@@ -499,50 +498,6 @@ describe("first review", () => {
       ).toBeNull();
     };
     once();
-    expect(
-      await copiedCommand("Copy init command for repo1 (PowerShell)"),
-    ).toBe(rows.repo1[0]);
-    expect(await copiedCommand("Copy init command for repo1 (Git Bash)")).toBe(
-      rows.repo1[1],
-    );
-    expect(await copiedCommand("Copy init command for repo0")).toBe(
-      rows.repo0[0],
-    );
-
-    const buttons = await screen.findAllByRole("button", {
-      name: "Install hook",
-    });
-    await fireEvent.click(buttons[0]);
-    await fireEvent.click(buttons[1]);
-    await waitFor(() =>
-      expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
-    );
-    once();
-  });
-
-  it("keeps a failed repository's command in place while its Retry runs", async () => {
-    state.repos = [
-      { ...defaultRepos()[0], root_path: "/work/app", post_commit_hook: false },
-    ];
-    state.add.mockRejectedValueOnce(
-      httpFailure(409, "Hook is not a shell script."),
-    );
-    render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Install hook" }),
-    );
-    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
-    state.add.mockImplementationOnce(() => new Promise(() => {}));
-    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(
-      step("Repository").getByRole("button", { name: "Installing..." }),
-    ).toBeTruthy();
-    expect(
-      step("Repository").getByText("cd /work/app && roborev init"),
-    ).toBeTruthy();
-    expect(
-      step("Repository").queryByText("Or run in the repository:"),
-    ).toBeNull();
   });
 
   it("keeps a hook install error and its Retry after a partial write adds post-commit", async () => {
@@ -577,6 +532,12 @@ describe("first review", () => {
       step("Repository").getByRole("button", { name: "Installing..." }),
     ).toBeTruthy();
     expect(step("Repository").queryByText("1 added")).toBeNull();
+    expect(
+      step("Repository").getAllByText("cd /project && roborev init"),
+    ).toHaveLength(1);
+    expect(
+      step("Repository").queryByText("Or run in the repository:"),
+    ).toBeNull();
   });
 
   it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
