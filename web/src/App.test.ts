@@ -890,6 +890,23 @@ describe("App", () => {
     expect(actions).toEqual([]);
   });
 
+  test("lets Enter reach a focused review list button with a job highlighted", async () => {
+    await showErrorBehindReviews("/reviews");
+    await fireEvent.keyDown(document.body, { key: "j" });
+    const button = within(screen.getAllByRole("columnheader")[0]).getByRole(
+      "button",
+    );
+
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(location.pathname).toBe("/reviews");
+  });
+
   test("lets Enter reach the error screen's Retry with a job highlighted", async () => {
     await showErrorBehindReviews("/reviews");
     await fireEvent.keyDown(document.body, { key: "j" });

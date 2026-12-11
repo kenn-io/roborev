@@ -114,10 +114,10 @@
         break;
       }
       case "Enter": {
-        const highlighted = stores.roborevJobs?.getHighlightedJobId();
-        if (highlighted !== undefined && !drawerOpen) {
+        const id = stores.roborevJobs?.getHighlightedJobId();
+        if (id !== undefined && !drawerOpen && !e.target.closest("button, a")) {
           e.preventDefault();
-          stores.roborevJobs?.selectJob(highlighted);
+          stores.roborevJobs?.selectJob(id);
         }
         break;
       }
