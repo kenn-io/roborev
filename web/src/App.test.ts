@@ -834,4 +834,75 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
+
+  async function showErrorBehindReviews(path: string): Promise<string[]> {
+    let bootstraps = 0;
+    const actions: string[] = [];
+    history.replaceState(null, "", path);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input,
+          location.origin,
+        );
+        if (url.pathname === "/api/ui/session/bootstrap") {
+          bootstraps += 1;
+          return bootstraps === 1
+            ? response(200, credentials)
+            : response(500, { detail: "daemon restarting" });
+        }
+        if (url.pathname === "/api/jobs") {
+          return response(200, {
+            jobs: [job],
+            has_more: false,
+            stats: { queued: 1, done: 0, closed: 0, open: 1 },
+          });
+        }
+        if (url.pathname === "/api/ui/review-projection") {
+          return response(200, { responses: [] });
+        }
+        if (
+          url.pathname === "/api/job/cancel" ||
+          url.pathname === "/api/job/rerun" ||
+          url.pathname === "/api/review/close"
+        ) {
+          actions.push(url.pathname);
+          return response(200, {});
+        }
+        return applicationResponse(input);
+      }),
+    );
+    render(App);
+    await screen.findByRole("button", { name: /17.*abc123/i });
+    return actions;
+  }
+
+  test("ignores review shortcuts behind the error screen", async () => {
+    const actions = await showErrorBehindReviews("/reviews/17");
+    globalThis.dispatchEvent(new Event(sessionLostEvent));
+    await screen.findByRole("heading", { name: "Roborev is unavailable" });
+
+    for (const key of ["x", "r", "a"]) {
+      await fireEvent.keyDown(document.body, { key });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(actions).toEqual([]);
+  });
+
+  test("lets Enter reach the error screen's Retry with a job highlighted", async () => {
+    await showErrorBehindReviews("/reviews");
+    await fireEvent.keyDown(document.body, { key: "j" });
+    globalThis.dispatchEvent(new Event(sessionLostEvent));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    retry.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(location.pathname).toBe("/reviews");
+  });
 });
