@@ -123,6 +123,7 @@ func (s daemonAgentHookSource) ListPendingReviewJobs(
 	_ context.Context, repoRoot, branch string,
 ) ([]storage.ReviewJob, bool) {
 	opts := []storage.ListJobsOption{
+		storage.WithoutAnyPrompt(),
 		storage.WithStatuses(storage.JobStatusQueued, storage.JobStatusRunning),
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 	}

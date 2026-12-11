@@ -1704,6 +1704,14 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 	assert.Equal("running prompt", byID[runningJob.ID].Prompt, "running jobs keep the prompt")
 	assert.Equal("queued prompt", byID[queuedJob.ID].Prompt, "queued jobs keep the prompt")
 	assert.Equal("done-ref", byID[doneJob.ID].GitRef, "other fields still hydrated")
+
+	withoutAnyPrompt, err := db.ListJobs("", repo.RootPath, 0, 0, WithoutAnyPrompt())
+	require.NoError(t, err)
+	require.Len(t, withoutAnyPrompt, 3)
+	for _, job := range withoutAnyPrompt {
+		assert.Empty(job.Prompt, "metadata-only listing omits prompts in every status")
+		assert.NotEmpty(job.GitRef)
+	}
 }
 
 func TestListJobsDoesNotParseMarkdownWhenVerdictBoolNull(t *testing.T) {
