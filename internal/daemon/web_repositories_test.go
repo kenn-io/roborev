@@ -808,7 +808,6 @@ func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(out.Body.Queued)
 			assert.Equal(queued, countJobs(t, server), "retry")
-
 		})
 	}
 }
