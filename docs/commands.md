@@ -2026,12 +2026,13 @@ start the configured server, and Codex may update its runtime state.
 An app that has obtained the user's consent can run
 `roborev agent setup --agent codex --codex-executable /path/to/codex --approve-new-codex-hooks`.
 This approves only hooks installed by that run. The caller must avoid editing
-hook config while setup runs. If approval fails, the final check reports the hook's state and next step.
-For `untrusted` or `modified`, approve the hook in Codex's `/hooks`. For
-`disabled` or `unknown`, follow the reported next step, then review the hook in
-`/hooks`. A retry treats it as an existing hook. In a terminal, setup may offer
-its usual approval prompt in the same run if its own initial snapshot succeeded
-and the final check finds an enabled, untrusted or modified new hook.
+hook config while setup runs. If approval fails, the final check reports the
+hook's state and next step. For `untrusted` or `modified`, approve the hook in
+Codex's `/hooks`. For `disabled` or `unknown`, follow the reported next step,
+then review the hook in `/hooks`. A retry treats it as an existing hook. In a
+terminal, setup may offer its usual approval prompt in the same run if its own
+initial snapshot succeeded and the final check finds an enabled, untrusted or
+modified new hook.
 
 ### Setup flags
 
