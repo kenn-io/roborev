@@ -3898,14 +3898,7 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 			m, _ = updateModel(t, m, keyPressMsg('o'))
 			require.Equal(t, viewColumnOptions, m.currentView)
 
-			// Draw the frame the way Bubble Tea's alt screen does: a
-			// width x height buffer that drops the lines past the bottom.
-			view := m.View()
-			require.True(t, view.AltScreen)
-			screen := uv.NewScreenBuffer(m.width, m.height)
-			uv.NewStyledString(view.Content).Draw(screen, screen.Bounds())
-			lines := strings.Split(stripANSI(screen.String()), "\n")
-			require.Len(t, lines, m.height)
+			lines := drawScreen(t, m)
 
 			text := strings.Join(lines, "\n")
 			assert.Contains(t, text, "Tasks workflow")
@@ -3922,6 +3915,56 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
 				assert.Equal(t, i, clicked.colOptionsIdx, opt.name)
 				assert.NotEqual(t, opt.enabled, clicked.colOptionsList[i].enabled, opt.name)
+			}
+		})
+	}
+}
+
+// drawScreen draws the frame the way Bubble Tea's alt screen does: a
+// width x height buffer that drops the lines past the bottom.
+func drawScreen(t *testing.T, m model) []string {
+	t.Helper()
+	view := m.View()
+	require.True(t, view.AltScreen)
+	screen := uv.NewScreenBuffer(m.width, m.height)
+	uv.NewStyledString(view.Content).Draw(screen, screen.Bounds())
+	lines := strings.Split(stripANSI(screen.String()), "\n")
+	require.Len(t, lines, m.height)
+	return lines
+}
+
+func TestColumnOptionsScrollsInShortTerminal(t *testing.T) {
+	t.Parallel()
+	for _, height := range []int{16, 8} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			m := newTuiModel("localhost:7373")
+			m.jobs = []storage.ReviewJob{makeJob(1)}
+			m.currentView = viewQueue
+			m.hiddenColumns = map[int]bool{}
+			m.mouseEnabled = true
+			m.width, m.height = 40, height
+			m, _ = updateModel(t, m, keyPressMsg('o'))
+			require.Equal(t, viewColumnOptions, m.currentView)
+
+			for i := range m.colOptionsList {
+				if i > 0 {
+					m, _ = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+				}
+				require.Equal(t, i, m.colOptionsIdx)
+				lines := drawScreen(t, m)
+				name := m.colOptionsList[i].name
+				row := slices.IndexFunc(lines, func(l string) bool {
+					return strings.Contains(l, "> ") && strings.Contains(l, "] "+name)
+				})
+				require.NotEqual(t, -1, row, "selected %q off-screen", name)
+				text := strings.Join(lines, "\n")
+				assert.Contains(t, text, "toggle", name)
+				assert.Contains(t, text, "close", name)
+
+				// Clicking the selected row toggles that option.
+				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
+				assert.Equal(t, i, clicked.colOptionsIdx, name)
+				assert.NotEqual(t, m.colOptionsList[i].enabled, clicked.colOptionsList[i].enabled, name)
 			}
 		})
 	}

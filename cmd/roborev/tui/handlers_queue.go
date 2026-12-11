@@ -335,12 +335,19 @@ func (m model) handleColumnOptionsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// editableColumnOption returns option idx from a private copy of the list, so
+// a toggle never mutates the slice other copies of the model still share.
+func (m *model) editableColumnOption(idx int) *columnOption {
+	m.colOptionsList = append([]columnOption(nil), m.colOptionsList...)
+	return &m.colOptionsList[idx]
+}
+
 // toggleColumnOption toggles the option at the given index.
 func (m model) toggleColumnOption(idx int) (tea.Model, tea.Cmd) {
 	if idx < 0 || idx >= len(m.colOptionsList) {
 		return m, nil
 	}
-	opt := &m.colOptionsList[idx]
+	opt := m.editableColumnOption(idx)
 	if opt.id == colOptionBorders {
 		opt.enabled = !opt.enabled
 		m.colBordersOn = opt.enabled
@@ -394,12 +401,12 @@ func (m model) handleColumnOptionsMouseClick(y int) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if row < 0 || row >= len(m.colOptionsList) {
+	if row < 0 || row >= lay.count {
 		return m, nil
 	}
 
-	m.colOptionsIdx = row
-	return m.toggleColumnOption(row)
+	m.colOptionsIdx = lay.first + row
+	return m.toggleColumnOption(m.colOptionsIdx)
 }
 
 // syncColumnOrderFromOptions updates m.columnOrder or m.taskColumnOrder
