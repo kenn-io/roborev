@@ -62,10 +62,34 @@ func TestParseSchemaUsagePreservesUnknownCost(t *testing.T) {
 			assert.Equal(t, tc.priced, usage.HasCost)
 		})
 	}
-	for _, agent := range []string{"pi", "claude-code"} {
+	for _, agent := range []string{"pi", "omp", "claude-code"} {
 		usage, err := ParseSchemaUsage(agent, strings.NewReader("progress only\n{}\n"))
 		require.NoError(t, err)
 		assert.Nil(t, usage)
+	}
+}
+
+func TestParseSchemaUsageOmpReadsPiSchema(t *testing.T) {
+	stream := `{"type":"message_end","message":{"role":"assistant","usage":{"output":3,"cost":{"total":0.5}}}}`
+	for _, name := range []string{"omp", " OMP "} {
+		usage, err := ParseSchemaUsage(name, strings.NewReader(stream))
+		require.NoError(t, err)
+		require.NotNil(t, usage, name)
+		assert.Equal(t, int64(3), usage.OutputTokens, name)
+	}
+}
+
+// Cursor decodes like Claude but has no usage parser; reading its result
+// events as Claude usage would report numbers the agent never promised.
+func TestParseSchemaUsageIgnoresAgentsWithoutSchema(t *testing.T) {
+	claude := `{"type":"result","usage":{"output_tokens":1},"total_cost_usd":0}`
+	pi := `{"type":"message_end","message":{"role":"assistant","usage":{"output":1}}}`
+	for _, agent := range []string{"cursor", "kilo", "gemini", "grok", "opencode", "codex", "test", ""} {
+		for _, stream := range []string{claude, pi} {
+			usage, err := ParseSchemaUsage(agent, strings.NewReader(stream))
+			require.NoError(t, err)
+			assert.Nil(t, usage, agent)
+		}
 	}
 }
 

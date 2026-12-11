@@ -327,6 +327,7 @@ func TestSuppliedReviewInvocationKeepsAdapterEvidence(t *testing.T) {
 			`{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":` + string(encoded) + `}}` + "\n" +
 			`{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}`, true},
 		{"claude-code", "claude", `{"type":"result","session_id":"invocation-session","result":` + string(encoded) + `,"usage":{"input_tokens":10,"output_tokens":3}}`, true},
+		{"cursor", "agent", `{"type":"result","session_id":"invocation-session","result":` + string(encoded) + `,"usage":{"input_tokens":10,"output_tokens":3}}`, false},
 		{"copilot", "copilot", `{"type":"assistant.message","data":{"messageId":"msg-1","content":` + string(encodedNarration) + `,"toolRequests":[]}}` + "\n" +
 			`{"type":"result","exitCode":0,"sessionId":"invocation-session"}`, false},
 		{"muse", "muse", narration, false},

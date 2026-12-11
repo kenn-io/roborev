@@ -46,6 +46,66 @@ func BuiltIn(name string) (string, bool) {
 	return canonical, ok
 }
 
+// Format names the event stream an agent writes to its job log.
+type Format string
+
+const (
+	// FormatLiteral is plain text; it is the zero value and the format of
+	// every agent without a table entry.
+	FormatLiteral  Format = ""
+	FormatClaude   Format = "claude"
+	FormatGemini   Format = "gemini"
+	FormatCodex    Format = "codex"
+	FormatOpenCode Format = "opencode"
+	FormatPi       Format = "pi"
+	FormatGrok     Format = "grok"
+)
+
+// UsageSchema names the provider event schema from which token usage is read
+// out of an agent's stream.
+type UsageSchema string
+
+const (
+	// UsageSchemaNone is the zero value: the stream carries no usage that
+	// roborev reads.
+	UsageSchemaNone   UsageSchema = ""
+	UsageSchemaCodex  UsageSchema = "codex"
+	UsageSchemaClaude UsageSchema = "claude"
+	UsageSchemaPi     UsageSchema = "pi"
+)
+
+type streamProfile struct {
+	format Format
+	usage  UsageSchema
+}
+
+// streamProfiles is keyed by canonical agent name. The decode format and the
+// usage schema are separate: cursor and kilo decode like claude and opencode
+// but have no usage parser.
+var streamProfiles = map[string]streamProfile{
+	"claude-code": {FormatClaude, UsageSchemaClaude},
+	"cursor":      {FormatClaude, UsageSchemaNone},
+	"gemini":      {FormatGemini, UsageSchemaNone},
+	"codex":       {FormatCodex, UsageSchemaCodex},
+	"opencode":    {FormatOpenCode, UsageSchemaNone},
+	"kilo":        {FormatOpenCode, UsageSchemaNone},
+	"pi":          {FormatPi, UsageSchemaPi},
+	"omp":         {FormatPi, UsageSchemaPi},
+	"grok":        {FormatGrok, UsageSchemaNone},
+}
+
+func profileOf(name string) streamProfile {
+	return streamProfiles[Canonical(strings.ToLower(strings.TrimSpace(name)))]
+}
+
+// FormatOf returns the stream format of an agent name or alias, ignoring case
+// and surrounding space. Unknown and ACP names are FormatLiteral.
+func FormatOf(name string) Format { return profileOf(name).format }
+
+// UsageSchemaOf returns the usage schema of an agent name or alias, ignoring
+// case and surrounding space.
+func UsageSchemaOf(name string) UsageSchema { return profileOf(name).usage }
+
 // ACPConfigName returns the [acp.<name>] table key represented by a canonical
 // named ACP agent identity. Bare names are not agent identities.
 func ACPConfigName(name string) (string, bool) {
