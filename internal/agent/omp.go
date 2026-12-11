@@ -375,6 +375,14 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 			return streamingCLIResult{}, stream, fmt.Errorf("write omp output schema: %w", err)
 		}
 		args = append(args, "--output-schema", schemaPath)
+		if agentic {
+			// An agentic run can leave managed background work running, such
+			// as a background task subagent. With async.printWake off, omp
+			// exits 4 there (omp 19.5.1 modes/print-mode.ts). --wait-async
+			// restores omp's default of waiting, for users who turned
+			// printWake off. The job timeout bounds the wait.
+			args = append(args, "--wait-async")
+		}
 	}
 	instruction := "Please follow the instructions in the attached file to review the code."
 	if classify {

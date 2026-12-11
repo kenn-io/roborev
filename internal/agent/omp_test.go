@@ -48,6 +48,7 @@ func TestOmpReviewToolPermissions(t *testing.T) {
 			assertArgsContainContiguous(t, args, []string{"-p", "--mode", "json"})
 			assert.Equal("anthropic/claude-sonnet-4-5", argAfter(args, "--model"))
 			assert.Equal(tt.thinking, argAfter(args, "--thinking"))
+			assert.NotContains(args, "--wait-async", "prose reviews never exit 4 for background work")
 			if tt.readOnly {
 				assert.Equal("read,grep,glob", argAfter(args, "--tools"))
 				assert.Contains(args, "--no-tools")
@@ -585,13 +586,16 @@ EOF
 				assert.Contains(args, "--no-tools")
 				assert.NotContains(args, "--tools", "only the yield tool")
 				assert.Contains(args, "--no-session")
+				assert.NotContains(args, "--wait-async")
 			case tt.agentic:
 				assert.Equal("yolo", argAfter(args, "--approval-mode"))
 				assert.NotContains(args, "--no-tools")
+				assert.Contains(args, "--wait-async")
 			default:
 				assert.Equal("read,grep,glob", argAfter(args, "--tools"))
 				assert.Contains(args, "--no-tools")
 				assert.Equal("always-ask", argAfter(args, "--approval-mode"))
+				assert.NotContains(args, "--wait-async")
 			}
 		})
 	}
