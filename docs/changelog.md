@@ -16,6 +16,11 @@ All notable changes to roborev, grouped by minor release.
     cannot restart safely, they stop before shutdown and print the
     `systemctl --user restart` command to run, or the lookup error when
     `roborev.service` cannot be read.
+- `roborev check-agents` now checks agents with structured output (Codex, Claude
+    Code, Pi, Grok, Gemini on agy) through the JSON Schema mode their reviews
+    use, so it reports an install whose schema mode fails, such as `agy` older
+    than 1.1.8 or a Pi that cannot load its schema extension, instead of passing
+    it.
 
 ## 0.78.0
 

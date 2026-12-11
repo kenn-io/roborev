@@ -2135,7 +2135,11 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary
-or wrapper that roborev uses for review and agentic jobs.
+or wrapper that roborev uses.
+
+Agents with structured output (Codex, Claude Code, Pi, Grok, Gemini on agy) are
+checked through the JSON Schema mode their reviews use. For those agents the
+check does not exercise the plain prompt path that fix and refine use.
 
 ## Agent Skills
 
