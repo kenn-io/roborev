@@ -2424,17 +2424,17 @@ func filterFailedReviewJobs(ctx context.Context, repoRoot, branch, head string, 
 		return lineageMatcher != nil && lineageMatcher.Matches(ref)
 	}
 	refs := make([]string, 0, len(failed))
-	eligible := make([]storage.ReviewJob, 0, len(failed))
 	for _, job := range failed {
-		if failedReviewCountsForHead(branch, head, job, lineageMatches) {
-			refs = append(refs, job.GitRef)
-			eligible = append(eligible, job)
-		}
+		refs = append(refs, job.GitRef)
+	}
+	if branch == "" {
+		owned = liveOwnedCommits(repoRoot, head, owned)
 	}
 	ranges := ownedRanges(ctx, repoRoot, refs, owned)
 	ids := make([]storage.ReviewJob, 0, len(failed))
-	for _, job := range eligible {
-		if owned[job.GitRef] || ranges[job.GitRef] {
+	for _, job := range failed {
+		if (owned[job.GitRef] || ranges[job.GitRef]) &&
+			((branch == "" && ranges[job.GitRef]) || failedReviewCountsForHead(branch, head, job, lineageMatches)) {
 			ids = append(ids, job)
 		}
 	}

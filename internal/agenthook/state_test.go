@@ -3817,6 +3817,15 @@ func TestStopWaitCountsThreeDotRangesThroughALiveCommit(t *testing.T) {
 	resp := f.stop(t, 4)
 	assert.True(t, resp.Triggered)
 	assert.Equal(t, 2, f.pendingReads())
+
+	// A failed review can include a live owned commit on the start side.
+	f, gone = setup(t)
+	f.failedRef = f.own + "..." + gone
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.failedRef) }
+	f.failedAfter = 2
+	resp = f.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, "failed_reviews", resp.TriggeredBy)
 }
 
 func TestStopDoesNotWaitWhenUserDisabledFailedReviews(t *testing.T) {
