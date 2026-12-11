@@ -924,7 +924,7 @@ func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
 	m.pendingReviewOpenSeq = m.reviewFetchSeq
 
 	m, _ = updateModel(t, m, reviewErrMsg{
-		jobID: 12, err: errors.New("boom"), gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
+		jobID: 12, err: errors.New("connection refused while fetching the review"), gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
 	})
 
 	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
@@ -954,7 +954,7 @@ func TestTUIQueueCompactFlashKeepsRecoveryHintWhenNarrow(t *testing.T) {
 	m, _ = pressKey(m, 'L')
 
 	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
-	assert.Contains(t, first, "press D to exit", "first line: %q", first)
+	assert.True(t, strings.HasPrefix(first, "Press D to exit"), "first line: %q", first)
 	assert.LessOrEqual(t, len([]rune(first)), 40, "first line: %q", first)
 }
 

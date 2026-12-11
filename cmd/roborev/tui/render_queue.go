@@ -519,21 +519,13 @@ func (m model) renderQueueTitle() string {
 
 // compactFlashTitle keeps the app name beside a flash when both fit in width,
 // and otherwise gives the whole row to the flash. A flash wider than the row
-// loses its start, since its recovery hint comes last. The client version
-// stays right-aligned when there is room.
+// loses its end, so it still says what happened. The client version stays
+// right-aligned when there is room.
 func compactFlashTitle(flash string, width int) string {
 	if line := titleStyle.Render("roborev") + "  " + flash; xansi.StringWidth(line) <= width {
 		flash = line
 	}
-	return rightAlignVersion(clipStart(flash, width), width)
-}
-
-// clipStart drops the start of s, behind an ellipsis, until it fits in width.
-func clipStart(s string, width int) string {
-	if over := xansi.StringWidth(s) - width; over > 0 {
-		return xansi.TruncateLeft(s, over+1, "…")
-	}
-	return s
+	return rightAlignVersion(xansi.Truncate(flash, width, "…"), width)
 }
 
 // firstReviewLines wraps the empty-queue message for a scope that has never
