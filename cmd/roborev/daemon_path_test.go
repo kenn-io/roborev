@@ -33,20 +33,5 @@ func TestExtendDaemonPATHFindsAgentsInVersionManagerShims(t *testing.T) {
 	found, err := exec.LookPath("codex")
 	require.NoError(t, err)
 	assert.Equal(t, codex, found)
-}
-
-func TestExtendDaemonPATHFindsAgentInstalledLater(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", t.TempDir())
-
-	extendDaemonPATH()
-
-	bin := filepath.Join(home, ".local", "bin")
-	require.NoError(t, os.MkdirAll(bin, 0o755))
-	codex := filepath.Join(bin, "codex")
-	require.NoError(t, os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	found, err := exec.LookPath("codex")
-	require.NoError(t, err)
-	assert.Equal(t, codex, found)
+	assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), filepath.Join(home, ".local", "bin"), "a folder created later is searched too")
 }

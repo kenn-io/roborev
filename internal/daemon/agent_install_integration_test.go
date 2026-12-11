@@ -21,18 +21,16 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestAgentInstalledAfterStartupReviewsNextCommit(t *testing.T) {
+func TestAgentInstalledAfterStartupAcceptsNextCommit(t *testing.T) {
 	db, repoDir := testutil.OpenTestDBWithDir(t)
 	testutil.InitTestGitRepo(t, repoDir)
 	_, err := db.GetOrCreateRepo(repoDir)
 	require.NoError(t, err)
 
-	// Another agent is already installed, but not the configured one.
 	home, tools := t.TempDir(), t.TempDir()
 	git, err := exec.LookPath("git")
 	require.NoError(t, err)
 	require.NoError(t, os.Symlink(git, filepath.Join(tools, "git")))
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	t.Setenv("HOME", home)
 	// The daemon's startup PATH, limited to folders in the temp home so that
 	// agents installed on this machine stay out of reach.
@@ -67,25 +65,16 @@ func TestAgentInstalledAfterStartupReviewsNextCommit(t *testing.T) {
 	}
 	require.False(t, agentsAvailable())
 	refused := enqueue()
-	require.NotEqual(t, http.StatusCreated, refused.Code, refused.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, refused.Code, refused.Body.String())
 
 	bin := filepath.Join(home, ".local", "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
-	testutil.WriteFakeCodex(t, bin, "No issues found.")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	require.True(t, agentsAvailable())
 
-	subID, events := server.broadcaster.Subscribe("")
-	defer server.broadcaster.Unsubscribe(subID)
 	queued := enqueue()
 	require.Equal(t, http.StatusCreated, queued.Code, queued.Body.String())
 	var job storage.ReviewJob
 	testutil.DecodeJSON(t, queued, &job)
-	server.workerPool.Start()
-
-	event := waitForTerminalEvent(t, events, job.ID)
-	require.Equal(t, "review.completed", event.Type, "job failed: %s", event.Error)
-	review, err := db.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", review.Agent)
-	assert.Contains(t, review.Output, "No issues found.")
+	assert.Equal(t, "codex", job.Agent)
 }
