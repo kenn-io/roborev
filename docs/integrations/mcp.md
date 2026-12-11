@@ -56,8 +56,8 @@ Avoid editing the same configuration concurrently during installation.
 `--dry-run` prints the merged configuration without writing it.
 
 For Claude Code and Codex, updating the `roborev` entry keeps custom settings
-such as environment variables, unless you switch between stdio and HTTP. Copy
-them before switching. For other agents, the installer replaces the whole entry.
+such as environment variables, unless you switch between stdio and HTTP. For
+other agents, the installer replaces the whole entry.
 
 For Claude Code and Codex, the installer also records the entry's launch
 settings (command, arguments, URL, type, and bearer token variable) in a
