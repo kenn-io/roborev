@@ -78,6 +78,7 @@ export class RoborevStreamError extends Schema.TaggedErrorClass<RoborevStreamErr
     operation: Schema.String,
     retryable: Schema.Boolean,
     status: Schema.optionalKey(Schema.String),
+    httpStatus: Schema.optionalKey(Schema.Number),
     cause: Schema.Defect(),
   },
 ) {}
@@ -265,6 +266,10 @@ function resolveBaseUrl(baseUrl: string): string {
   return stripBasePath(baseUrl) === "" ? appPath(baseUrl) : baseUrl;
 }
 
+// A 401 clears once the session is renewed.
+const isRetryableHttpStatus = (status: number) =>
+  [401, 408, 429].includes(status) || status >= 500;
+
 export const loadRoborevJobOutput = Effect.fn("RoborevApi.loadJobOutput")(
   function* (baseUrl: string, jobID: number) {
     return yield* Effect.scoped(
@@ -289,9 +294,8 @@ export const loadRoborevJobOutput = Effect.fn("RoborevApi.loadJobOutput")(
           return yield* Effect.fail(
             RoborevStreamError.make({
               operation: "load Roborev job output",
-              retryable:
-                [401, 408, 429].includes(response.status) ||
-                response.status >= 500,
+              retryable: isRetryableHttpStatus(response.status),
+              httpStatus: response.status,
               cause: new Error(
                 `Roborev job output returned ${response.status}`,
               ),

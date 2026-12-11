@@ -5,7 +5,10 @@ import {
   roborevJobOutputStream,
   RoborevStreamError,
 } from "../../api/client";
-import { transientRetrySchedule } from "../../api/retry-policy";
+import {
+  reconnectSchedule,
+  transientRetrySchedule,
+} from "../../api/retry-policy";
 import type { RoborevLogLinePayload } from "../../api/schemas";
 import { makeRoborevOwner, RoborevWorkflow } from "./workflow";
 
@@ -29,6 +32,15 @@ function logLineFromPayload(payload: RoborevLogLinePayload): LogLine {
   };
 }
 
+// Signing in can take longer than a few retries; keep waiting for it.
+const awaitsSignIn = (failure: unknown) =>
+  failure instanceof RoborevStreamError && failure.httpStatus === 401;
+
+const isRetryableLoad = (failure: unknown) =>
+  failure instanceof RoborevStreamError &&
+  failure.retryable &&
+  !awaitsSignIn(failure);
+
 const loadSnapshotWithRetry = (
   baseUrl: string,
   jobId: number,
@@ -40,11 +52,8 @@ const loadSnapshotWithRetry = (
         setLines((snapshot.lines ?? []).map(logLineFromPayload)),
       ),
     ),
-    Effect.retry({
-      schedule: transientRetrySchedule,
-      while: (failure) =>
-        failure instanceof RoborevStreamError && failure.retryable,
-    }),
+    Effect.retry({ schedule: transientRetrySchedule, while: isRetryableLoad }),
+    Effect.retry({ schedule: reconnectSchedule, while: awaitsSignIn }),
   );
 
 const LOG_LOAD_FAILED = "Could not load the review log.";
@@ -140,7 +149,7 @@ export function createLogStore(opts: LogStoreOptions) {
             }),
           ),
           Effect.retry({
-            schedule: transientRetrySchedule,
+            schedule: reconnectSchedule,
             while: (failure) =>
               failure instanceof RoborevStreamError && failure.retryable,
           }),
