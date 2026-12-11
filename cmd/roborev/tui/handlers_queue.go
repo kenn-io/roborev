@@ -240,11 +240,7 @@ func (m model) handleColumnOptionsKey() (tea.Model, tea.Cmd) {
 	}
 	m.colOptionsReturnView = m.currentView
 
-	opts := []columnOption{{
-		id:      colOptionTasksWorkflow,
-		name:    "Tasks workflow",
-		enabled: m.tasksWorkflowEnabled(),
-	}}
+	var opts []columnOption
 	if m.currentView == viewTasks {
 		for _, col := range m.taskColumnOrder {
 			opts = append(opts, columnOption{
@@ -272,6 +268,11 @@ func (m model) handleColumnOptionsKey() (tea.Model, tea.Cmd) {
 		id:      colOptionMouse,
 		name:    "Mouse interactions",
 		enabled: m.mouseEnabled,
+	})
+	opts = append(opts, columnOption{
+		id:      colOptionTasksWorkflow,
+		name:    "Tasks workflow",
+		enabled: m.tasksWorkflowEnabled(),
 	})
 	m.colOptionsList = opts
 	m.colOptionsIdx = 0
@@ -375,39 +376,33 @@ func (m model) toggleColumnOption(idx int) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// colOptionGapBefore reports whether a blank line sits above option i: one
-// below the Tasks workflow switch, and one before the display settings.
-func (m model) colOptionGapBefore(i int) bool {
-	if i <= 0 || i >= len(m.colOptionsList) {
-		return false
-	}
-	return m.colOptionsList[i].id == colOptionBorders ||
-		m.colOptionsList[i-1].id == colOptionTasksWorkflow
-}
-
 // handleColumnOptionsMouseClick handles mouse clicks in the column options modal.
 // The layout is: title (line 0), blank (line 1), then one line per option,
-// with the blank lines colOptionGapBefore places between groups.
+// with a separator blank line inserted before the first sentinel option (borders).
 func (m model) handleColumnOptionsMouseClick(y int) (tea.Model, tea.Cmd) {
+	// Find the index of the separator (blank line before borders toggle).
+	separatorAt := -1
+	for i, opt := range m.colOptionsList {
+		if opt.id == colOptionBorders && i > 0 {
+			separatorAt = i
+			break
+		}
+	}
+
 	// Options start at row 2 (after title + blank line).
-	line := y - 2
-	if line < 0 {
+	row := y - 2
+	if row < 0 {
 		return m, nil
 	}
 
-	row := -1
-	for i := range m.colOptionsList {
-		if m.colOptionGapBefore(i) {
-			if line == 0 {
-				return m, nil // clicked a blank separator line
-			}
-			line--
+	// Adjust for the separator line.
+	if separatorAt >= 0 {
+		if row == separatorAt {
+			return m, nil // clicked the blank separator line
 		}
-		if line == 0 {
-			row = i
-			break
+		if row > separatorAt {
+			row-- // account for the separator blank line
 		}
-		line--
 	}
 
 	if row < 0 || row >= len(m.colOptionsList) {
