@@ -968,6 +968,28 @@ describe("first review", () => {
     },
   );
 
+  it("keeps a lost Resume's error and Retry after a refresh shows it applied", async () => {
+    state.automaticAvailable = false;
+    state.repos = [{ ...defaultRepos()[0], paused: true }];
+    state.setPaused.mockReset().mockImplementationOnce(async () => {
+      state.repos = defaultRepos();
+      throw new NetworkRequestError(new TypeError("Failed to fetch"));
+    });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Resume" }),
+    );
+    await screen.findByText("Could not resume reviews.", { exact: false });
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(step("Repository").getByText("1 added")).toBeTruthy(),
+    );
+    expect(
+      screen.getByText("Could not resume reviews.", { exact: false }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
   it("interrupts the repository request on unmount", async () => {
     const pending = Promise.withResolvers<never>();
     state.load.mockReset().mockReturnValue(pending.promise);

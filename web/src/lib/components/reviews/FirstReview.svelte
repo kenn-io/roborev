@@ -153,7 +153,13 @@
         (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
     ) ?? [],
   );
-  const paused = $derived(repositories?.filter((repo) => repo.paused) ?? []);
+  // A Resume whose answer was lost keeps its row, error, and Retry even after
+  // a refresh shows the repository resumed.
+  const paused = $derived(
+    repositories?.filter(
+      (repo) => repo.paused || resumeErrors.has(repo.root_path),
+    ) ?? [],
+  );
   // A commit starts a review only when an automatic review agent can run and
   // some unpaused repository has an active post-commit hook.
   const ready = $derived(!automaticNoAgent && reviewing.length > 0);
