@@ -12,8 +12,9 @@ run at any time. Use `roborev doctor --json` to hand the report to an agent.
 
 A common cause of failed reviews is a daemon that cannot find an agent your
 shell can run. This happens when the daemon started from a login item, a service
-manager, or a shell with a different `PATH`. On macOS and Linux the daemon adds
-common user tool directories to its `PATH` when it starts, if they exist:
+manager, or a shell with a different `PATH`. The daemon adds common user tool
+directories to its `PATH` when it starts, including ones created later, so an
+agent installed there is found without a restart. On macOS and Linux:
 
 - `~/.local/bin`
 - mise and asdf shims
@@ -21,6 +22,13 @@ common user tool directories to its `PATH` when it starts, if they exist:
 - Homebrew
 - `/usr/local/bin`
 - `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin`, and `~/.cargo/bin`
+
+On Windows:
+
+- `%USERPROFILE%\.local\bin`
+- `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`
+- `%APPDATA%\npm`
+- `%ProgramFiles%\nodejs`
 
 An agent installed elsewhere can still be missing. `roborev daemon status` then
 shows the `agents` health component as unhealthy, and doctor lists the agent

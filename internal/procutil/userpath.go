@@ -12,9 +12,14 @@ import (
 // managers, and package managers put a user's commands. A daemon inherits the
 // PATH of whatever started it: a service manager, a supervisor, or a hook.
 // That PATH often lacks these directories, so agents installed through them
-// would not be found.
+// would not be found. On Windows it lists the folders the Claude Code and
+// Codex installers and npm put commands in, and Node.js, which npm's commands
+// need.
 func UserToolDirs(home string, getenv func(string) string) []string {
-	if runtime.GOOS == "windows" || home == "" {
+	if runtime.GOOS == "windows" {
+		return windowsToolDirs(home, getenv)
+	}
+	if home == "" {
 		return nil
 	}
 	dataHome := getenv("XDG_DATA_HOME")
@@ -51,17 +56,29 @@ func UserToolDirs(home string, getenv func(string) string) []string {
 	)
 }
 
-// AppendPathDirs appends each directory in dirs that exists and is not already
-// in pathList. Existing entries keep their order and precedence. It returns the
+func windowsToolDirs(home string, getenv func(string) string) []string {
+	dirs := []string{filepath.Join(home, ".local", "bin")}
+	if base := getenv("LOCALAPPDATA"); base != "" {
+		dirs = append(dirs, filepath.Join(base, "Programs", "OpenAI", "Codex", "bin"))
+	}
+	if base := getenv("APPDATA"); base != "" {
+		dirs = append(dirs, filepath.Join(base, "npm"))
+	}
+	if base := getenv("ProgramFiles"); base != "" {
+		dirs = append(dirs, filepath.Join(base, "nodejs"))
+	}
+	return dirs
+}
+
+// AppendPathDirs appends each directory in dirs that is not already in
+// pathList, whether or not it exists yet, so a command installed there later
+// is found. Existing entries keep their order and precedence. It returns the
 // new list and the directories it added.
 func AppendPathDirs(pathList string, dirs []string) (string, []string) {
 	entries := filepath.SplitList(pathList)
 	var added []string
 	for _, dir := range dirs {
 		if slices.Contains(entries, dir) {
-			continue
-		}
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			continue
 		}
 		entries = append(entries, dir)

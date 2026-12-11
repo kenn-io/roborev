@@ -33,4 +33,5 @@ func TestExtendDaemonPATHFindsAgentsInVersionManagerShims(t *testing.T) {
 	found, err := exec.LookPath("codex")
 	require.NoError(t, err)
 	assert.Equal(t, codex, found)
+	assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), filepath.Join(home, ".local", "bin"), "a folder created later is searched too")
 }

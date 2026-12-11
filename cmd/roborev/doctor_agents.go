@@ -90,7 +90,7 @@ func checkDoctorAgents(env *doctorEnv) []doctorCheck {
 		out = append(out, doctorCheck{
 			ID: "agents.installed", Category: "agents", Status: doctorFail,
 			Summary: fmt.Sprintf("no review agents are available to %s", where),
-			Fix:     "install an agent CLI such as codex or claude, then run 'roborev daemon restart' from a shell where it is on PATH",
+			Fix:     "install an agent CLI such as codex or claude, then rerun 'roborev doctor'; if it still isn't found, run 'roborev daemon restart' from a shell where it is on PATH",
 		})
 	} else {
 		names := make([]string, 0, len(installed))
