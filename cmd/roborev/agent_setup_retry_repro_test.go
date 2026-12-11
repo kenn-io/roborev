@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/daemon"
 )
 
 func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
@@ -37,7 +38,7 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 	assert.Contains(t, next, "--replace")
 
 	// Follow the suggested retry and see whether a later consent can approve it.
-	fields := strings.Fields(next)
+	fields := strings.Fields(strings.ReplaceAll(next, "'", ""))
 	require.GreaterOrEqual(t, len(fields), 4)
 	require.Equal(t, []string{"roborev", "agent", "setup"}, fields[:3])
 	_, err = runSetup(fields[3:]...)
@@ -56,7 +57,7 @@ func TestAgentSetupRetryQuotesExecutableAndKeepsCheckValid(t *testing.T) {
 	require.NoError(t, os.Rename(executable, spaced))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks.json"), []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"wrapper agent-hook run --source=`+agenthook.RegistrationSource+` # manager:entry"}]}]}}`), 0o600))
 	out, _ := runSetup("--agent", "codex", "--codex-executable", spaced, "--approve-new-codex-hooks")
-	assert.Contains(t, out, quoteShellArg(spaced))
+	assert.Contains(t, out, daemon.ShellEscape(spaced))
 	assert.Contains(t, out, "--approve-new-codex-hooks")
 	_, afterRun, _ := strings.Cut(out, "Run `")
 	check, _, _ := strings.Cut(afterRun, "`")

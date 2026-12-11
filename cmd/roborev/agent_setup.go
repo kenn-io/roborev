@@ -8,11 +8,9 @@ import (
 	"io"
 	"maps"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -20,6 +18,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
@@ -91,7 +90,7 @@ func agentSetupCmd() *cobra.Command {
 // them from SetupCommand alone, so a retry would otherwise lose both.
 func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentsetup.Options, executable string, approve bool) error {
 	if executable != "" {
-		setup.SetupCommand += " --codex-executable " + quoteShellArg(executable)
+		setup.SetupCommand += " --codex-executable " + daemon.ShellEscape(executable)
 	}
 	if approve {
 		setup.SetupCommand += " " + approveFlag
@@ -125,20 +124,6 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 	}
 	cmd.SilenceUsage, cmd.SilenceErrors = inner.SilenceUsage, inner.SilenceErrors
 	return err
-}
-
-// quoteShellArg quotes arg for the user's shell when it holds anything but
-// plain path characters.
-func quoteShellArg(arg string) string {
-	if arg != "" && !strings.ContainsFunc(arg, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_@%+=:,./-", r)
-	}) {
-		return arg
-	}
-	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(arg, `"`, `""`) + `"`
-	}
-	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 func useCodexExecutable(cmd *cobra.Command, executable string) error {
