@@ -505,7 +505,7 @@ func TestAgentSetupCodexExecutableRequiresCodexAgent(t *testing.T) {
 func foreignCodexHookFixture(t *testing.T) (string, string, string) {
 	t.Helper()
 	home, executable := codexSetupFixture(t, true)
-	spaced := filepath.Join(filepath.Dir(executable), "my codex")
+	spaced := filepath.Join(filepath.Dir(executable), "my codex"+filepath.Ext(executable))
 	require.NoError(t, os.Rename(executable, spaced))
 	foreign := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"wrapper agent-hook run --source=` + agenthook.RegistrationSource + ` # manager:entry"}]}]}}`
 	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks.json"), []byte(foreign), 0o600))
@@ -541,8 +541,8 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, len(fields), 4)
 	require.Equal(t, []string{"roborev", "agent", "setup"}, fields[:3])
-	_, err = runSetup(fields[3:]...)
-	require.NoError(t, err)
+	out, stderr, err := runSetupWithStderr(fields[3:]...)
+	require.NoError(t, err, "stdout: %s\nstderr: %s", out, stderr)
 	assert.NotEqual(t, foreign, readFile(t, path))
 	states, err := setupReport(t, "--check", "--agent", "codex", "--codex-executable", executable)
 	require.NoError(t, err)
