@@ -819,7 +819,7 @@
                   disabled={adding}
                   invalid={addError !== null}
                   block
-                  oninput={(value) => (path = value)}
+                  oninput={(value) => ((path = value), (addError = null))}
                 />
                 <Button
                   label="Add repository"
