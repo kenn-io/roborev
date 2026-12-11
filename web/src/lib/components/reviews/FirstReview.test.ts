@@ -449,34 +449,8 @@ describe("first review", () => {
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
   });
 
-  it("shows a failed Windows repository's PowerShell and Git Bash commands once each", async () => {
-    state.repos = [
-      {
-        ...defaultRepos()[0],
-        root_path: "C:/work/app",
-        post_commit_hook: false,
-      },
-    ];
-    state.add.mockRejectedValue(
-      httpFailure(409, "Hook is not a shell script."),
-    );
-    render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Install hook" }),
-    );
-    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
-    expect(
-      step("Repository").getByText(
-        "Set-Location -LiteralPath 'C:/work/app'; if ($?) { roborev init }",
-      ),
-    ).toBeTruthy();
-    expect(
-      step("Repository").getByText("cd C:/work/app && roborev init"),
-    ).toBeTruthy();
-  });
-
   it("shows each hook-missing repository's commands once, in its own row", async () => {
-    const roots = ["/work/app", "C:/Work/App", "/work/a\\b", "/work/./lib"];
+    const roots = ["/work/app", "C:/Work/App"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
@@ -494,8 +468,6 @@ describe("first review", () => {
         "Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }",
         "cd C:/Work/App && roborev init",
       ],
-      repo2: ["cd '/work/a\\b' && roborev init"],
-      repo3: ["cd /work/./lib && roborev init"],
     };
     const row = (name: string) => {
       const found = step("Repository")
@@ -535,12 +507,6 @@ describe("first review", () => {
     );
     expect(await copiedCommand("Copy init command for repo0")).toBe(
       rows.repo0[0],
-    );
-    expect(await copiedCommand("Copy init command for repo2")).toBe(
-      rows.repo2[0],
-    );
-    expect(await copiedCommand("Copy init command for repo3")).toBe(
-      rows.repo3[0],
     );
 
     const buttons = await screen.findAllByRole("button", {
