@@ -889,6 +889,42 @@ describe("first review", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("names the path once when a stranded add refusal already names it", async () => {
+    state.automaticAvailable = false;
+    state.repos = [];
+    state.add
+      .mockReset()
+      .mockRejectedValueOnce(
+        httpFailure(400, "/first is not inside a Git checkout."),
+      );
+    render(FirstReview);
+    await fireEvent.input(
+      await screen.findByRole("textbox", { name: "Repository path" }),
+      { target: { value: "/first" } },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("/first is not inside a Git checkout.");
+    state.repos = [
+      {
+        name: "other",
+        root_path: "/other",
+        paused: false,
+        post_commit_hook: false,
+      },
+    ];
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: "Repository path" }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText("/first is not inside a Git checkout."),
+    ).toBeVisible();
+  });
+
   it("offers no Retry for an add error that needs a change", async () => {
     actions.add
       .mock()

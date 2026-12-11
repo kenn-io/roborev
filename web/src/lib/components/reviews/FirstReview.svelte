@@ -188,11 +188,14 @@
     local && !ready && !allPaused && repositories?.length === 0,
   );
   // A listed repository removes the add form, so an add error moves above the
-  // heading and stays until Retry succeeds.
+  // heading and stays until Retry succeeds, naming the path unless the
+  // daemon's message already does.
   const strandedAddError = $derived(
-    addError && !addFormShown
-      ? { ...addError, message: `${addErrorPath}: ${addError.message}` }
-      : null,
+    !addError || addFormShown
+      ? null
+      : addError.message.includes(addErrorPath)
+        ? addError
+        : { ...addError, message: `${addErrorPath}: ${addError.message}` },
   );
   // Each repository's own failure, kept in the jobs store because this view
   // unmounts once a queued review fills the list.
