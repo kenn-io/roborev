@@ -385,15 +385,6 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses shell script agent stubs")
 	}
-	gitPath, err := exec.LookPath("git")
-	require.NoError(t, err)
-	// limitPath leaves only git, so no installed agent can stand in for a
-	// panel member.
-	limitPath := func(t *testing.T) {
-		dir := t.TempDir()
-		require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
-		t.Setenv("PATH", dir)
-	}
 	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"repo_path": path})
@@ -436,7 +427,7 @@ members = ["security"]
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
 
-			limitPath(t)
+			pathWithOnlyGit(t)
 			out := register(t, server, repo.Path())
 			assert.Empty(t, out.ReviewAgent)
 			assert.Contains(t, out.ReviewAgentProblem, "panel team")
@@ -444,6 +435,22 @@ members = ["security"]
 			assert.Contains(t, out.ReviewAgentProblem, `"codex"`)
 		})
 	}
+
+	t.Run("linked worktree config", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("a.txt", "a\n", "first")
+		linked := filepath.Join(t.TempDir(), "linked")
+		repo.Run("worktree", "add", "-b", "feature", linked)
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+agent = "acp.broken"
+[acp.broken]
+command = "roborev-missing-agent"
+`), 0o644))
+
+		assert.Equal(t, "acp.broken", register(t, server, linked).ReviewAgent)
+		assert.Empty(t, register(t, server, repo.Path()).ReviewAgentProblem)
+	})
 }
 
 func TestWebRepositoriesLinkedWorktree(t *testing.T) {
@@ -472,6 +479,17 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 		})
 	}
+}
+
+// pathWithOnlyGit leaves only git on PATH, so no installed agent is found.
+// It needs symlinks, so callers skip Windows.
+func pathWithOnlyGit(t *testing.T) {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
+	t.Setenv("PATH", dir)
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {

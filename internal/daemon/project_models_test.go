@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -42,11 +40,7 @@ func TestProjectPanelOverrideSurvivesAgentAutoDetection(t *testing.T) {
 	members, _, err := config.ResolveCIPanel("panel-a", nil, cfg)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
-	gitPath, err := exec.LookPath("git")
-	require.NoError(t, err)
-	binDir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(binDir, "git")))
-	t.Setenv("PATH", binDir)
+	pathWithOnlyGit(t)
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "project-panel-auto"})
 
 	t.Run("local", func(t *testing.T) {

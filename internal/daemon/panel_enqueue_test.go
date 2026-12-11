@@ -3,9 +3,6 @@ package daemon
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -831,11 +828,7 @@ func TestEnqueuePanelOmittedMemberAgentAutoDetectDoesNotInheritRequestedModel(t 
 
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "panel-auto-detected"})
 
-	gitPath, gitErr := exec.LookPath("git")
-	require.NoError(t, gitErr)
-	binDir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(binDir, "git")))
-	t.Setenv("PATH", binDir)
+	pathWithOnlyGit(t)
 
 	const panelWithOmittedAgent = `
 agent = "acp.unavailable-default"
