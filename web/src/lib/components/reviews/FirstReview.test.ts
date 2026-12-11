@@ -126,6 +126,9 @@ function httpFailure(status: number, detail: string): Response {
 const failures = {
   "daemon failure": () => httpFailure(500, "database is locked"),
   "expired session": () => httpFailure(401, "database is locked"),
+  "request timeout": () => httpFailure(408, "database is locked"),
+  "hook to repair": () => httpFailure(409, "database is locked"),
+  "rate limit": () => httpFailure(429, "database is locked"),
   "dropped connection": () =>
     new NetworkRequestError(new TypeError("Failed to fetch")),
 };
@@ -437,6 +440,7 @@ describe("first review", () => {
       await screen.findByRole("button", { name: "Install hook" }),
     );
     expect(await screen.findByText(/isn't a shell script/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(
       step("Repository").getAllByText("cd '/work/my repo' && roborev init")
         .length,
@@ -799,7 +803,7 @@ describe("first review", () => {
       action
         .mock()
         .mockReset()
-        .mockRejectedValueOnce(httpFailure(409, "Fix the problem first."));
+        .mockRejectedValueOnce(httpFailure(400, "Fix the problem first."));
       await action.start();
       expect(await screen.findByText("Fix the problem first.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -892,7 +896,7 @@ describe("first review", () => {
     expect(ids[2]).not.toBe(ids[0]);
   });
 
-  it("retries the failed add path and keeps its error until the list includes it", async () => {
+  it("retries the failed add path and keeps its error after the list includes it", async () => {
     state.automaticAvailable = false;
     state.repos = [];
     state.add
@@ -928,13 +932,18 @@ describe("first review", () => {
     ).toBeNull();
 
     state.repos = [other, { ...other, name: "first", root_path: "/first" }];
+    const loads = state.load.mock.calls.length;
     window.dispatchEvent(new Event("focus"));
     await waitFor(() =>
-      expect(
-        screen.queryByText("/first: Could not add the repository."),
-      ).toBeNull(),
+      expect(state.load.mock.calls.length).toBeGreaterThan(loads),
     );
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(await screen.findAllByText("first")).not.toHaveLength(0);
+    expect(
+      screen.getByText("/first: Could not add the repository."),
+    ).toBeVisible();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(state.add).toHaveBeenCalledTimes(2));
+    expect(state.add.mock.calls[1]?.[0]).toEqual({ path: "/first" });
   });
 
   it("retries the path that failed after the add moves above the heading", async () => {

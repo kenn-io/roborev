@@ -72,8 +72,10 @@
     { label: "macOS / Linux", command: "cd /path/to/repo && roborev init" },
   ];
 
-  // A daemon-side failure, an expired session, or a dropped connection can
-  // clear without a change, so those get Retry; anything else needs one first.
+  // A daemon-side failure, an expired session, a timeout, a rate limit, a
+  // dropped connection, or a hook the user repairs can clear, so those get
+  // Retry; anything else needs a change first.
+  const retryStatuses = new Set([401, 408, 409, 429]);
   function failure(
     cause: unknown,
     fallback: string,
@@ -81,7 +83,7 @@
   ): RepositoryReviewFailure {
     const http = cause instanceof RoborevHTTPError ? cause : undefined;
     const retryable =
-      (http !== undefined && (http.status === 401 || http.status >= 500)) ||
+      (http && (retryStatuses.has(http.status) || http.status >= 500)) ||
       isTransientFailure(cause);
     return {
       message: http?.detail || fallback,
@@ -179,11 +181,9 @@
     local && !ready && !allPaused && repositories?.length === 0,
   );
   // A listed repository removes the add form, so a retryable add error moves
-  // above the heading until the list includes the path that failed.
+  // above the heading and stays until Retry succeeds.
   const strandedAddError = $derived(
-    addError?.retry &&
-      !addFormShown &&
-      !repositories?.some((repo) => repo.root_path === addErrorPath)
+    addError?.retry && !addFormShown
       ? { ...addError, message: `${addErrorPath}: ${addError.message}` }
       : null,
   );
