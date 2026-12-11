@@ -5,7 +5,7 @@ import {
   roborevJobOutputStream,
   RoborevStreamError,
 } from "../../api/client";
-import { reconnectSchedule } from "../../api/retry-policy";
+import { transientRetrySchedule } from "../../api/retry-policy";
 import type { RoborevLogLinePayload } from "../../api/schemas";
 import { makeRoborevOwner, RoborevWorkflow } from "./workflow";
 
@@ -41,7 +41,7 @@ const loadSnapshotWithRetry = (
       ),
     ),
     Effect.retry({
-      schedule: reconnectSchedule,
+      schedule: transientRetrySchedule,
       while: (failure) =>
         failure instanceof RoborevStreamError && failure.retryable,
     }),
@@ -133,7 +133,7 @@ export function createLogStore(opts: LogStoreOptions) {
             }),
           ),
           Effect.retry({
-            schedule: reconnectSchedule,
+            schedule: transientRetrySchedule,
             while: (failure) =>
               failure instanceof RoborevStreamError && failure.retryable,
           }),
