@@ -441,10 +441,160 @@ describe("first review", () => {
     );
     expect(await screen.findByText(/isn't a shell script/)).toBeTruthy();
     expect(
-      step("Repository").getAllByText("cd '/work/my repo' && roborev init")
-        .length,
-    ).toBeGreaterThanOrEqual(1);
+      step("Repository").getByText("cd '/work/my repo' && roborev init"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").queryByText("Or run in the repository:"),
+    ).toBeNull();
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
+  });
+
+  it("shows a failed Windows repository's PowerShell and Git Bash commands once each", async () => {
+    state.repos = [
+      {
+        ...defaultRepos()[0],
+        root_path: "C:/work/app",
+        post_commit_hook: false,
+      },
+    ];
+    state.add.mockRejectedValue(
+      httpFailure(409, "Hook is not a shell script."),
+    );
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
+    expect(
+      step("Repository").getByText(
+        "Set-Location -LiteralPath 'C:/work/app'; if ($?) { roborev init }",
+      ),
+    ).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd C:/work/app && roborev init"),
+    ).toBeTruthy();
+  });
+
+  it("keeps a command below only for repositories whose install hasn't failed", async () => {
+    state.repos = [
+      {
+        ...defaultRepos()[0],
+        name: "app",
+        root_path: "/work/app",
+        post_commit_hook: false,
+      },
+      {
+        ...defaultRepos()[0],
+        name: "lib",
+        root_path: "/work/lib",
+        post_commit_hook: false,
+      },
+    ];
+    state.add.mockRejectedValue(
+      httpFailure(409, "Hook is not a shell script."),
+    );
+    render(FirstReview);
+    const install = async (index: number) =>
+      fireEvent.click(
+        (await screen.findAllByRole("button", { name: "Install hook" }))[index],
+      );
+    await install(0);
+    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd /work/app && roborev init"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").getByText("Or run in the repository:"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd /work/lib && roborev init"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").queryByRole("textbox", { name: "Repository folder" }),
+    ).toBeNull();
+
+    await install(1);
+    await waitFor(() =>
+      expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
+    );
+    expect(
+      step("Repository").getByText("cd /work/lib && roborev init"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").queryByText("Or run in the repository:"),
+    ).toBeNull();
+  });
+
+  it("keeps the folder field from repeating a failed repository's command", async () => {
+    const roots = ["/work/app", "C:/Work/App", "/work/lib", "/work/docs"];
+    state.repos = roots.map((root_path, i) => ({
+      ...defaultRepos()[0],
+      name: `repo${i}`,
+      root_path,
+      post_commit_hook: false,
+    }));
+    state.add.mockRejectedValue(
+      httpFailure(409, "Hook is not a shell script."),
+    );
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    const folder = step("Repository").getByRole("textbox", {
+      name: "Repository folder",
+    });
+    const type = (value: string) =>
+      fireEvent.input(folder, { target: { value } });
+    const copied = () => copiedCommand("Copy command (macOS / Linux)");
+    const placeholder = "cd /path/to/repo && roborev init";
+
+    await type("/work/app");
+    expect(await copied()).toBe("cd /work/app && roborev init");
+    const buttons = await screen.findAllByRole("button", {
+      name: "Install hook",
+    });
+    await fireEvent.click(buttons[0]);
+    await fireEvent.click(buttons[1]);
+    await waitFor(() =>
+      expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
+    );
+    expect(await copied()).toBe(placeholder);
+    expect(
+      step("Repository").getByText("cd /work/app && roborev init"),
+    ).toBeTruthy();
+    expect((folder as HTMLInputElement).value).toBe("/work/app");
+
+    for (const value of ["/work/app/", "c:\\work\\app\\", "C:/WORK/APP"]) {
+      await type(value);
+      expect(step("Repository").getByText(placeholder)).toBeTruthy();
+    }
+    await type("/work/app2");
+    expect(await copied()).toBe("cd /work/app2 && roborev init");
+    await type("/Work/App");
+    expect(await copied()).toBe("cd /Work/App && roborev init");
+  });
+
+  it("keeps a failed repository's command in place while its Retry runs", async () => {
+    state.repos = [
+      { ...defaultRepos()[0], root_path: "/work/app", post_commit_hook: false },
+    ];
+    state.add.mockRejectedValueOnce(
+      httpFailure(409, "Hook is not a shell script."),
+    );
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
+    state.add.mockImplementationOnce(() => new Promise(() => {}));
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      step("Repository").getByRole("button", { name: "Installing..." }),
+    ).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd /work/app && roborev init"),
+    ).toBeTruthy();
+    expect(
+      step("Repository").queryByText("Or run in the repository:"),
+    ).toBeNull();
   });
 
   it("keeps a hook install error and its Retry after a partial write adds post-commit", async () => {
