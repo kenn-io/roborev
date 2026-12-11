@@ -480,28 +480,25 @@ describe("first review", () => {
       expect(found).toHaveLength(1);
       return within(found[0]);
     };
-    const once = () => {
-      for (const [name, commands] of Object.entries(rows)) {
-        for (const command of commands) {
-          expect(row(name).getAllByText(command)).toHaveLength(1);
-        }
-        const others = Object.entries(rows)
-          .filter(([other]) => other !== name)
-          .flatMap(([, list]) => list);
-        for (const command of others) {
-          expect(row(name).queryByText(command)).toBeNull();
-        }
+    for (const [name, commands] of Object.entries(rows)) {
+      for (const command of commands) {
+        expect(row(name).getAllByText(command)).toHaveLength(1);
       }
-      expect(
-        step("Repository").queryByText("Or run in the repository:"),
-      ).toBeNull();
-      expect(
-        step("Repository").queryByRole("textbox", {
-          name: "Repository folder",
-        }),
-      ).toBeNull();
-    };
-    once();
+      const others = Object.entries(rows)
+        .filter(([other]) => other !== name)
+        .flatMap(([, list]) => list);
+      for (const command of others) {
+        expect(row(name).queryByText(command)).toBeNull();
+      }
+    }
+    expect(
+      step("Repository").queryByText("Or run in the repository:"),
+    ).toBeNull();
+    expect(
+      step("Repository").queryByRole("textbox", {
+        name: "Repository folder",
+      }),
+    ).toBeNull();
   });
 
   it("keeps a hook install error and its Retry after a partial write adds post-commit", async () => {
