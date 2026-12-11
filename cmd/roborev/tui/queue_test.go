@@ -2373,7 +2373,7 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 	lines := strings.Split(stripANSI(m2.renderColumnOptionsView()), "\n")
 	require.Greater(t, len(lines), 4)
 	assert.Contains(t, lines[2], "Tasks workflow")
-	assert.Equal(t, "", strings.TrimSpace(lines[3]), "expected a blank line under Tasks workflow")
+	assert.Empty(t, strings.TrimSpace(lines[3]), "expected a blank line under Tasks workflow")
 	assert.Contains(t, lines[4], columnDisplayName(m2.colOptionsList[1].id))
 
 	m3, _ := updateModel(t, m2, keySpecialMsg(tea.KeyEscape))
