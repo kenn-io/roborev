@@ -58,7 +58,7 @@ branch.
 | `R` | Choose another available agent, then rerun an ordinary terminal job |
 | `F` | Launch fix job (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
 | `T` | Switch to Tasks view (requires [`advanced.tasks_enabled`](/docs/advanced/background-tasks/)) |
-| `o` | Column options (reorder, toggle visibility) |
+| `o` | Column options (reorder, toggle visibility) and the Tasks workflow switch |
 | `f` | Open filter (repo/branch tree) |
 | `b` | Open filter with branches expanded |
 | `h` | Toggle hide closed/failed/canceled |
@@ -364,7 +364,8 @@ sections. The toggle resets when you submit or close the panel.
 The TUI includes an optional workflow for running fix jobs, applying patches,
 and rebasing directly from the terminal. This is disabled by default. To enable
 it, set `tasks_enabled = true` under the `[advanced]` section in
-`~/.roborev/config.toml`.
+`~/.roborev/config.toml`, or turn on Tasks workflow in the options menu (`o`),
+which changes the same setting.
 
 See [Background Tasks](/docs/advanced/background-tasks/) for the full reference.
 
