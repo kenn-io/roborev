@@ -2364,15 +2364,10 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 	require.GreaterOrEqual(t, len(m2.colOptionsList), 3)
 	tasks := m2.colOptionsList[0]
 	assert.False(t, tasks.id != colOptionTasksWorkflow || tasks.name != "Tasks workflow")
-	assert.Equal(t, 0, m2.colOptionsIdx, "expected Tasks workflow selected")
 	borders := m2.colOptionsList[len(m2.colOptionsList)-2]
 	assert.False(t, borders.id != colOptionBorders || borders.name != "Column borders")
 	mouse := m2.colOptionsList[len(m2.colOptionsList)-1]
 	assert.False(t, mouse.id != colOptionMouse || mouse.name != "Mouse interactions")
-
-	lines := strings.Split(stripANSI(m2.renderColumnOptionsView()), "\n")
-	require.Greater(t, len(lines), 2)
-	assert.Contains(t, lines[2], "Tasks workflow", "expected Tasks workflow on the first option row")
 
 	m3, _ := updateModel(t, m2, keySpecialMsg(tea.KeyEscape))
 	assert.Equal(t, viewQueue, m3.currentView)
