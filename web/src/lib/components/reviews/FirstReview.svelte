@@ -125,10 +125,7 @@
     return /^[A-Za-z]:\/|^\/\//.test(slashed) ? slashed.toLowerCase() : slashed;
   };
   const genericInitCommands = $derived(
-    genericFolder.length === 0 ||
-      [...hookErrors.keys()].some(
-        (root) => samePath(root) === samePath(genericFolder),
-      )
+    genericFolder.length === 0
       ? placeholderInitCommands
       : repoInitCommands(genericFolder, true),
   );
@@ -162,6 +159,16 @@
         !repo.paused &&
         (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
     ) ?? [],
+  );
+  // The failed repository the folder field names, whose row shows its command.
+  const folderFailedRepo = $derived(
+    genericFolder.length === 0
+      ? undefined
+      : missingHook.find(
+          (repo) =>
+            hookErrors.has(repo.root_path) &&
+            samePath(repo.root_path) === samePath(genericFolder),
+        ),
   );
   // Rows with a failed install already show their own command.
   const uncommandedHook = $derived(
@@ -481,7 +488,11 @@
     value={genericFolder}
     oninput={(value) => (genericFolder = value)}
   />
-  {@render initCommands(genericInitCommands, "Copy command")}
+  {#if folderFailedRepo}
+    <p class="hint">{folderFailedRepo.name}'s command is above.</p>
+  {:else}
+    {@render initCommands(genericInitCommands, "Copy command")}
+  {/if}
 {/snippet}
 
 {#snippet initCommands(options: InitCommand[], ariaLabel: string)}

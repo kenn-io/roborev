@@ -556,16 +556,29 @@ describe("first review", () => {
     await waitFor(() =>
       expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
     );
-    expect(await copied()).toBe(placeholder);
+    const above = (name: string) => {
+      expect(
+        step("Repository").getByText(`${name}'s command is above.`),
+      ).toBeTruthy();
+      expect(
+        step("Repository").queryByRole("button", {
+          name: "Copy command (macOS / Linux)",
+        }),
+      ).toBeNull();
+      expect(step("Repository").queryByText(placeholder)).toBeNull();
+    };
+    above("repo0");
     expect(
       step("Repository").getByText("cd /work/app && roborev init"),
     ).toBeTruthy();
     expect((folder as HTMLInputElement).value).toBe("/work/app");
 
-    for (const value of ["/work/app/", "c:\\work\\app\\", "C:/WORK/APP"]) {
+    for (const value of ["/work/app/", "C:/WORK/APP"]) {
       await type(value);
-      expect(step("Repository").getByText(placeholder)).toBeTruthy();
+      above(value === "/work/app/" ? "repo0" : "repo1");
     }
+    await type("c:\\work\\app\\");
+    above("repo1");
     await type("/work/app2");
     expect(await copied()).toBe("cd /work/app2 && roborev init");
     await type("/Work/App");
