@@ -136,6 +136,23 @@
     })}
   >
     {#if !showFirstReview}
+      {#each jobsStore?.repositoryReviewFailures ?? [] as [rootPath, failure] (rootPath)}
+        <div class="error-bar" role="alert">
+          {rootPath}: {failure.message}
+          {#if failure.retry}
+            <button type="button" class="list-retry" onclick={failure.retry}>
+              Retry
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="list-retry"
+            onclick={() => jobsStore?.repositoryReviewFailures.delete(rootPath)}
+          >
+            Dismiss
+          </button>
+        </div>
+      {/each}
       <table
         class="job-table"
         class:sorting={jobsStore?.isSortPending()}

@@ -14,6 +14,7 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
+  import { isTransientFailure } from "../../api/retry-policy";
   import type { WebRepository } from "../../api/generated/models";
   import {
     addWebRepository,
@@ -23,6 +24,7 @@
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
+  import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
 
   const SETUP_POLL_INTERVAL_MS = 5_000;
   const restartCommand = "roborev daemon restart";
@@ -70,6 +72,22 @@
     { label: "macOS / Linux", command: "cd /path/to/repo && roborev init" },
   ];
 
+  // A daemon-side failure or a dropped connection can clear on its own, so
+  // those get Retry; anything else needs a change first.
+  function actionError(
+    failure: unknown,
+    fallback: string,
+    retry: () => void,
+  ): RepositoryReviewFailure {
+    const http = failure instanceof RoborevHTTPError ? failure : undefined;
+    const retryable =
+      (http !== undefined && http.status >= 500) || isTransientFailure(failure);
+    return {
+      message: http?.detail || fallback,
+      retry: retryable ? retry : undefined,
+    };
+  }
+
   function repoSubtitle(repo: WebRepository): string {
     if (repo.head_sha) {
       return repo.head_subject
@@ -91,15 +109,15 @@
       : repoInitCommands(genericFolder, true),
   );
   let adding = $state(false);
-  let addError = $state<string | null>(null);
+  let addError = $state<RepositoryReviewFailure | null>(null);
   let checkingAgent = $state(false);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
   const rowRequests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
   const installingHooks = new SvelteSet<string>();
   const resumingRepos = new SvelteSet<string>();
-  const hookErrors = new SvelteMap<string, string>();
-  const resumeErrors = new SvelteMap<string, string>();
+  const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
+  const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
@@ -131,28 +149,31 @@
       reviewing.length === 0 &&
       missingHook.length === 0,
   );
-  // Each repository's own refusal, so retrying one leaves another's visible.
-  const reviewErrors = new SvelteMap<string, string>();
+  // Each repository's own failure, kept in the jobs store because this view
+  // unmounts once a queued review fills the list.
+  const reviewErrors = stores.roborevJobs.repositoryReviewFailures;
   let destroyed = false;
 
-  // This view unmounts once a queued review fills the list, so a refusal shown
-  // here, or one that arrives after, goes to the list's error notice.
-  function refuse(rootPath: string, message: string): void {
-    if (destroyed) stores.roborevJobs?.reportError(message);
-    else reviewErrors.set(rootPath, message);
-  }
-
-  function review(rootPath: string): void {
+  // Retry resends the same request ID, so a review the daemon queued before
+  // its answer was lost isn't queued twice.
+  function review(
+    rootPath: string,
+    requestID = globalThis.crypto.randomUUID(),
+  ): void {
     if (!stores.roborevJobs.beginRepositoryReview(rootPath)) return;
     reviewErrors.delete(rootPath);
     runtime.runCommand(
       executeRoborevRequest("review latest commit", () =>
-        reviewWebRepository({ root_path: rootPath }),
+        reviewWebRepository({ root_path: rootPath, request_id: requestID }),
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
             if (result.queued) stores.roborevJobs?.loadJobs();
-            else refuse(rootPath, result.reason);
+            else
+              reviewErrors.set(rootPath, {
+                message: result.reason,
+                retry: undefined,
+              });
           }),
         ),
         Effect.ensuring(
@@ -165,11 +186,11 @@
         operation: "review latest commit",
         safeContext: {},
         onFailure: (failure) => {
-          refuse(
+          reviewErrors.set(
             rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not start the review.",
+            actionError(failure, "Could not start the review.", () =>
+              review(rootPath, requestID),
+            ),
           );
         },
       },
@@ -226,8 +247,7 @@
     load({ silent: repositories !== null });
   }
 
-  function add(): void {
-    const value = path.trim();
+  function add(value = path.trim()): void {
     if (adding || value === "") return;
     adding = true;
     addError = null;
@@ -254,10 +274,9 @@
         operation: "add repository",
         safeContext: {},
         onFailure: (failure) => {
-          addError =
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not add the repository.";
+          addError = actionError(failure, "Could not add the repository.", () =>
+            add(value),
+          );
         },
       },
     );
@@ -293,9 +312,11 @@
         onFailure: (failure) => {
           hookErrors.set(
             rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not install the post-commit hook.",
+            actionError(
+              failure,
+              "Could not install the post-commit hook.",
+              () => installHook(rootPath),
+            ),
           );
         },
       },
@@ -335,9 +356,9 @@
         onFailure: (failure) => {
           resumeErrors.set(
             rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not resume reviews.",
+            actionError(failure, "Could not resume reviews.", () =>
+              resumeRepository(rootPath),
+            ),
           );
         },
       },
@@ -369,14 +390,21 @@
   load();
   onDestroy(() => {
     destroyed = true;
-    if (reviewErrors.size > 0) {
-      stores.roborevJobs?.reportError([...reviewErrors.values()].join(" "));
-    }
     request?.interrupt();
     addRequest?.interrupt();
     for (const req of rowRequests) req.interrupt();
   });
 </script>
+
+{#snippet actionNotice(error: RepositoryReviewFailure)}
+  <Notice
+    tone="error"
+    variant="inline"
+    message={error.message}
+    actionLabel="Retry"
+    onaction={error.retry}
+  />
+{/snippet}
 
 {#snippet genericInit()}
   <TextInput
@@ -423,8 +451,8 @@
         reviews can't run with the current agent settings.{:else}New commits are
         reviewed as you make them.{/if}
     </p>
-    {#each [...reviewErrors] as [rootPath, message] (rootPath)}
-      <Notice tone="error" variant="inline" {message} />
+    {#each [...reviewErrors] as [rootPath, error] (rootPath)}
+      {@render actionNotice(error)}
     {/each}
     <ul class="repositories">
       {#each repositories as repo (repo.root_path)}
@@ -488,7 +516,7 @@
           </div>
           {#if rowError}
             <div class="row-feedback">
-              <Notice tone="error" variant="inline" message={rowError} />
+              {@render actionNotice(rowError)}
               {#if hookErrors.has(repo.root_path)}
                 {@render initCommands(
                   repoInitCommands(repo.root_path),
@@ -555,7 +583,7 @@
           </div>
           {#if resumeError}
             <div class="row-feedback">
-              <Notice tone="error" variant="inline" message={resumeError} />
+              {@render actionNotice(resumeError)}
             </div>
           {/if}
         </li>
@@ -714,7 +742,7 @@
                 />
               </form>
               {#if addError}
-                <Notice tone="error" variant="inline" message={addError} />
+                {@render actionNotice(addError)}
               {/if}
             {/if}
             <p class="hint">
@@ -750,7 +778,7 @@
                     {/if}
                   </div>
                   {#if hookError}
-                    <Notice tone="error" variant="inline" message={hookError} />
+                    {@render actionNotice(hookError)}
                     {@render initCommands(
                       cmds,
                       `Copy init command for ${repo.name}`,
@@ -804,11 +832,7 @@
                       />
                     </div>
                     {#if resumeError}
-                      <Notice
-                        tone="error"
-                        variant="inline"
-                        message={resumeError}
-                      />
+                      {@render actionNotice(resumeError)}
                     {/if}
                   </li>
                 {/each}

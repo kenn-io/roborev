@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -51,7 +54,8 @@ type WebRepositoryPausedInput struct {
 
 type WebRepositoryReviewInput struct {
 	Body struct {
-		RootPath string `json:"root_path"`
+		RootPath  string     `json:"root_path"`
+		RequestID *uuid.UUID `json:"request_id,omitempty" doc:"Send the same ID again to retry without queuing the review twice"`
 	}
 }
 
@@ -208,10 +212,10 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		return huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
 	}
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
-		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
+		return huma.Error409Conflict(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
-		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
+		return huma.Error409Conflict(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	return nil
 }
@@ -265,6 +269,22 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
+	var receipt *storage.PanelEnqueueRequest
+	if id := input.Body.RequestID; id != nil {
+		if *id == uuid.Nil() {
+			return nil, huma.Error400BadRequest("request_id must be a nonzero UUID")
+		}
+		receipt = &storage.PanelEnqueueRequest{
+			ID:   *id,
+			Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("web-review\x00"+input.Body.RootPath))),
+		}
+		if out, err := s.webReviewReceipt(ctx, *receipt); out != nil || err != nil {
+			return out, err
+		}
+		if s.testBeforeWebReviewEnqueue != nil {
+			s.testBeforeWebReviewEnqueue()
+		}
+	}
 	repo, err := s.db.GetRepoByPath(input.Body.RootPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository not found")
@@ -284,7 +304,7 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if !isCheckoutRoot(ctx, repo.RootPath) {
 		return nil, huma.Error404NotFound("checkout not found")
 	}
-	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
+	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
 	if err != nil {
 		return nil, err
 	}
@@ -293,10 +313,38 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	case EnqueueSkippedResponse:
 		out.Body.Reason = body.Reason
 	case ErrorResponse:
+		if result.Status == http.StatusInternalServerError {
+			// An overlapping request with the same ID fails to save its
+			// receipt, so it reports the other request's outcome.
+			if receipt != nil {
+				if out, err := s.webReviewReceipt(ctx, *receipt); out != nil || err != nil {
+					return out, err
+				}
+			}
+			// A failure on the daemon's side can clear on its own.
+			return nil, huma.Error500InternalServerError(body.Error)
+		}
 		out.Body.Reason = body.Error
 	default:
 		out.Body.Queued = true
 	}
+	return out, nil
+}
+
+// webReviewReceipt reports a request ID that already queued its review, and
+// returns nil for one that hasn't.
+func (s *Server) webReviewReceipt(ctx context.Context, receipt storage.PanelEnqueueRequest) (*WebReviewOutput, error) {
+	_, found, err := s.db.GetPanelEnqueueRequest(ctx, receipt)
+	switch {
+	case errors.Is(err, storage.ErrPanelRequestConflict):
+		return nil, huma.Error409Conflict("request_id was already used for another repository")
+	case err != nil:
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find review request: %v", err))
+	case !found:
+		return nil, nil
+	}
+	out := &WebReviewOutput{}
+	out.Body.Queued = true
 	return out, nil
 }
 

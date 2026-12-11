@@ -18,6 +18,7 @@ import {
 import { Effect } from "effect";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
+import { NetworkRequestError } from "../../api/effect-errors";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
@@ -114,6 +115,70 @@ beforeEach(() => {
   state.setPaused.mockReset();
   state.loadStatus.mockReset();
 });
+
+function httpFailure(status: number, detail: string): Response {
+  return new Response(JSON.stringify({ detail }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const failures = {
+  "daemon failure": () => httpFailure(500, "database is locked"),
+  "dropped connection": () =>
+    new NetworkRequestError(new TypeError("Failed to fetch")),
+};
+
+// Each setup action, with the mock it calls and how to start it.
+const actions = {
+  add: {
+    mock: () => state.add,
+    message: "Could not add the repository.",
+    async start() {
+      state.repos = [];
+      render(FirstReview);
+      const input = await screen.findByRole("textbox", {
+        name: "Repository path",
+      });
+      await fireEvent.input(input, { target: { value: "/project" } });
+      await fireEvent.click(
+        screen.getByRole("button", { name: "Add repository" }),
+      );
+    },
+  },
+  hook: {
+    mock: () => state.add,
+    message: "Could not install the post-commit hook.",
+    async start() {
+      state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
+      render(FirstReview);
+      await fireEvent.click(
+        await screen.findByRole("button", { name: "Install hook" }),
+      );
+    },
+  },
+  resume: {
+    mock: () => state.setPaused,
+    message: "Could not resume reviews.",
+    async start() {
+      state.repos = [{ ...defaultRepos()[0], paused: true }];
+      render(FirstReview);
+      await fireEvent.click(
+        await screen.findByRole("button", { name: "Resume" }),
+      );
+    },
+  },
+  review: {
+    mock: () => state.review,
+    message: "Could not start the review.",
+    async start() {
+      render(FirstReview);
+      await fireEvent.click(
+        await screen.findByRole("button", { name: "Review latest commit" }),
+      );
+    },
+  },
+};
 
 function step(name: string) {
   return within(screen.getByRole("listitem", { name }));
@@ -586,7 +651,10 @@ describe("first review", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "Review latest commit" }),
     );
-    expect(state.review).toHaveBeenCalledWith({ root_path: "/project" });
+    expect(state.review).toHaveBeenCalledWith({
+      root_path: "/project",
+      request_id: expect.any(String),
+    });
   });
 
   it.each(["mounted", "remounted", "unmounted"])(
@@ -615,7 +683,10 @@ describe("first review", () => {
       pending.resolve({ queued: false, reason: "Review unavailable" });
       if (placement === "unmounted") {
         await waitFor(() =>
-          expect(onError).toHaveBeenCalledWith("Review unavailable"),
+          expect(jobs.repositoryReviewFailures.get("/project")).toEqual({
+            message: "Review unavailable",
+            retry: undefined,
+          }),
         );
       } else if (placement === "mounted") {
         expect(await screen.findByText("Review unavailable")).toBeTruthy();
@@ -664,9 +735,61 @@ describe("first review", () => {
         expect(jobs.isRepositoryReviewPending("/other")).toBe(false),
       );
       view.unmount();
-      expect(onError).toHaveBeenCalledWith("Review unavailable");
+      expect(jobs.repositoryReviewFailures.get("/project")?.message).toBe(
+        "Review unavailable",
+      );
+      expect(jobs.repositoryReviewFailures.has("/other")).toBe(false);
     },
   );
+
+  describe.each(Object.entries(actions))("%s", (_, action) => {
+    it.each(Object.entries(failures))(
+      "offers Retry after a %s and resends the same request",
+      async (kind, failure) => {
+        const mock = action.mock();
+        mock.mockReset().mockRejectedValueOnce(failure());
+        mock.mockReturnValueOnce(new Promise(() => {}));
+        await action.start();
+        const message =
+          kind === "daemon failure" ? "database is locked" : action.message;
+        expect(await screen.findByText(message)).toBeTruthy();
+        await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+        expect(mock.mock.calls[1]?.[0]).toEqual(mock.mock.calls[0]?.[0]);
+        expect(screen.queryByText(message)).toBeNull();
+      },
+    );
+  });
+
+  it.each(["add", "hook", "resume"] as const)(
+    "offers no Retry for a %s error that needs a change",
+    async (name) => {
+      const action = actions[name];
+      action
+        .mock()
+        .mockReset()
+        .mockRejectedValueOnce(httpFailure(409, "Fix the problem first."));
+      await action.start();
+      expect(await screen.findByText("Fix the problem first.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    },
+  );
+
+  it("starts a fresh request ID when Review latest commit is pressed again", async () => {
+    state.review.mockResolvedValue({ queued: false, reason: "Busy" });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    await screen.findByText("Busy");
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    await waitFor(() => expect(state.review).toHaveBeenCalledTimes(2));
+    expect(state.review.mock.calls[1]?.[0].request_id).not.toBe(
+      state.review.mock.calls[0]?.[0].request_id,
+    );
+  });
 
   it("interrupts the repository request on unmount", async () => {
     const pending = Promise.withResolvers<never>();
