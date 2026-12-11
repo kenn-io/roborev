@@ -668,12 +668,17 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 
 	var memberJobs []*storage.ReviewJob
 	var synthJob *storage.ReviewJob
-	var duplicate bool
-	if in.req.Source == storage.JobSourcePostCommit {
+	var duplicate, replayed bool
+	switch {
+	case in.req.Source == storage.JobSourcePostCommit:
 		memberJobs, synthJob, duplicate, err = s.db.EnqueuePostCommitPanelRun(
 			ctx, memberOpts, synthOpts,
 		)
-	} else {
+	case in.req.Receipt != nil:
+		memberJobs, synthJob, replayed, err = s.db.EnqueuePanelRunRequest(
+			ctx, memberOpts, synthOpts, *in.req.Receipt,
+		)
+	default:
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
@@ -682,6 +687,13 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()
+	}
+	// The request already queued this panel, whose after-queue work ran then.
+	if replayed {
+		return rawJSONOutput(http.StatusOK, PanelEnqueueResponse{
+			ReviewJob:    synthJob,
+			PanelRunUUID: *synthJob.PanelRunUUID,
+		})
 	}
 
 	synthJob.RepoPath = in.repo.RootPath
