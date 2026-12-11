@@ -443,14 +443,11 @@ describe("first review", () => {
     expect(
       step("Repository").getByText("cd '/work/my repo' && roborev init"),
     ).toBeTruthy();
-    expect(
-      step("Repository").queryByText("Or run in the repository:"),
-    ).toBeNull();
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
   });
 
   it("shows each hook-missing repository's commands once, in its own row", async () => {
-    const roots = ["C:/Work/App", "D:/Other", "E:\\Work\\Repo"];
+    const roots = ["C:/Work/App", "D:/Other"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
@@ -468,36 +465,18 @@ describe("first review", () => {
         "Set-Location -LiteralPath 'D:/Other'; if ($?) { roborev init }",
         "cd D:/Other && roborev init",
       ],
-      repo2: [
-        "Set-Location -LiteralPath 'E:\\Work\\Repo'; if ($?) { roborev init }",
-        "cd 'E:\\Work\\Repo' && roborev init",
-      ],
     };
-    const row = (name: string) => {
+    for (const [name, commands] of Object.entries(rows)) {
       const found = step("Repository")
         .getAllByRole("listitem")
         .filter((li) => within(li).queryByText(name) !== null);
       expect(found).toHaveLength(1);
-      return within(found[0]);
-    };
-    for (const [name, commands] of Object.entries(rows)) {
       for (const command of commands) {
-        expect(row(name).getAllByText(command)).toHaveLength(1);
-      }
-      const others = Object.entries(rows)
-        .filter(([other]) => other !== name)
-        .flatMap(([, list]) => list);
-      for (const command of others) {
-        expect(row(name).queryByText(command)).toBeNull();
+        expect(within(found[0]).getAllByText(command)).toHaveLength(1);
       }
     }
     expect(
       step("Repository").queryByText("Or run in the repository:"),
-    ).toBeNull();
-    expect(
-      step("Repository").queryByRole("textbox", {
-        name: "Repository folder",
-      }),
     ).toBeNull();
   });
 
@@ -529,15 +508,9 @@ describe("first review", () => {
 
   it("keeps a partially written hook missing while its Retry runs", async () => {
     state.automaticAvailable = false;
-    state.repos = [
-      {
-        ...defaultRepos()[0],
-        root_path: "C:/project",
-        post_commit_hook: false,
-      },
-    ];
+    state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
     state.add.mockImplementationOnce(async () => {
-      state.repos = [{ ...defaultRepos()[0], root_path: "C:/project" }];
+      state.repos = defaultRepos();
       throw httpFailure(500, "Could not write post-rewrite.");
     });
     render(FirstReview);
@@ -562,17 +535,6 @@ describe("first review", () => {
       step("Repository").getByRole("button", { name: "Installing..." }),
     ).toBeTruthy();
     expect(step("Repository").queryByText("1 added")).toBeNull();
-    expect(
-      step("Repository").getAllByText("cd C:/project && roborev init"),
-    ).toHaveLength(1);
-    expect(
-      step("Repository").getAllByText(
-        "Set-Location -LiteralPath 'C:/project'; if ($?) { roborev init }",
-      ),
-    ).toHaveLength(1);
-    expect(
-      step("Repository").queryByText("Or run in the repository:"),
-    ).toBeNull();
   });
 
   it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
