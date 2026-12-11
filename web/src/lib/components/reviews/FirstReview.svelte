@@ -132,16 +132,22 @@
   const statusKnown = $derived(
     stores.roborevDaemon?.getWasEverAvailable() ?? true,
   );
+  // A failed hook install can still write post-commit, so a repository whose
+  // install failed or is being retried counts as missing its hook, keeping
+  // its error and Retry in view and setup unfinished.
+  function hookPending(repo: WebRepository): boolean {
+    return (
+      hookErrors.has(repo.root_path) || installingHooks.has(repo.root_path)
+    );
+  }
   const reviewing = $derived(
-    repositories?.filter((repo) => !repo.paused && repo.post_commit_hook) ?? [],
+    repositories?.filter(
+      (repo) => !repo.paused && repo.post_commit_hook && !hookPending(repo),
+    ) ?? [],
   );
-  // A failed hook install can still write post-commit, so keep a repository
-  // here while its install error stands, keeping that error and its Retry.
   const missingHook = $derived(
     repositories?.filter(
-      (repo) =>
-        !repo.paused &&
-        (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
+      (repo) => !repo.paused && (!repo.post_commit_hook || hookPending(repo)),
     ) ?? [],
   );
   const paused = $derived(repositories?.filter((repo) => repo.paused) ?? []);
@@ -217,10 +223,18 @@
           const error = failure(cause, "Could not start the review.", () =>
             review(rootPath),
           );
-          reviewErrors.set(
-            rootPath,
-            error.retry ? { ...error, requestID: id } : error,
-          );
+          if (!error.retry) {
+            reviewErrors.set(rootPath, error);
+            return;
+          }
+          // Without the daemon's answer, the review may have been queued.
+          const detail =
+            cause instanceof RoborevHTTPError ? cause.detail : undefined;
+          reviewErrors.set(rootPath, {
+            ...error,
+            message: detail || "Could not confirm the review started.",
+            requestID: id,
+          });
         },
       },
     );

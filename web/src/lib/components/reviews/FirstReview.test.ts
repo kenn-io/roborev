@@ -171,7 +171,7 @@ const actions = {
   },
   review: {
     mock: () => state.review,
-    message: "Could not start the review.",
+    message: "Could not confirm the review started.",
     async start() {
       render(FirstReview);
       await fireEvent.click(
@@ -459,8 +459,13 @@ describe("first review", () => {
       await screen.findByText(/Could not write post-rewrite/),
     ).toBeTruthy();
 
+    const loads = state.load.mock.calls.length;
     window.dispatchEvent(new Event("focus"));
-    expect(await step("Repository").findByText("1 added")).toBeTruthy();
+    await waitFor(() =>
+      expect(state.load.mock.calls.length).toBeGreaterThan(loads),
+    );
+    expect(await step("Repository").findByText("Hook missing")).toBeTruthy();
+    expect(step("Repository").queryByText("1 added")).toBeNull();
     expect(screen.getByText(/Could not write post-rewrite/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
@@ -828,7 +833,7 @@ describe("first review", () => {
     await fireEvent.click(
       await screen.findByRole("button", { name: "Review latest commit" }),
     );
-    await screen.findByText("/project: Could not start the review.");
+    await screen.findByText("/project: Could not confirm the review started.");
     await fireEvent.click(
       screen.getByRole("button", { name: "Review latest commit" }),
     );
@@ -870,7 +875,7 @@ describe("first review", () => {
     await fireEvent.click(
       await screen.findByRole("button", { name: "Review latest commit" }),
     );
-    await screen.findByText("/project: Could not start the review.");
+    await screen.findByText("/project: Could not confirm the review started.");
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(jobs.repositoryReviewFailures.has("/project")).toBe(false),
