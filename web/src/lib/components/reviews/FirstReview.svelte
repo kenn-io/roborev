@@ -187,10 +187,10 @@
   const addFormShown = $derived(
     local && !ready && !allPaused && repositories?.length === 0,
   );
-  // A listed repository removes the add form, so a retryable add error moves
-  // above the heading and stays until Retry succeeds.
+  // A listed repository removes the add form, so an add error moves above the
+  // heading and stays until Retry succeeds.
   const strandedAddError = $derived(
-    addError?.retry && !addFormShown
+    addError && !addFormShown
       ? { ...addError, message: `${addErrorPath}: ${addError.message}` }
       : null,
   );
@@ -488,6 +488,14 @@
 {/snippet}
 
 <div class="first-review">
+  <!-- A failed review start keeps its error and Retry whichever state the
+       page moves to, until Retry clears it. -->
+  {#each [...reviewErrors] as [rootPath, error] (rootPath)}
+    {@render actionNotice({
+      ...error,
+      message: `${rootPath}: ${error.message}`,
+    })}
+  {/each}
   {#if loadError}
     <Notice
       tone="error"
@@ -506,12 +514,6 @@
         reviews can't run with the current agent settings.{:else}New commits are
         reviewed as you make them.{/if}
     </p>
-    {#each [...reviewErrors] as [rootPath, error] (rootPath)}
-      {@render actionNotice({
-        ...error,
-        message: `${rootPath}: ${error.message}`,
-      })}
-    {/each}
     <ul class="repositories">
       {#each repositories as repo (repo.root_path)}
         {@const busy = stores.roborevJobs.isRepositoryReviewPending(

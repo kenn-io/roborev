@@ -830,6 +830,65 @@ describe("first review", () => {
     },
   );
 
+  it.each([
+    ["setup", { automaticAvailable: false }, {}],
+    ["paused", {}, { paused: true }],
+    ["hook-missing setup", {}, { post_commit_hook: false }],
+  ] as const)(
+    "keeps a failed review's error and Retry once the page shows %s",
+    async (_, status, repo) => {
+      state.review
+        .mockReset()
+        .mockRejectedValueOnce(httpFailure(503, "no agent"));
+      const view = render(FirstReview);
+      await fireEvent.click(
+        await screen.findByRole("button", { name: "Review latest commit" }),
+      );
+      await screen.findByText("/project: no agent", { exact: false });
+      view.unmount();
+      Object.assign(state, status);
+      state.repos = [{ ...defaultRepos()[0], ...repo }];
+      render(FirstReview);
+      expect(
+        await screen.findByText("/project: no agent", { exact: false }),
+      ).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    },
+  );
+
+  it("shows a refused add once another repository hides the form", async () => {
+    state.automaticAvailable = false;
+    state.repos = [];
+    state.add
+      .mockReset()
+      .mockRejectedValueOnce(
+        new NetworkRequestError(new TypeError("Failed to fetch")),
+      )
+      .mockRejectedValueOnce(httpFailure(400, "Checkout moved."));
+    render(FirstReview);
+    await fireEvent.input(
+      await screen.findByRole("textbox", { name: "Repository path" }),
+      { target: { value: "/first" } },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("Could not add the repository.");
+    state.repos = [
+      {
+        name: "other",
+        root_path: "/other",
+        paused: false,
+        post_commit_hook: false,
+      },
+    ];
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("/first: Could not add the repository.");
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("/first: Checkout moved.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("offers no Retry for an add error that needs a change", async () => {
     actions.add
       .mock()
