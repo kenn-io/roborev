@@ -488,15 +488,34 @@ describe("first review", () => {
     );
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
-    const once = () => {
-      for (const command of [
-        "cd /work/app && roborev init",
+    const rows: Record<string, string[]> = {
+      repo0: ["cd /work/app && roborev init"],
+      repo1: [
         "Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }",
         "cd C:/Work/App && roborev init",
-        "cd '/work/a\\b' && roborev init",
-        "cd /work/./lib && roborev init",
-      ]) {
-        expect(step("Repository").getAllByText(command)).toHaveLength(1);
+      ],
+      repo2: ["cd '/work/a\\b' && roborev init"],
+      repo3: ["cd /work/./lib && roborev init"],
+    };
+    const row = (name: string) => {
+      const found = step("Repository")
+        .getAllByRole("listitem")
+        .filter((li) => li.classList.contains("inline-repo"))
+        .filter((li) => within(li).queryByText(name) !== null);
+      expect(found).toHaveLength(1);
+      return within(found[0]);
+    };
+    const once = () => {
+      for (const [name, commands] of Object.entries(rows)) {
+        for (const command of commands) {
+          expect(row(name).getAllByText(command)).toHaveLength(1);
+        }
+        const others = Object.entries(rows)
+          .filter(([other]) => other !== name)
+          .flatMap(([, list]) => list);
+        for (const command of others) {
+          expect(row(name).queryByText(command)).toBeNull();
+        }
       }
       expect(
         step("Repository").queryByText("Or run in the repository:"),
@@ -510,7 +529,19 @@ describe("first review", () => {
     once();
     expect(
       await copiedCommand("Copy init command for repo1 (PowerShell)"),
-    ).toBe("Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }");
+    ).toBe(rows.repo1[0]);
+    expect(await copiedCommand("Copy init command for repo1 (Git Bash)")).toBe(
+      rows.repo1[1],
+    );
+    expect(await copiedCommand("Copy init command for repo0")).toBe(
+      rows.repo0[0],
+    );
+    expect(await copiedCommand("Copy init command for repo2")).toBe(
+      rows.repo2[0],
+    );
+    expect(await copiedCommand("Copy init command for repo3")).toBe(
+      rows.repo3[0],
+    );
 
     const buttons = await screen.findAllByRole("button", {
       name: "Install hook",
