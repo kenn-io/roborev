@@ -734,6 +734,8 @@ synthesis_agent = "test"
 	server.httpServer.Handler.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "a missing member agent can come back, so the start is retryable")
+	assert.Contains(t, w.Body.String(), `panel member \"only\":`)
+	assert.NotContains(t, w.Body.String(), "no review agent available", "the agent error already says no agent is available")
 	jobs, err := db.ListJobs("", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
