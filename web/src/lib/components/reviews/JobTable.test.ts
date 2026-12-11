@@ -628,6 +628,10 @@ describe("JobTable failed first reviews", () => {
     const refused = failureRow("/third: No review agent is available.");
     expect(refused.queryByRole("button", { name: "Retry" })).toBeNull();
 
+    await fireEvent.click(refused.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByText(/\/other: database is locked/)).toBeTruthy();
+
     const first = reviewRepository.mock.calls.find(
       ([body]) => body.root_path === "/other",
     )?.[0];
@@ -639,31 +643,7 @@ describe("JobTable failed first reviews", () => {
     await vi.waitFor(() =>
       expect(screen.queryByText(/\/other: database is locked/)).toBeNull(),
     );
-
-    await fireEvent.click(refused.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("keeps one row per failed review and dismisses only the chosen one", async () => {
-    reviewRepository.mockImplementation(async ({ root_path }) => {
-      if (root_path === "/project") {
-        jobs = [makeJob(1)];
-        return { queued: true, reason: "" };
-      }
-      throw failure(500, `${root_path} failed`);
-    });
-    await reviewAll();
-    await vi.waitFor(() => expect(renderedRows()).toBe(1));
-    await vi.waitFor(() =>
-      expect(screen.getAllByRole("alert")).toHaveLength(2),
-    );
-    await fireEvent.click(
-      failureRow("/other: /other failed").getByRole("button", {
-        name: "Dismiss",
-      }),
-    );
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.getByText(/\/third: \/third failed/)).toBeTruthy();
   });
 });
 

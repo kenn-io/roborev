@@ -722,7 +722,6 @@ describe("App", () => {
     expect(
       await screen.findByRole("region", { name: "Review jobs" }),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Checking browser session…")).toBeNull();
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 

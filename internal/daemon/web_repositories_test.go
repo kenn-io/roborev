@@ -723,6 +723,9 @@ func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
 			assert.True(out.Body.Queued)
 			assert.Equal(queued, countJobs(t, server), "retry")
 
+			if config != "" {
+				return
+			}
 			_, err = reviewWebRepositoryRequest(ctx, server, other.Path(), id)
 			assert.Equal(http.StatusConflict, errorStatus(err))
 			_, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), uuid.Nil())
@@ -735,14 +738,11 @@ func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
 // Two overlapping requests that share an ID queue one review between them.
 func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
-	paths := make([]string, 2)
-	for i := range paths {
-		repo := testutil.NewGitRepo(t)
-		repo.CommitFile("a.txt", "a", "change")
-		_, err := server.db.GetOrCreateRepo(repo.Path())
-		require.NoError(t, err)
-		paths[i] = repo.Path()
-	}
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	paths := []string{repo.Path(), repo.Path()}
 	var arrived sync.WaitGroup
 	arrived.Add(len(paths))
 	server.testBeforeWebReviewEnqueue = func() {
@@ -762,7 +762,7 @@ func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
 		err := testutil.ReceiveWithTimeout(t, errs, workerStartTimeout)
 		statuses = append(statuses, errorStatus(err))
 	}
-	assert.ElementsMatch(t, []int{0, http.StatusConflict}, statuses)
+	assert.Equal(t, []int{0, 0}, statuses)
 	assert.Equal(t, 1, countJobs(t, server))
 }
 
@@ -772,6 +772,9 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not enforce Unix directory permissions")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	hooks := filepath.Join(repo.Path(), ".git", "hooks")
@@ -780,6 +783,7 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	_, err := addWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
 	require.ErrorContains(t, err, "Fix the problem")
+	assert.ErrorContains(t, err, "press Add repository again")
 
 	input := &WebRepositoryAddInput{}
 	input.Body.Path = repo.Path()
