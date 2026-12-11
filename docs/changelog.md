@@ -16,6 +16,13 @@ All notable changes to roborev, grouped by minor release.
     cannot restart safely, they stop before shutdown and print the
     `systemctl --user restart` command to run, or the lookup error when
     `roborev.service` cannot be read.
+- Setup errors on the browser **Reviews** page now stay in view and offer
+    **Retry** when trying again can work, such as after a timeout, a dropped
+    connection, or a repaired hook. Before, they had no Retry, and a review
+    error disappeared once the queue replaced the setup page; it now stays above
+    the queue with **Retry** and **Dismiss**. Retrying a review whose answer was
+    lost does not queue it twice. See
+    [Browser UI](/docs/web-ui/#reviews-workspace).
 
 ## 0.78.0
 
