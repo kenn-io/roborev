@@ -250,6 +250,25 @@ describe("createLogStore", () => {
     expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
   });
 
+  it("reports a completed job snapshot that keeps failing", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 500 }));
+    if (runtime === undefined)
+      throw new Error("test runtime was not initialized");
+    const onError = vi.fn();
+    const store = createRuntimeLogStore({
+      baseUrl: "http://roborev.test",
+      runtime,
+      onError,
+    });
+
+    await runLogEffect(store.loadSnapshotEffect(82, "failing-snapshot-test"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledOnce();
+  }, 10_000);
+
   it("keeps existing output and reconnects when an attempt is requeued", async () => {
     let nextAttempt: ReadableStreamDefaultController<Uint8Array> | undefined;
     const nextAttemptResponse = new Response(
