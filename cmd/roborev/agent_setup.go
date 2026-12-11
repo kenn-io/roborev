@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -57,13 +61,43 @@ func agentSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&mcp, "mcp", false, "register MCP and use MCP skills")
 	run := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		out := cmd.OutOrStdout()
+		var report bytes.Buffer
+		cmd.SetOut(&report)
 		err := run(cmd, args)
+		cmd.SetOut(out)
+		if _, writeErr := io.WriteString(out, keepSetupFlags(cmd, report.String())); writeErr != nil {
+			return writeErr
+		}
 		if errors.Is(err, agentsetup.ErrNotReady) {
 			return &exitError{code: 1, cause: err, silent: true}
 		}
 		return err
 	}
 	return cmd
+}
+
+var setupCommandPattern = regexp.MustCompile(`roborev agent setup(?: --agent [\w,-]+)?(?: --check)?`)
+
+// keepSetupFlags adds this run's --mcp and --server to the repair commands in
+// Kit's report, which would otherwise set up something else. --check rejects both.
+func keepSetupFlags(cmd *cobra.Command, report string) string {
+	flags := ""
+	if cmd.Flags().Changed("mcp") {
+		flags = " --mcp"
+		if mcp, _ := cmd.Flags().GetBool("mcp"); !mcp {
+			flags += "=false"
+		}
+	}
+	if cmd.Flags().Changed("server") {
+		flags += " --server " + serverAddr
+	}
+	return setupCommandPattern.ReplaceAllStringFunc(report, func(command string) string {
+		if strings.HasSuffix(command, " --check") {
+			return command
+		}
+		return command + flags
+	})
 }
 
 func unknownAgentItems() []agentsetup.Item {
@@ -178,7 +212,7 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 			items[i].Install = func(ctx context.Context) error {
 				if mcpErr != nil {
 					// %v keeps a foreign MCP entry from marking this item foreign.
-					return fmt.Errorf("MCP setup failed: %v", mcpErr)
+					return fmt.Errorf("MCP setup failed: %v", mcpErr) //nolint:errorlint // must not wrap
 				}
 				return install(ctx)
 			}
