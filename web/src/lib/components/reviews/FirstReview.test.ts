@@ -450,7 +450,7 @@ describe("first review", () => {
   });
 
   it("shows each hook-missing repository's commands once, in its own row", async () => {
-    const roots = ["C:/Work/App", "D:/Other"];
+    const roots = ["C:/Work/App", "D:/Other", "/work/a\\b"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
@@ -468,6 +468,7 @@ describe("first review", () => {
         "Set-Location -LiteralPath 'D:/Other'; if ($?) { roborev init }",
         "cd D:/Other && roborev init",
       ],
+      repo2: ["cd '/work/a\\b' && roborev init"],
     };
     const row = (name: string) => {
       const found = step("Repository")
@@ -524,6 +525,35 @@ describe("first review", () => {
     expect(step("Repository").queryByText("1 added")).toBeNull();
     expect(screen.getByText(/Could not write post-rewrite/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("keeps a partially written hook missing while its Retry runs", async () => {
+    state.automaticAvailable = false;
+    state.repos = [
+      {
+        ...defaultRepos()[0],
+        root_path: "C:/project",
+        post_commit_hook: false,
+      },
+    ];
+    state.add.mockImplementationOnce(async () => {
+      state.repos = [{ ...defaultRepos()[0], root_path: "C:/project" }];
+      throw httpFailure(500, "Could not write post-rewrite.");
+    });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(
+      await screen.findByText(/Could not write post-rewrite/),
+    ).toBeTruthy();
+    const loads = state.load.mock.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(state.load.mock.calls.length).toBeGreaterThan(loads),
+    );
+    expect(await step("Repository").findByText("Hook missing")).toBeTruthy();
+
     state.add.mockImplementationOnce(() => new Promise(() => {}));
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(state.add).toHaveBeenCalledTimes(2);
@@ -533,7 +563,12 @@ describe("first review", () => {
     ).toBeTruthy();
     expect(step("Repository").queryByText("1 added")).toBeNull();
     expect(
-      step("Repository").getAllByText("cd /project && roborev init"),
+      step("Repository").getAllByText("cd C:/project && roborev init"),
+    ).toHaveLength(1);
+    expect(
+      step("Repository").getAllByText(
+        "Set-Location -LiteralPath 'C:/project'; if ($?) { roborev init }",
+      ),
     ).toHaveLength(1);
     expect(
       step("Repository").queryByText("Or run in the repository:"),
