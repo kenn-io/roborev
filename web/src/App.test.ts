@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
+import { sessionLostEvent } from "./lib/api/session";
 import * as reviewModule from "./lib/stores/roborev/review.svelte";
 
 const appOpened = vi.hoisted(() => ({
@@ -725,6 +726,77 @@ describe("App", () => {
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 
+  test("keeps a lost review's Retry and request ID through a failed session renewal", async () => {
+    let bootstraps = 0;
+    const reviewIDs: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const request =
+        input instanceof Request
+          ? input
+          : new Request(new URL(input, location.origin));
+      const url = new URL(request.url);
+      if (url.pathname === "/api/ui/session/bootstrap") {
+        bootstraps += 1;
+        return bootstraps === 2
+          ? response(500, { detail: "daemon restarting" })
+          : response(200, credentials);
+      }
+      if (url.pathname === "/api/status") {
+        return response(200, {
+          ...status,
+          review_agents_available: true,
+          automatic_review_agents_available: true,
+        });
+      }
+      if (url.pathname === "/api/ui/repositories") {
+        return response(200, {
+          repositories: [
+            {
+              name: "project",
+              root_path: "/project",
+              paused: false,
+              post_commit_hook: true,
+              head_sha: "abc123456789",
+              head_subject: "latest change",
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/api/ui/repositories/review") {
+        reviewIDs.push((await request.json()).request_id);
+        if (reviewIDs.length === 1) throw new TypeError("Failed to fetch");
+        return response(200, { queued: true, reason: "" });
+      }
+      return applicationResponse(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(App);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    expect(
+      await screen.findByText(
+        "/project: Could not confirm the review started.",
+      ),
+    ).toBeInTheDocument();
+
+    sessionStorage.clear();
+    globalThis.dispatchEvent(new Event(sessionLostEvent));
+    expect(
+      await screen.findByRole("heading", { name: "Roborev is unavailable" }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(
+      screen.getByText("/project: Could not confirm the review started."),
+    ).toBeVisible();
+    await fireEvent.click(retry);
+    await vi.waitFor(() => expect(reviewIDs).toHaveLength(2));
+    expect(reviewIDs[1]).toBe(reviewIDs[0]);
+  });
+
   test("returns to session bootstrap when the current session is rejected", async () => {
     let statusCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -750,6 +822,9 @@ describe("App", () => {
       await screen.findByRole("heading", { name: "Connect to Roborev" }),
     ).toBeInTheDocument();
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+    expect(
+      screen.queryByRole("region", { name: "Review jobs" }),
+    ).not.toBeInTheDocument();
     await fireEvent.input(screen.getByLabelText("Daemon token"), {
       target: { value: "replacement-token" },
     });
@@ -757,9 +832,6 @@ describe("App", () => {
     expect(
       await screen.findByRole("region", { name: "Review jobs" }),
     ).toBeInTheDocument();
-    expect(appOpened.reportScreenViewed.mock.calls).toEqual([
-      ["reviews"],
-      ["reviews"],
-    ]);
+    expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
   });
 });

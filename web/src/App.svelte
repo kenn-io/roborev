@@ -21,6 +21,13 @@
   let retryAfterSeconds = $state(0);
   let cooldownDeadline = 0;
   let cooldownTimer: ReturnType<typeof setInterval> | undefined;
+  // Once shown, the shell stays mounted behind the login and error views, so
+  // its stores, such as a failed review's Retry and request ID, survive a
+  // session renewal that fails before one succeeds.
+  let shellShown = false;
+  const keepShell = $derived.by(
+    () => (shellShown ||= view === "authenticated"),
+  );
   let capabilities = $state<SessionCapabilities>({
     cancelAnyJob: false,
     cancelReviewJob: false,
@@ -69,8 +76,8 @@
   }
 
   async function checkSession(): Promise<void> {
-    // A daemon restart drops the session; keep the shell mounted while a new
-    // one is fetched, so its stores, such as a failed review's Retry, survive.
+    // A daemon restart drops the session; keep the shell visible while a new
+    // one is fetched.
     if (view !== "authenticated") view = "checking";
     const result = await bootstrapSession();
     applySessionResult(result);
@@ -161,15 +168,18 @@
           </button>
         </form>
       </section>
-    {:else if view === "authenticated"}
-      <AppShell {capabilities} />
-    {:else}
+    {:else if view !== "authenticated"}
       <section class="card status" role="alert">
         <p class="brand-lockup"><BrandMark />Roborev</p>
         <h1>Roborev is unavailable</h1>
         <p class="muted">{errorMessage}</p>
         <button type="button" onclick={checkSession}>Retry</button>
       </section>
+    {/if}
+    {#if keepShell}
+      <div class="shell-slot" hidden={view !== "authenticated"}>
+        <AppShell {capabilities} />
+      </div>
     {/if}
   </main>
 </div>
