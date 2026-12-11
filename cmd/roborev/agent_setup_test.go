@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
@@ -321,8 +322,7 @@ func TestAgentSetupKeepsForeignHook(t *testing.T) {
 			found = true
 			assert.Equal(t, agentsetup.StateForeign, row.State)
 			assert.Contains(t, row.Reason, "manager")
-			assert.Contains(t, row.NextStep, hooksPath)
-			assert.NotContains(t, row.NextStep, "--replace")
+			assert.Contains(t, row.NextStep, "--replace")
 		}
 	}
 	assert.True(t, found, "hooks row missing")
@@ -374,7 +374,8 @@ func fakeCodexAppServer() int {
 			Method string `json:"method"`
 			Params struct {
 				Edits []struct {
-					Value string `json:"value"`
+					KeyPath string `json:"keyPath"`
+					Value   string `json:"value"`
 				} `json:"edits"`
 			} `json:"params"`
 		}
@@ -414,7 +415,7 @@ func fakeCodexAppServer() int {
 			}
 			data, _ := os.ReadFile(path)
 			_ = json.Unmarshal(data, &config)
-			trusted := map[string]bool{}
+			trusted := map[string]string{}
 			data, _ = os.ReadFile(trustPath)
 			_ = json.Unmarshal(data, &trusted)
 			for event, groups := range config.Hooks {
@@ -429,20 +430,22 @@ func fakeCodexAppServer() int {
 						if state == "" {
 							state = "untrusted"
 						}
-						if trusted[hash] {
+						key := fmt.Sprintf("%s:%s:%d:%d", path, strings.ToLower(event), i, j)
+						keyPath := toml.Key{"hooks", "state", key, "trusted_hash"}.String()
+						if trusted[keyPath] == hash {
 							state = "trusted"
 						}
-						hooks = append(hooks, map[string]any{"key": fmt.Sprintf("%s:%s:%d:%d", path, strings.ToLower(event), i, j), "eventName": event, "command": command, "currentHash": hash, "source": "user", "sourcePath": path, "enabled": true, "trustStatus": state})
+						hooks = append(hooks, map[string]any{"key": key, "eventName": event, "command": command, "currentHash": hash, "source": "user", "sourcePath": path, "enabled": true, "trustStatus": state})
 					}
 				}
 			}
 			result = map[string]any{"data": []any{map[string]any{"hooks": hooks}}}
 		case "config/batchWrite":
-			trusted := map[string]bool{}
+			trusted := map[string]string{}
 			data, _ := os.ReadFile(trustPath)
 			_ = json.Unmarshal(data, &trusted)
 			for _, edit := range request.Params.Edits {
-				trusted[edit.Value] = true
+				trusted[edit.KeyPath] = edit.Value
 			}
 			data, _ = json.Marshal(trusted)
 			if os.WriteFile(trustPath, data, 0o600) != nil {
@@ -464,4 +467,63 @@ func fakeCodexAppServer() int {
 		}
 	}
 	return 0
+}
+
+func TestFakeCodexTrustUsesHookKeyAndHash(t *testing.T) {
+	home, executable := codexSetupFixture(t, false)
+	path := filepath.Join(home, "hooks.json")
+	config := `{"hooks":{"Stop":[{"hooks":[{"command":"same"},{"command":"same"},{"command":"unrelated"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("Stopsame")))
+	key := fmt.Sprintf("%s:stop:0:0", path)
+	wrongKey := fmt.Sprintf("%s:stop:9:9", path)
+	var input bytes.Buffer
+	encoder := json.NewEncoder(&input)
+	for _, request := range []any{
+		map[string]any{"id": 1, "method": "config/batchWrite", "params": map[string]any{"edits": []any{map[string]any{"keyPath": toml.Key{"hooks", "state", wrongKey, "trusted_hash"}.String(), "value": hash}}}},
+		map[string]any{"id": 2, "method": "hooks/list"},
+		map[string]any{"id": 3, "method": "config/batchWrite", "params": map[string]any{"edits": []any{map[string]any{"keyPath": toml.Key{"hooks", "state", key, "trusted_hash"}.String(), "value": hash}}}},
+		map[string]any{"id": 4, "method": "hooks/list"},
+	} {
+		require.NoError(t, encoder.Encode(request))
+	}
+	cmd := exec.CommandContext(t.Context(), executable, "app-server")
+	cmd.Stdin = &input
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	var responses [4]struct {
+		Result struct {
+			Data []struct {
+				Hooks []struct {
+					TrustStatus string `json:"trustStatus"`
+				} `json:"hooks"`
+			} `json:"data"`
+		} `json:"result"`
+	}
+	for i := range responses {
+		require.NoError(t, decoder.Decode(&responses[i]))
+	}
+	before := responses[1].Result.Data[0].Hooks
+	after := responses[3].Result.Data[0].Hooks
+	require.Len(t, before, 3)
+	require.Len(t, after, 3)
+	assert.Equal(t, []string{"untrusted", "untrusted", "untrusted"}, []string{before[0].TrustStatus, before[1].TrustStatus, before[2].TrustStatus})
+	assert.Equal(t, []string{"trusted", "untrusted", "untrusted"}, []string{after[0].TrustStatus, after[1].TrustStatus, after[2].TrustStatus})
+}
+
+func TestAgentSetupCodexConsentApprovesRewrittenHook(t *testing.T) {
+	home, executable := codexSetupFixture(t, true)
+	states, err := setupReport(t, "--agent", "codex", "--codex-executable", executable)
+	require.ErrorIs(t, err, agentsetup.ErrNotReady)
+	require.Equal(t, agentsetup.StateUntrusted, states["hooks"])
+	path := filepath.Join(home, "hooks.json")
+	before := readFile(t, path)
+
+	states, err = setupReport(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks", "--server", "127.0.0.1:9999")
+	assert.NotEqual(t, before, readFile(t, path), "setup must rewrite the existing hook")
+	assert.NoError(t, err)
+	assert.Equal(t, agentsetup.StateOK, states["hooks"])
+	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
+	assert.NoError(t, err)
 }
