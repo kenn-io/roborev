@@ -3875,3 +3875,59 @@ func TestQueueReasoningColumn(t *testing.T) {
 	assert.NotContains(output, "Reasoning")
 	assert.NotContains(output, "xhigh")
 }
+
+func TestColumnOptionsFitsShortTerminal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		height int
+		blanks int
+	}{
+		{"short", 20, 0},
+		{"standard", 24, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTuiModel("localhost:7373")
+			m.jobs = []storage.ReviewJob{makeJob(1)}
+			m.currentView = viewQueue
+			m.hiddenColumns = map[int]bool{}
+			m.mouseEnabled = true
+			m.width, m.height = 80, tc.height
+			m, _ = updateModel(t, m, keyPressMsg('o'))
+			require.Equal(t, viewColumnOptions, m.currentView)
+
+			// Draw the frame the way Bubble Tea's alt screen does: a
+			// width x height buffer that drops the lines past the bottom.
+			view := m.View()
+			require.True(t, view.AltScreen)
+			screen := uv.NewScreenBuffer(m.width, m.height)
+			uv.NewStyledString(view.Content).Draw(screen, screen.Bounds())
+			lines := strings.Split(stripANSI(screen.String()), "\n")
+			require.Len(t, lines, m.height)
+
+			text := strings.Join(lines, "\n")
+			assert.Contains(t, text, "Tasks workflow")
+			assert.Contains(t, text, "Mouse interactions")
+			assert.Contains(t, text, "close")
+			blanks := 0
+			for _, line := range lines {
+				if strings.TrimSpace(line) == "" {
+					blanks++
+				}
+			}
+			assert.Equal(t, tc.blanks, blanks)
+			assert.Contains(t, lines[len(lines)-1], "close")
+
+			// Every option's on-screen row toggles that option.
+			for i, opt := range m.colOptionsList {
+				row := slices.IndexFunc(lines, func(l string) bool {
+					return strings.Contains(l, "] "+opt.name)
+				})
+				require.NotEqual(t, -1, row, opt.name)
+				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
+				assert.Equal(t, i, clicked.colOptionsIdx, opt.name)
+				assert.NotEqual(t, opt.enabled, clicked.colOptionsList[i].enabled, opt.name)
+			}
+		})
+	}
+}

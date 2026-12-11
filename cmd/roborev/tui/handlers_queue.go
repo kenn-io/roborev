@@ -376,30 +376,20 @@ func (m model) toggleColumnOption(idx int) (tea.Model, tea.Cmd) {
 }
 
 // handleColumnOptionsMouseClick handles mouse clicks in the column options modal.
-// The layout is: title (line 0), blank (line 1), then one line per option,
-// with a separator blank line inserted before the first sentinel option (borders).
+// Rows follow columnOptionsLayout, shared with renderColumnOptionsView.
 func (m model) handleColumnOptionsMouseClick(y int) (tea.Model, tea.Cmd) {
-	// Find the index of the separator (blank line before borders toggle).
-	separatorAt := -1
-	for i, opt := range m.colOptionsList {
-		if opt.id == colOptionBorders && i > 0 {
-			separatorAt = i
-			break
-		}
-	}
-
-	// Options start at row 2 (after title + blank line).
-	row := y - 2
+	lay := m.columnOptionsLayout()
+	row := y - lay.top
 	if row < 0 {
 		return m, nil
 	}
 
 	// Adjust for the separator line.
-	if separatorAt >= 0 {
-		if row == separatorAt {
+	if lay.separatorAt >= 0 {
+		if row == lay.separatorAt {
 			return m, nil // clicked the blank separator line
 		}
-		if row > separatorAt {
+		if row > lay.separatorAt {
 			row-- // account for the separator blank line
 		}
 	}
