@@ -125,6 +125,7 @@ function httpFailure(status: number, detail: string): Response {
 
 const failures = {
   "daemon failure": () => httpFailure(500, "database is locked"),
+  "expired session": () => httpFailure(401, "database is locked"),
   "dropped connection": () =>
     new NetworkRequestError(new TypeError("Failed to fetch")),
 };
@@ -755,7 +756,7 @@ describe("first review", () => {
         mock.mockReturnValueOnce(new Promise(() => {}));
         await action.start();
         const message =
-          kind === "daemon failure" ? "database is locked" : action.message;
+          kind === "dropped connection" ? action.message : "database is locked";
         expect(await screen.findByText(message, { exact: false })).toBeTruthy();
         await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
@@ -836,6 +837,147 @@ describe("first review", () => {
     expect(await screen.findByText("/project: Busy")).toBeTruthy();
     expect(await screen.findByText("/other: Busy")).toBeTruthy();
   });
+
+  it("starts a new request after a retried review succeeds", async () => {
+    state.review
+      .mockReset()
+      .mockRejectedValueOnce(
+        new NetworkRequestError(new TypeError("Failed to fetch")),
+      )
+      .mockResolvedValue({ queued: true, reason: "" });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    await screen.findByText("/project: Could not start the review.");
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(jobs.repositoryReviewFailures.has("/project")).toBe(false),
+    );
+    await waitFor(() =>
+      expect(jobs.isRepositoryReviewPending("/project")).toBe(false),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Review latest commit" }),
+    );
+    await waitFor(() => expect(state.review).toHaveBeenCalledTimes(3));
+    const ids = state.review.mock.calls.map((call) => call[0].request_id);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("retries the failed add path and keeps its error until the list includes it", async () => {
+    state.automaticAvailable = false;
+    state.repos = [];
+    state.add
+      .mockReset()
+      .mockRejectedValueOnce(
+        new NetworkRequestError(new TypeError("Failed to fetch")),
+      )
+      .mockReturnValueOnce(new Promise(() => {}));
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    await fireEvent.input(input, { target: { value: "/first" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("Could not add the repository.");
+    await fireEvent.input(input, { target: { value: "/second" } });
+
+    const other = {
+      name: "other",
+      root_path: "/other",
+      paused: false,
+      post_commit_hook: false,
+    };
+    state.repos = [other];
+    window.dispatchEvent(new Event("focus"));
+    expect(
+      await screen.findByText("/first: Could not add the repository."),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "Repository path" }),
+    ).toBeNull();
+
+    state.repos = [other, { ...other, name: "first", root_path: "/first" }];
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("/first: Could not add the repository."),
+      ).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("retries the path that failed after the add moves above the heading", async () => {
+    state.repos = [];
+    state.add
+      .mockReset()
+      .mockRejectedValueOnce(httpFailure(500, "database is locked"))
+      .mockReturnValueOnce(new Promise(() => {}));
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    await fireEvent.input(input, { target: { value: "/first" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    await screen.findByText("database is locked");
+    state.repos = defaultRepos();
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("/first: database is locked");
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(state.add).toHaveBeenCalledTimes(2));
+    expect(state.add.mock.calls[1]?.[0]).toEqual({ path: "/first" });
+  });
+
+  it.each([
+    {
+      action: "install",
+      button: "Install hook",
+      mock: () => state.add,
+      repo: { paused: false, post_commit_hook: false },
+    },
+    {
+      action: "resume",
+      button: "Resume",
+      mock: () => state.setPaused,
+      repo: { paused: true, post_commit_hook: true },
+    },
+  ])(
+    "keeps a failed $action visible after another repository succeeds",
+    async ({ button, mock, repo }) => {
+      state.automaticAvailable = false;
+      const first = { name: "first", root_path: "/first", ...repo };
+      const second = { name: "second", root_path: "/second", ...repo };
+      state.repos = [first, second];
+      mock()
+        .mockReset()
+        .mockRejectedValueOnce(httpFailure(500, "database is locked"))
+        .mockImplementationOnce(async () => {
+          state.repos = [
+            first,
+            { ...second, paused: false, post_commit_hook: true },
+          ];
+          return { repositories: state.repos };
+        });
+      render(FirstReview);
+      const buttons = await screen.findAllByRole("button", { name: button });
+      await fireEvent.click(buttons[0]);
+      await screen.findByText("database is locked");
+      await fireEvent.click(buttons[1]);
+      await waitFor(() => expect(mock()).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(step("Repository").getByText("1 added")).toBeTruthy(),
+      );
+      expect(screen.getByText("database is locked")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(screen.getAllByRole("button", { name: button })).toHaveLength(1);
+    },
+  );
 
   it("interrupts the repository request on unmount", async () => {
     const pending = Promise.withResolvers<never>();

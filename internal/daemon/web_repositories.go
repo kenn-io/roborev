@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -219,22 +218,12 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		return huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
 	}
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
-		return hookWriteError(err, retry)
+		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
-		return hookWriteError(err, retry)
+		return huma.Error500InternalServerError(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
 	}
 	return nil
-}
-
-// hookWriteError reports a permission problem as 409, since it needs a repair
-// first, and any other write failure as 500, since it can clear on its own.
-func hookWriteError(err error, retry string) error {
-	msg := fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry)
-	if errors.Is(err, fs.ErrPermission) {
-		return huma.Error409Conflict(msg)
-	}
-	return huma.Error500InternalServerError(msg)
 }
 
 func (s *Server) humaSetWebRepositoryPaused(ctx context.Context, input *WebRepositoryPausedInput) (*WebRepositoriesOutput, error) {

@@ -143,10 +143,12 @@ function setBooleanFilterPreference(
   notifyBooleanFilterSubscribers(origin);
 }
 
-/** A failed review of a repository's latest commit, with Retry when another try can succeed. */
+/** A failed setup action, with Retry when another try can work. */
 export type RepositoryReviewFailure = {
   message: string;
-  retry: (() => void) | undefined;
+  retry?: () => void;
+  /** The unanswered review request that Retry resends. */
+  requestID?: string;
 };
 
 export function createJobsStore(opts: JobsStoreOptions) {

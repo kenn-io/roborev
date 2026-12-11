@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -767,8 +766,8 @@ func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
 	assert.Equal(t, 1, countJobs(t, server))
 }
 
-// A hooks folder roborev can't write needs a change first, so Retry alone
-// can't fix it.
+// A hooks folder roborev can't write reports a daemon-side failure, so the
+// page offers Retry once the user fixes the folder.
 func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not enforce Unix directory permissions")
@@ -779,7 +778,7 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	require.NoError(t, os.Chmod(hooks, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
 	_, err := addWebRepository(ctx, server, repo.Path())
-	require.Equal(t, http.StatusConflict, errorStatus(err))
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
 	require.ErrorContains(t, err, "Fix the problem")
 
 	input := &WebRepositoryAddInput{}
@@ -787,17 +786,8 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	input.Body.ExactRoot = true
 	_, err = server.humaAddWebRepository(ctx, input)
 	server.agentHealth.wait()
-	require.Equal(t, http.StatusConflict, errorStatus(err))
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
 	assert.ErrorContains(t, err, "press Install hook again")
-}
-
-// A hook write that fails for a reason other than permissions can clear on
-// its own, so it reports a daemon-side failure that gets Retry.
-func TestHookWriteErrorStatus(t *testing.T) {
-	retry := "press Install hook again"
-	assert.Equal(t, http.StatusInternalServerError, errorStatus(hookWriteError(errors.New("too many open files"), retry)))
-	assert.Equal(t, http.StatusConflict, errorStatus(hookWriteError(&fs.PathError{Op: "open", Path: "post-commit", Err: fs.ErrPermission}, retry)))
-	assert.ErrorContains(t, hookWriteError(errors.New("too many open files"), retry), retry)
 }
 
 func TestWebRepositoriesPostCommitHook(t *testing.T) {
