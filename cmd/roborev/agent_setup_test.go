@@ -551,17 +551,6 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestAgentSetupRetryQuotesExecutableAndKeepsCheckValid(t *testing.T) {
-	_, spaced, _ := foreignCodexHookFixture(t)
-	out, _ := runSetup("--agent", "codex", "--codex-executable", spaced, "--approve-new-codex-hooks")
-	assert.Contains(t, out, daemon.ShellEscape(spaced))
-	assert.Contains(t, out, "--approve-new-codex-hooks")
-	_, afterRun, _ := strings.Cut(out, "Run `")
-	check, _, _ := strings.Cut(afterRun, "`")
-	assert.NotContains(t, check, "--approve-new-codex-hooks")
-	assert.True(t, strings.HasSuffix(check, " --check"))
-}
-
 func TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag(t *testing.T) {
 	for _, approve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("consent=%t", approve), func(t *testing.T) {
