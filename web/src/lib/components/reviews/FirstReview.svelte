@@ -629,7 +629,7 @@
               <span class="name">{repo.name}</span>
               <span class="path" title={subtitle}>{subtitle}</span>
             </div>
-            {#if local}
+            {#if local && repo.paused}
               <Button
                 size="sm"
                 tone={repositories.length === 1 ? "info" : "neutral"}
@@ -886,15 +886,17 @@
                             >{repo.root_path}</span
                           >
                         </div>
-                        <Button
-                          size="sm"
-                          tone="neutral"
-                          surface="outline"
-                          label={resuming ? "Resuming..." : "Resume"}
-                          busy={resuming}
-                          disabled={resuming || adding}
-                          onclick={() => resumeRepository(repo.root_path)}
-                        />
+                        {#if repo.paused}
+                          <Button
+                            size="sm"
+                            tone="neutral"
+                            surface="outline"
+                            label={resuming ? "Resuming..." : "Resume"}
+                            busy={resuming}
+                            disabled={resuming || adding}
+                            onclick={() => resumeRepository(repo.root_path)}
+                          />
+                        {/if}
                       </div>
                       {#if resumeError}
                         {@render actionNotice(resumeError)}

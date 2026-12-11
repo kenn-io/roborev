@@ -988,6 +988,7 @@ describe("first review", () => {
       screen.getByText("Could not resume reviews.", { exact: false }),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   });
 
   it("interrupts the repository request on unmount", async () => {
