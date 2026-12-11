@@ -70,6 +70,7 @@ describe("createLogStore", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (runtime !== undefined) await Effect.runPromise(runtime.disposeEffect);
     runtime = undefined;
@@ -270,6 +271,74 @@ describe("createLogStore", () => {
       "Could not load the review log.",
     );
   }, 10_000);
+
+  it("keeps reconnecting a live output stream through a longer outage", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("connection reset"))
+      .mockRejectedValueOnce(new TypeError("connection reset"))
+      .mockRejectedValueOnce(new TypeError("connection reset"))
+      .mockRejectedValueOnce(new TypeError("connection reset"))
+      .mockResolvedValueOnce(
+        ndjsonResponse([
+          { type: "line", ts: "t1", text: "back online", line_type: "text" },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [{ ts: "t1", text: "back online", line_type: "text" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const onError = vi.fn();
+    const store = createRuntimeLogStore({
+      baseUrl: "http://roborev.test",
+      runtime: runtime!,
+      onError,
+    });
+
+    store.startStreaming(83);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(onError).not.toHaveBeenCalled();
+    expect(store.getLines().map((line) => line.text)).toEqual(["back online"]);
+    expect(store.isStreaming()).toBe(false);
+  });
+
+  it("loads a completed job snapshot after a long sign-in", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [{ ts: "t1", text: "after login", line_type: "text" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const onError = vi.fn();
+    const store = createRuntimeLogStore({
+      baseUrl: "http://roborev.test",
+      runtime: runtime!,
+      onError,
+    });
+
+    store.loadSnapshot(84);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(onError).not.toHaveBeenCalled();
+    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
+  });
 
   it("keeps existing output and reconnects when an attempt is requeued", async () => {
     let nextAttempt: ReadableStreamDefaultController<Uint8Array> | undefined;
