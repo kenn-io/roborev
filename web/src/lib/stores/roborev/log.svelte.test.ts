@@ -205,6 +205,53 @@ describe("createLogStore", () => {
     ]);
   });
 
+  it("reconnects a live output stream after the session expires and renews", async () => {
+    const snapshot = () =>
+      new Response(
+        JSON.stringify({
+          lines: [
+            { ts: "t1", text: "after login", line_type: "text" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        ndjsonResponse([
+          { type: "line", ts: "t1", text: "after login", line_type: "text" },
+        ]),
+      )
+      .mockResolvedValueOnce(snapshot());
+    const store = createLogStore({ baseUrl: "http://roborev.test" });
+
+    await runLogEffect(store.startStreamingEffect(80, "expired-stream-test"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
+  });
+
+  it("retries a completed job snapshot after the session expires and renews", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [{ ts: "t1", text: "after login", line_type: "text" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const store = createLogStore({ baseUrl: "http://roborev.test" });
+
+    await runLogEffect(store.loadSnapshotEffect(81, "expired-snapshot-test"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
+  });
+
   it("keeps existing output and reconnects when an attempt is requeued", async () => {
     let nextAttempt: ReadableStreamDefaultController<Uint8Array> | undefined;
     const nextAttemptResponse = new Response(
