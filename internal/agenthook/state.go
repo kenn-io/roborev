@@ -2401,11 +2401,13 @@ func filterFailedReviewJobs(ctx context.Context, repoRoot, branch, head string, 
 	}
 
 	failed := make([]storage.ReviewJob, 0, len(jobs))
+	refs := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		if !countsAsFailedReview(job) {
 			continue
 		}
 		failed = append(failed, job)
+		refs = append(refs, job.GitRef)
 	}
 	var lineageMatcher *roborevgit.BranchLineageMatcher
 	lineageMatcherLoaded := false
@@ -2416,12 +2418,9 @@ func filterFailedReviewJobs(ctx context.Context, repoRoot, branch, head string, 
 		}
 		return lineageMatcher != nil && lineageMatcher.Matches(ref)
 	}
-	refs := make([]string, 0, len(failed))
-	for _, job := range failed {
-		refs = append(refs, job.GitRef)
-	}
 	if branch == "" {
-		owned = liveOwnedCommits(repoRoot, head, owned)
+		owned = maps.Clone(owned)
+		maps.DeleteFunc(owned, func(sha string, _ bool) bool { return !lineageMatches(sha) })
 	}
 	ranges := ownedRanges(ctx, repoRoot, refs, owned)
 	ids := make([]storage.ReviewJob, 0, len(failed))
