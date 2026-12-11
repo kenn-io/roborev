@@ -839,3 +839,26 @@ func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {
 	assert.Contains(t, out.String(), `default "built-in triage flow"`)
 	assert.NotContains(t, out.String(), "digraph roborev_triage")
 }
+
+func TestAgentHookRequestTimeout(t *testing.T) {
+	asking := newTestGitRepo(t)
+	writeRoborevConfig(t, asking, "[agent_hook]\nact_on_first_failed_review = true\n")
+	plain := newTestGitRepo(t)
+	broken := newTestGitRepo(t)
+	writeRoborevConfig(t, broken, "[agent_hook\n")
+	sub := filepath.Join(asking.Dir, "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	request := func(cwd, event string, threshold int) time.Duration {
+		return agentHookRequestTimeout(t.Context(), agenthook.Request{
+			Event:                 agenthook.Input{CWD: cwd, HookEventName: event},
+			FailedReviewThreshold: threshold,
+		})
+	}
+	assert.Greater(t, request(asking.Dir, "Stop", 4), agenthook.ReviewWaitLimit)
+	assert.Greater(t, request(sub, "Stop", 4), agenthook.ReviewWaitLimit, "a subdirectory reads the worktree root's setting")
+	assert.Equal(t, agentHookDefaultTimeout, request(plain.Dir, "Stop", 4))
+	assert.Equal(t, agentHookDefaultTimeout, request(broken.Dir, "Stop", 4), "a settings load error keeps the default")
+	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "Stop", 0), "a user threshold of 0 never waits")
+	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "PostToolUse", 4))
+}

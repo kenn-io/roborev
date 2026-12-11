@@ -301,3 +301,34 @@ func TestMCPHookRejectsUnusableDaemonURL(t *testing.T) {
 		require.Error(t, RunInstall(opts, &bytes.Buffer{}))
 	}
 }
+
+func TestKitProfilesRegisterStopWithTheReviewWaitTimeout(t *testing.T) {
+	for agent := range profileExecutables {
+		if agent == AgentGrok || agent == AgentZcode {
+			continue
+		}
+		t.Run(string(agent), func(t *testing.T) {
+			timeout := 17 * time.Second
+			planned, err := planNativeHooks(agent, InstallOptions{
+				Executable: "/opt/bin/roborev",
+				ConfigPath: filepath.Join(t.TempDir(), "hooks.json"),
+				Timeout:    timeout,
+			})
+			require.NoError(t, err)
+			unit := int64(time.Second)
+			if agent == kitagenthook.AgentGemini || agent == kitagenthook.AgentQwen {
+				unit = int64(time.Millisecond)
+			}
+			data := string(planned.Data)
+			assert.Contains(t, data, fmt.Sprint(int64(StopHookTimeout)/unit), "Stop gets the review wait timeout")
+			assert.Contains(t, data, fmt.Sprint(int64(timeout)/unit), "tool hooks keep the requested timeout")
+			for _, hook := range kitInstallOptions(agent, InstallOptions{Timeout: timeout}).Hooks {
+				want := timeout
+				if hook.Event == kitagenthook.EventStop {
+					want = StopHookTimeout
+				}
+				assert.Equal(t, want, hook.Timeout, hook.Event)
+			}
+		})
+	}
+}

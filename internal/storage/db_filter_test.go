@@ -1839,3 +1839,44 @@ func TestListJobsClosedPagePlans(t *testing.T) {
 		})
 	}
 }
+
+func TestListJobsWithGitRefsOrRanges(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+	repo := createRepo(t, db, "/tmp/git-refs-or-ranges-repo")
+	enqueue := func(ref string) *ReviewJob {
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		return job
+	}
+	ids := func(opts ...ListJobsOption) []int64 {
+		jobs, err := db.ListJobs("", repo.RootPath, 0, 0, opts...)
+		require.NoError(t, err)
+		var out []int64
+		for _, job := range jobs {
+			out = append(out, job.ID)
+		}
+		return out
+	}
+
+	owned := enqueue("aaa")
+	enqueue("bbb")
+	twoDot := enqueue("base..aaa")
+	threeDot := enqueue("aaa...other")
+	canceled := enqueue("aaa")
+	require.NoError(t, db.CancelJob(canceled.ID))
+
+	assert.ElementsMatch(t,
+		[]int64{owned.ID, twoDot.ID, threeDot.ID, canceled.ID},
+		ids(WithGitRefsOrRanges("aaa")),
+		"listed SHAs in any status and every range, and no other single commit")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges()),
+		"no refs matches range refs only")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges("")),
+		"an empty ref is skipped")
+}

@@ -12,6 +12,8 @@ import (
 type AgentHookReviewFlow struct {
 	Text string
 	Ref  string
+	// ActOnFirstFailedReview is agent_hook.act_on_first_failed_review.
+	ActOnFirstFailedReview bool
 }
 
 // LoadAgentHookReviewFlow loads agent_hook.review_flow from the default
@@ -25,7 +27,11 @@ func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookRev
 			return AgentHookReviewFlow{Ref: defaultBranch}, err
 		}
 		if cfg != nil {
-			return AgentHookReviewFlow{Text: strings.TrimSpace(cfg.AgentHook.ReviewFlow), Ref: defaultBranch}, nil
+			return AgentHookReviewFlow{
+				Text:                   strings.TrimSpace(cfg.AgentHook.ReviewFlow),
+				Ref:                    defaultBranch,
+				ActOnFirstFailedReview: cfg.AgentHook.ActOnFirstFailedReview,
+			}, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -35,5 +41,17 @@ func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookRev
 	if err != nil || cfg == nil {
 		return AgentHookReviewFlow{}, err
 	}
-	return AgentHookReviewFlow{Text: strings.TrimSpace(cfg.AgentHook.ReviewFlow)}, nil
+	return AgentHookReviewFlow{
+		Text:                   strings.TrimSpace(cfg.AgentHook.ReviewFlow),
+		ActOnFirstFailedReview: cfg.AgentHook.ActOnFirstFailedReview,
+	}, nil
+}
+
+// AgentHookActsOnFirstFailedReview reports whether the repository asks the hook
+// to act on its first failed review. Such a repository reviews every commit at
+// once, so a review is queued for the hook to wait on. A settings load error
+// reports false and leaves the user's batching in place.
+func AgentHookActsOnFirstFailedReview(repoPath string) bool {
+	flow, err := LoadAgentHookReviewFlow(context.Background(), repoPath)
+	return err == nil && flow.ActOnFirstFailedReview
 }
