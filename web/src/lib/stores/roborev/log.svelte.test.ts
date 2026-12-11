@@ -209,9 +209,7 @@ describe("createLogStore", () => {
     const snapshot = () =>
       new Response(
         JSON.stringify({
-          lines: [
-            { ts: "t1", text: "after login", line_type: "text" },
-          ],
+          lines: [{ ts: "t1", text: "after login", line_type: "text" }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
