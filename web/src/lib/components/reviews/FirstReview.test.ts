@@ -478,6 +478,11 @@ describe("first review", () => {
     expect(
       step("Repository").queryByText("Or run in the repository:"),
     ).toBeNull();
+    expect(
+      step("Repository").queryByRole("textbox", {
+        name: "Repository folder",
+      }),
+    ).toBeNull();
   });
 
   it("keeps a hook install error and its Retry after a partial write adds post-commit", async () => {
@@ -535,6 +540,9 @@ describe("first review", () => {
       step("Repository").getByRole("button", { name: "Installing..." }),
     ).toBeTruthy();
     expect(step("Repository").queryByText("1 added")).toBeNull();
+    expect(
+      step("Repository").getAllByText("cd /project && roborev init"),
+    ).toHaveLength(1);
   });
 
   it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
