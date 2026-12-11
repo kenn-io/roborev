@@ -586,7 +586,7 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 	return resp, nil
 }
 
-const reviewPollDefault = time.Second
+const reviewPollInterval = time.Second
 
 // effectiveFailedReviewThreshold lowers the user's threshold to 1 when the
 // repository asks to act on its first failed review. A user's 0 stays off.
@@ -604,20 +604,13 @@ func effectiveFailedReviewThreshold(userValue int, scope hookScope) int {
 // wait limit, when a read fails, or when ctx ends.
 func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, owned map[string]bool, sessionID string) {
 	live := liveOwnedCommits(scope.TrackedRepoRoot, scope.Head, owned)
-	if len(live) == 0 || s.reviews == nil || scope.TrackedRepoRoot == "" {
+	if len(live) == 0 {
 		return
 	}
 	shas := slices.Sorted(maps.Keys(live))
-	limit, poll := s.reviewWaitLimit, s.reviewPollInterval
-	if limit <= 0 {
-		limit = ReviewWaitLimit
-	}
-	if poll <= 0 {
-		poll = reviewPollDefault
-	}
-	deadline := time.NewTimer(limit)
+	deadline := time.NewTimer(ReviewWaitLimit)
 	defer deadline.Stop()
-	ticker := time.NewTicker(poll)
+	ticker := time.NewTicker(reviewPollInterval)
 	defer ticker.Stop()
 	baseline := map[int64]bool{}
 	for {

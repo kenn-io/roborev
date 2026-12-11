@@ -3500,14 +3500,16 @@ func TestDeferredRepositoryFlowUsesOriginatingWorktree(t *testing.T) {
 }
 
 // firstFailedReviewFixture drives Stop through a repository that asks to act
-// on its first failed review. Each commit-job read advances the fixture, so
-// the tests need no real waiting beyond a short poll interval.
+// on its first failed review. Stop runs in a synctest bubble, so the
+// wait's polls and limit pass in virtual time.
 type firstFailedReviewFixture struct {
 	repo  *gittest.Repo
 	store *StateStore
 	// first, base, and own are three commits in order; the session owns own.
 	first, base, own string
 	mu               sync.Mutex
+	// held is how long the last Stop took, in virtual time.
+	held time.Duration
 	// failedRef is the ref of the failed review; empty means own.
 	failedRef string
 	// listFails makes the failed-review read report a failure.
@@ -3528,10 +3530,8 @@ func newFirstFailedReviewFixture(t *testing.T, act bool) *firstFailedReviewFixtu
 	own := repo.CommitFile("own.go", "package main\n", "own")
 	f := &firstFailedReviewFixture{repo: repo, first: first, base: base, own: own, failedAfter: -1}
 	f.store = &StateStore{
-		path:               filepath.Join(t.TempDir(), "state.json"),
-		sessions:           map[string]SessionState{"session-1": {OwnedCommits: map[string]bool{f.own: true}}},
-		reviewWaitLimit:    10 * time.Second,
-		reviewPollInterval: time.Millisecond,
+		path:     filepath.Join(t.TempDir(), "state.json"),
+		sessions: map[string]SessionState{"session-1": {OwnedCommits: map[string]bool{f.own: true}}},
 		reviews: fakeReviewSource{
 			resolve: func(_ context.Context, root, _ string) (TrackedRepoResolution, bool) {
 				return TrackedRepoResolution{Tracked: true, RootPath: root, ActOnFirstFailedReview: act}, true
@@ -3571,13 +3571,19 @@ func (f *firstFailedReviewFixture) running(ref string) []storage.ReviewJob {
 
 func (f *firstFailedReviewFixture) stop(t *testing.T, failedThreshold int) Response {
 	t.Helper()
-	resp, err := f.store.Record(Request{
-		Event:                 Input{SessionID: "session-1", CWD: f.repo.Root, HookEventName: "Stop"},
-		Threshold:             5,
-		FailedReviewThreshold: failedThreshold,
-		Instruction:           "Run roborev fix.",
+	var resp Response
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var err error
+		resp, err = f.store.Record(Request{
+			Event:                 Input{SessionID: "session-1", CWD: f.repo.Root, HookEventName: "Stop"},
+			Threshold:             5,
+			FailedReviewThreshold: failedThreshold,
+			Instruction:           "Run roborev fix.",
+		})
+		require.NoError(t, err)
+		f.held = time.Since(start)
 	})
-	require.NoError(t, err)
 	return resp
 }
 
@@ -3639,15 +3645,10 @@ func TestStopWaitsForReviewQueuedDuringWait(t *testing.T) {
 func TestStopWaitEndsAtTheLimit(t *testing.T) {
 	f := newFirstFailedReviewFixture(t, true)
 	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
-	synctest.Test(t, func(t *testing.T) {
-		f.store.reviewWaitLimit = ReviewWaitLimit
-		f.store.reviewPollInterval = time.Second
-		start := time.Now()
-		resp := f.stop(t, 4)
-		assert.False(t, resp.Triggered)
-		assert.Equal(t, ReviewWaitLimit, time.Since(start))
-		assert.Greater(t, f.pendingReads(), 1)
-	})
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered)
+	assert.Equal(t, ReviewWaitLimit, f.held)
+	assert.Greater(t, f.pendingReads(), 1)
 }
 
 func TestStopWaitEndsWhenAReviewIsCanceledBesideARunningOne(t *testing.T) {
@@ -3861,14 +3862,9 @@ func TestStopKeepsWaitingPastAnAcknowledgedFailure(t *testing.T) {
 	f.failedAfter = 0
 	require.True(t, f.stop(t, 4).Triggered)
 	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
-	synctest.Test(t, func(t *testing.T) {
-		f.store.reviewWaitLimit = ReviewWaitLimit
-		f.store.reviewPollInterval = time.Second
-		start := time.Now()
-		resp := f.stop(t, 4)
-		assert.False(t, resp.Triggered, "the delivered failure is not handed back again")
-		assert.Equal(t, ReviewWaitLimit, time.Since(start), "a new owned job still running keeps the wait going")
-	})
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered, "the delivered failure is not handed back again")
+	assert.Equal(t, ReviewWaitLimit, f.held, "a new owned job still running keeps the wait going")
 }
 
 func TestStopDoesNotWaitWhenNoReviewIsPending(t *testing.T) {
