@@ -89,7 +89,7 @@ Examples:
 				path, _ := exec.LookPath(cmdName)
 				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
 
-				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
 				if sa, ok := agent.AsStructuredReviewAgent(a); ok {
 					var doc jsontext.Value

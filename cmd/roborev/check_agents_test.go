@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,6 +74,9 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			})
 
 			assert.Contains(t, output, tt.wantOutput)
+			if tt.rejectSchema {
+				assert.Contains(t, output, "unknown option --json-schema")
+			}
 			if tt.wantErr {
 				require.Error(t, execErr)
 			} else {
@@ -79,7 +84,11 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 			}
 			args, err := os.ReadFile(argsFile)
 			require.NoError(t, err)
-			assert.Contains(t, string(args), "--json-schema")
+			lines := strings.Split(string(args), "\n")
+			idx := slices.Index(lines, "--json-schema")
+			require.GreaterOrEqual(t, idx, 0)
+			require.Less(t, idx+1, len(lines))
+			assert.JSONEq(t, string(smokeSchema), lines[idx+1])
 		})
 	}
 }

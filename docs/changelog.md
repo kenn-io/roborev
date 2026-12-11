@@ -18,8 +18,9 @@ All notable changes to roborev, grouped by minor release.
     `roborev.service` cannot be read.
 - `roborev check-agents` now checks agents with structured output (Codex, Claude
     Code, Pi, Grok, Gemini on agy) through the JSON Schema mode their reviews
-    use, so it reports an install whose schema mode fails, such as Pi without
-    its pi-json-schema extension, instead of passing it.
+    use, so it reports an install whose schema mode fails, such as `agy` older
+    than 1.1.8 or a Pi that cannot load its schema extension, instead of passing
+    it.
 
 ## 0.78.0
 
