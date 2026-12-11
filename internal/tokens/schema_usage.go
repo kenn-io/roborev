@@ -209,8 +209,7 @@ func ParseSchemaUsage(agentName string, r io.Reader) (*Usage, error) {
 // ParseJobLogUsageFile extracts token usage from a raw job log, reading the
 // event format of the agent that wrote it. A missing log is not an error.
 func ParseJobLogUsageFile(agentName, path string) (*Usage, error) {
-	schema := agentname.UsageSchemaOf(agentName)
-	if schema != agentname.UsageSchemaClaude && schema != agentname.UsageSchemaPi {
+	if agentName != "claude-code" {
 		return ParseCodexUsageFile(path)
 	}
 	f, err := os.Open(path)

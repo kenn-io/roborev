@@ -221,10 +221,6 @@ func TestParseJobLogUsageFileReadsTheLogOwnersFormat(t *testing.T) {
 	codexLog := filepath.Join(dir, "codex.log")
 	require.NoError(t, os.WriteFile(codexLog, []byte(
 		`{"type":"turn.completed","thread_id":"thread-a","usage":{"input_tokens":9,"output_tokens":8}}`+"\n"), 0o600))
-	piLog := filepath.Join(dir, "pi.log")
-	require.NoError(t, os.WriteFile(piLog, []byte(
-		`{"type":"session","id":"pi-session"}`+"\n"+
-			`{"type":"message_end","message":{"role":"assistant","usage":{"input":5,"output":6,"cost":{"total":0.25}}}}`+"\n"), 0o600))
 
 	usage, err := ParseJobLogUsageFile("claude-code", claudeLog)
 	require.NoError(t, err)
@@ -244,22 +240,6 @@ func TestParseJobLogUsageFileReadsTheLogOwnersFormat(t *testing.T) {
 	usage, err = ParseJobLogUsageFile("claude-code", codexLog)
 	require.NoError(t, err)
 	assert.Nil(t, usage)
-	usage, err = ParseJobLogUsageFile("codex", piLog)
-	require.NoError(t, err)
-	assert.Nil(t, usage)
-
-	// Pi and omp stream Pi events into the job log.
-	for _, agent := range []string{"pi", "omp"} {
-		usage, err = ParseJobLogUsageFile(agent, piLog)
-		require.NoError(t, err, agent)
-		require.NotNil(t, usage, agent)
-		assert.Equal(t, int64(6), usage.OutputTokens, agent)
-		assert.Equal(t, "pi-session", usage.ThreadID, agent)
-		assert.InDelta(t, 0.25, usage.CostUSD, 1e-9, agent)
-		usage, err = ParseJobLogUsageFile(agent, codexLog)
-		require.NoError(t, err, agent)
-		assert.Nil(t, usage, agent)
-	}
 
 	usage, err = ParseJobLogUsageFile("claude-code", filepath.Join(dir, "missing.log"))
 	require.NoError(t, err)
