@@ -697,6 +697,35 @@ describe("App", () => {
     expect(reads).toBe(readsBeforeBurst + 2);
   });
 
+  test("keeps the application mounted while a lost session is renewed", async () => {
+    let bootstraps = 0;
+    let statusCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.origin,
+      );
+      if (url.pathname === "/api/ui/session/bootstrap") {
+        bootstraps += 1;
+        return response(200, credentials);
+      }
+      if (url.pathname === "/api/status") {
+        statusCalls += 1;
+        return statusCalls === 1 ? response(401) : response(200, status);
+      }
+      return applicationResponse(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(App);
+
+    await vi.waitFor(() => expect(bootstraps).toBe(2));
+    expect(
+      await screen.findByRole("region", { name: "Review jobs" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Checking browser session…")).toBeNull();
+    expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+  });
+
   test("returns to session bootstrap when the current session is rejected", async () => {
     let statusCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

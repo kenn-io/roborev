@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -652,7 +653,7 @@ func TestWebRepositoryReview(t *testing.T) {
 			switch outcome {
 			case "storage failure":
 				assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
-				assert.ErrorContains(t, err, "database is locked")
+				require.ErrorContains(t, err, "database is locked")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
 			case "queued":
@@ -779,7 +780,24 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
 	_, err := addWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusConflict, errorStatus(err))
-	assert.ErrorContains(t, err, "Fix the problem")
+	require.ErrorContains(t, err, "Fix the problem")
+
+	input := &WebRepositoryAddInput{}
+	input.Body.Path = repo.Path()
+	input.Body.ExactRoot = true
+	_, err = server.humaAddWebRepository(ctx, input)
+	server.agentHealth.wait()
+	require.Equal(t, http.StatusConflict, errorStatus(err))
+	assert.ErrorContains(t, err, "press Install hook again")
+}
+
+// A hook write that fails for a reason other than permissions can clear on
+// its own, so it reports a daemon-side failure that gets Retry.
+func TestHookWriteErrorStatus(t *testing.T) {
+	retry := "press Install hook again"
+	assert.Equal(t, http.StatusInternalServerError, errorStatus(hookWriteError(errors.New("too many open files"), retry)))
+	assert.Equal(t, http.StatusConflict, errorStatus(hookWriteError(&fs.PathError{Op: "open", Path: "post-commit", Err: fs.ErrPermission}, retry)))
+	assert.ErrorContains(t, hookWriteError(errors.New("too many open files"), retry), retry)
 }
 
 func TestWebRepositoriesPostCommitHook(t *testing.T) {

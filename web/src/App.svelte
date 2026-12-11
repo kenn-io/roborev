@@ -69,7 +69,9 @@
   }
 
   async function checkSession(): Promise<void> {
-    view = "checking";
+    // A daemon restart drops the session; keep the shell mounted while a new
+    // one is fetched, so its stores, such as a failed review's Retry, survive.
+    if (view !== "authenticated") view = "checking";
     const result = await bootstrapSession();
     applySessionResult(result);
   }

@@ -155,16 +155,20 @@
   let destroyed = false;
 
   // Retry resends the same request ID, so a review the daemon queued before
-  // its answer was lost isn't queued twice.
-  function review(
-    rootPath: string,
-    requestID = globalThis.crypto.randomUUID(),
-  ): void {
+  // its answer was lost isn't queued twice. Pressing Review latest commit
+  // again while that Retry is offered retries the same request too.
+  function review(rootPath: string, requestID?: string): void {
+    const pending = reviewErrors.get(rootPath)?.retry;
+    if (requestID === undefined && pending) {
+      pending();
+      return;
+    }
     if (!stores.roborevJobs.beginRepositoryReview(rootPath)) return;
+    const id = requestID ?? globalThis.crypto.randomUUID();
     reviewErrors.delete(rootPath);
     runtime.runCommand(
       executeRoborevRequest("review latest commit", () =>
-        reviewWebRepository({ root_path: rootPath, request_id: requestID }),
+        reviewWebRepository({ root_path: rootPath, request_id: id }),
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
@@ -189,7 +193,7 @@
           reviewErrors.set(
             rootPath,
             actionError(failure, "Could not start the review.", () =>
-              review(rootPath, requestID),
+              review(rootPath, id),
             ),
           );
         },
@@ -452,7 +456,10 @@
         reviewed as you make them.{/if}
     </p>
     {#each [...reviewErrors] as [rootPath, error] (rootPath)}
-      {@render actionNotice(error)}
+      {@render actionNotice({
+        ...error,
+        message: `${rootPath}: ${error.message}`,
+      })}
     {/each}
     <ul class="repositories">
       {#each repositories as repo (repo.root_path)}

@@ -689,7 +689,9 @@ describe("first review", () => {
           }),
         );
       } else if (placement === "mounted") {
-        expect(await screen.findByText("Review unavailable")).toBeTruthy();
+        expect(
+          await screen.findByText("/project: Review unavailable"),
+        ).toBeTruthy();
       } else {
         await screen.findByRole("button", { name: "Review latest commit" });
       }
@@ -726,10 +728,12 @@ describe("first review", () => {
       await fireEvent.click(buttons[0]);
       if (overlap) await fireEvent.click(buttons[1]);
       refused.resolve({ queued: false, reason: "Review unavailable" });
-      expect(await screen.findByText("Review unavailable")).toBeVisible();
+      expect(
+        await screen.findByText("/project: Review unavailable"),
+      ).toBeVisible();
       if (!overlap) await fireEvent.click(buttons[1]);
       expect(state.review).toHaveBeenCalledTimes(2);
-      expect(screen.getByText("Review unavailable")).toBeVisible();
+      expect(screen.getByText("/project: Review unavailable")).toBeVisible();
       accepted.resolve({ queued: true, reason: "" });
       await waitFor(() =>
         expect(jobs.isRepositoryReviewPending("/other")).toBe(false),
@@ -752,11 +756,11 @@ describe("first review", () => {
         await action.start();
         const message =
           kind === "daemon failure" ? "database is locked" : action.message;
-        expect(await screen.findByText(message)).toBeTruthy();
+        expect(await screen.findByText(message, { exact: false })).toBeTruthy();
         await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
         expect(mock.mock.calls[1]?.[0]).toEqual(mock.mock.calls[0]?.[0]);
-        expect(screen.queryByText(message)).toBeNull();
+        expect(screen.queryByText(message, { exact: false })).toBeNull();
       },
     );
   });
@@ -781,7 +785,7 @@ describe("first review", () => {
     await fireEvent.click(
       await screen.findByRole("button", { name: "Review latest commit" }),
     );
-    await screen.findByText("Busy");
+    await screen.findByText("/project: Busy");
     await fireEvent.click(
       await screen.findByRole("button", { name: "Review latest commit" }),
     );
@@ -789,6 +793,48 @@ describe("first review", () => {
     expect(state.review.mock.calls[1]?.[0].request_id).not.toBe(
       state.review.mock.calls[0]?.[0].request_id,
     );
+  });
+
+  it("resends the lost request when Review latest commit is pressed instead of Retry", async () => {
+    state.review
+      .mockReset()
+      .mockRejectedValueOnce(
+        new NetworkRequestError(new TypeError("Failed to fetch")),
+      )
+      .mockResolvedValueOnce({ queued: true, reason: "" });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    await screen.findByText("/project: Could not start the review.");
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Review latest commit" }),
+    );
+    await waitFor(() => expect(state.review).toHaveBeenCalledTimes(2));
+    expect(state.review.mock.calls[1]?.[0]).toEqual(
+      state.review.mock.calls[0]?.[0],
+    );
+  });
+
+  it("names the repository of each review failure", async () => {
+    state.repos = [
+      ...defaultRepos(),
+      {
+        name: "other",
+        root_path: "/other",
+        paused: false,
+        post_commit_hook: true,
+      },
+    ];
+    state.review.mockReset().mockRejectedValue(httpFailure(500, "Busy"));
+    render(FirstReview);
+    for (const button of await screen.findAllByRole("button", {
+      name: "Review latest commit",
+    })) {
+      await fireEvent.click(button);
+    }
+    expect(await screen.findByText("/project: Busy")).toBeTruthy();
+    expect(await screen.findByText("/other: Busy")).toBeTruthy();
   });
 
   it("interrupts the repository request on unmount", async () => {

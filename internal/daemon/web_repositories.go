@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -168,18 +169,24 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot); err != nil {
+	button := "Add repository"
+	if input.Body.ExactRoot {
+		button = "Install hook"
+	}
+	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot, button); err != nil {
 		return nil, err
 	}
 	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press Add repository again to finish setup.", err))
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press %s again to finish setup.", err, button))
 	}
 	s.agentHealth.refresh(s.configWatcher.Config())
 	return s.webRepositories(ctx)
 }
 
-func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot string) error {
-	action, retry := "add this checkout", "press Add repository again"
+// installWebRepositoryHooks installs the hooks; button names the control the
+// user presses again after a repair.
+func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot, button string) error {
+	action, retry := "add this checkout", fmt.Sprintf("press %s again", button)
 	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
@@ -212,12 +219,22 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 		return huma.Error500InternalServerError(fmt.Sprintf("find roborev for hooks: %v", err))
 	}
 	if err := os.MkdirAll(mainHooks, 0o755); err != nil {
-		return huma.Error409Conflict(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
+		return hookWriteError(err, retry)
 	}
 	if err := githook.InstallAllWithOptions(mainHooks, githook.InstallOptions{BinaryPath: binary}); err != nil {
-		return huma.Error409Conflict(fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry))
+		return hookWriteError(err, retry)
 	}
 	return nil
+}
+
+// hookWriteError reports a permission problem as 409, since it needs a repair
+// first, and any other write failure as 500, since it can clear on its own.
+func hookWriteError(err error, retry string) error {
+	msg := fmt.Sprintf("Could not install the Git hooks: %v. Fix the problem and %s.", err, retry)
+	if errors.Is(err, fs.ErrPermission) {
+		return huma.Error409Conflict(msg)
+	}
+	return huma.Error500InternalServerError(msg)
 }
 
 func (s *Server) humaSetWebRepositoryPaused(ctx context.Context, input *WebRepositoryPausedInput) (*WebRepositoriesOutput, error) {
