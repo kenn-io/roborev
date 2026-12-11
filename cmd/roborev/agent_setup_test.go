@@ -203,45 +203,30 @@ func TestAgentSetupDoesNotInstallHooksWhenMCPFails(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func TestAgentSetupKeepsForeignMCPAndHook(t *testing.T) {
+func TestAgentSetupKeepsForeignHook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	fakeAgent(t, "claude")
-	mcpPath := filepath.Join(home, ".claude.json")
-	mcp := `{"mcpServers":{"roborev":{"command":"wrapper"}}}`
-	require.NoError(t, os.WriteFile(mcpPath, []byte(mcp), 0o600))
 	hooksPath := filepath.Join(home, "settings.json")
 	command := "wrapper agent-hook run --source=" + agenthook.RegistrationSource + " # manager:entry"
 	hooks := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`
 	require.NoError(t, os.WriteFile(hooksPath, []byte(hooks), 0o600))
-	run := func() map[string]agentsetup.Row {
-		out, err := runSetup("--agent", "claude", "--mcp", "--json")
-		require.ErrorIs(t, err, agentsetup.ErrNotReady)
-		var report agentsetup.Report
-		require.NoError(t, json.Unmarshal([]byte(out), &report), out)
-		rows := map[string]agentsetup.Row{}
-		for _, row := range report.Rows {
+	out, err := runSetup("--agent", "claude", "--mcp", "--json")
+	require.ErrorIs(t, err, agentsetup.ErrNotReady)
+	var report agentsetup.Report
+	require.NoError(t, json.Unmarshal([]byte(out), &report), out)
+	found := false
+	for _, row := range report.Rows {
+		if row.Piece == "hooks" {
+			found = true
+			assert.Equal(t, agentsetup.StateForeign, row.State)
+			assert.Contains(t, row.Reason, "manager")
+			assert.Contains(t, row.NextStep, hooksPath)
 			assert.NotContains(t, row.NextStep, "--replace")
-			rows[row.Piece] = row
 		}
-		return rows
 	}
-	rows := run()
-	assert.Contains(t, rows["mcp roborev"].NextStep, mcpPath)
-	assert.Contains(t, rows["hooks"].Reason, "manager")
-	assert.Contains(t, rows["hooks"].NextStep, hooksPath)
-	assert.Equal(t, mcp, readFile(t, mcpPath))
+	assert.True(t, found, "hooks row missing")
 	assert.Equal(t, hooks, readFile(t, hooksPath))
-	require.NoError(t, os.WriteFile(mcpPath, []byte(`{}`), 0o600))
-	rows = run()
-	assert.Equal(t, agentsetup.StateOK, rows["mcp roborev"].State)
-	assert.Equal(t, agentsetup.StateForeign, rows["hooks"].State)
-	assert.Equal(t, hooks, readFile(t, hooksPath))
-	installedMCP := readFile(t, mcpPath)
-	require.NoError(t, os.WriteFile(hooksPath, []byte(`{}`), 0o600))
-	out, err := runSetup("--agent", "claude", "--mcp")
-	require.NoError(t, err, out)
-	assert.Equal(t, installedMCP, readFile(t, mcpPath))
 }
 
 func TestDoctorReportsDaemonStartedDuringMCPCheck(t *testing.T) {

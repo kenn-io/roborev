@@ -121,6 +121,8 @@ func TestInstallKeepsServerItDidNotWrite(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, initial, 0o600))
 	_, err := Install(Options{Agent: skills.AgentClaude, ConfigPath: path})
 	require.ErrorIs(t, err, agentmcp.ErrForeignServer)
+	assert.ErrorContains(t, err, path)
+	assert.ErrorContains(t, err, `save any custom settings in the "roborev" entry, remove it, and install again`)
 	actual, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, initial, actual)
