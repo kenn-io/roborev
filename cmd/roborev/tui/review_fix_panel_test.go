@@ -188,6 +188,23 @@ func TestFixKeyDisabledShowsFlash(t *testing.T) {
 
 	assert.Nil(t, cmd)
 	assert.False(t, got.reviewFixPanelPending)
+	assert.Equal(t, "Press o: Tasks workflow on", got.flashMessage)
+}
+
+func TestFixKeyDisabledShowsFlashInReview(t *testing.T) {
+	t.Parallel()
+	job := makeJob(42)
+	m := initTestModel(
+		withCurrentView(viewReview),
+		withReview(&storage.Review{JobID: 42, Job: &job}),
+		withTestJobs(job),
+		withSelection(0, 42),
+	)
+
+	got, cmd := pressKey(m, 'F')
+
+	assert.Nil(t, cmd)
+	assert.False(t, got.reviewFixPanelPending)
 	assert.Equal(t, "Go queue, o: Tasks workflow on", got.flashMessage)
 }
 

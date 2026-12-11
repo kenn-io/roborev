@@ -1019,6 +1019,9 @@ func (m model) tasksWorkflowEnabled() bool {
 }
 
 func (m model) tasksDisabledMessage() string {
+	if m.currentView == viewQueue {
+		return "Press o: Tasks workflow on"
+	}
 	return "Go queue, o: Tasks workflow on"
 }
 
