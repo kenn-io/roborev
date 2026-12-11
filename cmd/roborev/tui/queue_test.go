@@ -2361,13 +2361,16 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 	assert.Equal(t, viewColumnOptions, m2.currentView)
 	assert.NotEmpty(t, m2.colOptionsList, "expected non-empty colOptionsList")
 
-	assert.GreaterOrEqual(t, len(m2.colOptionsList), 3)
-	borders := m2.colOptionsList[len(m2.colOptionsList)-3]
-	assert.False(t, borders.id != colOptionBorders || borders.name != "Column borders")
-	mouse := m2.colOptionsList[len(m2.colOptionsList)-2]
-	assert.False(t, mouse.id != colOptionMouse || mouse.name != "Mouse interactions")
-	tasks := m2.colOptionsList[len(m2.colOptionsList)-1]
-	assert.False(t, tasks.id != colOptionTasksWorkflow || tasks.name != "Tasks workflow")
+	require.GreaterOrEqual(t, len(m2.colOptionsList), 3)
+	tasks := m2.colOptionsList[0]
+	assert.Equal(t, colOptionTasksWorkflow, tasks.id)
+	assert.Equal(t, "Tasks workflow", tasks.name)
+	borders := m2.colOptionsList[len(m2.colOptionsList)-2]
+	assert.Equal(t, colOptionBorders, borders.id)
+	assert.Equal(t, "Column borders", borders.name)
+	mouse := m2.colOptionsList[len(m2.colOptionsList)-1]
+	assert.Equal(t, colOptionMouse, mouse.id)
+	assert.Equal(t, "Mouse interactions", mouse.name)
 
 	m3, _ := updateModel(t, m2, keySpecialMsg(tea.KeyEscape))
 	assert.Equal(t, viewQueue, m3.currentView)
@@ -2381,16 +2384,17 @@ func TestColumnOptionsToggle(t *testing.T) {
 	m.hiddenColumns = map[int]bool{}
 
 	m, _ = updateModel(t, m, keyPressMsg('o'))
+	m, _ = updateModel(t, m, keySpecialMsg(tea.KeyDown))
 
-	assert.Equal(t, colRef, m.colOptionsList[0].id)
-	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled initially")
+	assert.Equal(t, colRef, m.colOptionsList[1].id)
+	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled initially")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.False(t, m.colOptionsList[0].enabled, "expected Ref to be disabled after toggle")
+	assert.False(t, m.colOptionsList[1].enabled, "expected Ref to be disabled after toggle")
 	assert.True(t, m.hiddenColumns[colRef], "expected colRef in hiddenColumns")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled after second toggle")
+	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled after second toggle")
 	assert.False(t, m.hiddenColumns[colRef], "expected colRef removed from hiddenColumns")
 }
 
@@ -2406,22 +2410,22 @@ func TestColumnOptionsMouseClick(t *testing.T) {
 	m, _ = updateModel(t, m, keyPressMsg('o'))
 	require.Equal(t, viewColumnOptions, m.currentView)
 
-	// First option is at row 2 (title=0, blank=1, first option=2).
-	firstOpt := m.colOptionsList[0]
+	// First column is at row 3 (title=0, blank=1, Tasks workflow=2, first column=3).
+	firstOpt := m.colOptionsList[1]
 	assert.True(t, firstOpt.enabled, "expected first column enabled initially")
 
-	// Click on the first option row to toggle it off.
-	m, _ = updateModel(t, m, mouseLeftClick(5, 2))
-	assert.False(t, m.colOptionsList[0].enabled, "expected first column disabled after click")
-	assert.Equal(t, 0, m.colOptionsIdx, "expected cursor on clicked row")
+	// Click on the first column row to toggle it off.
+	m, _ = updateModel(t, m, mouseLeftClick(5, 3))
+	assert.False(t, m.colOptionsList[1].enabled, "expected first column disabled after click")
+	assert.Equal(t, 1, m.colOptionsIdx, "expected cursor on clicked row")
 
 	// Click again to toggle it back on.
-	m, _ = updateModel(t, m, mouseLeftClick(5, 2))
-	assert.True(t, m.colOptionsList[0].enabled, "expected first column re-enabled after second click")
-
-	// Click on the second option.
 	m, _ = updateModel(t, m, mouseLeftClick(5, 3))
-	assert.Equal(t, 1, m.colOptionsIdx, "expected cursor moved to second row")
+	assert.True(t, m.colOptionsList[1].enabled, "expected first column re-enabled after second click")
+
+	// Click on the second column.
+	m, _ = updateModel(t, m, mouseLeftClick(5, 4))
+	assert.Equal(t, 2, m.colOptionsIdx, "expected cursor moved to second column row")
 }
 
 func TestColumnOptionsMouseClickSentinel(t *testing.T) {
@@ -3873,4 +3877,96 @@ func TestQueueReasoningColumn(t *testing.T) {
 	output = stripANSI(m.renderQueueView())
 	assert.NotContains(output, "Reasoning")
 	assert.NotContains(output, "xhigh")
+}
+
+func TestColumnOptionsFitsShortTerminal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		height int
+	}{
+		{"short", 20},
+		{"standard", 24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTuiModel("localhost:7373")
+			m.jobs = []storage.ReviewJob{makeJob(1)}
+			m.currentView = viewQueue
+			m.hiddenColumns = map[int]bool{}
+			m.mouseEnabled = true
+			m.width, m.height = 80, tc.height
+			m, _ = updateModel(t, m, keyPressMsg('o'))
+			require.Equal(t, viewColumnOptions, m.currentView)
+
+			lines := drawScreen(t, m)
+
+			text := strings.Join(lines, "\n")
+			assert.Contains(t, text, "Tasks workflow")
+			assert.Contains(t, text, "Mouse interactions")
+			assert.Contains(t, text, "close")
+			assert.Contains(t, lines[len(lines)-1], "close")
+
+			// Every option's on-screen row toggles that option.
+			for i, opt := range m.colOptionsList {
+				row := slices.IndexFunc(lines, func(l string) bool {
+					return strings.Contains(l, "] "+opt.name)
+				})
+				require.NotEqual(t, -1, row, opt.name)
+				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
+				assert.Equal(t, i, clicked.colOptionsIdx, opt.name)
+				assert.NotEqual(t, opt.enabled, clicked.colOptionsList[i].enabled, opt.name)
+			}
+		})
+	}
+}
+
+// drawScreen draws the frame the way Bubble Tea's alt screen does: a
+// width x height buffer that drops the lines past the bottom.
+func drawScreen(t *testing.T, m model) []string {
+	t.Helper()
+	view := m.View()
+	require.True(t, view.AltScreen)
+	screen := uv.NewScreenBuffer(m.width, m.height)
+	uv.NewStyledString(view.Content).Draw(screen, screen.Bounds())
+	lines := strings.Split(stripANSI(screen.String()), "\n")
+	require.Len(t, lines, m.height)
+	return lines
+}
+
+func TestColumnOptionsScrollsInShortTerminal(t *testing.T) {
+	t.Parallel()
+	for _, height := range []int{16, 8} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			m := newTuiModel("localhost:7373")
+			m.jobs = []storage.ReviewJob{makeJob(1)}
+			m.currentView = viewQueue
+			m.hiddenColumns = map[int]bool{}
+			m.mouseEnabled = true
+			m.width, m.height = 40, height
+			m, _ = updateModel(t, m, keyPressMsg('o'))
+			require.Equal(t, viewColumnOptions, m.currentView)
+
+			for i := range m.colOptionsList {
+				if i > 0 {
+					m, _ = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+				}
+				require.Equal(t, i, m.colOptionsIdx)
+				lines := drawScreen(t, m)
+				name := m.colOptionsList[i].name
+				row := slices.IndexFunc(lines, func(l string) bool {
+					return strings.Contains(l, "> ") && strings.Contains(l, "] "+name)
+				})
+				require.NotEqual(t, -1, row, "selected %q off-screen", name)
+				text := strings.Join(lines, "\n")
+				assert.Contains(t, text, "toggle", name)
+				assert.Contains(t, text, "close", name)
+
+				// Clicking the selected row toggles that option.
+				enabled := m.colOptionsList[i].enabled
+				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
+				assert.Equal(t, i, clicked.colOptionsIdx, name)
+				assert.NotEqual(t, enabled, clicked.colOptionsList[i].enabled, name)
+			}
+		})
+	}
 }

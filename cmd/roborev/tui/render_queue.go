@@ -1651,26 +1651,76 @@ func (m model) saveColumnOptions() tea.Cmd {
 	}
 }
 
+// columnOptionsLayout describes where the Table Options menu draws its rows.
+type columnOptionsLayout struct {
+	top         int    // first option's row
+	separatorAt int    // option index preceded by a blank line, or -1
+	header      string // title and blank line, empty when compact
+	gap         string // blank line before the help row, empty when compact
+	help        string // rendered help row(s)
+	first       int    // first visible option index
+	count       int    // number of visible options
+}
+
+// compactColumnOptionsLayout drops the title and blank lines, then scrolls the
+// options so the selection and the help row stay on screen. The window is
+// derived from the selection alone: it centers on colOptionsIdx and clamps to
+// the list.
+func (m model) compactColumnOptionsLayout(lay columnOptionsLayout) columnOptionsLayout {
+	lay.top, lay.separatorAt, lay.header, lay.gap = 0, -1, "", ""
+	n := len(m.colOptionsList)
+	lay.count = max(1, min(n, m.height-strings.Count(lay.help, "\n")-1))
+	lay.first = max(0, min(m.colOptionsIdx-lay.count/2, n-lay.count))
+	return lay
+}
+
+// columnOptionsLayout returns the menu layout. The full layout has a title,
+// a blank line, the options with a blank before the borders toggle, a blank
+// line, and the help row. When that is taller than the terminal, the title and
+// all three blank lines are dropped, and if the options still don't fit they
+// scroll so the selection and the help row stay visible.
+func (m model) columnOptionsLayout() columnOptionsLayout {
+	helpRows := [][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "navigate"}, {Key: "j/k", Description: "reorder"}, {Key: "space", Description: "toggle"}, {Key: "esc", Description: "close"}},
+	}
+	help := helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles)
+	lay := columnOptionsLayout{top: 2, separatorAt: -1, help: help, gap: "\n", count: len(m.colOptionsList)}
+	lay.header = titleStyle.Render("Table Options") + "\n\n"
+	for i, opt := range m.colOptionsList {
+		if opt.id == colOptionBorders && i > 0 {
+			lay.separatorAt = i
+			break
+		}
+	}
+	height := lay.top + len(m.colOptionsList) + 1 + strings.Count(help, "\n") + 1
+	if lay.separatorAt >= 0 {
+		height++
+	}
+	if height > m.height {
+		lay = m.compactColumnOptionsLayout(lay)
+	}
+	return lay
+}
+
 // renderColumnOptionsView renders the column toggle modal.
 func (m model) renderColumnOptionsView() string {
 	var b strings.Builder
+	lay := m.columnOptionsLayout()
 
-	b.WriteString(titleStyle.Render("Table Options"))
-	b.WriteString("\n\n")
+	b.WriteString(lay.header)
 
-	for i, opt := range m.colOptionsList {
+	for j, opt := range m.colOptionsList[lay.first : lay.first+lay.count] {
 		check := "[ ]"
 		if opt.enabled {
 			check = "[x]"
 		}
 		prefix := "  "
 		line := fmt.Sprintf("%s %s", check, opt.name)
-		if i == m.colOptionsIdx {
+		if lay.first+j == m.colOptionsIdx {
 			prefix = "> "
 			line = selectedStyle.Render(line)
 		}
-		// Separator before settings/toggles
-		if opt.id == colOptionBorders && i > 0 {
+		if j == lay.separatorAt {
 			b.WriteString("\n")
 		}
 		b.WriteString(prefix)
@@ -1678,11 +1728,8 @@ func (m model) renderColumnOptionsView() string {
 		b.WriteString("\x1b[K\n")
 	}
 
-	b.WriteString("\n")
-	helpRows := [][]helplayout.HelpItem{
-		{{Key: "↑/↓", Description: "navigate"}, {Key: "j/k", Description: "reorder"}, {Key: "space", Description: "toggle"}, {Key: "esc", Description: "close"}},
-	}
-	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles))
+	b.WriteString(lay.gap)
+	b.WriteString(lay.help)
 
 	return b.String()
 }

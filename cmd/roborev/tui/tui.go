@@ -1019,7 +1019,10 @@ func (m model) tasksWorkflowEnabled() bool {
 }
 
 func (m model) tasksDisabledMessage() string {
-	return "Tasks workflow disabled. Set advanced.tasks_enabled=true in global config to enable it."
+	if m.currentView == viewQueue {
+		return "Press o: Tasks workflow on"
+	}
+	return "Go queue, o: Tasks workflow on"
 }
 
 // shouldShowClassifyJobs returns the cached effective value computed
