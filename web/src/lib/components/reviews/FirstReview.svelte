@@ -118,12 +118,6 @@
   const resumingRepos = new SvelteSet<string>();
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
-  // A folder field naming a failed repository, however its slashes, trailing
-  // separator, or Windows drive case are typed, would repeat that row's command.
-  const samePath = (path: string) => {
-    const slashed = path.replace(/\\/g, "/").replace(/(?<=.)\/+$/, "");
-    return /^[A-Za-z]:\/|^\/\//.test(slashed) ? slashed.toLowerCase() : slashed;
-  };
   const genericInitCommands = $derived(
     genericFolder.length === 0
       ? placeholderInitCommands
@@ -159,20 +153,6 @@
         !repo.paused &&
         (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
     ) ?? [],
-  );
-  // The failed repository the folder field names, whose row shows its command.
-  const folderFailedRepo = $derived(
-    genericFolder.length === 0
-      ? undefined
-      : missingHook.find(
-          (repo) =>
-            hookErrors.has(repo.root_path) &&
-            samePath(repo.root_path) === samePath(genericFolder),
-        ),
-  );
-  // Rows with a failed install already show their own command.
-  const uncommandedHook = $derived(
-    missingHook.filter((repo) => !hookErrors.has(repo.root_path)),
   );
   // A Resume whose answer was lost keeps its row, error, and Retry even after
   // a refresh shows the repository resumed.
@@ -488,11 +468,7 @@
     value={genericFolder}
     oninput={(value) => (genericFolder = value)}
   />
-  {#if folderFailedRepo}
-    <p class="hint">{folderFailedRepo.name}'s command is above.</p>
-  {:else}
-    {@render initCommands(genericInitCommands, "Copy command")}
-  {/if}
+  {@render initCommands(genericInitCommands, "Copy command")}
 {/snippet}
 
 {#snippet initCommands(options: InitCommand[], ariaLabel: string)}
@@ -871,28 +847,14 @@
                     {#if hookError}
                       {@render actionNotice(hookError)}
                     {/if}
-                    {#if hookErrors.has(repo.root_path) || !local}
-                      {@render initCommands(
-                        cmds,
-                        `Copy init command for ${repo.name}`,
-                      )}
-                    {/if}
+                    {@render initCommands(
+                      cmds,
+                      `Copy init command for ${repo.name}`,
+                    )}
                   </li>
                 {/each}
               </ul>
-              {#if local}
-                {#if uncommandedHook.length > 0}
-                  <p class="hint">Or run in the repository:</p>
-                {/if}
-                {#if uncommandedHook.length === 1}
-                  {@render initCommands(
-                    repoInitCommands(uncommandedHook[0].root_path),
-                    "Copy command",
-                  )}
-                {:else if uncommandedHook.length > 1}
-                  {@render genericInit()}
-                {/if}
-              {:else}
+              {#if !local}
                 <p class="hint">
                   Run the command above on the computer hosting this page.
                 </p>

@@ -475,58 +475,8 @@ describe("first review", () => {
     ).toBeTruthy();
   });
 
-  it("keeps a command below only for repositories whose install hasn't failed", async () => {
-    state.repos = [
-      {
-        ...defaultRepos()[0],
-        name: "app",
-        root_path: "/work/app",
-        post_commit_hook: false,
-      },
-      {
-        ...defaultRepos()[0],
-        name: "lib",
-        root_path: "/work/lib",
-        post_commit_hook: false,
-      },
-    ];
-    state.add.mockRejectedValue(
-      httpFailure(409, "Hook is not a shell script."),
-    );
-    render(FirstReview);
-    const install = async (index: number) =>
-      fireEvent.click(
-        (await screen.findAllByRole("button", { name: "Install hook" }))[index],
-      );
-    await install(0);
-    expect(await screen.findByText(/not a shell script/)).toBeTruthy();
-    expect(
-      step("Repository").getByText("cd /work/app && roborev init"),
-    ).toBeTruthy();
-    expect(
-      step("Repository").getByText("Or run in the repository:"),
-    ).toBeTruthy();
-    expect(
-      step("Repository").getByText("cd /work/lib && roborev init"),
-    ).toBeTruthy();
-    expect(
-      step("Repository").queryByRole("textbox", { name: "Repository folder" }),
-    ).toBeNull();
-
-    await install(1);
-    await waitFor(() =>
-      expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
-    );
-    expect(
-      step("Repository").getByText("cd /work/lib && roborev init"),
-    ).toBeTruthy();
-    expect(
-      step("Repository").queryByText("Or run in the repository:"),
-    ).toBeNull();
-  });
-
-  it("keeps the folder field from repeating a failed repository's command", async () => {
-    const roots = ["/work/app", "C:/Work/App", "/work/lib", "/work/docs"];
+  it("shows each hook-missing repository's commands once, in its own row", async () => {
+    const roots = ["/work/app", "C:/Work/App", "/work/a\\b", "/work/./lib"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
@@ -538,16 +488,30 @@ describe("first review", () => {
     );
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
-    const folder = step("Repository").getByRole("textbox", {
-      name: "Repository folder",
-    });
-    const type = (value: string) =>
-      fireEvent.input(folder, { target: { value } });
-    const copied = () => copiedCommand("Copy command (macOS / Linux)");
-    const placeholder = "cd /path/to/repo && roborev init";
+    const once = () => {
+      for (const command of [
+        "cd /work/app && roborev init",
+        "Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }",
+        "cd C:/Work/App && roborev init",
+        "cd '/work/a\\b' && roborev init",
+        "cd /work/./lib && roborev init",
+      ]) {
+        expect(step("Repository").getAllByText(command)).toHaveLength(1);
+      }
+      expect(
+        step("Repository").queryByText("Or run in the repository:"),
+      ).toBeNull();
+      expect(
+        step("Repository").queryByRole("textbox", {
+          name: "Repository folder",
+        }),
+      ).toBeNull();
+    };
+    once();
+    expect(
+      await copiedCommand("Copy init command for repo1 (PowerShell)"),
+    ).toBe("Set-Location -LiteralPath 'C:/Work/App'; if ($?) { roborev init }");
 
-    await type("/work/app");
-    expect(await copied()).toBe("cd /work/app && roborev init");
     const buttons = await screen.findAllByRole("button", {
       name: "Install hook",
     });
@@ -556,33 +520,7 @@ describe("first review", () => {
     await waitFor(() =>
       expect(screen.getAllByText(/not a shell script/)).toHaveLength(2),
     );
-    const above = (name: string) => {
-      expect(
-        step("Repository").getByText(`${name}'s command is above.`),
-      ).toBeTruthy();
-      expect(
-        step("Repository").queryByRole("button", {
-          name: "Copy command (macOS / Linux)",
-        }),
-      ).toBeNull();
-      expect(step("Repository").queryByText(placeholder)).toBeNull();
-    };
-    above("repo0");
-    expect(
-      step("Repository").getByText("cd /work/app && roborev init"),
-    ).toBeTruthy();
-    expect((folder as HTMLInputElement).value).toBe("/work/app");
-
-    for (const value of ["/work/app/", "C:/WORK/APP"]) {
-      await type(value);
-      above(value === "/work/app/" ? "repo0" : "repo1");
-    }
-    await type("c:\\work\\app\\");
-    above("repo1");
-    await type("/work/app2");
-    expect(await copied()).toBe("cd /work/app2 && roborev init");
-    await type("/Work/App");
-    expect(await copied()).toBe("cd /Work/App && roborev init");
+    once();
   });
 
   it("keeps a failed repository's command in place while its Retry runs", async () => {
