@@ -518,7 +518,9 @@ const (
 )
 
 // ompYieldEvent is the event omp writes when a yield call ends; details is
-// the JSON of the tool result's details.
+// the JSON of the tool result's details. The shape is the one omp 19.5.1
+// prints in a real `-p --mode json --output-schema` run, with the data cut
+// down.
 func ompYieldEvent(details string, isError bool) string {
 	return `{"type":"tool_execution_end","toolCallId":"call-1","toolName":"yield","result":{"content":[{"type":"text","text":"Result submitted."}],"details":` +
 		details + `},"isError":` + strconv.FormatBool(isError) + `}`
