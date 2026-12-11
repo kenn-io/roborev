@@ -925,6 +925,23 @@ describe("first review", () => {
     ).toBeVisible();
   });
 
+  it("drops a failed add's Retry once the path changes", async () => {
+    actions.add
+      .mock()
+      .mockReset()
+      .mockRejectedValueOnce(failures["dropped connection"]());
+    await actions.add.start();
+    expect(await screen.findByText(actions.add.message)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Repository path" }),
+      { target: { value: "/second" } },
+    );
+    expect(screen.queryByText(actions.add.message)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(actions.add.mock()).toHaveBeenCalledTimes(1);
+  });
+
   it("offers no Retry for an add error that needs a change", async () => {
     actions.add
       .mock()
@@ -997,7 +1014,6 @@ describe("first review", () => {
       screen.getByRole("button", { name: "Add repository" }),
     );
     await screen.findByText("Could not add the repository.");
-    await fireEvent.input(input, { target: { value: "/second" } });
 
     const other = {
       name: "other",
