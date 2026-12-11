@@ -559,10 +559,12 @@ matches roborev's schema, so it can run
     `grep`, and `glob` besides `yield`.
 - Classification runs `--no-tools` without `--tools`, so `yield` is the only
     tool, and `--no-session`, so the turn saves no session.
-- Agentic schema reviews (`allow_unsafe_agents`) also pass `--wait-async`, so
-    omp waits for background work it started, as it does by default, even when
-    your `async.printWake` setting is off. Without the flag, omp exits with
-    status 4 in that case.
+- Agentic schema reviews (`--agentic` or `allow_unsafe_agents`) also pass
+    `--wait-async`. omp then waits for the background jobs and subagents it
+    started even when your `async.printWake` setting is off, where it would
+    otherwise exit with status 4. It also waits for background shell jobs that
+    have their own timeout, which omp otherwise only watches, so the model gets
+    their output. The job timeout bounds the wait.
 
 roborev reads the result from the last successful `yield` call in omp's event
 stream and accepts it only when omp exits with status 0. A run fails when omp

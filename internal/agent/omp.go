@@ -379,8 +379,10 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 			// An agentic run can leave managed background work running, such
 			// as a background task subagent. With async.printWake off, omp
 			// exits 4 there (omp 19.5.1 modes/print-mode.ts). --wait-async
-			// restores omp's default of waiting, for users who turned
-			// printWake off. The job timeout bounds the wait.
+			// makes omp wait for that work, and also for background shell
+			// jobs with a finite timeout, which it otherwise only watches
+			// (omp 19.5.1 main.ts waitShellJobs). The job timeout bounds the
+			// wait.
 			args = append(args, "--wait-async")
 		}
 	}
