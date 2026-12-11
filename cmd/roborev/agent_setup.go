@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	kitagenthook "go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentsetup"
 
@@ -19,6 +24,8 @@ import (
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
 )
+
+const approveFlag = "--approve-new-codex-hooks"
 
 func agentSetupCmd() *cobra.Command {
 	var cmd *cobra.Command
@@ -61,7 +68,6 @@ func agentSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&mcp, "mcp", false, "register MCP and use MCP skills")
 	cmd.Flags().StringVar(&codexExecutable, "codex-executable", "", "Codex executable for setup and checks")
 	cmd.Flags().BoolVar(&approveCodexHooks, "approve-new-codex-hooks", false, "approve newly installed Codex hooks after obtaining consent")
-	run := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		check, _ := cmd.Flags().GetBool("check")
 		printOnly, _ := cmd.Flags().GetBool("print")
@@ -71,13 +77,68 @@ func agentSetupCmd() *cobra.Command {
 		if err := useCodexExecutable(cmd, codexExecutable); err != nil {
 			return err
 		}
-		err := run(cmd, args)
+		err := runSetupKeepingCodexFlags(cmd, args, setup, codexExecutable, approveCodexHooks)
 		if errors.Is(err, agentsetup.ErrNotReady) {
 			return &exitError{code: 1, cause: err, silent: true}
 		}
 		return err
 	}
 	return cmd
+}
+
+// runSetupKeepingCodexFlags runs Kit's setup command rebuilt so the commands it
+// suggests repeat --codex-executable and --approve-new-codex-hooks. Kit builds
+// them from SetupCommand alone, so a retry would otherwise lose both.
+func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentsetup.Options, executable string, approve bool) error {
+	if executable != "" {
+		setup.SetupCommand += " --codex-executable " + quoteShellArg(executable)
+	}
+	if approve {
+		setup.SetupCommand += " " + approveFlag
+	}
+	inner := agentsetup.NewCommand(setup)
+	cmd.Flags().Visit(func(flag *pflag.Flag) {
+		if inner.Flags().Lookup(flag.Name) == nil {
+			return
+		}
+		if slice, ok := flag.Value.(pflag.SliceValue); ok {
+			for _, value := range slice.GetSlice() {
+				_ = inner.Flags().Set(flag.Name, value)
+			}
+			return
+		}
+		_ = inner.Flags().Set(flag.Name, flag.Value.String())
+	})
+	var out bytes.Buffer
+	inner.SetContext(cmd.Context())
+	inner.SetIn(cmd.InOrStdin())
+	inner.SetOut(&out)
+	inner.SetErr(cmd.ErrOrStderr())
+	err := inner.RunE(inner, args)
+	text := out.String()
+	// --check rejects the approval flag, so drop it from the check hint.
+	if i := strings.LastIndex(text, "Run `"); i >= 0 {
+		text = text[:i] + strings.Replace(text[i:], " "+approveFlag, "", 1)
+	}
+	if _, writeErr := io.WriteString(cmd.OutOrStdout(), text); writeErr != nil {
+		return writeErr
+	}
+	cmd.SilenceUsage, cmd.SilenceErrors = inner.SilenceUsage, inner.SilenceErrors
+	return err
+}
+
+// quoteShellArg quotes arg for the user's shell when it holds anything but
+// plain path characters.
+func quoteShellArg(arg string) string {
+	if arg != "" && !strings.ContainsFunc(arg, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_@%+=:,./-", r)
+	}) {
+		return arg
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(arg, `"`, `""`) + `"`
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 func useCodexExecutable(cmd *cobra.Command, executable string) error {
