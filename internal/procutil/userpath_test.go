@@ -22,6 +22,6 @@ func TestAppendPathDirsKeepsExistingEntriesFirst(t *testing.T) {
 
 	got, added := AppendPathDirs(pathList, []string{present, missing, shims, shims})
 
-	assert.Equal(t, []string{"/usr/bin", present, shims}, filepath.SplitList(got))
-	assert.Equal(t, []string{shims}, added)
+	assert.Equal(t, []string{"/usr/bin", present, missing, shims}, filepath.SplitList(got))
+	assert.Equal(t, []string{missing, shims}, added, "a folder created later is searched too")
 }

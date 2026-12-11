@@ -617,17 +617,9 @@
                 <a href={appPath("/settings#agents")}>Agent settings</a>
               </div>
               <div class="agent-refresh">
-                <span class="subhint"
-                  >After installing, restart the daemon:</span
+                <span class="subhint">After installing, click Check again.</span
                 >
                 <div class="command-row">
-                  <span class="command"
-                    ><code>{restartCommand}</code><CopyButton
-                      text={restartCommand}
-                      ariaLabel="Copy restart command"
-                      title="Copy command"
-                    /></span
-                  >
                   <Button
                     size="sm"
                     tone="neutral"
@@ -658,6 +650,21 @@
             {/if}
             <details>
               <summary>Still not working?</summary>
+              {#if manualNoAgent}
+                <p>
+                  If Check again still shows no agent, restart RoboRev from a
+                  terminal where the agent runs:
+                </p>
+                <div class="command-row">
+                  <span class="command"
+                    ><code>{restartCommand}</code><CopyButton
+                      text={restartCommand}
+                      ariaLabel="Copy restart command"
+                      title="Copy command"
+                    /></span
+                  >
+                </div>
+              {/if}
               <p>
                 To make Claude Code the global default, run
                 <code>roborev config set review_agent claude-code --global</code

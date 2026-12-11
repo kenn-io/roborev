@@ -133,7 +133,14 @@ describe("first review", () => {
     await screen.findByText("Set up automatic reviews");
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
     expect(
-      step("Review agent").getByText("roborev daemon restart"),
+      step("Review agent").getByText("After installing, click Check again."),
+    ).toBeTruthy();
+    expect(
+      within(
+        step("Review agent")
+          .getByText("Still not working?")
+          .closest("details")!,
+      ).getByText("roborev daemon restart"),
     ).toBeTruthy();
     expect(
       step("Review agent").getByRole("link", { name: /Supported agents/ }),
@@ -177,6 +184,7 @@ describe("first review", () => {
     await screen.findByText("Set up automatic reviews");
     const agentStep = step("Review agent");
     expect(agentStep.getByText("Unavailable")).toBeTruthy();
+    expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
     expect(
       agentStep.getByText(
         "Automatic reviews can't run with the current agent settings.",
