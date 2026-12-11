@@ -267,15 +267,16 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	enqueue := func(ref, branch string) *storage.ReviewJob {
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: branch, Agent: "test", Prompt: "review prompt"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: branch, Agent: "test", JobType: storage.JobTypeRange, Prompt: "review prompt"})
 		require.NoError(t, err)
 		return job
 	}
 	running := enqueue("aaa", "main")
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, running.ID)
 	require.NoError(t, err)
-	canceled := enqueue("aaa", "")
+	canceled := enqueue("base..aaa", "")
 	require.NoError(t, db.CancelJob(canceled.ID))
+	rerun := enqueue("base..aaa", "")
 	twoDot := enqueue("base..aaa", "main")
 	enqueue("bbb", "main")
 	enqueue("aaa", "other")
@@ -290,7 +291,7 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 		ids = append(ids, job.ID)
 		assert.Empty(t, job.Prompt, "polling reads metadata without prompts")
 	}
-	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, twoDot.ID}, ids,
+	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, rerun.ID, twoDot.ID, historical.ID}, ids,
 		"active jobs and observed terminal jobs, on its branch or unlabeled")
 }
 
@@ -300,15 +301,17 @@ func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testin
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	enqueue := func(ref string) *storage.ReviewJob {
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: "main", Agent: "test", Prompt: "review prompt"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: "main", Agent: "test", JobType: storage.JobTypeRange, Prompt: "review prompt"})
 		require.NoError(t, err)
 		return job
 	}
 	superseded := enqueue("aaa")
 	require.NoError(t, db.CancelJob(superseded.ID))
 	rerun := enqueue("aaa")
-	canceled := enqueue("bbb")
+	canceled := enqueue("aaa..bbb")
 	require.NoError(t, db.CancelJob(canceled.ID))
+	design, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "aaa..bbb", Branch: "main", Agent: "test", JobType: storage.JobTypeRange, ReviewType: "design", Prompt: "design prompt"})
+	require.NoError(t, err)
 
 	jobs, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(t.Context(), repo.RootPath, "main", []string{"aaa", "bbb"}, nil)
 	require.True(t, ok)
@@ -319,6 +322,7 @@ func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testin
 	assert.Equal(t, map[int64]storage.JobStatus{
 		rerun.ID:    storage.JobStatusQueued,
 		canceled.ID: storage.JobStatusCanceled,
+		design.ID:   storage.JobStatusQueued,
 	}, byID, "the newest review of each commit shows, so a cancel before the first look ends the wait and an old cancel behind a rerun does not")
 }
 
