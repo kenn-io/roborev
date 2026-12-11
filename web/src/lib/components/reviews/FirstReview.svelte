@@ -24,6 +24,7 @@
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
+  import { withPath } from "../../utils/with-path";
   import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
   import CodeText from "./CodeText.svelte";
 
@@ -193,14 +194,11 @@
     local && !ready && !allPaused && repositories?.length === 0,
   );
   // A listed repository removes the add form, so an add error moves above the
-  // heading and stays until Retry succeeds, naming the path unless the
-  // daemon's message already does.
+  // heading and stays until Retry succeeds.
   const strandedAddError = $derived(
-    !addError || addFormShown
-      ? null
-      : addError.message.includes(addErrorPath)
-        ? addError
-        : { ...addError, message: `${addErrorPath}: ${addError.message}` },
+    addError && !addFormShown
+      ? { ...addError, message: withPath(addErrorPath, addError.message) }
+      : null,
   );
   // Each repository's own failure, kept in the jobs store because this view
   // unmounts once a queued review fills the list.
@@ -501,7 +499,7 @@
   {#each [...reviewErrors] as [rootPath, error] (rootPath)}
     {@render actionNotice({
       ...error,
-      message: `${rootPath}: ${error.message}`,
+      message: withPath(rootPath, error.message),
     })}
   {/each}
   {#if loadError}
