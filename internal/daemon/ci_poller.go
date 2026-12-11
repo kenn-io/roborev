@@ -3122,30 +3122,7 @@ func (p *CIPoller) releasePanelClaim(id int64) {
 // Availability skips add a note without failing the status. Panels without
 // usable output are deferred or finalized by finalizePanelRun before posting.
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
-	results := toReviewResults(members)
-	failedMembers := 0
-	quotaSkips := 0
-	timeoutSkips := 0
-	transientSkips := 0
-	for i, m := range members {
-		r := results[i]
-		switch storage.JobStatus(m.Status) {
-		case storage.JobStatusFailed, storage.JobStatusCanceled:
-			if r.AllowFailure {
-				continue
-			}
-			failedMembers++
-			if reviewpkg.IsQuotaFailure(r) {
-				quotaSkips++
-			} else if reviewpkg.IsTimeoutCancellation(r) {
-				timeoutSkips++
-			} else if reviewpkg.IsTransientFailure(r) {
-				transientSkips++
-			}
-		}
-	}
-	skippedTotal := quotaSkips + timeoutSkips + transientSkips
-	realFailures := max(failedMembers-quotaSkips-timeoutSkips-transientSkips, 0)
+	realFailures, skippedTotal := requiredMemberFailures(toReviewResults(members))
 
 	state = "success"
 	desc = "Review complete"

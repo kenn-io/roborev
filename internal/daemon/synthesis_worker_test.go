@@ -667,7 +667,7 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 
 	runUUID, members, _ := enqueuePanelRun(t, tc, "single-success-panel", []memberSpec{
 		{name: "m0", agent: memberAgent},
-		{name: "m1", agent: memberAgent},
+		{name: "m1", agent: memberAgent, allowFailure: true},
 	})
 	setSynthesisAgent(t, tc, runUUID, synthAgent)
 	const memberAOutput = "## Review\nNo issues found."
@@ -682,7 +682,8 @@ func TestSynthesisSingleSuccessPassthrough(t *testing.T) {
 	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
 	review, err := tc.DB.GetReviewByJobID(synth.ID)
 	require.NoError(t, err)
-	assert.Equal(memberAOutput, review.StructuredOutput["summary"], "passthrough retains the member document")
+	assert.Equal(memberAOutput+"\n\n**Reviewers:** m0 completed; m1 failed, allowed to fail.",
+		review.StructuredOutput["summary"], "passthrough retains the member document and lists the missing reviewer")
 	assert.Equal(storage.VerdictPass, storage.ParseVerdict(review.Output), "verdict carried from member output")
 	assert.Equal(memberAgent, review.Agent, "review labeled with the surviving member's agent")
 	assert.False(synthCalled, "passthrough must not invoke an agent")
@@ -751,7 +752,7 @@ func TestSynthesisSingleSuccessWithMinSeverityPassesThroughBelowThreshold(t *tes
 
 	runUUID, members, synthJob := enqueuePanelRun(t, tc, "single-success-minsev-panel", []memberSpec{
 		{name: "m0", agent: memberAgent},
-		{name: "m1", agent: memberAgent},
+		{name: "m1", agent: memberAgent, allowFailure: true},
 	})
 	setSynthesisAgent(t, tc, runUUID, synthAgent)
 	_, err := tc.DB.ExecContext(t.Context(),
@@ -790,7 +791,7 @@ func TestSynthesisSinglePassingSuccessWithMinSeverityPassthrough(t *testing.T) {
 
 	runUUID, members, synthJob := enqueuePanelRun(t, tc, "single-success-minsev-pass-panel", []memberSpec{
 		{name: "m0", agent: memberAgent},
-		{name: "m1", agent: memberAgent},
+		{name: "m1", agent: memberAgent, allowFailure: true},
 	})
 	setSynthesisAgent(t, tc, runUUID, synthAgent)
 	_, err := tc.DB.ExecContext(t.Context(),
@@ -828,7 +829,8 @@ func TestSynthesisSinglePassingSuccessWithMinSeverityPassthrough(t *testing.T) {
 	assert.Equal(1, *review.VerdictBool, "panel threshold must use the structured findings")
 	assert.Equal(memberAgent, review.Agent, "passthrough remains labeled with the surviving member")
 	require.NotNil(t, review.StructuredOutput, "passthrough keeps the member's structured findings")
-	assert.Equal("The summary claims a high issue.", review.StructuredOutput["summary"])
+	assert.Equal("The summary claims a high issue.\n\n**Reviewers:** m0 completed; m1 failed, allowed to fail.",
+		review.StructuredOutput["summary"])
 	assert.False(synthCalled, "passing single-success min-severity panel must not invoke synthesis")
 	memberReview, err := tc.DB.GetReviewByJobID(members[0].ID)
 	require.NoError(t, err)
@@ -1753,4 +1755,152 @@ func TestSynthesisTimeoutFailsOver(t *testing.T) {
 			assertTimeoutFailsOver(t, tc, releaseAndClaimSynthesis(t, tc, runUUID), tt.wantBackup, &calls)
 		})
 	}
+}
+
+// TestSynthesisRequiredMemberFailureBlocksLocalPass verifies a local panel
+// follows CI's rule: a failed or canceled member without allow_failure keeps
+// the review from passing and from being auto-closed, while quota, timeout,
+// and outage failures count as skips. Every case lists the reviewers.
+func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
+	t.Parallel()
+	const passing = `{"schema_version":4,"summary":"Looks fine.","verdict":"pass","findings":[]}`
+	tests := []struct {
+		name         string
+		members      int
+		allowFailure bool
+		fail         func(t *testing.T, tc *workerTestContext, jobID int64)
+		source       string
+		wantPass     bool
+		wantLine     string
+		wantAgentRun bool
+	}{
+		{
+			name:     "required failure fails single survivor",
+			members:  2,
+			fail:     failMember,
+			wantLine: "**Reviewers:** m0 completed; m1 failed. A required reviewer failed, so this review does not pass.",
+		},
+		{
+			name:    "required cancellation fails single survivor",
+			members: 2,
+			fail: func(t *testing.T, tc *workerTestContext, jobID int64) {
+				t.Helper()
+				_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET status = 'canceled' WHERE id = ?", jobID)
+				require.NoError(t, err)
+			},
+			wantLine: "**Reviewers:** m0 completed; m1 canceled. A required reviewer failed, so this review does not pass.",
+		},
+		{
+			name:         "required failure fails synthesized survivors",
+			members:      3,
+			fail:         failMember,
+			wantLine:     "**Reviewers:** m0 completed; m1 completed; m2 failed. A required reviewer failed, so this review does not pass.",
+			wantAgentRun: true,
+		},
+		{
+			name:         "allowed failure passes",
+			members:      3,
+			allowFailure: true,
+			fail:         failMember,
+			wantPass:     true,
+			wantLine:     "**Reviewers:** m0 completed; m1 completed; m2 failed, allowed to fail.",
+		},
+		{
+			name:    "quota failure is a skip",
+			members: 2,
+			fail: func(t *testing.T, tc *workerTestContext, jobID int64) {
+				t.Helper()
+				failMemberWithError(t, tc, jobID, reviewpkg.QuotaErrorPrefix+"agent quota exhausted")
+			},
+			wantPass: true,
+			wantLine: "**Reviewers:** m0 completed; m1 skipped (quota).",
+		},
+		{
+			name:    "outage failure is a skip",
+			members: 2,
+			fail: func(t *testing.T, tc *workerTestContext, jobID int64) {
+				t.Helper()
+				failMemberWithError(t, tc, jobID, reviewpkg.OutageError("provider unavailable"))
+			},
+			wantPass: true,
+			wantLine: "**Reviewers:** m0 completed; m1 skipped (unavailable).",
+		},
+		{
+			name:     "CI keeps its commit status rule",
+			members:  2,
+			fail:     failMember,
+			source:   storage.JobSourceCI,
+			wantPass: true,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			tc := newWorkerTestContext(t, 1)
+			cfg := config.DefaultConfig()
+			cfg.AutoClosePassingReviews = true
+			tc.reconfigurePool(cfg)
+
+			memberAgent := fmt.Sprintf("panel-required-failure-%d", i)
+			registerPassingAgent(t, memberAgent)
+			synthAgent := memberAgent + "-synth"
+			agentRan := false
+			agent.RegisterForTest(t, &agent.FakeAgent{
+				NameStr: synthAgent,
+				ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+					agentRan = true
+					return passing, nil
+				},
+			})
+
+			specs := make([]memberSpec, tt.members)
+			for j := range specs {
+				specs[j] = memberSpec{name: fmt.Sprintf("m%d", j), agent: memberAgent}
+			}
+			specs[len(specs)-1].allowFailure = tt.allowFailure
+			runUUID, members, synthJob := enqueuePanelRun(t, tc, fmt.Sprintf("required-failure-%d", i), specs)
+			setSynthesisAgent(t, tc, runUUID, synthAgent)
+			if tt.source != "" {
+				_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET source = ? WHERE id = ?", tt.source, synthJob.ID)
+				require.NoError(t, err)
+			}
+			for _, m := range members[:len(members)-1] {
+				completeMember(t, tc, m.ID, memberAgent, "No issues found.")
+			}
+			tt.fail(t, tc, members[len(members)-1].ID)
+
+			synth := releaseAndClaimSynthesis(t, tc, runUUID)
+			tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+
+			tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
+			review, err := tc.DB.GetReviewByJobID(synth.ID)
+			require.NoError(t, err)
+			require.NotNil(t, review.VerdictBool)
+			assert.Equal(tt.wantPass, *review.VerdictBool == 1, "panel verdict")
+			assert.Equal(tt.wantPass, review.Closed, "only a passing review is auto-closed")
+			if tt.wantLine == "" {
+				assert.NotContains(review.Output, "**Reviewers:**")
+			} else {
+				assert.Contains(review.Output, tt.wantLine)
+			}
+			assert.Equal(tt.wantAgentRun, agentRan, "synthesis agent invocation")
+		})
+	}
+}
+
+func TestRequiredMemberFailuresMatchesCICommitStatus(t *testing.T) {
+	assert := assert.New(t)
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultDone},
+		{Status: reviewpkg.ResultFailed, Error: "boom"},
+		{Status: "canceled", Error: "user canceled"},
+		{Status: reviewpkg.ResultFailed, Error: "boom", AllowFailure: true},
+		{Status: reviewpkg.ResultFailed, Error: reviewpkg.QuotaErrorPrefix + "exhausted"},
+		{Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "batch timed out"},
+		{Status: reviewpkg.ResultFailed, Error: reviewpkg.OutageError("down")},
+	}
+	failed, skipped := requiredMemberFailures(results)
+	assert.Equal(2, failed)
+	assert.Equal(3, skipped)
 }
