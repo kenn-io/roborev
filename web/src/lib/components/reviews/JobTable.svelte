@@ -139,18 +139,21 @@
       {#each jobsStore?.repositoryReviewFailures ?? [] as [rootPath, failure] (rootPath)}
         <div class="error-bar" role="alert">
           {rootPath}: {failure.message}
-          {#if failure.retry}
-            <button type="button" class="list-retry" onclick={failure.retry}>
-              Retry
+          <span class="list-actions">
+            {#if failure.retry}
+              <button type="button" class="list-retry" onclick={failure.retry}>
+                Retry
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="list-retry"
+              onclick={() =>
+                jobsStore?.repositoryReviewFailures.delete(rootPath)}
+            >
+              Dismiss
             </button>
-          {/if}
-          <button
-            type="button"
-            class="list-retry"
-            onclick={() => jobsStore?.repositoryReviewFailures.delete(rootPath)}
-          >
-            Dismiss
-          </button>
+          </span>
         </div>
       {/each}
       <table
@@ -416,6 +419,10 @@
     position: sticky;
     left: 0;
     height: 1px;
+  }
+
+  .list-actions {
+    white-space: nowrap;
   }
 
   .members-retry,

@@ -238,6 +238,26 @@ describe("createJobsStore filter preferences", () => {
     }
   });
 
+  it("clears a repository's review failure once its jobs load", async () => {
+    const api = {
+      listJobs: vi.fn().mockResolvedValue({
+        jobs: [{ ...makeJob(1), repo_path: "/project" }],
+      }),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    store.repositoryReviewFailures.set("/project", {
+      message: "Could not start the review.",
+    });
+    store.repositoryReviewFailures.set("/other", {
+      message: "Could not start the review.",
+    });
+
+    await loadJobs(store);
+
+    expect(store.repositoryReviewFailures.has("/project")).toBe(false);
+    expect(store.repositoryReviewFailures.has("/other")).toBe(true);
+  });
+
   it("maps the branchless display sentinel to the empty branch query", async () => {
     const api = {
       listJobs: vi.fn().mockResolvedValue({

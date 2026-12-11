@@ -354,6 +354,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortPending = false;
       sortError = null;
       jobs = [...authority.jobs];
+      // A review whose reply was lost still ran: once its repository's jobs
+      // load, its failure no longer holds. The daemon enqueues with the
+      // repository's root path, so that path matches the job's repo_path.
+      for (const job of jobs) {
+        if (job.repo_path) repositoryReviewFailures.delete(job.repo_path);
+      }
       hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
