@@ -11,7 +11,8 @@ All notable changes to roborev, grouped by minor release.
 
 - omp reviews, rebuttals, and classification now need omp 19.5.1 or later;
     upgrade omp before upgrading roborev. Planning and other read-only runs
-    still need omp 19.2.0 or later, and fix and refine have no minimum.
+    still need omp 19.2.0 or later. `roborev fix` and the fix step of
+    `roborev refine` have no minimum; refine's reviews need 19.5.1.
 
 **New features**
 

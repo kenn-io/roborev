@@ -608,6 +608,7 @@ func TestOmpSchemaRunSession(t *testing.T) {
 		{name: "rebuttal resumes", sessionID: "sess-1"},
 		{name: "rebuttal without its session", sessionID: "missing", wantErr: "omp session cannot be resumed"},
 		{name: "classify ignores the session", classify: true, sessionID: "sess-1"},
+		{name: "classify ignores a missing session", classify: true, sessionID: "missing"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

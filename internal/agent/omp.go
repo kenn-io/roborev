@@ -334,8 +334,8 @@ func (a *OmpAgent) run(ctx context.Context, repoPath, prompt string, schema json
 	}
 	// omp loads the .env in the directory it starts in (omp 19.2.1
 	// packages/utils/src/env.ts), before --cwd moves it into the repository.
-	// That file can set provider base URLs and keys, so omp starts in an
-	// empty directory.
+	// That file can set provider base URLs and keys, so omp starts in a
+	// directory of its own, which holds at most the output schema.
 	launchDir, err := os.MkdirTemp("", "roborev-omp-")
 	if err != nil {
 		return streamingCLIResult{}, stream, fmt.Errorf("create omp launch directory: %w", err)
