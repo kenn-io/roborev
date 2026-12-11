@@ -267,7 +267,7 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 	enqueue := func(ref, branch string) *storage.ReviewJob {
-		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: branch, Agent: "test"})
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: branch, Agent: "test", Prompt: "review prompt"})
 		require.NoError(t, err)
 		return job
 	}
@@ -288,6 +288,7 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 	var ids []int64
 	for _, job := range jobs {
 		ids = append(ids, job.ID)
+		assert.Empty(t, job.Prompt, "polling reads metadata without prompts")
 	}
 	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, twoDot.ID}, ids,
 		"active jobs and observed terminal jobs, on its branch or unlabeled")

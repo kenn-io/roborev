@@ -125,7 +125,7 @@ func (s daemonAgentHookSource) ListJobsForCommits(
 	opts := []storage.ListJobsOption{
 		storage.WithGitRefsOrRanges(shas...),
 		storage.WithActiveOrJobIDs(observed),
-		storage.WithoutPrompt(),
+		storage.WithoutAnyPrompt(),
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 	}
 	if branch != "" {

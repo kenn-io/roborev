@@ -2208,6 +2208,7 @@ type listJobsOptions struct {
 	panelRun           uuid.UUID
 	excludePanelRole   string
 	omitPrompt         bool
+	omitActivePrompt   bool
 	includeFindings    bool
 	failedReviewsSince *time.Time
 	failedReviewsAsOf  time.Time
@@ -2350,6 +2351,12 @@ func WithOpenFailedReviews() ListJobsOption {
 // the TUI prompt view renders it straight from list rows.
 func WithoutPrompt() ListJobsOption {
 	return func(o *listJobsOptions) { o.omitPrompt = true }
+}
+
+// WithoutAnyPrompt is WithoutPrompt for callers that never render prompts, so
+// queued and running jobs skip the prompt column too.
+func WithoutAnyPrompt() ListJobsOption {
+	return func(o *listJobsOptions) { o.omitPrompt, o.omitActivePrompt = true, true }
 }
 
 // WithJobTotals includes total jobs and distinct repositories in aggregate stats.
@@ -2691,7 +2698,9 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// large TEXT payload. Queued/running rows keep their prompt: the active
 	// set is small and the TUI prompt view reads it straight from list rows.
 	promptExpr := jobPromptExpr
-	if options.omitPrompt {
+	if options.omitActivePrompt {
+		promptExpr = "''"
+	} else if options.omitPrompt {
 		promptExpr = "CASE WHEN j.status IN ('queued', 'running') THEN " + jobPromptExpr + " ELSE '' END"
 	}
 	structuredOutputExpr := "''"
