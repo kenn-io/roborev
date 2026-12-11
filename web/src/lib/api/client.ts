@@ -290,8 +290,7 @@ export const loadRoborevJobOutput = Effect.fn("RoborevApi.loadJobOutput")(
             RoborevStreamError.make({
               operation: "load Roborev job output",
               retryable:
-                response.status === 408 ||
-                response.status === 429 ||
+                [401, 408, 429].includes(response.status) ||
                 response.status >= 500,
               cause: new Error(
                 `Roborev job output returned ${response.status}`,
@@ -355,8 +354,7 @@ export function roborevJobOutputStream(
           RoborevStreamError.make({
             operation: "stream Roborev job output",
             retryable:
-              response.status === 408 ||
-              response.status === 429 ||
+              [401, 408, 429].includes(response.status) ||
               response.status >= 500,
             cause: new Error(
               response.body === null
