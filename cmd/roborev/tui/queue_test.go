@@ -3962,9 +3962,10 @@ func TestColumnOptionsScrollsInShortTerminal(t *testing.T) {
 				assert.Contains(t, text, "close", name)
 
 				// Clicking the selected row toggles that option.
+				enabled := m.colOptionsList[i].enabled
 				clicked, _ := updateModel(t, m, mouseLeftClick(5, row))
 				assert.Equal(t, i, clicked.colOptionsIdx, name)
-				assert.NotEqual(t, m.colOptionsList[i].enabled, clicked.colOptionsList[i].enabled, name)
+				assert.NotEqual(t, enabled, clicked.colOptionsList[i].enabled, name)
 			}
 		})
 	}
