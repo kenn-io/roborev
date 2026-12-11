@@ -136,7 +136,8 @@
   );
   // A failed hook install can still write post-commit, so a repository whose
   // install failed counts as missing its hook, keeping its error and Retry in
-  // view and setup unfinished.
+  // view and setup unfinished. The error stays through Retry, hidden while it
+  // runs, so the repository keeps counting as missing.
   const reviewing = $derived(
     repositories?.filter(
       (repo) =>
@@ -329,7 +330,6 @@
   function installHook(rootPath: string): void {
     if (installingHooks.has(rootPath) || adding) return;
     installingHooks.add(rootPath);
-    hookErrors.delete(rootPath);
     const req = runtime.runCommand(
       executeRoborevRequest("install post-commit hook", (signal) =>
         addWebRepository({ path: rootPath, exact_root: true }, { signal }),
@@ -514,7 +514,8 @@
         {@const installing = installingHooks.has(repo.root_path)}
         {@const resuming = resumingRepos.has(repo.root_path)}
         {@const rowError =
-          hookErrors.get(repo.root_path) ?? resumeErrors.get(repo.root_path)}
+          (installing ? undefined : hookErrors.get(repo.root_path)) ??
+          resumeErrors.get(repo.root_path)}
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
@@ -810,7 +811,9 @@
               <ul class="inline-repos">
                 {#each missingHook as repo (repo.root_path)}
                   {@const installing = installingHooks.has(repo.root_path)}
-                  {@const hookError = hookErrors.get(repo.root_path)}
+                  {@const hookError = installing
+                    ? undefined
+                    : hookErrors.get(repo.root_path)}
                   {@const cmds = repoInitCommands(repo.root_path)}
                   <li class="inline-repo">
                     <div class="inline-repo-row">

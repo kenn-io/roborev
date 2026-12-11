@@ -473,6 +473,37 @@ describe("first review", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
+  it("keeps a partially written hook missing while its Retry runs", async () => {
+    state.automaticAvailable = false;
+    state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
+    state.add.mockImplementationOnce(async () => {
+      state.repos = defaultRepos();
+      throw httpFailure(500, "Could not write post-rewrite.");
+    });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(
+      await screen.findByText(/Could not write post-rewrite/),
+    ).toBeTruthy();
+    const loads = state.load.mock.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(state.load.mock.calls.length).toBeGreaterThan(loads),
+    );
+    expect(await step("Repository").findByText("Hook missing")).toBeTruthy();
+
+    state.add.mockImplementationOnce(() => new Promise(() => {}));
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(state.add).toHaveBeenCalledTimes(2);
+    expect(step("Repository").getByText("Hook missing")).toBeTruthy();
+    expect(
+      step("Repository").getByRole("button", { name: "Installing..." }),
+    ).toBeTruthy();
+    expect(step("Repository").queryByText("1 added")).toBeNull();
+  });
+
   it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
     state.local = false;
     const repos = (roots: string[][]) =>
