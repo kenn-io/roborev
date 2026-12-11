@@ -266,7 +266,9 @@ describe("createLogStore", () => {
     await runLogEffect(store.loadSnapshotEffect(82, "failing-snapshot-test"));
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(onError).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "Could not load the review log.",
+    );
   }, 10_000);
 
   it("keeps existing output and reconnects when an attempt is requeued", async () => {
