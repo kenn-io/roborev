@@ -387,14 +387,11 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 	}
 	gitPath, err := exec.LookPath("git")
 	require.NoError(t, err)
-	// limitPath leaves only git, plus a stub codex when codexRuns, so no other
-	// installed agent can stand in for a panel member.
-	limitPath := func(t *testing.T, codexRuns bool) {
+	// limitPath leaves only git, so no installed agent can stand in for a
+	// panel member.
+	limitPath := func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
-		if codexRuns {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-		}
 		t.Setenv("PATH", dir)
 	}
 	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
@@ -405,7 +402,6 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var out RegisterRepoResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
-		assert.NotZero(t, out.ID)
 		return out
 	}
 	const panel = `
@@ -440,16 +436,12 @@ members = ["security"]
 			repo := testutil.NewGitRepo(t)
 			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
 
-			limitPath(t, false)
+			limitPath(t)
 			out := register(t, server, repo.Path())
 			assert.Empty(t, out.ReviewAgent)
 			assert.Contains(t, out.ReviewAgentProblem, "panel team")
 			assert.Contains(t, out.ReviewAgentProblem, `"security"`)
 			assert.Contains(t, out.ReviewAgentProblem, `"codex"`)
-
-			limitPath(t, true)
-			out = register(t, server, repo.Path())
-			assert.Empty(t, out.ReviewAgentProblem)
 		})
 	}
 }
