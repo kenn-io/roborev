@@ -329,19 +329,6 @@ func reviewArmsProblems(
 	return problems, manual, automatic
 }
 
-// panelProblem reports the first reason the named panel cannot run, from its
-// members or its synthesis agent, or "" when it can.
-func panelProblem(ctx context.Context, repo, name string, repoCfg *config.RepoConfig, cfg *config.Config) string {
-	p := planDoctorPanel(ctx, repo, name, repoCfg, cfg)
-	if p.Error != "" {
-		return fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
-	}
-	if p.Synthesis.Error != "" {
-		return fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
-	}
-	return ""
-}
-
 // automaticReviewProblem reports why a post-commit review of the checkout
 // would not run, using the config enqueue selects for its current branch. It
 // names the single review agent when that agent and its backup cannot run.
@@ -356,13 +343,21 @@ func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storag
 }
 
 // armProblem reports why the arm's review for the job source cannot run, from
-// its panel or its single review agent, or "" when it can. It names the single
-// agent when that agent and its backup cannot run.
+// its panel's members or synthesis agent or its single review agent, or ""
+// when it can. It names the single agent when that agent and its backup
+// cannot run.
 func armProblem(
 	ctx context.Context, cfg *config.Config, repo string, arm config.ExperimentArmConfig, source string,
 ) (agentName, problem string) {
 	if name := arm.PanelName(source); name != "" {
-		return "", panelProblem(ctx, repo, name, arm.RepoConfig, cfg)
+		p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg)
+		if p.Error != "" {
+			return "", fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
+		}
+		if p.Synthesis.Error != "" {
+			return "", fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
+		}
+		return "", ""
 	}
 	name, err := singleReviewAgentError(arm.RepoConfig, cfg)
 	if err != nil {
