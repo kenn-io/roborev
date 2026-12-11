@@ -244,7 +244,7 @@ type ClientInterface interface {
 	MoveRepoWithResponse(ctx context.Context, options *MoveRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MoveRepoResp, error)
 
 	// RegisterRepo Register a repository
-	RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponse, error)
+	RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponseJSON, error)
 	RegisterRepoWithResponse(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResp, error)
 
 	// RenameRepo Rename a repository's display name
@@ -3809,7 +3809,7 @@ func (c *Client) MoveRepo(ctx context.Context, options *MoveRepoRequestOptions, 
 }
 
 // RegisterRepo Register a repository
-func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponse, error) {
+func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponseJSON, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/register",
@@ -3823,7 +3823,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*RegisterRepoResponse, error) {
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RegisterRepoResponseJSON, error) {
 		bodyBytes := resp.Content
 		if resp.StatusCode != 200 {
 			target := new(RegisterRepoErrorResponse)
@@ -3847,7 +3847,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
 				runtime.WithStatusCode(resp.StatusCode))
 		}
-		target := new(RegisterRepoResponse)
+		target := new(RegisterRepoResponseJSON)
 		// Handle empty response body gracefully
 		if len(bodyBytes) == 0 {
 			return target, nil
@@ -3857,7 +3857,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 				StatusCode:    resp.StatusCode,
 				ContentType:   resp.Headers.Get("Content-Type"),
 				ContentLength: len(bodyBytes),
-				TargetType:    "RegisterRepoResponse",
+				TargetType:    "RegisterRepoResponseJSON",
 				Body:          bodyBytes,
 				Err:           err,
 			}

@@ -352,7 +352,7 @@ type MoveRepoErrorResponseApplicationProblemPlusJSON422 = ErrorModel
 
 type MoveRepoErrorResponseApplicationProblemPlusJSON500 = ErrorModel
 
-type RegisterRepoResponse = Repo
+type RegisterRepoResponseJSON = RegisterRepoResponse
 
 type RegisterRepoErrorResponse = ErrorModel
 
@@ -968,7 +968,7 @@ type RegisterRepoResp struct {
 	HTTPResponse                      *http.Response
 	Body                              []byte
 	StatusCode                        int
-	JSON200                           *RegisterRepoResponse
+	JSON200                           *RegisterRepoResponseJSON
 	ApplicationProblemPlusJSONDefault *RegisterRepoErrorResponse
 }
 

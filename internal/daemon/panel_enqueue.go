@@ -788,6 +788,9 @@ func resolvePanelMemberExecution(
 		selected, err = agent.GetAvailableWithConfigFromConfig(
 			repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
+		if err != nil {
+			err = fmt.Errorf("agent %q: %w", resolution.PreferredAgent, err)
+		}
 	}
 	if err != nil {
 		return "", "", "", "", err

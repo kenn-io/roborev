@@ -196,6 +196,7 @@ export * from "./rebuttalCoverage";
 export * from "./rebuttalRequest";
 export * from "./refuteReasonCounts";
 export * from "./registerRepoRequest";
+export * from "./registerRepoResponse";
 export * from "./releaseNote";
 export * from "./releaseNotesResponse";
 export * from "./releaseUpdateOutputBody";

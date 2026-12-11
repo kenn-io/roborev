@@ -3775,7 +3775,7 @@ func (c *Client) RegisterRepoWithResponse(ctx context.Context, options *Register
 
 	switch resp.StatusCode {
 	case 200:
-		out.JSON200 = new(RegisterRepoResponse)
+		out.JSON200 = new(RegisterRepoResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON200); err != nil {
@@ -3783,7 +3783,7 @@ func (c *Client) RegisterRepoWithResponse(ctx context.Context, options *Register
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "RegisterRepoResponse",
+					TargetType:    "RegisterRepoResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}

@@ -381,6 +381,79 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	assert.Empty(t, state)
 }
 
+func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell script agent stubs")
+	}
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	// limitPath leaves only git, plus a stub codex when codexRuns, so no other
+	// installed agent can stand in for a panel member.
+	limitPath := func(t *testing.T, codexRuns bool) {
+		dir := t.TempDir()
+		require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
+		if codexRuns {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		}
+		t.Setenv("PATH", dir)
+	}
+	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"repo_path": path})
+		require.NoError(t, err)
+		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var out RegisterRepoResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		assert.NotZero(t, out.ID)
+		return out
+	}
+	const panel = `
+[review]
+hook_review_panel = "team"
+[review.subagents.security]
+%s
+[review.panels.team]
+members = ["security"]
+`
+
+	t.Run("single agent", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+		repo := testutil.NewGitRepo(t)
+		out := register(t, server, repo.Path())
+		assert.Equal(t, "codex", out.ReviewAgent)
+		assert.Contains(t, out.ReviewAgentProblem, "codex")
+
+		server.configWatcher.Config().CodexCmd = ""
+		out = register(t, server, repo.Path())
+		assert.Empty(t, out.ReviewAgent)
+		assert.Empty(t, out.ReviewAgentProblem)
+	})
+
+	for _, member := range []struct{ name, spec string }{
+		{"member sets agent", `agent = "codex"`},
+		{"member without agent", `reasoning = "standard"`},
+	} {
+		t.Run("panel "+member.name, func(t *testing.T) {
+			server, _ := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
+
+			limitPath(t, false)
+			out := register(t, server, repo.Path())
+			assert.Empty(t, out.ReviewAgent)
+			assert.Contains(t, out.ReviewAgentProblem, "panel team")
+			assert.Contains(t, out.ReviewAgentProblem, `"security"`)
+			assert.Contains(t, out.ReviewAgentProblem, `"codex"`)
+
+			limitPath(t, true)
+			out = register(t, server, repo.Path())
+			assert.Empty(t, out.ReviewAgentProblem)
+		})
+	}
+}
+
 func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 	for _, separate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("separate=%v", separate), func(t *testing.T) {

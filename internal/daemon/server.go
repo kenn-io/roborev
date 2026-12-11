@@ -3868,13 +3868,18 @@ func (s *Server) humaRegisterRepo(
 	}
 
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
 	repo, err := s.registerRepoPath(ctx, repoRoot)
+	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
-	return &RegisterRepoOutput{Body: repo}, nil
+	// A commit in a linked worktree uses that worktree's config.
+	checkout := *repo
+	checkout.RootPath = input.Body.RepoPath
+	resp := &RegisterRepoResponse{Repo: *repo}
+	resp.ReviewAgent, resp.ReviewAgentProblem = automaticReviewProblem(ctx, s.configWatcher.Config(), checkout)
+	return &RegisterRepoOutput{Body: resp}, nil
 }
 
 // registerRepoPath records a main checkout and turns its automatic reviews
