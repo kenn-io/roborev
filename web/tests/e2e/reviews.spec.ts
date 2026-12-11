@@ -683,6 +683,16 @@ test.describe.serial("native review workspace", () => {
     expect(releaseRequests).toBe(2);
     await page.keyboard.press("Escape");
 
+    // Closing the dialog returns focus to its button, so Enter presses it.
+    await expect(
+      page.getByRole("button", { name: "Release notes" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("No published releases found.")).toBeVisible();
+    expect(releaseRequests).toBe(3);
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/reviews/${id}$`));
     await page.keyboard.press("Escape");
