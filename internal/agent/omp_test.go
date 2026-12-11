@@ -673,7 +673,7 @@ func TestOmpReviewWithSchemaResult(t *testing.T) {
 		},
 		{
 			name:   "rejected yield leaves the earlier result",
-			events: []string{complete, ompYieldEvent(`{"status":"error"}`, true)},
+			events: []string{complete, ompYieldEvent(`{"status":"aborted"}`, true)},
 			want:   `{"verdict":"pass"}`,
 		},
 		{
