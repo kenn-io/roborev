@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -839,7 +840,7 @@ func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, 
 	} else {
 		args = withUntrustedCheckoutArgs(ctx, args)
 	}
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := a.schemaEnv(ctx, cmd.Environ(), isolated)
 	if err != nil {
@@ -915,7 +916,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {
@@ -953,3 +954,67 @@ var (
 	_ SchemaAgent           = (*ClaudeAgent)(nil)
 	_ StructuredReviewAgent = (*ClaudeAgent)(nil)
 )
+
+// npmShims are the non-blank lines before and after the invocation in the
+// claude.cmd that cmd-shim 4.1 and later, then cmd-shim 3.0 and 4.0, generate.
+var npmShims = [][2][]string{
+	{{
+		"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b",
+		":start", "SETLOCAL", "CALL :find_dp0",
+	}, nil},
+	{
+		{"@ECHO off", "SETLOCAL", "CALL :find_dp0"},
+		{"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b"},
+	},
+}
+
+const npmShimTarget = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"`
+
+// npmClaudeExe returns the claude.exe beside npm's generated claude.cmd, or
+// resolved unchanged, since cmd.exe cuts multi-line arguments like --json-schema.
+func npmClaudeExe(resolved string) string {
+	if !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+		return resolved
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return resolved
+	}
+	var lines []string
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	var call []string
+	for _, sh := range npmShims {
+		n := len(sh[0])
+		if len(lines) == n+1+len(sh[1]) &&
+			slices.EqualFunc(lines[:n], sh[0], strings.EqualFold) &&
+			slices.EqualFunc(lines[n+1:], sh[1], strings.EqualFold) {
+			call = strings.Fields(lines[n])
+			break
+		}
+	}
+	if len(call) != 2 || call[1] != "%*" || !strings.EqualFold(call[0], npmShimTarget) {
+		return resolved
+	}
+	exe := filepath.Join(filepath.Dir(resolved), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	if _, err := os.Stat(exe); err != nil {
+		return resolved
+	}
+	return exe
+}
+
+// runCommand is the command used for runs that pass a JSON argument. Only the
+// default "claude" on Windows is rewritten; an explicit claude_code_cmd is kept.
+func (a *ClaudeAgent) runCommand() string {
+	if a.Command != "claude" || runtime.GOOS != "windows" {
+		return a.Command
+	}
+	resolved, err := resolveExecutable(a.Command)
+	if err != nil {
+		return a.Command
+	}
+	return npmClaudeExe(resolved)
+}
