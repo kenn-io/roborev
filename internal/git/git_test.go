@@ -3026,12 +3026,6 @@ func TestIsAncestor(t *testing.T) {
 	})
 }
 
-func TestLineageMatchRefTakesTheRangeEnd(t *testing.T) {
-	assert.Equal(t, "b", lineageMatchRef("a..b"))
-	assert.Equal(t, "b", lineageMatchRef("a...b"))
-	assert.Equal(t, "a", lineageMatchRef(" a "))
-}
-
 func TestRefMatchesBranchLineage(t *testing.T) {
 	t.Run("feature branch excludes trunk refs and includes feature refs", func(t *testing.T) {
 		repo := NewTestRepo(t)
@@ -3064,6 +3058,7 @@ func TestRefMatchesBranchLineage(t *testing.T) {
 		assert.True(t, matcher.Matches("feature/lineage"))
 		assert.True(t, matcher.Matches(featureSHA[:12]))
 		assert.True(t, matcher.Matches(previousFeatureSHA[:12]+"..HEAD"))
+		assert.True(t, matcher.Matches(previousFeatureSHA[:12]+"...HEAD"))
 	})
 
 	t.Run("head ancestry resolves annotated tags in one batch", func(t *testing.T) {

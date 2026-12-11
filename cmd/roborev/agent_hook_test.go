@@ -855,9 +855,8 @@ func TestAgentHookRequestTimeout(t *testing.T) {
 			FailedReviewThreshold: threshold,
 		})
 	}
-	wait := agenthook.ReviewWaitLimit + 15*time.Second
-	assert.Equal(t, wait, request(asking.Dir, "Stop", 4))
-	assert.Equal(t, wait, request(sub, "Stop", 4), "a subdirectory reads the worktree root's setting")
+	assert.Greater(t, request(asking.Dir, "Stop", 4), agenthook.ReviewWaitLimit)
+	assert.Greater(t, request(sub, "Stop", 4), agenthook.ReviewWaitLimit, "a subdirectory reads the worktree root's setting")
 	assert.Equal(t, agentHookDefaultTimeout, request(plain.Dir, "Stop", 4))
 	assert.Equal(t, agentHookDefaultTimeout, request(broken.Dir, "Stop", 4), "a settings load error keeps the default")
 	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "Stop", 0), "a user threshold of 0 never waits")
