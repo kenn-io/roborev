@@ -161,6 +161,10 @@ export function decodeRoborevNdjson<
   });
 }
 
+// A 401 clears once the session is renewed.
+const isRetryableHttpStatus = (status: number) =>
+  [401, 408, 429].includes(status) || status >= 500;
+
 function releaseResponseBody(response: Response): Effect.Effect<void> {
   const body = response.body;
   if (body === null) return Effect.void;
@@ -199,10 +203,7 @@ export function roborevEventStream(
         return Stream.fail(
           RoborevStreamError.make({
             operation: "open Roborev event stream",
-            // A 401 clears once the session is renewed.
-            retryable:
-              [401, 408, 429].includes(response.status) ||
-              response.status >= 500,
+            retryable: isRetryableHttpStatus(response.status),
             cause: new Error(
               `Roborev event stream returned ${response.status}`,
             ),
@@ -265,10 +266,6 @@ function resolveBaseUrl(baseUrl: string): string {
   if (!baseUrl.startsWith("/")) return baseUrl;
   return stripBasePath(baseUrl) === "" ? appPath(baseUrl) : baseUrl;
 }
-
-// A 401 clears once the session is renewed.
-const isRetryableHttpStatus = (status: number) =>
-  [401, 408, 429].includes(status) || status >= 500;
 
 export const loadRoborevJobOutput = Effect.fn("RoborevApi.loadJobOutput")(
   function* (baseUrl: string, jobID: number) {
@@ -357,9 +354,7 @@ export function roborevJobOutputStream(
         return Stream.fail(
           RoborevStreamError.make({
             operation: "stream Roborev job output",
-            retryable:
-              [401, 408, 429].includes(response.status) ||
-              response.status >= 500,
+            retryable: isRetryableHttpStatus(response.status),
             cause: new Error(
               response.body === null
                 ? "Roborev job output returned no response body"
