@@ -63,8 +63,10 @@ func (b *timedBody) Read(p []byte) (int, error) {
 }
 
 // stopReason names why an exchange stopped. It prefers the request context's
-// error, because the client reports its own timeout to the transport only as a
-// cancel. It returns false when the caller canceled on purpose.
+// error. Once the request context's deadline has passed, the client's own
+// cancel errors name a timeout, because its timer can cancel the transport
+// before the context reports the deadline. Other errors keep their own name.
+// It returns false when the caller canceled on purpose.
 func stopReason(req *http.Request, err error) (string, bool) {
 	if ctxErr := req.Context().Err(); ctxErr != nil {
 		err = ctxErr
@@ -72,5 +74,18 @@ func stopReason(req *http.Request, err error) (string, bool) {
 	if errors.Is(err, context.Canceled) {
 		return "", false
 	}
+	if isClientCancel(err) {
+		if deadline, ok := req.Context().Deadline(); ok && !time.Now().Before(deadline) {
+			return "timeout", true
+		}
+	}
 	return readFailureDetail(err, nil), true
+}
+
+// isClientCancel matches the errors http.Client's own timer produces ahead of
+// the context. net/http exports neither.
+func isClientCancel(err error) bool {
+	msg := err.Error()
+	return msg == "net/http: request canceled" ||
+		msg == "net/http: request canceled while waiting for connection"
 }
