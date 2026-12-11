@@ -419,8 +419,10 @@ trackers, or including in PR descriptions.
 On Linux without a clipboard tool, and over SSH, `y` sends the review to your
 terminal's clipboard instead, and "Sent to terminal clipboard" confirms it. Some
 terminals, GNU screen, and tmux by default may not pass this request through, so
-paste can keep the old clipboard content. If that happens, install
-`wl-clipboard` on Wayland or `xclip` on X11, then reopen the TUI.
+paste can keep the old clipboard content. If that happens in a local session,
+install `wl-clipboard` on Wayland or `xclip` on X11, then reopen the TUI. Over
+SSH, the TUI always uses the terminal's clipboard, so turn on clipboard access
+(OSC52) in your terminal, and in tmux run `set -g set-clipboard on`.
 
 ## Viewing Commit Messages
 

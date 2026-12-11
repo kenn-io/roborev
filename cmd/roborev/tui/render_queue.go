@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"maps"
@@ -507,6 +508,15 @@ func (m model) renderQueueTitle() string {
 	return fitTitleLeft(app, filters, hideClosed, width)
 }
 
+// compactFlashTitle keeps the app name beside a flash when both fit in width,
+// and otherwise gives the whole row to the flash.
+func compactFlashTitle(flash string, width int) string {
+	if line := titleStyle.Render("roborev") + "  " + flash; xansi.StringWidth(line) <= width {
+		return line
+	}
+	return flash
+}
+
 // firstReviewLines wraps the empty-queue message for a scope that has never
 // been reviewed to width: a bold title, a dimmed explanation, and after a
 // blank line the command, indented in the title's accent color. When the
@@ -539,9 +549,9 @@ func (m model) renderQueueView() string {
 	var b strings.Builder
 	compact := m.queueCompact()
 
-	// Compact mode hides the status row, so a flash takes the title row.
+	// Compact mode hides the status row, so a flash shares the title row.
 	if flash := m.renderFlash(viewQueue); compact && flash != "" {
-		b.WriteString(flash)
+		b.WriteString(compactFlashTitle(flash, cmp.Or(m.width, 100)))
 	} else {
 		b.WriteString(m.renderQueueTitle())
 	}

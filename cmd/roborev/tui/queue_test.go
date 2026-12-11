@@ -905,7 +905,7 @@ func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
 			m, _ = updateModel(t, m, clipboardResultMsg{view: viewQueue})
 
 			first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
-			assert.Contains(t, first, "Sent to terminal clipboard")
+			assert.True(t, strings.HasPrefix(first, "roborev  Sent to terminal clipboard"), "first line: %q", first)
 			assert.True(t, m.flashOnScreen())
 		})
 	}
