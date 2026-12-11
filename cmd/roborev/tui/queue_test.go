@@ -2361,13 +2361,14 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 	assert.Equal(t, viewColumnOptions, m2.currentView)
 	assert.NotEmpty(t, m2.colOptionsList, "expected non-empty colOptionsList")
 
-	assert.GreaterOrEqual(t, len(m2.colOptionsList), 3)
-	borders := m2.colOptionsList[len(m2.colOptionsList)-3]
-	assert.False(t, borders.id != colOptionBorders || borders.name != "Column borders")
-	mouse := m2.colOptionsList[len(m2.colOptionsList)-2]
-	assert.False(t, mouse.id != colOptionMouse || mouse.name != "Mouse interactions")
-	tasks := m2.colOptionsList[len(m2.colOptionsList)-1]
+	require.GreaterOrEqual(t, len(m2.colOptionsList), 3)
+	tasks := m2.colOptionsList[0]
 	assert.False(t, tasks.id != colOptionTasksWorkflow || tasks.name != "Tasks workflow")
+	assert.Equal(t, 0, m2.colOptionsIdx, "expected Tasks workflow selected")
+	borders := m2.colOptionsList[len(m2.colOptionsList)-2]
+	assert.False(t, borders.id != colOptionBorders || borders.name != "Column borders")
+	mouse := m2.colOptionsList[len(m2.colOptionsList)-1]
+	assert.False(t, mouse.id != colOptionMouse || mouse.name != "Mouse interactions")
 
 	m3, _ := updateModel(t, m2, keySpecialMsg(tea.KeyEscape))
 	assert.Equal(t, viewQueue, m3.currentView)
@@ -2381,16 +2382,17 @@ func TestColumnOptionsToggle(t *testing.T) {
 	m.hiddenColumns = map[int]bool{}
 
 	m, _ = updateModel(t, m, keyPressMsg('o'))
+	m, _ = updateModel(t, m, keySpecialMsg(tea.KeyDown))
 
-	assert.Equal(t, colRef, m.colOptionsList[0].id)
-	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled initially")
+	assert.Equal(t, colRef, m.colOptionsList[1].id)
+	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled initially")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.False(t, m.colOptionsList[0].enabled, "expected Ref to be disabled after toggle")
+	assert.False(t, m.colOptionsList[1].enabled, "expected Ref to be disabled after toggle")
 	assert.True(t, m.hiddenColumns[colRef], "expected colRef in hiddenColumns")
 
 	m, _ = updateModel(t, m, keyPressMsg(' '))
-	assert.True(t, m.colOptionsList[0].enabled, "expected Ref to be enabled after second toggle")
+	assert.True(t, m.colOptionsList[1].enabled, "expected Ref to be enabled after second toggle")
 	assert.False(t, m.hiddenColumns[colRef], "expected colRef removed from hiddenColumns")
 }
 
@@ -2406,22 +2408,22 @@ func TestColumnOptionsMouseClick(t *testing.T) {
 	m, _ = updateModel(t, m, keyPressMsg('o'))
 	require.Equal(t, viewColumnOptions, m.currentView)
 
-	// First option is at row 2 (title=0, blank=1, first option=2).
-	firstOpt := m.colOptionsList[0]
+	// First column is at row 3 (title=0, blank=1, Tasks workflow=2, first column=3).
+	firstOpt := m.colOptionsList[1]
 	assert.True(t, firstOpt.enabled, "expected first column enabled initially")
 
 	// Click on the first option row to toggle it off.
-	m, _ = updateModel(t, m, mouseLeftClick(5, 2))
-	assert.False(t, m.colOptionsList[0].enabled, "expected first column disabled after click")
-	assert.Equal(t, 0, m.colOptionsIdx, "expected cursor on clicked row")
+	m, _ = updateModel(t, m, mouseLeftClick(5, 3))
+	assert.False(t, m.colOptionsList[1].enabled, "expected first column disabled after click")
+	assert.Equal(t, 1, m.colOptionsIdx, "expected cursor on clicked row")
 
 	// Click again to toggle it back on.
-	m, _ = updateModel(t, m, mouseLeftClick(5, 2))
-	assert.True(t, m.colOptionsList[0].enabled, "expected first column re-enabled after second click")
+	m, _ = updateModel(t, m, mouseLeftClick(5, 3))
+	assert.True(t, m.colOptionsList[1].enabled, "expected first column re-enabled after second click")
 
 	// Click on the second option.
-	m, _ = updateModel(t, m, mouseLeftClick(5, 3))
-	assert.Equal(t, 1, m.colOptionsIdx, "expected cursor moved to second row")
+	m, _ = updateModel(t, m, mouseLeftClick(5, 4))
+	assert.Equal(t, 2, m.colOptionsIdx, "expected cursor moved to second column row")
 }
 
 func TestColumnOptionsMouseClickSentinel(t *testing.T) {
