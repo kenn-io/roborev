@@ -71,15 +71,7 @@ func TestAgentInstalledAfterStartupReviewsNextCommit(t *testing.T) {
 
 	bin := filepath.Join(home, ".local", "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(`#!/bin/sh
-case "$*" in
-  *--help*) echo "--sandbox" ;;
-  *)
-    while read -r _; do :; done
-    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":4,\"summary\":\"No issues found.\",\"verdict\":\"pass\",\"findings\":[]}"}}'
-    ;;
-esac
-`), 0o755))
+	testutil.WriteFakeCodex(t, bin, "No issues found.")
 	require.True(t, agentsAvailable())
 
 	subID, events := server.broadcaster.Subscribe("")

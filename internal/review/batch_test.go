@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -677,7 +676,7 @@ func TestRunBatch_CodexReviewSettings(t *testing.T) {
 
 	repo := testutil.NewTestRepoWithCommit(t)
 	sha := repo.RevParse("HEAD")
-	cmdPath, argsPath := writeFakeCodex(t)
+	cmdPath, argsPath := testutil.WriteFakeCodex(t, t.TempDir(), "No issues found.")
 
 	cfg := BatchConfig{
 		RepoPath:    repo.Root,
@@ -700,25 +699,6 @@ func TestRunBatch_CodexReviewSettings(t *testing.T) {
 	args := string(argsBytes)
 	assert.Contains(t, args, "--ignore-user-config")
 	assert.Contains(t, args, "skills.include_instructions=false")
-}
-
-func writeFakeCodex(t *testing.T) (cmdPath string, argsPath string) {
-	t.Helper()
-
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args.txt")
-	script := strings.Join([]string{
-		"#!/bin/sh",
-		"case \"$*\" in *--help*) echo 'usage --sandbox --ignore-user-config'; exit 0;; esac",
-		fmt.Sprintf("echo \"$@\" > %q", argsPath),
-		// The fake returns a structured review document because the real
-		// codex agent supports schema-constrained output for every review type.
-		"echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"schema_version\\\":4,\\\"summary\\\":\\\"ok\\\",\\\"verdict\\\":\\\"pass\\\",\\\"findings\\\":[]}\"}}'",
-	}, "\n") + "\n"
-
-	cmdPath = filepath.Join(dir, "codex")
-	require.NoError(t, os.WriteFile(cmdPath, []byte(script), 0o755))
-	return cmdPath, argsPath
 }
 
 // promptCapture is a mock agent that records the prompt it receives.
