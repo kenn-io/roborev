@@ -108,6 +108,11 @@
   let loadError = $state(false);
   let path = $state("");
   let genericFolder = $state("");
+  const genericInitCommands = $derived(
+    genericFolder.length === 0
+      ? placeholderInitCommands
+      : repoInitCommands(genericFolder, true),
+  );
   let adding = $state(false);
   let addError = $state<RepositoryReviewFailure | null>(null);
   let addErrorPath = "";
@@ -119,11 +124,6 @@
   const resumingRepos = new SvelteSet<string>();
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
-  const genericInitCommands = $derived(
-    genericFolder.length === 0
-      ? placeholderInitCommands
-      : repoInitCommands(genericFolder, true),
-  );
   const local = $derived(stores.getCapabilities().rerunJob);
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
