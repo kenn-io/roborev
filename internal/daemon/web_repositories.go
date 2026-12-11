@@ -319,7 +319,7 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	case EnqueueSkippedResponse:
 		out.Body.Reason = body.Reason
 	case ErrorResponse:
-		if result.Status == http.StatusInternalServerError {
+		if result.Status >= http.StatusInternalServerError {
 			// An overlapping request with the same ID fails to save its
 			// receipt, so it reports the other request's outcome.
 			if receipt != nil {
@@ -327,8 +327,8 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 					return out, err
 				}
 			}
-			// A failure on the daemon's side can clear on its own.
-			return nil, huma.Error500InternalServerError(body.Error)
+			// A failure on the daemon's side, such as a missing agent, can clear.
+			return nil, huma.NewError(result.Status, body.Error)
 		}
 		out.Body.Reason = body.Error
 	default:

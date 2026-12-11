@@ -653,6 +653,10 @@ func TestWebRepositoryReview(t *testing.T) {
 			case "storage failure":
 				assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
 				require.ErrorContains(t, err, "database is locked")
+			case "enqueue error":
+				// The page offers Retry, which works once the agent is installed.
+				assert.Equal(t, http.StatusServiceUnavailable, errorStatus(err))
+				require.ErrorContains(t, err, "no review agent available")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
 			case "queued":
