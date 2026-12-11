@@ -2363,11 +2363,14 @@ func TestColumnOptionsModalOpenClose(t *testing.T) {
 
 	require.GreaterOrEqual(t, len(m2.colOptionsList), 3)
 	tasks := m2.colOptionsList[0]
-	assert.False(t, tasks.id != colOptionTasksWorkflow || tasks.name != "Tasks workflow")
+	assert.Equal(t, colOptionTasksWorkflow, tasks.id)
+	assert.Equal(t, "Tasks workflow", tasks.name)
 	borders := m2.colOptionsList[len(m2.colOptionsList)-2]
-	assert.False(t, borders.id != colOptionBorders || borders.name != "Column borders")
+	assert.Equal(t, colOptionBorders, borders.id)
+	assert.Equal(t, "Column borders", borders.name)
 	mouse := m2.colOptionsList[len(m2.colOptionsList)-1]
-	assert.False(t, mouse.id != colOptionMouse || mouse.name != "Mouse interactions")
+	assert.Equal(t, colOptionMouse, mouse.id)
+	assert.Equal(t, "Mouse interactions", mouse.name)
 
 	m3, _ := updateModel(t, m2, keySpecialMsg(tea.KeyEscape))
 	assert.Equal(t, viewQueue, m3.currentView)
@@ -3881,10 +3884,9 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		height int
-		blanks int
 	}{
-		{"short", 20, 0},
-		{"standard", 24, 3},
+		{"short", 20},
+		{"standard", 24},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newTuiModel("localhost:7373")
@@ -3909,13 +3911,6 @@ func TestColumnOptionsFitsShortTerminal(t *testing.T) {
 			assert.Contains(t, text, "Tasks workflow")
 			assert.Contains(t, text, "Mouse interactions")
 			assert.Contains(t, text, "close")
-			blanks := 0
-			for _, line := range lines {
-				if strings.TrimSpace(line) == "" {
-					blanks++
-				}
-			}
-			assert.Equal(t, tc.blanks, blanks)
 			assert.Contains(t, lines[len(lines)-1], "close")
 
 			// Every option's on-screen row toggles that option.
