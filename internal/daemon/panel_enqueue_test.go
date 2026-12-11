@@ -733,10 +733,36 @@ synthesis_agent = "test"
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "a missing member agent can come back, so the start is retryable")
 	jobs, err := db.ListJobs("", "", 0, 0)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
+}
+
+func TestEnqueuePanelRejectsUnknownMemberAgent(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", `
+[review]
+default_panel = "unknown"
+
+[review.subagents.only]
+agent = "nonexistent-xyz"
+review_type = "default"
+
+[review.panels.unknown]
+members = ["only"]
+synthesis_agent = "test"
+`)
+	repo.CommitFile("a.txt", "a", "add a")
+
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
+	})
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
 
 func TestEnqueuePanelNamedACPMemberPreservesExplicitModel(t *testing.T) {

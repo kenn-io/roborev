@@ -624,7 +624,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return rawJSONOutput(panelPlanErrorStatus(err), ErrorResponse{Error: err.Error()})
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
 	if in.req.HoldSynthesis {
@@ -776,6 +776,25 @@ func panelMemberOpts(
 	return out, nil
 }
 
+// panelAgentUnavailable marks a member's agent-selection failure as one a
+// retry can fix once the agent is installed. An unknown agent name stays a
+// configuration error.
+func panelAgentUnavailable(err error) error {
+	if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errNoCIAgent, err)
+}
+
+// panelPlanErrorStatus answers 503 when a panel can't start only because a
+// member's agent is unavailable, and 400 for any other planning error.
+func panelPlanErrorStatus(err error) int {
+	if errors.Is(err, errNoCIAgent) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -802,7 +821,7 @@ func resolvePanelMemberExecution(
 		)
 	}
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", panelAgentUnavailable(err)
 	}
 	if err := agent.ValidateStructuredReviewSelection(m.ReviewType, selected); err != nil {
 		return "", "", "", "", err
