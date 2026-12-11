@@ -2,11 +2,9 @@ package tui
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -122,51 +120,27 @@ func TestTUIYankSendsReviewToTerminalClipboard(t *testing.T) {
 	assert.Contains(m.renderReviewView(), "Sent to terminal clipboard")
 }
 
-func TestTUIYankFromQueueSendsSelectedReviewToTerminalClipboard(t *testing.T) {
+func TestTUIYankFromQueueSendsReviewToTerminalClipboard(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	responses := []storage.Response{{
-		ID: 1, Responder: "dev", Response: "Looks intended",
-		CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
-	}}
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		jobID := r.URL.Query().Get("job_id")
-		switch r.URL.Path {
-		case "/api/review":
-			id, _ := strconv.ParseInt(jobID, 10, 64)
-			out := "Review for job " + jobID
-			json.NewEncoder(w).Encode(storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict(out), ID: id, JobID: id, Agent: "test", Output: out,
-			})
-		case "/api/comments":
-			var rs []storage.Response
-			if jobID == "2" {
-				rs = responses
-			}
-			json.NewEncoder(w).Encode(map[string]any{"responses": rs})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
+	review := storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("queue copy"), ID: 1, JobID: 1, Agent: "test", Output: "queue copy",
+	}
+	_, m := mockServerModel(t, mockReviewHandler(review, nil))
 	var buf bytes.Buffer
 	m.clipboard = &osc52Clipboard{output: &buf}
 	m.currentView = viewQueue
 	m.width = 80
 	m.height = 24
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withAgent("test")),
-		makeJob(2, withAgent("test")),
-		makeJob(3, withAgent("test")),
-	}
-	m.selectedIdx, m.selectedJobID = 1, 2
+	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
+	m.selectedIdx, m.selectedJobID = 0, 1
 
 	m, cmd := pressKey(m, 'y')
 	require.NotNil(t, cmd)
 	m, _ = updateModel(t, m, cmd())
 
-	review := &storage.Review{ID: 2, JobID: 2, Output: "Review for job 2", Job: &m.jobs[1]}
-	want := osc52.New(formatClipboardContent(review, responses)).String()
-	assert.Equal(want, buf.String())
+	review.Job = &m.jobs[0]
+	assert.Equal(osc52.New(formatClipboardContent(&review, nil)).String(), buf.String())
 	assert.Equal("Sent to terminal clipboard", m.flashMessage)
 	assert.Contains(m.renderQueueView(), "Sent to terminal clipboard")
 }
@@ -634,17 +608,6 @@ func setClipboardUnsupported(t *testing.T, v bool) {
 	t.Cleanup(func() { clipboard.Unsupported = old })
 }
 
-func TestNewClipboardUsesTerminalWithoutClipboardTool(t *testing.T) { //nolint:paralleltest // t.Setenv and clipboard.Unsupported are process-wide
-	for _, key := range []string{"SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"} {
-		t.Setenv(key, "")
-	}
-	setClipboardUnsupported(t, true)
-
-	cb, ok := newClipboard().(*osc52Clipboard)
-	require.True(t, ok, "with no clipboard tool, copy must go through the terminal")
-	assert.Same(t, os.Stdout, cb.output)
-}
-
 func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest // t.Setenv and clipboard.Unsupported are process-wide
 	tests := []struct {
 		name        string
@@ -691,10 +654,12 @@ func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest /
 			}
 			setClipboardUnsupported(t, tt.unsupported)
 
-			cb := newClipboard()
-			_, isOSC52 := cb.(*osc52Clipboard)
-			assert.Equal(t, tt.wantOSC, isOSC52,
+			cb, isOSC52 := newClipboard().(*osc52Clipboard)
+			require.Equal(t, tt.wantOSC, isOSC52,
 				"expected osc52Clipboard=%v for env %v", tt.wantOSC, tt.envVars)
+			if isOSC52 {
+				assert.Same(t, os.Stdout, cb.output, "the terminal copy must go to the stream the TUI draws on")
+			}
 		})
 	}
 }

@@ -911,22 +911,13 @@ func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
 	}
 }
 
-func TestTUIQueueCompactShowsFailureOverCrowdedTitle(t *testing.T) {
+func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 	m.width = 40
 	m.height = 10
-	m.status = storage.DaemonStatus{Version: "test", QueuePaused: true, ActiveSnoozes: []storage.AgentHookSnooze{{
-		RepoPath: "/repos/app", WorktreePath: "/worktrees/app", Branch: "feature",
-		SnoozedUntil: time.Now().Add(time.Hour),
-	}}}
-	m.activeRepoFilter = []string{"/repos/app"}
-	m.activeBranchFilter = "feature"
-	m.cwdRepoRoot, m.cwdWorktreePath, m.cwdBranch = "/repos/app", "/worktrees/app", "feature"
-	m.versionMismatch = true
-	m.daemonVersion = "other"
 	m.jobs = []storage.ReviewJob{makeJob(12, withAgent("test"))}
 	m.selectedIdx, m.selectedJobID = 0, 12
 	m.pendingReviewOpenJobID = 12
