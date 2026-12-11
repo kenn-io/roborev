@@ -53,6 +53,7 @@ Keep changes minimal, rely on linters and hooks (`prek`, `make lint-ci`, `make m
 
 - **Toolchain & trimmed builds**: Go 1.27+ (`go.mod`); releases build with `CGO_ENABLED=0` using pure-Go `modernc.org/sqlite`. `make` sets `-trimpath` so clones and worktrees share one build cache: never locate files via `runtime.Caller`/stack traces (use package-relative paths), and blank-import `time/tzdata` in `_test.go` whenever a test loads a named time zone.
 - **Go tests**: Run focused tests with `go test ./internal/<pkg>/ -run <Name>`. Use `agent = "test"`, `t.TempDir()`, and shared DB helpers (`testutil.OpenTestDB*` / storage's `openTestDB`); build DBs from scratch only for init/migration tests, and reuse fixtures across independent table cases. On Windows, allow ≥10m for `go test ./...` and ≥5m for `./internal/daemon` or `./cmd/roborev`.
+- **Test cleanup order**: Stop a worker, watcher, or server and wait for it to exit in a `t.Cleanup` registered after the cleanups that remove its temp directory and close its database, so it runs before them. Remove that directory and close that database in a `t.Cleanup` too, since a `defer` runs before every cleanup.
 - **Other suites**: `go test -tags=integration ./...`, `make test-postgres`, `make test-acp-integration*`; browser app (Bun 1.4.4): `bun run web:check`, `bun run web:test`, `bun run web:test:e2e`, `make web-release-check`.
 - **API, lint, docs, hooks**:
   - `make api-generate` / `make api-check` after daemon route or schema changes.
