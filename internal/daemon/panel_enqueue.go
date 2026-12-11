@@ -783,8 +783,14 @@ func panelAgentUnavailable(err error) error {
 	if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
 		return err
 	}
-	return fmt.Errorf("%w: %w", errNoCIAgent, err)
+	return agentUnavailableError{err}
 }
+
+// agentUnavailableError matches errNoCIAgent while keeping the agent's own
+// message, which already says no agent is available.
+type agentUnavailableError struct{ error }
+
+func (e agentUnavailableError) Unwrap() []error { return []error{e.error, errNoCIAgent} }
 
 // panelPlanErrorStatus answers 503 when a panel can't start only because a
 // member's agent is unavailable, and 400 for any other planning error.
