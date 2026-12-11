@@ -301,6 +301,35 @@ func TestBrowserHandlerProxyBootstrapReplacesStaleCookie(t *testing.T) {
 	assert.NotEqual(t, "stale-ambient-session", recorder.Result().Cookies()[0].Value)
 }
 
+func TestBrowserHandlerBootstrapStaleCookie(t *testing.T) {
+	tests := []struct {
+		name      string
+		authToken string
+		want      int
+	}{
+		{name: "local session renews", want: http.StatusOK},
+		{name: "token session requires login", authToken: testBrowserAuthToken, want: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, sessions := newBrowserHandlerFixture(t, tt.authToken)
+			request := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			request.Header.Set("Sec-Fetch-Site", "same-origin")
+			request.Header.Set("Sec-Fetch-Mode", "cors")
+			request.Header.Set("Sec-Fetch-Dest", "empty")
+			request.AddCookie(sessions.Cookie("stale-ambient-session"))
+			recorder := httptest.NewRecorder()
+
+			handler.ServeHTTP(recorder, request)
+
+			assert.Equal(t, tt.want, recorder.Code)
+			for _, cookie := range recorder.Result().Cookies() {
+				assert.NotEqual(t, "stale-ambient-session", cookie.Value)
+			}
+		})
+	}
+}
+
 func TestBrowserHandlerProxySessionStatus(t *testing.T) {
 	handler, _ := newProxyBrowserHandlerFixture(t, "/reviews")
 	request := proxyBrowserRequest(t.Context(), http.MethodGet, "/reviews/api/ui/session", nil)
