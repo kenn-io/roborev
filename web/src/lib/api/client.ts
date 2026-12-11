@@ -198,9 +198,9 @@ export function roborevEventStream(
         return Stream.fail(
           RoborevStreamError.make({
             operation: "open Roborev event stream",
+            // A 401 clears once the session is renewed.
             retryable:
-              response.status === 408 ||
-              response.status === 429 ||
+              [401, 408, 429].includes(response.status) ||
               response.status >= 500,
             cause: new Error(
               `Roborev event stream returned ${response.status}`,
