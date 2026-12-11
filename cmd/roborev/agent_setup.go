@@ -115,8 +115,11 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 	err := inner.RunE(inner, args)
 	text := out.String()
 	// --check rejects the approval flag, so drop it from the check hint.
-	if i := strings.LastIndex(text, "Run `"); i >= 0 {
-		text = text[:i] + strings.Replace(text[i:], " "+approveFlag, "", 1)
+	if i := strings.LastIndex(text, "Run `"); approve && i >= 0 {
+		if j := strings.LastIndex(text[i:], " "+approveFlag); j >= 0 {
+			j += i
+			text = text[:j] + text[j+len(" "+approveFlag):]
+		}
 	}
 	if _, writeErr := io.WriteString(cmd.OutOrStdout(), text); writeErr != nil {
 		return writeErr

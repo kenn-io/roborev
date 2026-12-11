@@ -561,3 +561,24 @@ func TestAgentSetupRetryQuotesExecutableAndKeepsCheckValid(t *testing.T) {
 	assert.NotContains(t, check, "--approve-new-codex-hooks")
 	assert.True(t, strings.HasSuffix(check, " --check"))
 }
+
+func TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag(t *testing.T) {
+	for _, approve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("consent=%t", approve), func(t *testing.T) {
+			_, executable, _ := foreignCodexHookFixture(t)
+			path := filepath.Join(filepath.Dir(executable), "codex --approve-new-codex-hooks"+filepath.Ext(executable))
+			require.NoError(t, os.Rename(executable, path))
+			args := []string{"--agent", "codex", "--codex-executable", path}
+			if approve {
+				args = append(args, "--approve-new-codex-hooks")
+			}
+			out, err := runSetup(args...)
+			require.ErrorIs(t, err, agentsetup.ErrNotReady)
+			_, tail, found := strings.Cut(out, "Run `")
+			require.True(t, found, out)
+			hint, _, found := strings.Cut(tail, "`")
+			require.True(t, found, out)
+			assert.Equal(t, "roborev agent setup --codex-executable "+daemon.ShellEscape(path)+" --agent codex --check", hint)
+		})
+	}
+}
