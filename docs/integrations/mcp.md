@@ -55,6 +55,11 @@ are replaced atomically, preserving existing permissions and symlink targets.
 Avoid editing the same configuration concurrently during installation.
 `--dry-run` prints the merged configuration without writing it.
 
+For Claude Code and Codex, the installer records what it wrote in a
+`.<config name>.agentmcp` file beside the config. It leaves a `roborev` entry
+that someone else added or edited. Remove that entry and install again, or run
+`roborev agent setup --agent <claude|codex> --mcp --replace`.
+
 | Agent | User MCP configuration |
 | --- | --- |
 | Claude Code | `~/.claude.json` |
