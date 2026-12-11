@@ -55,23 +55,46 @@ func TestTUIYankCopyFromReviewView(t *testing.T) {
 
 func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = &mockClipboard{}
-	m.currentView = viewReview
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
-	m.width = 80
-	m.height = 24
+	for _, tc := range []struct {
+		name      string
+		clipboard func(*bytes.Buffer) ClipboardWriter
+		wantSent  string
+		wantFlash string
+	}{
+		{
+			name:      "clipboard tool",
+			clipboard: func(*bytes.Buffer) ClipboardWriter { return &mockClipboard{} },
+			wantFlash: "Copied to clipboard",
+		},
+		{
+			name:      "terminal clipboard",
+			clipboard: func(buf *bytes.Buffer) ClipboardWriter { return &osc52Clipboard{output: buf} },
+			wantSent:  osc52.New("Review #1\n\nReview content").String(),
+			wantFlash: "Sent to terminal clipboard",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			var buf bytes.Buffer
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.clipboard = tc.clipboard(&buf)
+			m.currentView = viewReview
+			m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
+			m.width = 80
+			m.height = 24
 
-	m, _ = updateModel(t, m, clipboardResultMsg{err: nil, view: viewReview})
+			m, cmd := pressKey(m, 'y')
+			require.NotNil(t, cmd)
+			m, _ = updateModel(t, m, cmd())
 
-	assert.Equal(t, "Copied to clipboard", m.flashMessage)
-
-	assert.False(t, m.flashExpiresAt.IsZero())
-
-	assert.Equal(t, viewReview, m.flashView)
-
-	output := m.renderReviewView()
-	assert.Contains(t, output, "Copied to clipboard")
+			assert.Equal(tc.wantSent, buf.String())
+			assert.Equal(tc.wantFlash, m.flashMessage)
+			assert.False(m.flashExpiresAt.IsZero())
+			assert.Equal(viewReview, m.flashView)
+			assert.Contains(m.renderReviewView(), tc.wantFlash)
+		})
+	}
 }
 
 func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
@@ -97,27 +120,6 @@ func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
 
 	output := m.renderQueueView()
 	assert.Contains(output, "Copy failed: clipboard not available")
-}
-
-func TestTUIYankSendsReviewToTerminalClipboard(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	var buf bytes.Buffer
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = &osc52Clipboard{output: &buf}
-	m.currentView = viewReview
-	m.width = 80
-	m.height = 24
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("terminal copy"))
-
-	m, cmd := pressKey(m, 'y')
-	require.NotNil(t, cmd)
-	m, _ = updateModel(t, m, cmd())
-
-	want := osc52.New("Review #1\n\nterminal copy").String()
-	assert.Equal(want, buf.String())
-	assert.Equal("Sent to terminal clipboard", m.flashMessage)
-	assert.Contains(m.renderReviewView(), "Sent to terminal clipboard")
 }
 
 func TestTUIYankFromQueueSendsReviewToTerminalClipboard(t *testing.T) {

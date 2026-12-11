@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -896,16 +895,15 @@ func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.clipboard = &osc52Clipboard{output: &bytes.Buffer{}}
 			m.currentView = viewQueue
 			m.width = 80
 			tc.set(&m)
 			require.True(t, m.queueCompact())
 
-			m, _ = updateModel(t, m, clipboardResultMsg{view: viewQueue})
+			m.setFlash("flash text", time.Minute, viewQueue)
 
 			first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
-			assert.True(t, strings.HasPrefix(first, "roborev  Sent to terminal clipboard"), "first line: %q", first)
+			assert.True(t, strings.HasPrefix(first, "roborev  flash text"), "first line: %q", first)
 			assert.True(t, m.flashOnScreen())
 		})
 	}
