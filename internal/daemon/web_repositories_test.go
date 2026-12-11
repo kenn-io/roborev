@@ -787,7 +787,7 @@ func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
 	_, err := addWebRepository(ctx, server, repo.Path())
 	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
 	require.ErrorContains(t, err, "Fix the problem")
-	assert.ErrorContains(t, err, "press Add repository again")
+	require.ErrorContains(t, err, "press Add repository again")
 
 	input := &WebRepositoryAddInput{}
 	input.Body.Path = repo.Path()
