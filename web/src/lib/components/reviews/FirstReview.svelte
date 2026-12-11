@@ -135,21 +135,21 @@
     stores.roborevDaemon?.getWasEverAvailable() ?? true,
   );
   // A failed hook install can still write post-commit, so a repository whose
-  // install failed or is being retried counts as missing its hook, keeping
-  // its error and Retry in view and setup unfinished.
-  function hookPending(repo: WebRepository): boolean {
-    return (
-      hookErrors.has(repo.root_path) || installingHooks.has(repo.root_path)
-    );
-  }
+  // install failed counts as missing its hook, keeping its error and Retry in
+  // view and setup unfinished.
   const reviewing = $derived(
     repositories?.filter(
-      (repo) => !repo.paused && repo.post_commit_hook && !hookPending(repo),
+      (repo) =>
+        !repo.paused &&
+        repo.post_commit_hook &&
+        !hookErrors.has(repo.root_path),
     ) ?? [],
   );
   const missingHook = $derived(
     repositories?.filter(
-      (repo) => !repo.paused && (!repo.post_commit_hook || hookPending(repo)),
+      (repo) =>
+        !repo.paused &&
+        (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
     ) ?? [],
   );
   const paused = $derived(repositories?.filter((repo) => repo.paused) ?? []);
