@@ -450,7 +450,7 @@ describe("first review", () => {
   });
 
   it("shows each hook-missing repository's commands once, in its own row", async () => {
-    const roots = ["C:/Work/App", "D:/Other", "/work/a\\b"];
+    const roots = ["C:/Work/App", "D:/Other", "E:\\Work\\Repo"];
     state.repos = roots.map((root_path, i) => ({
       ...defaultRepos()[0],
       name: `repo${i}`,
@@ -468,7 +468,10 @@ describe("first review", () => {
         "Set-Location -LiteralPath 'D:/Other'; if ($?) { roborev init }",
         "cd D:/Other && roborev init",
       ],
-      repo2: ["cd '/work/a\\b' && roborev init"],
+      repo2: [
+        "Set-Location -LiteralPath 'E:\\Work\\Repo'; if ($?) { roborev init }",
+        "cd 'E:\\Work\\Repo' && roborev init",
+      ],
     };
     const row = (name: string) => {
       const found = step("Repository")
