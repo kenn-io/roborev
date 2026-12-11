@@ -240,7 +240,11 @@ func (m model) handleColumnOptionsKey() (tea.Model, tea.Cmd) {
 	}
 	m.colOptionsReturnView = m.currentView
 
-	var opts []columnOption
+	opts := []columnOption{{
+		id:      colOptionTasksWorkflow,
+		name:    "Tasks workflow",
+		enabled: m.tasksWorkflowEnabled(),
+	}}
 	if m.currentView == viewTasks {
 		for _, col := range m.taskColumnOrder {
 			opts = append(opts, columnOption{
@@ -268,11 +272,6 @@ func (m model) handleColumnOptionsKey() (tea.Model, tea.Cmd) {
 		id:      colOptionMouse,
 		name:    "Mouse interactions",
 		enabled: m.mouseEnabled,
-	})
-	opts = append(opts, columnOption{
-		id:      colOptionTasksWorkflow,
-		name:    "Tasks workflow",
-		enabled: m.tasksWorkflowEnabled(),
 	})
 	m.colOptionsList = opts
 	m.colOptionsIdx = 0
