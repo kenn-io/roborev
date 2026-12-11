@@ -2549,8 +2549,9 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 			}
 			refs += " OR j.git_ref IN (" + strings.Join(placeholders, ",") + ")"
 		}
+		// The ref index avoids scanning the whole repository for every range.
 		clause += " OR ((" + refs + `)
-				AND j.id = (SELECT MAX(l.id) FROM review_jobs l
+				AND j.id = (SELECT MAX(l.id) FROM review_jobs l INDEXED BY idx_review_jobs_git_ref
 					WHERE l.repo_id = j.repo_id AND l.git_ref = j.git_ref
 						AND COALESCE(l.branch, '') = COALESCE(j.branch, '')
 						AND COALESCE(l.panel_role, '') != 'member'
