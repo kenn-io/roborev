@@ -126,6 +126,24 @@ func TestInstallKeepsServerItDidNotWrite(t *testing.T) {
 	assert.Equal(t, initial, actual)
 }
 
+func TestInstallAcceptsCorrectEntryInReadOnlyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions do not block writes")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".claude.json")
+	initial := []byte(`{"mcpServers":{"roborev":{"type":"stdio","command":"roborev","args":["mcp","serve"]}}}`)
+	require.NoError(t, os.WriteFile(path, initial, 0o600))
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
+	result, err := Install(Options{Agent: skills.AgentClaude, ConfigPath: path})
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+	actual, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, initial, actual)
+}
+
 func TestInstallWhitespaceOnlyConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	require.NoError(t, os.WriteFile(path, []byte(" \n\t"), 0o600))

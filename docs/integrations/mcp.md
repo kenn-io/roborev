@@ -49,7 +49,7 @@ installers (`mcp install --transport http` and
 headers. Stdio reads the key from the client's global config automatically.
 
 Use `--config` with one `--agent` to select a custom MCP configuration file. The
-installer replaces the `roborev` entry and preserves other settings and servers.
+installer writes the `roborev` entry and preserves other settings and servers.
 It reserializes the configuration, so formatting and comments may change. Files
 are replaced atomically, preserving existing permissions and symlink targets.
 Avoid editing the same configuration concurrently during installation.
@@ -57,8 +57,11 @@ Avoid editing the same configuration concurrently during installation.
 
 For Claude Code and Codex, the installer records what it wrote in a
 `.<config name>.agentmcp` file beside the config. It leaves a `roborev` entry
-that someone else added or edited. Remove that entry and install again, or run
-`roborev agent setup --agent <claude|codex> --mcp --replace`.
+that someone else added or edited. It also leaves an entry written by an earlier
+roborev release if the binary path, server, or transport has changed. In either
+case, remove the entry and install again. For the default configuration file, you
+can instead run `roborev agent setup --agent <claude|codex> --mcp --replace`,
+which writes a stdio entry.
 
 | Agent | User MCP configuration |
 | --- | --- |

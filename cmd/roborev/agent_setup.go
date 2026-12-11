@@ -177,7 +177,8 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 			install := items[i].Install
 			items[i].Install = func(ctx context.Context) error {
 				if mcpErr != nil {
-					return fmt.Errorf("MCP setup failed: %w", mcpErr)
+					// %v keeps a foreign MCP entry from marking this item foreign.
+					return fmt.Errorf("MCP setup failed: %v", mcpErr)
 				}
 				return install(ctx)
 			}

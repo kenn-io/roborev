@@ -203,6 +203,19 @@ func TestAgentSetupDoesNotInstallHooksWhenMCPFails(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestAgentSetupReportsSkippedItemsFailedWhenMCPIsForeign(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	fakeAgent(t, "claude")
+	path := filepath.Join(home, ".claude.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{"roborev":{"command":"wrapper"}}}`), 0o600))
+	states, err := setupReport(t, "--agent", "claude", "--mcp")
+	require.ErrorIs(t, err, agentsetup.ErrNotReady)
+	assert.Equal(t, agentsetup.StateForeign, states["mcp roborev"])
+	assert.Equal(t, agentsetup.StateFailed, states["hooks"])
+	assert.Equal(t, agentsetup.StateFailed, states["bundled skills"])
+}
+
 func TestDoctorReportsDaemonStartedDuringMCPCheck(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
