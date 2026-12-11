@@ -653,7 +653,8 @@
               {#if manualNoAgent}
                 <p>
                   If Check again still shows no agent, restart RoboRev from a
-                  terminal where the agent runs:
+                  terminal where the agent runs, or for Claude Code, use the
+                  command below:
                 </p>
                 <div class="command-row">
                   <span class="command"

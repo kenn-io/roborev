@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -52,9 +51,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 // identify it, and that can hang, while roborev status stops waiting for
 // health after two seconds. At most one background check runs at a time. A
 // request returns the last result, or a pending observation before the first
-// one exists, and starts a refresh. A status request that last saw manual
-// reviews unable to run waits briefly for that refresh, so an agent installed
-// since then shows up in its answer. Stopping the cache cancels its context and
+// one exists, and starts a refresh. Stopping the cache cancels its context and
 // waits for the running check, so no check outlives the daemon.
 type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
@@ -75,15 +72,8 @@ type agentHealthCache struct {
 	refreshing   bool
 	dirty        bool
 	dirtyCfg     *config.Config
-	// done is closed when the most recently started check ends.
-	done chan struct{}
-	wg   sync.WaitGroup
+	wg           sync.WaitGroup
 }
-
-// unavailableRefreshWait bounds how long a status request waits for a fresh
-// check after the last one found that manual reviews could not run. It stays
-// under the two seconds roborev status waits for the daemon.
-const unavailableRefreshWait = time.Second
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,10 +87,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		return
 	}
 	c.refreshing = true
-	done := make(chan struct{})
-	c.done = done
 	c.wg.Go(func() {
-		defer close(done)
 		health, availability := c.run(c.ctx, cfg)
 		if c.repos != nil {
 			if repos := c.repos(c.ctx); len(repos) > 0 {
@@ -166,32 +153,14 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 }
 
 // observeAvailability reports whether manual and automatic reviews can run and
-// starts a refresh. Until the first check finishes both report available. When
-// the last check found that manual reviews could not run, it waits up to
-// unavailableRefreshWait for the refresh and reports its result, so a user who
-// installs an agent sees it on the next request.
+// starts a refresh. Until the first check finishes both report available.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		c.mu.Unlock()
 		return agentAvailability{manual: true, automatic: true}
 	}
-	if c.availability.manual || !c.refreshing {
-		defer c.mu.Unlock()
-		return c.availability
-	}
-	done := c.done
-	c.mu.Unlock()
-	timer := time.NewTimer(unavailableRefreshWait)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	case <-c.ctx.Done():
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return c.availability
 }
 

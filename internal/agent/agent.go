@@ -360,7 +360,7 @@ func GetAvailable(preferred string, backups ...string) (Agent, error) {
 	}
 
 	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents", strings.Join(installHintAgentNames(), ", "))
+		return nil, fmt.Errorf("no agents available (install one of: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs", strings.Join(installHintAgentNames(), ", "))
 	}
 
 	a, _ := Get(available[0])

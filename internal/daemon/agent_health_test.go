@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -323,57 +322,6 @@ func TestAgentHealthCache(t *testing.T) {
 		assert.True(t, pending.Healthy, "a result that finished after stop is discarded")
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
-	})
-}
-
-func TestStatusFindsAgentInstalledAfterNoAgentCheck(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a shell script as the agent")
-	}
-	bin := t.TempDir()
-	t.Setenv("PATH", bin)
-	server, _, _ := newTestServer(t)
-	server.configWatcher.Config().DefaultAgent = "codex"
-	server.agentHealth.wait()
-	_, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	server.agentHealth.wait()
-	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	server.agentHealth.wait()
-	require.False(t, status.Body.ReviewAgentsAvailable, "no agent is installed yet")
-
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	status, err = server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
-	server.agentHealth.wait()
-	assert.True(t, status.Body.ReviewAgentsAvailable, "the first answer after the install sees the agent")
-}
-
-func TestAgentHealthCacheBoundsWaitAfterNoAgent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		release := make(chan struct{})
-		var runs atomic.Int32
-		c := newAgentHealthCache()
-		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-			if runs.Add(1) > 1 {
-				<-release
-				return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
-			}
-			return storage.ComponentHealth{Name: "agents", Message: "no agent"}, agentAvailability{}
-		}
-		c.start(cfg)
-		c.wait()
-
-		start := time.Now()
-		assert.Equal(t, agentAvailability{}, c.observeAvailability(cfg), "a hung check leaves the saved result")
-		assert.Equal(t, unavailableRefreshWait, time.Since(start))
-
-		close(release)
-		c.wait()
-		assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg))
-		c.stop()
 	})
 }
 
