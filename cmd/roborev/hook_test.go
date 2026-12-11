@@ -488,7 +488,7 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				"Repo registered with running daemon",
-				"Not reviewing yet: codex, the agent RoboRev reviews this repository with, can't run.",
+				"Not reviewing yet: the review agent (codex) can't run.",
 				"Commits will be reviewed once it can. Run 'roborev doctor' to see why.",
 			},
 			expectNot: []string{"Ready!", "Setup incomplete"},
