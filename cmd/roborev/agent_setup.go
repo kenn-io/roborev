@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -89,7 +90,7 @@ func agentSetupCmd() *cobra.Command {
 // them from SetupCommand alone, so a retry would otherwise lose both.
 func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentsetup.Options, executable string, approve bool) error {
 	if executable != "" {
-		setup.SetupCommand += " --codex-executable " + daemon.ShellEscape(executable)
+		setup.SetupCommand += " --codex-executable " + setupArg(executable)
 	}
 	if approve {
 		setup.SetupCommand += " " + approveFlag
@@ -128,12 +129,21 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 	return err
 }
 
+// setupArg quotes a path for the retry command. Windows users paste it into
+// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones.
+func setupArg(s string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + s + `"`
+	}
+	return daemon.ShellEscape(s)
+}
+
 func useCodexExecutable(cmd *cobra.Command, executable string) error {
 	if executable == "" {
 		return nil
 	}
 	agents, _ := cmd.Flags().GetStringSlice("agent")
-	if !slices.Contains(agents, "codex") {
+	if !slices.ContainsFunc(agents, func(a string) bool { return strings.EqualFold(strings.TrimSpace(a), "codex") }) {
 		return errors.New("--codex-executable requires --agent codex")
 	}
 	cmd.SetContext(agentsetup.WithCodexExecutable(cmd.Context(), executable))
