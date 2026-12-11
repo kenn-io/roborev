@@ -35,7 +35,7 @@ type fakeReviewSource struct {
 }
 
 func (f fakeReviewSource) ListJobsForCommits(
-	ctx context.Context, repoRoot, branch string, shas []string,
+	ctx context.Context, repoRoot, branch string, shas []string, _ []int64,
 ) ([]storage.ReviewJob, bool) {
 	if f.forCommits == nil {
 		return nil, true

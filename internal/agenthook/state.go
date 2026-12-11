@@ -633,7 +633,8 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 		if len(actionable) > 0 {
 			return
 		}
-		jobs, ok := s.reviews.ListJobsForCommits(ctx, scope.TrackedRepoRoot, scope.Branch, shas)
+		observed := slices.Sorted(maps.Keys(baseline))
+		jobs, ok := s.reviews.ListJobsForCommits(ctx, scope.TrackedRepoRoot, scope.Branch, shas, observed)
 		if !ok {
 			return
 		}

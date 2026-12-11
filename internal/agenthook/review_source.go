@@ -15,10 +15,9 @@ type ReviewSource interface {
 	ListOpenFailedReviewJobs(
 		ctx context.Context, repoRoot, branch string,
 	) ([]storage.ReviewJob, bool)
-	// ListJobsForCommits lists, in any status and in one read, the jobs that
-	// review one of shas and every range-shaped job of the repository and
-	// branch. Callers narrow the ranges to the commits they care about.
+	// ListJobsForCommits lists active jobs and previously observed jobs for
+	// the commits or range refs on the branch.
 	ListJobsForCommits(
-		ctx context.Context, repoRoot, branch string, shas []string,
+		ctx context.Context, repoRoot, branch string, shas []string, observed []int64,
 	) ([]storage.ReviewJob, bool)
 }

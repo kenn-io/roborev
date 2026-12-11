@@ -2182,6 +2182,8 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 type listJobsOptions struct {
 	gitRef             string
 	gitRefsOrRanges    bool
+	activeOrJobIDs     []int64
+	activeOrJobIDsSet  bool
 	gitRefs            []string
 	search             string
 	branch             string
@@ -2235,6 +2237,14 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
 	return func(o *listJobsOptions) { o.gitRef = ref }
+}
+
+// WithActiveOrJobIDs selects active jobs and previously observed jobs.
+func WithActiveOrJobIDs(ids []int64) ListJobsOption {
+	return func(o *listJobsOptions) {
+		o.activeOrJobIDsSet = true
+		o.activeOrJobIDs = ids
+	}
 }
 
 // WithGitRefsOrRanges selects jobs whose git ref is one of refs or a range
@@ -2518,6 +2528,18 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
+	}
+	if o.activeOrJobIDsSet {
+		clause := "j.status IN ('queued', 'running')"
+		if len(o.activeOrJobIDs) > 0 {
+			placeholders := make([]string, len(o.activeOrJobIDs))
+			for i, id := range o.activeOrJobIDs {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			clause += " OR j.id IN (" + strings.Join(placeholders, ",") + ")"
+		}
+		conditions = append(conditions, "("+clause+")")
 	}
 	if o.gitRefsOrRanges {
 		clause := "j.git_ref LIKE '%..%'"

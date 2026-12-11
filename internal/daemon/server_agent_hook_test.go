@@ -280,15 +280,17 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 	enqueue("bbb", "main")
 	enqueue("aaa", "other")
 	enqueue("base..aaa", "other")
+	historical := enqueue("old..history", "main")
+	require.NoError(t, db.CancelJob(historical.ID))
 
-	jobs, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(t.Context(), repo.RootPath, "main", []string{"aaa"})
+	jobs, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(t.Context(), repo.RootPath, "main", []string{"aaa"}, []int64{canceled.ID})
 	require.True(t, ok)
 	var ids []int64
 	for _, job := range jobs {
 		ids = append(ids, job.ID)
 	}
 	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, twoDot.ID}, ids,
-		"the session's commits in any status plus range refs, on its branch or unlabeled")
+		"active jobs and observed terminal jobs, on its branch or unlabeled")
 }
 
 func TestAgentHookResolveTrackedRepoReadsActiveWorktreeSetting(t *testing.T) {

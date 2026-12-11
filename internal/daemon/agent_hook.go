@@ -120,10 +120,11 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 }
 
 func (s daemonAgentHookSource) ListJobsForCommits(
-	_ context.Context, repoRoot, branch string, shas []string,
+	_ context.Context, repoRoot, branch string, shas []string, observed []int64,
 ) ([]storage.ReviewJob, bool) {
 	opts := []storage.ListJobsOption{
 		storage.WithGitRefsOrRanges(shas...),
+		storage.WithActiveOrJobIDs(observed),
 		storage.WithoutPrompt(),
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 	}
