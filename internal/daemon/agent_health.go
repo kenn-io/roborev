@@ -313,14 +313,7 @@ func reviewArmsProblems(
 			if ctx.Err() != nil {
 				return problems, manual, automatic
 			}
-			problem := ""
-			if name := arm.PanelName(src.source); name == "" {
-				if _, err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
-					problem = firstLine(err.Error())
-				}
-			} else {
-				problem = panelProblem(ctx, repo, name, arm.RepoConfig, cfg)
-			}
+			_, problem := armProblem(ctx, cfg, repo, arm, src.source)
 			if problem == "" {
 				continue
 			}
@@ -359,10 +352,19 @@ func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storag
 	if err != nil {
 		return "", firstLine(err.Error())
 	}
-	if name := arm.PanelName(storage.JobSourcePostCommit); name != "" {
-		return "", panelProblem(ctx, repo.RootPath, name, arm.RepoConfig, scoped)
+	return armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+}
+
+// armProblem reports why the arm's review for the job source cannot run, from
+// its panel or its single review agent, or "" when it can. It names the single
+// agent when that agent and its backup cannot run.
+func armProblem(
+	ctx context.Context, cfg *config.Config, repo string, arm config.ExperimentArmConfig, source string,
+) (agentName, problem string) {
+	if name := arm.PanelName(source); name != "" {
+		return "", panelProblem(ctx, repo, name, arm.RepoConfig, cfg)
 	}
-	name, err := singleReviewAgentError(arm.RepoConfig, scoped)
+	name, err := singleReviewAgentError(arm.RepoConfig, cfg)
 	if err != nil {
 		return name, firstLine(err.Error())
 	}

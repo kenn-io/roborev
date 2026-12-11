@@ -326,12 +326,11 @@ func isTransportError(err error) bool {
 	return errors.As(urlErr.Err, &netErr)
 }
 
-// registerRepo tells the daemon to persist a repo to the DB so that the
-// CI poller (and other components) can find it after a daemon restart.
-// registerRepo registers the checkout with the daemon. The response says
-// whether the checkout's commits can be reviewed; an empty or unreadable body
-// reports no problem. The request waits for the daemon's agent probes, which
-// have their own deadlines, so the client sets none.
+// registerRepo registers the checkout with the daemon so the CI poller and
+// other components find it after a restart. The response says whether the
+// checkout's commits can be reviewed; an empty or unreadable body reports no
+// problem. The daemon probes review agents before answering, and several
+// probes can run in turn, so the limit sits well above one probe's deadline.
 func registerRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
 	var out daemon.RegisterRepoResponse
 	body, err := json.Marshal(map[string]string{"repo_path": repoPath})
@@ -339,7 +338,7 @@ func registerRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
 		return out, err
 	}
 	ep := getDaemonEndpoint()
-	resp, err := ep.APIClient(0).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
+	resp, err := ep.APIClient(time.Minute).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
 	if err != nil {
 		return out, err // connection error (*url.Error wrapping net.Error)
 	}
