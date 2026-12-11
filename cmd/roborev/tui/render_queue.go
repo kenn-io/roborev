@@ -1669,8 +1669,7 @@ func (m model) renderColumnOptionsView() string {
 			prefix = "> "
 			line = selectedStyle.Render(line)
 		}
-		// Separator before settings/toggles
-		if opt.id == colOptionBorders && i > 0 {
+		if m.colOptionGapBefore(i) {
 			b.WriteString("\n")
 		}
 		b.WriteString(prefix)

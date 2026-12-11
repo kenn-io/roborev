@@ -188,7 +188,7 @@ func TestFixKeyDisabledShowsFlash(t *testing.T) {
 
 	assert.Nil(t, cmd)
 	assert.False(t, got.reviewFixPanelPending)
-	assert.Equal(t, "Press o in queue; turn on Tasks workflow", got.flashMessage)
+	assert.Equal(t, "Go to queue, o: Tasks workflow", got.flashMessage)
 }
 
 func TestFixPanelClosedOnReviewNavNext(t *testing.T) {

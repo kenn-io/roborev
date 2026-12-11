@@ -375,33 +375,39 @@ func (m model) toggleColumnOption(idx int) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// colOptionGapBefore reports whether a blank line sits above option i: one
+// below the Tasks workflow switch, and one before the display settings.
+func (m model) colOptionGapBefore(i int) bool {
+	if i <= 0 || i >= len(m.colOptionsList) {
+		return false
+	}
+	return m.colOptionsList[i].id == colOptionBorders ||
+		m.colOptionsList[i-1].id == colOptionTasksWorkflow
+}
+
 // handleColumnOptionsMouseClick handles mouse clicks in the column options modal.
 // The layout is: title (line 0), blank (line 1), then one line per option,
-// with a separator blank line inserted before the first sentinel option (borders).
+// with the blank lines colOptionGapBefore places between groups.
 func (m model) handleColumnOptionsMouseClick(y int) (tea.Model, tea.Cmd) {
-	// Find the index of the separator (blank line before borders toggle).
-	separatorAt := -1
-	for i, opt := range m.colOptionsList {
-		if opt.id == colOptionBorders && i > 0 {
-			separatorAt = i
-			break
-		}
-	}
-
 	// Options start at row 2 (after title + blank line).
-	row := y - 2
-	if row < 0 {
+	line := y - 2
+	if line < 0 {
 		return m, nil
 	}
 
-	// Adjust for the separator line.
-	if separatorAt >= 0 {
-		if row == separatorAt {
-			return m, nil // clicked the blank separator line
+	row := -1
+	for i := range m.colOptionsList {
+		if m.colOptionGapBefore(i) {
+			if line == 0 {
+				return m, nil // clicked a blank separator line
+			}
+			line--
 		}
-		if row > separatorAt {
-			row-- // account for the separator blank line
+		if line == 0 {
+			row = i
+			break
 		}
+		line--
 	}
 
 	if row < 0 || row >= len(m.colOptionsList) {
