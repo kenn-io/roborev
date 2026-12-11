@@ -53,12 +53,13 @@ func TestAgentSetupCmdExeRetryPreservesExecutablePath(t *testing.T) {
 		}
 	}
 	require.True(t, strings.HasPrefix(next, "roborev "), next)
-	batch := filepath.Join(t.TempDir(), "capture.cmd")
+	dir := t.TempDir()
+	batch := filepath.Join(dir, "roborev.cmd")
 	script := "@echo off\r\n:loop\r\nif \"%~1\"==\"\" exit /b 0\r\necho(%~1\r\nshift\r\ngoto loop\r\n"
 	require.NoError(t, os.WriteFile(batch, []byte(script), 0o600))
-	command := `call capture.cmd ` + strings.TrimPrefix(next, "roborev ")
-	cmd := exec.CommandContext(t.Context(), filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", command)
-	cmd.Dir = filepath.Dir(batch)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "replay.cmd"), []byte("@echo off\r\n"+next+"\r\n"), 0o600))
+	cmd := exec.CommandContext(t.Context(), filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", "replay.cmd")
+	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	args := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n")), "\n")
