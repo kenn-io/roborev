@@ -444,6 +444,27 @@ describe("first review", () => {
     expect(step("Repository").getByText("Hook missing")).toBeTruthy();
   });
 
+  it("keeps a hook install error and its Retry after a partial write adds post-commit", async () => {
+    state.automaticAvailable = false;
+    state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
+    state.add.mockImplementation(async () => {
+      state.repos = defaultRepos();
+      throw httpFailure(500, "Could not write post-rewrite.");
+    });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(
+      await screen.findByText(/Could not write post-rewrite/),
+    ).toBeTruthy();
+
+    window.dispatchEvent(new Event("focus"));
+    expect(await step("Repository").findByText("1 added")).toBeTruthy();
+    expect(screen.getByText(/Could not write post-rewrite/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   it("lists remote hook-missing repositories with PowerShell and Git Bash commands only for Windows roots", async () => {
     state.local = false;
     const repos = (roots: string[][]) =>

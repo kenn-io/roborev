@@ -135,9 +135,14 @@
   const reviewing = $derived(
     repositories?.filter((repo) => !repo.paused && repo.post_commit_hook) ?? [],
   );
+  // A failed hook install can still write post-commit, so keep a repository
+  // here while its install error stands, keeping that error and its Retry.
   const missingHook = $derived(
-    repositories?.filter((repo) => !repo.paused && !repo.post_commit_hook) ??
-      [],
+    repositories?.filter(
+      (repo) =>
+        !repo.paused &&
+        (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
+    ) ?? [],
   );
   const paused = $derived(repositories?.filter((repo) => repo.paused) ?? []);
   // A commit starts a review only when an automatic review agent can run and
