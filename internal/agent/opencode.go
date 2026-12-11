@@ -70,6 +70,11 @@ func (a *OpenCodeAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *OpenCodeAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *OpenCodeAgent) Name() string {
 	return "opencode"
 }

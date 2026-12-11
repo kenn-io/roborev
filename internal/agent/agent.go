@@ -432,17 +432,11 @@ func applyResolvedCommand(a Agent) Agent {
 	if command == "" || command == ca.CommandName() {
 		return a
 	}
-	spec, ok := agentSpecsByName[resolveAlias(a.Name())]
-	if !ok || spec.CloneWithCommand == nil {
+	cloner, ok := a.(commandCloner)
+	if !ok {
 		return a
 	}
-	resolved := spec.CloneWithCommand(a, command)
-	if gemini, ok := resolved.(*GeminiAgent); ok {
-		clone := *gemini
-		clone.CommandAuto = true
-		return &clone
-	}
-	return resolved
+	return cloner.WithCommand(command)
 }
 
 // syncWriter wraps an io.Writer with mutex protection for concurrent writes.

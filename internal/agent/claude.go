@@ -103,6 +103,11 @@ func (a *ClaudeAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *ClaudeAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *ClaudeAgent) Name() string {
 	return "claude-code"
 }

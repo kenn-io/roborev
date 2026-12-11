@@ -89,6 +89,7 @@ func (a *CodexAgent) clone(opts ...agentCloneOption) *CodexAgent {
 		IgnoreUserConfig:          a.IgnoreUserConfig,
 		ConfigOverrides:           a.ConfigOverrides,
 		omitThreadSource:          a.omitThreadSource,
+		userAuthOverrides:         a.userAuthOverrides,
 		sandbox:                   a.sandbox,
 	}
 }
@@ -114,6 +115,11 @@ func (a *CodexAgent) WithModel(model string) Agent {
 // WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *CodexAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
+}
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *CodexAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
 }
 
 // WithCodexSkillsDisabled returns a copy of agent with Codex skill instructions

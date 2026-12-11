@@ -58,6 +58,11 @@ func (a *CursorAgent) WithModel(model string) Agent {
 	return a.clone(withClonedModel(model))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *CursorAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 func (a *CursorAgent) Name() string {
 	return "cursor"
 }

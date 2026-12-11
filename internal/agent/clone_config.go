@@ -53,3 +53,15 @@ func withClonedSessionID(sessionID string) agentCloneOption {
 		cfg.SessionID = sessionID
 	}
 }
+
+func withClonedCommand(command string) agentCloneOption {
+	return func(cfg *agentCloneConfig) {
+		cfg.Command = command
+	}
+}
+
+// commandCloner is implemented by agents whose executable can be replaced by
+// a configured override or a resolved command candidate.
+type commandCloner interface {
+	WithCommand(command string) Agent
+}

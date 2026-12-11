@@ -88,6 +88,11 @@ func (a *OmpAgent) WithModel(model string) Agent {
 	return a.clone(withClonedModel(model))
 }
 
+// WithCommand returns a copy of the agent that runs command.
+func (a *OmpAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
+}
+
 // buildArgs returns the flags for one print-mode run. Non-agentic runs name
 // their tools with --tools, and --no-tools keeps MCP, extension, custom and
 // memory tools out and stops extensions and LSP from loading.

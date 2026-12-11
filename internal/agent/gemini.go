@@ -35,7 +35,6 @@ type GeminiAgent struct {
 	Command       string         // The gemini-compatible command to run (default: "gemini"; "agy" is preferred at resolution time)
 	Model         string         // Model to use (e.g., "gemini-3.1-pro-preview")
 	ModelExplicit bool           // Whether Model came from WithModel/config rather than the built-in default
-	CommandAuto   bool           // Whether Command was selected from compatible command candidates
 	Reasoning     ReasoningLevel // Reasoning level (for future support)
 	Agentic       bool           // Whether agentic mode is enabled (allow file edits)
 	SessionID     string         // Existing session ID to resume
@@ -62,7 +61,6 @@ func (a *GeminiAgent) clone(opts ...agentCloneOption) *GeminiAgent {
 		Command:       cfg.Command,
 		Model:         cfg.Model,
 		ModelExplicit: a.ModelExplicit,
-		CommandAuto:   a.CommandAuto,
 		Reasoning:     cfg.Reasoning,
 		Agentic:       cfg.Agentic,
 		SessionID:     cfg.SessionID,
@@ -92,6 +90,11 @@ func (a *GeminiAgent) WithModel(model string) Agent {
 // WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *GeminiAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
+}
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *GeminiAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
 }
 
 func (a *GeminiAgent) Name() string {
