@@ -54,18 +54,9 @@ func Install(opts Options) (Result, error) {
 		if opts.DryRun {
 			install = agentmcp.PlanInstall
 		}
-		agent := agentmcp.Agent(opts.Agent)
-		installOpts := agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)}
-		result, err := install(agent, installOpts)
-		if err != nil {
-			// A correct entry needs no write, so failing to record it
-			// (such as in a read-only directory) is not an error.
-			if plan, planErr := agentmcp.PlanInstall(agent, installOpts); planErr == nil && !plan.Changed {
-				result, err = plan, nil
-			}
-		}
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
-			return Result{}, fmt.Errorf("%s: %w; remove the \"roborev\" entry and install again", name, err)
+			return Result{}, fmt.Errorf("%s: %w; save any custom settings in the \"roborev\" entry, remove it, and install again", name, err)
 		}
 		if err != nil {
 			return Result{}, err

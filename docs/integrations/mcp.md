@@ -59,9 +59,13 @@ For Claude Code and Codex, the installer records what it wrote in a
 `.<config name>.agentmcp` file beside the config. It leaves a `roborev` entry
 that someone else added or edited. It also leaves an entry written by an earlier
 roborev release if the binary path, server, or transport has changed. In either
-case, remove the entry and install again. For the default configuration file, you
-can instead run `roborev agent setup --agent <claude|codex> --mcp --replace`,
-which writes a stdio entry.
+case, copy any custom settings in the entry, such as environment variables, then
+remove it and install again. For a custom configuration file, remove the entry
+from that file and pass it with `--config`. Add your settings back afterward.
+
+For the default configuration file, you can instead run
+`roborev agent setup --agent <claude|codex> --mcp --replace`, which overwrites
+the entry with a stdio entry. Copy your custom settings first.
 
 | Agent | User MCP configuration |
 | --- | --- |
