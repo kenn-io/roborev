@@ -55,17 +55,23 @@ are replaced atomically, preserving existing permissions and symlink targets.
 Avoid editing the same configuration concurrently during installation.
 `--dry-run` prints the merged configuration without writing it.
 
-For Claude Code and Codex, the installer records what it wrote in a
-`.<config name>.agentmcp` file beside the config. It leaves a `roborev` entry
-that someone else added or edited. It also leaves an entry written by an earlier
-roborev release if the binary path, server, or transport has changed. In either
-case, copy any custom settings in the entry, such as environment variables, then
-remove it and install again. For a custom configuration file, remove the entry
-from that file and pass it with `--config`. Add your settings back afterward.
+For Claude Code and Codex, updating the `roborev` entry keeps custom settings
+such as environment variables, unless you switch between stdio and HTTP. Copy
+them before switching. For other agents, the installer replaces the whole entry.
+
+For Claude Code and Codex, the installer also records the entry's launch
+settings (command, arguments, URL, type, and bearer token variable) in a
+`.<config name>.agentmcp` file beside the config. It won't overwrite an entry
+whose launch settings were changed by hand or by another tool. An entry from an
+earlier roborev release has no record, so it is also refused if its launch
+settings differ from the new ones, for example after the binary moves. To
+recover, copy any custom settings, remove the entry, install again, and add them
+back.
 
 For the default configuration file, you can instead run
-`roborev agent setup --agent <claude|codex> --mcp --replace`, which overwrites
-the entry with a stdio entry. Copy your custom settings first.
+`roborev agent setup --agent <claude|codex> --mcp --replace`, adding your
+`--server` option if you use one. This overwrites the whole entry with a stdio
+entry, so copy custom settings first.
 
 | Agent | User MCP configuration |
 | --- | --- |

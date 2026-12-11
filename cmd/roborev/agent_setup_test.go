@@ -203,42 +203,36 @@ func TestAgentSetupDoesNotInstallHooksWhenMCPFails(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func TestAgentSetupReportsSkippedItemsFailedWhenMCPIsForeign(t *testing.T) {
+func TestAgentSetupExplainsHowToReplaceForeignMCP(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	fakeAgent(t, "claude")
 	path := filepath.Join(home, ".claude.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{"roborev":{"command":"wrapper"}}}`), 0o600))
-	states, err := setupReport(t, "--agent", "claude", "--mcp")
-	require.ErrorIs(t, err, agentsetup.ErrNotReady)
-	assert.Equal(t, agentsetup.StateForeign, states["mcp roborev"])
-	assert.Equal(t, agentsetup.StateFailed, states["hooks"])
-	assert.Equal(t, agentsetup.StateFailed, states["bundled skills"])
-}
-
-func TestAgentSetupRepairCommandReplacesForeignMCP(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", home)
-	fakeAgent(t, "claude")
-	path := filepath.Join(home, ".claude.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{"roborev":{"command":"wrapper"}}}`), 0o600))
-	out, err := runSetup("--agent", "claude", "--mcp", "--server", "127.0.0.1:7999", "--json")
-	require.ErrorIs(t, err, agentsetup.ErrNotReady)
-	var report agentsetup.Report
-	require.NoError(t, json.Unmarshal([]byte(out), &report), out)
-	require.NotEmpty(t, report.Rows)
-
-	for _, row := range report.Rows {
-		assert.Contains(t, row.NextStep, " --mcp --server 127.0.0.1:7999", row.Piece)
+	entry := `{"mcpServers":{"roborev":{"command":"wrapper"}}}`
+	require.NoError(t, os.WriteFile(path, []byte(entry), 0o600))
+	assertAdvice := func(args ...string) {
+		out, err := runSetup(append(args, "--agent", "claude", "--json")...)
+		require.ErrorIs(t, err, agentsetup.ErrNotReady)
+		var report agentsetup.Report
+		require.NoError(t, json.Unmarshal([]byte(out), &report), out)
+		require.Len(t, report.Rows, 3)
+		for _, row := range report.Rows {
+			assert.Equal(t, agentsetup.StateModified, row.State, row.Piece)
+			assert.Contains(t, row.NextStep, "roborev agent setup --agent claude --mcp --replace", row.Piece)
+		}
 	}
-	args, found := strings.CutPrefix(report.Rows[0].NextStep, "roborev agent setup ")
-	require.True(t, found, report.Rows[0].NextStep)
-	// The fake agent cannot list MCP tools, so readiness is not asserted here.
-	out, _ = runSetup(strings.Fields(args)...)
 
-	config := readFile(t, path)
-	assert.NotContains(t, config, "wrapper", out)
-	assert.Contains(t, config, "127.0.0.1:7999", out)
+	assertAdvice("--mcp", "--server", "127.0.0.1:7999")
+	assert.Equal(t, entry, readFile(t, path))
+	_, err := os.Stat(filepath.Join(home, "settings.json"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// --check includes MCP only once the MCP skills are installed.
+	configPath, err := kitagenthook.ConfigPath(kitagenthook.AgentClaude)
+	require.NoError(t, err)
+	require.NoError(t, agenthook.InstallSkills(kitagenthook.AgentClaude, configPath, true))
+	assertAdvice("--check")
+	assert.Equal(t, entry, readFile(t, path))
 }
 
 func TestDoctorReportsDaemonStartedDuringMCPCheck(t *testing.T) {

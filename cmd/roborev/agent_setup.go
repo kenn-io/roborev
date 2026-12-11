@@ -1,19 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	kitagenthook "go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/internal/agenthook"
@@ -61,43 +58,13 @@ func agentSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&mcp, "mcp", false, "register MCP and use MCP skills")
 	run := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		out := cmd.OutOrStdout()
-		var report bytes.Buffer
-		cmd.SetOut(&report)
 		err := run(cmd, args)
-		cmd.SetOut(out)
-		if _, writeErr := io.WriteString(out, keepSetupFlags(cmd, report.String())); writeErr != nil {
-			return writeErr
-		}
 		if errors.Is(err, agentsetup.ErrNotReady) {
 			return &exitError{code: 1, cause: err, silent: true}
 		}
 		return err
 	}
 	return cmd
-}
-
-var setupCommandPattern = regexp.MustCompile(`roborev agent setup(?: --agent [\w,-]+)?(?: --check)?`)
-
-// keepSetupFlags adds this run's --mcp and --server to the repair commands in
-// Kit's report, which would otherwise set up something else. --check rejects both.
-func keepSetupFlags(cmd *cobra.Command, report string) string {
-	flags := ""
-	if cmd.Flags().Changed("mcp") {
-		flags = " --mcp"
-		if mcp, _ := cmd.Flags().GetBool("mcp"); !mcp {
-			flags += "=false"
-		}
-	}
-	if cmd.Flags().Changed("server") {
-		flags += " --server " + serverAddr
-	}
-	return setupCommandPattern.ReplaceAllStringFunc(report, func(command string) string {
-		if strings.HasSuffix(command, " --check") {
-			return command
-		}
-		return command + flags
-	})
 }
 
 func unknownAgentItems() []agentsetup.Item {
@@ -211,15 +178,50 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 			install := items[i].Install
 			items[i].Install = func(ctx context.Context) error {
 				if mcpErr != nil {
-					// %v keeps a foreign MCP entry from marking this item foreign.
-					return fmt.Errorf("MCP setup failed: %v", mcpErr) //nolint:errorlint // must not wrap
+					return fmt.Errorf("MCP setup failed: %w", mcpErr)
 				}
 				return install(ctx)
 			}
 		}
 		items = append([]agentsetup.Item{mcpItem}, items...)
+		explainForeignMCP(name, items)
 	}
 	return items, nil
+}
+
+// explainForeignMCP replaces Kit's advice for a refused MCP entry, whose
+// suggested command lacks --mcp and --server. items[0] must be the MCP item.
+func explainForeignMCP(name string, items []agentsetup.Item) {
+	blocked := false
+	advice := agentsetup.Status{
+		// Kit replaces the next step of a foreign item, but keeps this one.
+		State:    agentsetup.StateModified,
+		Reason:   `roborev won't overwrite the existing "roborev" MCP entry`,
+		NextStep: "Copy its custom settings, then run roborev agent setup --agent " + name + " --mcp --replace, adding your --server option if you use one",
+	}
+	for i := range items {
+		install, check := items[i].Install, items[i].Check
+		items[i].Install = func(ctx context.Context) error {
+			err := install(ctx)
+			if errors.Is(err, agentmcp.ErrForeignServer) {
+				blocked = true
+				return nil
+			}
+			return err
+		}
+		items[i].Check = func(ctx context.Context) (agentsetup.Status, error) {
+			if blocked {
+				return advice, nil
+			}
+			status, err := check(ctx)
+			// The MCP item is checked first, so the others see this.
+			if i == 0 && err == nil && status.State == agentsetup.StateForeign {
+				blocked = true
+				return advice, nil
+			}
+			return status, err
+		}
+	}
 }
 
 func readinessSummary(rows []agentsetup.Row) (agentsetup.Row, []string) {
