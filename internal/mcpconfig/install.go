@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -47,14 +48,18 @@ func Install(opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if opts.Agent == skills.AgentClaude || opts.Agent == skills.AgentCodex {
-		result, err := agentmcp.PlanInstall(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
+		// Kit's Install records the entry it writes, so a later install can
+		// update it. Writing planned bytes ourselves would leave it unrecorded.
+		install := agentmcp.Install
+		if opts.DryRun {
+			install = agentmcp.PlanInstall
+		}
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
+		if errors.Is(err, agentmcp.ErrForeignServer) {
+			return Result{}, fmt.Errorf("%s: %w; save any custom settings in the \"roborev\" entry, remove it, and install again", name, err)
+		}
 		if err != nil {
 			return Result{}, err
-		}
-		if !opts.DryRun && result.Changed {
-			if err := agentconfig.Write(name, result.Data); err != nil {
-				return Result{}, err
-			}
 		}
 		return Result{Path: result.ConfigPath, Data: result.Data, Changed: result.Changed}, nil
 	}

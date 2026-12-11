@@ -203,6 +203,32 @@ func TestAgentSetupDoesNotInstallHooksWhenMCPFails(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestAgentSetupKeepsForeignHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	fakeAgent(t, "claude")
+	hooksPath := filepath.Join(home, "settings.json")
+	command := "wrapper agent-hook run --source=" + agenthook.RegistrationSource + " # manager:entry"
+	hooks := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`
+	require.NoError(t, os.WriteFile(hooksPath, []byte(hooks), 0o600))
+	out, err := runSetup("--agent", "claude", "--mcp", "--json")
+	require.ErrorIs(t, err, agentsetup.ErrNotReady)
+	var report agentsetup.Report
+	require.NoError(t, json.Unmarshal([]byte(out), &report), out)
+	found := false
+	for _, row := range report.Rows {
+		if row.Piece == "hooks" {
+			found = true
+			assert.Equal(t, agentsetup.StateForeign, row.State)
+			assert.Contains(t, row.Reason, "manager")
+			assert.Contains(t, row.NextStep, hooksPath)
+			assert.NotContains(t, row.NextStep, "--replace")
+		}
+	}
+	assert.True(t, found, "hooks row missing")
+	assert.Equal(t, hooks, readFile(t, hooksPath))
+}
+
 func TestDoctorReportsDaemonStartedDuringMCPCheck(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)

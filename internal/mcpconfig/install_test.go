@@ -10,6 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/agentmcp"
 	"gopkg.in/yaml.v3"
 
 	"go.kenn.io/roborev/internal/skills"
@@ -110,6 +111,19 @@ func TestInstallDryRunAndInvalidInputPreserveConfig(t *testing.T) {
 	_, err = Install(opts)
 	require.ErrorContains(t, err, "requires")
 	actual, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, initial, actual)
+}
+
+func TestInstallKeepsServerItDidNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	initial := []byte(`{"mcpServers":{"roborev":{"command":"wrapper"}}}`)
+	require.NoError(t, os.WriteFile(path, initial, 0o600))
+	_, err := Install(Options{Agent: skills.AgentClaude, ConfigPath: path})
+	require.ErrorIs(t, err, agentmcp.ErrForeignServer)
+	require.ErrorContains(t, err, path)
+	require.ErrorContains(t, err, `save any custom settings in the "roborev" entry, remove it, and install again`)
+	actual, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, initial, actual)
 }
