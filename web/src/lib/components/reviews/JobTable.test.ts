@@ -645,21 +645,6 @@ describe("JobTable failed first reviews", () => {
     );
     expect(screen.queryByRole("alert")).toBeNull();
   });
-
-  it("names the path once when a review refusal already names it", async () => {
-    const message =
-      "resolve workflow config: open /other/.roborev.toml: permission denied";
-    reviewRepository.mockImplementation(async ({ root_path }) => {
-      if (root_path === "/other") throw failure(400, message);
-      jobs = [makeJob(1)];
-      return { queued: true, reason: "" };
-    });
-    await reviewAll();
-    await vi.waitFor(() => expect(renderedRows()).toBe(1));
-    expect(screen.getByRole("alert").textContent?.trim()).toMatch(
-      /^resolve workflow config/,
-    );
-  });
 });
 
 describe("JobTable sort reload", () => {

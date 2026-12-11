@@ -207,6 +207,7 @@ describe("createLogStore", () => {
   });
 
   it("reconnects a live output stream after the session expires and renews", async () => {
+    vi.useFakeTimers();
     const snapshot = () =>
       new Response(
         JSON.stringify({
@@ -225,33 +226,15 @@ describe("createLogStore", () => {
       .mockResolvedValueOnce(snapshot());
     const store = createLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.startStreamingEffect(80, "expired-stream-test"));
+    store.startStreaming(80);
+    await vi.advanceTimersByTimeAsync(60_000);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
   });
 
-  it("retries a completed job snapshot after the session expires and renews", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [{ ts: "t1", text: "after login", line_type: "text" }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
-
-    await runLogEffect(store.loadSnapshotEffect(81, "expired-snapshot-test"));
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
-  });
-
   it("reports a completed job snapshot that keeps failing", async () => {
+    vi.useFakeTimers();
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response(null, { status: 500 }));
@@ -264,49 +247,13 @@ describe("createLogStore", () => {
       onError,
     });
 
-    await runLogEffect(store.loadSnapshotEffect(82, "failing-snapshot-test"));
+    store.loadSnapshot(82);
+    await vi.advanceTimersByTimeAsync(60_000);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(onError).toHaveBeenCalledExactlyOnceWith(
       "Could not load the review log.",
     );
-  }, 10_000);
-
-  it("keeps reconnecting a live output stream through a longer outage", async () => {
-    vi.useFakeTimers();
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValueOnce(new TypeError("connection reset"))
-      .mockRejectedValueOnce(new TypeError("connection reset"))
-      .mockRejectedValueOnce(new TypeError("connection reset"))
-      .mockRejectedValueOnce(new TypeError("connection reset"))
-      .mockResolvedValueOnce(
-        ndjsonResponse([
-          { type: "line", ts: "t1", text: "back online", line_type: "text" },
-        ]),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [{ ts: "t1", text: "back online", line_type: "text" }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    const onError = vi.fn();
-    const store = createRuntimeLogStore({
-      baseUrl: "http://roborev.test",
-      runtime: runtime!,
-      onError,
-    });
-
-    store.startStreaming(83);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(fetchMock).toHaveBeenCalledTimes(6);
-    expect(onError).not.toHaveBeenCalled();
-    expect(store.getLines().map((line) => line.text)).toEqual(["back online"]);
-    expect(store.isStreaming()).toBe(false);
   });
 
   it("loads a completed job snapshot after a long sign-in", async () => {

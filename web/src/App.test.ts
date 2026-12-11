@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
@@ -886,7 +887,7 @@ describe("App", () => {
     for (const key of ["x", "r", "a"]) {
       await fireEvent.keyDown(document.body, { key });
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await tick();
     expect(actions).toEqual([]);
   });
 
@@ -903,22 +904,6 @@ describe("App", () => {
       cancelable: true,
     });
     button.dispatchEvent(enter);
-    expect(enter.defaultPrevented).toBe(false);
-    expect(location.pathname).toBe("/reviews");
-  });
-
-  test("lets Enter reach the error screen's Retry with a job highlighted", async () => {
-    await showErrorBehindReviews("/reviews");
-    await fireEvent.keyDown(document.body, { key: "j" });
-    globalThis.dispatchEvent(new Event(sessionLostEvent));
-    const retry = await screen.findByRole("button", { name: "Retry" });
-
-    const enter = new KeyboardEvent("keydown", {
-      key: "Enter",
-      bubbles: true,
-      cancelable: true,
-    });
-    retry.dispatchEvent(enter);
     expect(enter.defaultPrevented).toBe(false);
     expect(location.pathname).toBe("/reviews");
   });

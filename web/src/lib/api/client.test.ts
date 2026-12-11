@@ -233,6 +233,19 @@ describe("job output stream", () => {
     const failure = await Effect.runPromise(stream);
     expect(failure.retryable).toBe(true);
   });
+
+  test("retries an unauthorized open so it reconnects after session renewal", async () => {
+    const failure = await Effect.runPromise(
+      roborevJobOutputStream("http://roborev.test", 7).pipe(
+        Stream.provideService(StreamingFetch, {
+          fetch: async () => new Response(null, { status: 401 }),
+        }),
+        Stream.runCollect,
+        Effect.flip,
+      ),
+    );
+    expect(failure.retryable).toBe(true);
+  });
 });
 
 describe("event stream", () => {

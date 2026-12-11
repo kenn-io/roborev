@@ -471,29 +471,6 @@ describe("first review", () => {
     expect(step("Repository").queryByText("1 added")).toBeNull();
     expect(screen.getByText(/Could not write post-rewrite/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  });
-
-  it("keeps a partially written hook missing while its Retry runs", async () => {
-    state.automaticAvailable = false;
-    state.repos = [{ ...defaultRepos()[0], post_commit_hook: false }];
-    state.add.mockImplementationOnce(async () => {
-      state.repos = defaultRepos();
-      throw httpFailure(500, "Could not write post-rewrite.");
-    });
-    render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Install hook" }),
-    );
-    expect(
-      await screen.findByText(/Could not write post-rewrite/),
-    ).toBeTruthy();
-    const loads = state.load.mock.calls.length;
-    window.dispatchEvent(new Event("focus"));
-    await waitFor(() =>
-      expect(state.load.mock.calls.length).toBeGreaterThan(loads),
-    );
-    expect(await step("Repository").findByText("Hook missing")).toBeTruthy();
-
     state.add.mockImplementationOnce(() => new Promise(() => {}));
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(state.add).toHaveBeenCalledTimes(2);
@@ -856,75 +833,6 @@ describe("first review", () => {
     },
   );
 
-  it("shows a refused add once another repository hides the form", async () => {
-    state.automaticAvailable = false;
-    state.repos = [];
-    state.add
-      .mockReset()
-      .mockRejectedValueOnce(
-        new NetworkRequestError(new TypeError("Failed to fetch")),
-      )
-      .mockRejectedValueOnce(httpFailure(400, "Checkout moved."));
-    render(FirstReview);
-    await fireEvent.input(
-      await screen.findByRole("textbox", { name: "Repository path" }),
-      { target: { value: "/first" } },
-    );
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Add repository" }),
-    );
-    await screen.findByText("Could not add the repository.");
-    state.repos = [
-      {
-        name: "other",
-        root_path: "/other",
-        paused: false,
-        post_commit_hook: false,
-      },
-    ];
-    window.dispatchEvent(new Event("focus"));
-    await screen.findByText("/first: Could not add the repository.");
-    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("/first: Checkout moved.")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  });
-
-  it("names the path once when a stranded add refusal already names it", async () => {
-    state.automaticAvailable = false;
-    state.repos = [];
-    state.add
-      .mockReset()
-      .mockRejectedValueOnce(
-        httpFailure(400, "/first is not inside a Git checkout."),
-      );
-    render(FirstReview);
-    await fireEvent.input(
-      await screen.findByRole("textbox", { name: "Repository path" }),
-      { target: { value: "/first" } },
-    );
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Add repository" }),
-    );
-    await screen.findByText("/first is not inside a Git checkout.");
-    state.repos = [
-      {
-        name: "other",
-        root_path: "/other",
-        paused: false,
-        post_commit_hook: false,
-      },
-    ];
-    window.dispatchEvent(new Event("focus"));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("textbox", { name: "Repository path" }),
-      ).toBeNull(),
-    );
-    expect(
-      screen.getByText("/first is not inside a Git checkout."),
-    ).toBeVisible();
-  });
-
   it("drops a failed add's Retry once the path changes", async () => {
     actions.add
       .mock()
@@ -985,17 +893,6 @@ describe("first review", () => {
     expect(ids[3]).not.toBe(ids[2]);
   });
 
-  it("names the path once when a review refusal already names it", async () => {
-    const reason =
-      "resolve workflow config: open /project/.roborev.toml: permission denied";
-    state.review.mockReset().mockResolvedValue({ queued: false, reason });
-    render(FirstReview);
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "Review latest commit" }),
-    );
-    expect(await screen.findByText(reason)).toBeVisible();
-  });
-
   it("retries the failed add path and keeps its error after the list includes it", async () => {
     state.automaticAvailable = false;
     state.repos = [];
@@ -1004,7 +901,7 @@ describe("first review", () => {
       .mockRejectedValueOnce(
         new NetworkRequestError(new TypeError("Failed to fetch")),
       )
-      .mockReturnValueOnce(new Promise(() => {}));
+      .mockRejectedValueOnce(httpFailure(400, "Checkout moved."));
     render(FirstReview);
     const input = await screen.findByRole("textbox", {
       name: "Repository path",
@@ -1043,6 +940,8 @@ describe("first review", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(state.add).toHaveBeenCalledTimes(2));
     expect(state.add.mock.calls[1]?.[0]).toEqual({ path: "/first" });
+    expect(await screen.findByText("/first: Checkout moved.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it.each([

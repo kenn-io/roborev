@@ -709,10 +709,6 @@ func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
 			repo.CommitFile("a.txt", "a", "change")
 			_, err := server.db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-			other := testutil.NewGitRepo(t)
-			other.CommitFile("b.txt", "b", "change")
-			_, err = server.db.GetOrCreateRepo(other.Path())
-			require.NoError(t, err)
 
 			id := uuid.New()
 			out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
@@ -727,16 +723,30 @@ func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
 			assert.True(out.Body.Queued)
 			assert.Equal(queued, countJobs(t, server), "retry")
 
-			if config != "" {
-				return
-			}
-			_, err = reviewWebRepositoryRequest(ctx, server, other.Path(), id)
-			assert.Equal(http.StatusConflict, errorStatus(err))
-			_, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), uuid.Nil())
-			assert.Equal(http.StatusBadRequest, errorStatus(err))
-			assert.Equal(queued, countJobs(t, server), "refused requests")
 		})
 	}
+}
+
+func TestWebRepositoryReviewRejectsInvalidRetry(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	other := testutil.NewGitRepo(t)
+	other.CommitFile("b.txt", "b", "change")
+	_, err = server.db.GetOrCreateRepo(other.Path())
+	require.NoError(t, err)
+	id := uuid.New()
+	out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+	require.NoError(t, err)
+	require.True(t, out.Body.Queued, out.Body.Reason)
+	queued := countJobs(t, server)
+	_, err = reviewWebRepositoryRequest(ctx, server, other.Path(), id)
+	assert.Equal(t, http.StatusConflict, errorStatus(err))
+	_, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), uuid.Nil())
+	assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+	assert.Equal(t, queued, countJobs(t, server), "refused requests")
 }
 
 // Two overlapping requests that share an ID queue one review between them.

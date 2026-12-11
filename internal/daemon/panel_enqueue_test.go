@@ -707,64 +707,42 @@ members = ["only"]
 	assert.Equal(t, "goose-model", synth.Model)
 }
 
-func TestEnqueuePanelRejectsUnavailableNamedACPMember(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", `
-[acp.goose]
-command = "missing-goose-panel-acp"
-
+func TestEnqueuePanelRejectsUnavailableOrUnknownMember(t *testing.T) {
+	tests := []struct {
+		name, agent, extra string
+		status             int
+	}{
+		{"unavailable", "acp.goose", "[acp.goose]\ncommand = \"missing-goose-panel-acp\"\n", http.StatusServiceUnavailable},
+		{"unknown", "nonexistent-xyz", "", http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", tt.extra+`
 [review]
-default_panel = "unavailable"
-
+default_panel = "guard"
 [review.subagents.only]
-agent = "acp.goose"
+agent = "`+tt.agent+`"
 review_type = "default"
-
-[review.panels.unavailable]
+[review.panels.guard]
 members = ["only"]
 synthesis_agent = "test"
 `)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "a missing member agent can come back, so the start is retryable")
-	assert.Contains(t, w.Body.String(), `panel member \"only\":`)
-	assert.NotContains(t, w.Body.String(), "no review agent available", "the agent error already says no agent is available")
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
-}
-
-func TestEnqueuePanelRejectsUnknownMemberAgent(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", `
-[review]
-default_panel = "unknown"
-
-[review.subagents.only]
-agent = "nonexistent-xyz"
-review_type = "default"
-
-[review.panels.unknown]
-members = ["only"]
-synthesis_agent = "test"
-`)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			repo.CommitFile("a.txt", "a", "add a")
+			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"})
+			w := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(w, req)
+			assert.Equal(t, tt.status, w.Code, w.Body.String())
+			if tt.status == http.StatusServiceUnavailable {
+				assert.Contains(t, w.Body.String(), `panel member \"only\":`)
+				assert.NotContains(t, w.Body.String(), "no review agent available")
+			}
+			jobs, err := db.ListJobs("", "", 0, 0)
+			require.NoError(t, err)
+			assert.Empty(t, jobs)
+		})
+	}
 }
 
 func TestEnqueuePanelNamedACPMemberPreservesExplicitModel(t *testing.T) {
