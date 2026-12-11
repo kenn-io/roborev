@@ -19,32 +19,36 @@ import (
 func TestGitHubFailedReadLogsResponseProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		handler http.HandlerFunc
+		handler func(release <-chan struct{}) http.HandlerFunc
 		want    string
 	}{
 		{
 			name: "body stalls after headers",
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				time.Sleep(2 * time.Second)
-				w.Header().Set("Content-Length", "1000")
-				_, err := w.Write([]byte(`[{"numb`))
-				assert.NoError(t, err)
-				w.(http.Flusher).Flush()
-				<-r.Context().Done()
+			handler: func(release <-chan struct{}) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(2 * time.Second)
+					w.Header().Set("Content-Length", "1000")
+					_, err := w.Write([]byte(`[{"numb`))
+					assert.NoError(t, err)
+					w.(http.Flusher).Flush()
+					<-release
+				}
 			},
 			want: "GitHub GET /api/v3/repos/acme/api/pulls: body stopped after 30s (headers after 2s, 7 of 1000 bytes): timeout",
 		},
 		{
 			name: "no headers",
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				<-r.Context().Done()
+			handler: func(release <-chan struct{}) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) { <-release }
 			},
 			want: "GitHub GET /api/v3/repos/acme/api/pulls: no response after 30s: timeout",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				server := httptest.NewTestServer(t, tc.handler)
+				release := make(chan struct{})
+				server := httptest.NewTestServer(t, tc.handler(release))
+				t.Cleanup(func() { close(release) })
 				prevDefault := http.DefaultTransport
 				http.DefaultTransport = server.Client().Transport.(*http.Transport).Clone()
 				t.Cleanup(func() { http.DefaultTransport = prevDefault })
@@ -74,14 +78,16 @@ func TestGitHubReadTimingStaysQuietWithoutFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if tc.cancel {
-						<-r.Context().Done()
+						<-release
 						return
 					}
 					_, err := w.Write([]byte(`[{"number":1}]`))
 					assert.NoError(t, err)
 				}))
+				t.Cleanup(func() { close(release) })
 				prevDefault := http.DefaultTransport
 				http.DefaultTransport = server.Client().Transport.(*http.Transport).Clone()
 				t.Cleanup(func() { http.DefaultTransport = prevDefault })
