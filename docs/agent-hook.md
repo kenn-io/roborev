@@ -195,7 +195,8 @@ act_on_first_failed_review = true
     limit, and the agent stops as it does without the setting.
 - The repository reviews every commit at once, so the setting overrides
     `post_commit_batch_size` and `post_commit_quiet_period` for it from its next
-    commit. An excluded branch or a paused repository still gets no review, so
+    commit, even when repository review guidelines are absent. An excluded
+    branch or a paused repository still gets no review, so
     nothing is waited on there. A quiet-period review already waiting when the
     setting lands still arrives after the agent stops.
 - Reinstall hooks (`roborev agent-hook install`) to raise the Stop timeout to
