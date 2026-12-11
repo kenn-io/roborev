@@ -326,24 +326,31 @@ func isTransportError(err error) bool {
 	return errors.As(urlErr.Err, &netErr)
 }
 
-// registerRepo tells the daemon to persist a repo to the DB so that the
-// CI poller (and other components) can find it after a daemon restart.
-func registerRepo(repoPath string) error {
+// registerRepo registers the checkout with the daemon so the CI poller and
+// other components find it after a restart. The response says whether the
+// checkout's commits can be reviewed; an empty or unreadable body reports no
+// problem. The daemon probes review agents before answering, and several
+// probes can run in turn, so the limit sits well above one probe's deadline.
+func registerRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
+	var out daemon.RegisterRepoResponse
 	body, err := json.Marshal(map[string]string{"repo_path": repoPath})
 	if err != nil {
-		return err
+		return out, err
 	}
 	ep := getDaemonEndpoint()
-	resp, err := ep.APIClient(5*time.Second).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
+	resp, err := ep.APIClient(time.Minute).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
 	if err != nil {
-		return err // connection error (*url.Error wrapping net.Error)
+		return out, err // connection error (*url.Error wrapping net.Error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(resp.Body)
-		return &registerRepoError{StatusCode: resp.StatusCode, Body: string(msg)}
+		return out, &registerRepoError{StatusCode: resp.StatusCode, Body: string(msg)}
 	}
-	return nil
+	if err := json.UnmarshalRead(resp.Body, &out); err != nil {
+		return daemon.RegisterRepoResponse{}, nil
+	}
+	return out, nil
 }
 
 // ensureDaemon checks if daemon is running, starts it if not.

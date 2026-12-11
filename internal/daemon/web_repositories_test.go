@@ -381,6 +381,78 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	assert.Empty(t, state)
 }
 
+func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell script agent stubs")
+	}
+	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"repo_path": path})
+		require.NoError(t, err)
+		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var out RegisterRepoResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		return out
+	}
+	const panel = `
+[review]
+hook_review_panel = "team"
+[review.subagents.security]
+%s
+[review.panels.team]
+members = ["security"]
+`
+
+	t.Run("single agent", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+		repo := testutil.NewGitRepo(t)
+		out := register(t, server, repo.Path())
+		assert.Equal(t, "codex", out.ReviewAgent)
+		assert.Contains(t, out.ReviewAgentProblem, "codex")
+
+		server.configWatcher.Config().CodexCmd = ""
+		out = register(t, server, repo.Path())
+		assert.Empty(t, out.ReviewAgent)
+		assert.Empty(t, out.ReviewAgentProblem)
+	})
+
+	for _, member := range []struct{ name, spec string }{
+		{"member sets agent", `agent = "codex"`},
+		{"member without agent", `reasoning = "standard"`},
+	} {
+		t.Run("panel "+member.name, func(t *testing.T) {
+			server, _ := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
+
+			pathWithOnlyGit(t)
+			out := register(t, server, repo.Path())
+			assert.Empty(t, out.ReviewAgent)
+			assert.Contains(t, out.ReviewAgentProblem, "panel team")
+			assert.Contains(t, out.ReviewAgentProblem, `"security"`)
+			assert.Contains(t, out.ReviewAgentProblem, `"codex"`)
+		})
+	}
+
+	t.Run("linked worktree config", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("a.txt", "a\n", "first")
+		linked := filepath.Join(t.TempDir(), "linked")
+		repo.Run("worktree", "add", "-b", "feature", linked)
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+agent = "acp.broken"
+[acp.broken]
+command = "roborev-missing-agent"
+`), 0o644))
+
+		assert.Equal(t, "acp.broken", register(t, server, linked).ReviewAgent)
+		assert.Empty(t, register(t, server, repo.Path()).ReviewAgentProblem)
+	})
+}
+
 func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 	for _, separate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("separate=%v", separate), func(t *testing.T) {
@@ -407,6 +479,17 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 		})
 	}
+}
+
+// pathWithOnlyGit leaves only git on PATH, so no installed agent is found.
+// It needs symlinks, so callers skip Windows.
+func pathWithOnlyGit(t *testing.T) {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
+	t.Setenv("PATH", dir)
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {

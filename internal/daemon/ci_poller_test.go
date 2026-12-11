@@ -4731,11 +4731,7 @@ func TestProcessPRNamedPanelOmittedAgentAutoDetectsAvailableAgent(t *testing.T) 
 	assert := assert.New(t)
 	p, db, _, repo, cfg := newCIPanelGitHarness(t)
 	p.agentResolverFn = nil
-	gitPath, gitErr := exec.LookPath("git")
-	require.NoError(t, gitErr)
-	binDir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(binDir, "git")))
-	t.Setenv("PATH", binDir)
+	pathWithOnlyGit(t)
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-named-panel-auto"})
 
 	cfg.CI.Panel = "ci"

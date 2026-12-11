@@ -481,6 +481,31 @@ func TestInitNoDaemon(t *testing.T) {
 		postCheck      func(t *testing.T, repo *testutil.TestRepo)
 	}{
 		{
+			name: "Review Agent Cannot Run",
+			serverHandler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"id":1,"root_path":"/r","name":"r","created_at":"2026-01-01T00:00:00Z","review_agent":"codex","review_agent_problem":"no configured agent available (preferred: \"codex\", backups: )"}`))
+			},
+			expectContains: []string{
+				"Repo registered with running daemon",
+				"Not reviewing yet: the review agent (codex) can't run.",
+				"Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.",
+			},
+			expectNot: []string{"Ready!", "Setup incomplete"},
+		},
+		{
+			name: "Review Config Cannot Run",
+			serverHandler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"id":1,"root_path":"/r","name":"r","created_at":"2026-01-01T00:00:00Z","review_agent_problem":"panel team: panel member \"security\": agent \"codex\": no agents available"}`))
+			},
+			expectContains: []string{
+				`Not reviewing yet: panel team: panel member "security": agent "codex": no agents available`,
+				"Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.",
+			},
+			expectNot: []string{"Ready!", "Setup incomplete"},
+		},
+		{
 			name:          "Connection Error",
 			serverHandler: nil, // Simulates bad connection
 			expectContains: []string{

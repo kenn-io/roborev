@@ -4510,6 +4510,38 @@ components:
       required:
         - repo_path
       type: object
+    RegisterRepoResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/RegisterRepoResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: int64
+          type: integer
+        identity:
+          type: string
+        name:
+          type: string
+        review_agent:
+          type: string
+        review_agent_problem:
+          type: string
+        root_path:
+          type: string
+      required:
+        - id
+        - root_path
+        - name
+        - created_at
+      type: object
     ReleaseNote:
       additionalProperties: false
       properties:
@@ -4681,13 +4713,6 @@ components:
     Repo:
       additionalProperties: false
       properties:
-        $schema:
-          description: A URL to the JSON Schema for this object.
-          examples:
-            - https://example.com/Repo.json
-          format: uri
-          readOnly: true
-          type: string
         created_at:
           format: date-time
           type: string
@@ -8904,7 +8929,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Repo"
+                $ref: "#/components/schemas/RegisterRepoResponse"
           description: OK
         default:
           content:

@@ -4085,6 +4085,22 @@ func (r RegisterRepoRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type RegisterRepoResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema             *string   `json:"$schema,omitempty"`
+	CreatedAt          time.Time `json:"created_at" validate:"required"`
+	ID                 int64     `json:"id"`
+	Identity           *string   `json:"identity,omitempty"`
+	Name               string    `json:"name" validate:"required"`
+	ReviewAgent        *string   `json:"review_agent,omitempty"`
+	ReviewAgentProblem *string   `json:"review_agent_problem,omitempty"`
+	RootPath           string    `json:"root_path" validate:"required"`
+}
+
+func (r RegisterRepoResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
 type ReleaseNote struct {
 	Body        string    `json:"body" validate:"required"`
 	HTMLURL     string    `json:"html_url" validate:"required"`
@@ -4214,8 +4230,6 @@ func (r RenameRepoOutputBody) Validate() error {
 }
 
 type Repo struct {
-	// Schema A URL to the JSON Schema for this object.
-	Schema    *string   `json:"$schema,omitempty"`
 	CreatedAt time.Time `json:"created_at" validate:"required"`
 	ID        int64     `json:"id"`
 	Identity  *string   `json:"identity,omitempty"`

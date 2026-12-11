@@ -313,16 +313,7 @@ func reviewArmsProblems(
 			if ctx.Err() != nil {
 				return problems, manual, automatic
 			}
-			problem := ""
-			if name := arm.PanelName(src.source); name == "" {
-				if err := singleReviewAgentError(arm.RepoConfig, cfg); err != nil {
-					problem = firstLine(err.Error())
-				}
-			} else if p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg); p.Error != "" {
-				problem = fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
-			} else if p.Synthesis.Error != "" {
-				problem = fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
-			}
+			_, problem := armProblem(ctx, cfg, repo, arm, src.source)
 			if problem == "" {
 				continue
 			}
@@ -338,22 +329,60 @@ func reviewArmsProblems(
 	return problems, manual, automatic
 }
 
-// singleReviewAgentError reports why the single review agent cannot run. It
-// resolves the reasoning level first because reasoning-specific agent
-// settings such as review_agent_thorough select the agent.
-func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) error {
+// automaticReviewProblem reports why a post-commit review of the checkout
+// would not run, using the config enqueue selects for its current branch. It
+// names the single review agent when that agent and its backup cannot run.
+// Both results are empty when the review can run.
+func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storage.Repo) (agentName, problem string) {
+	scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
+	arm, err := selectedReviewArm(ctx, scoped, repo)
+	if err != nil {
+		return "", firstLine(err.Error())
+	}
+	return armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+}
+
+// armProblem reports why the arm's review for the job source cannot run, from
+// its panel's members or synthesis agent or its single review agent, or ""
+// when it can. It names the single agent when that agent and its backup
+// cannot run.
+func armProblem(
+	ctx context.Context, cfg *config.Config, repo string, arm config.ExperimentArmConfig, source string,
+) (agentName, problem string) {
+	if name := arm.PanelName(source); name != "" {
+		p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg)
+		if p.Error != "" {
+			return "", fmt.Sprintf("panel %s: %s", p.Name, firstLine(p.Error))
+		}
+		if p.Synthesis.Error != "" {
+			return "", fmt.Sprintf("panel %s synthesis: %s", p.Name, firstLine(p.Synthesis.Error))
+		}
+		return "", ""
+	}
+	name, err := singleReviewAgentError(arm.RepoConfig, cfg)
+	if err != nil {
+		return name, firstLine(err.Error())
+	}
+	return "", ""
+}
+
+// singleReviewAgentError reports why the single review agent cannot run, and
+// the name of the preferred agent once resolved. It resolves the reasoning
+// level first because reasoning-specific agent settings such as
+// review_agent_thorough select the agent.
+func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (string, error) {
 	reasoning, err := config.ResolveReviewReasoningFromConfig("", repoCfg, cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 	resolution, err := agent.ResolveWorkflowConfigFromConfig("", repoCfg, cfg, "review", reasoning)
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
-	return err
+	return resolution.PreferredAgent, err
 }
 
 func firstLine(s string) string {
