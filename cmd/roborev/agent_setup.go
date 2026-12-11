@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 	kitagenthook "go.kenn.io/kit/agenthook"
-	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/internal/agenthook"
@@ -184,46 +183,8 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 			}
 		}
 		items = append([]agentsetup.Item{mcpItem}, items...)
-		explainForeignMCP(name, items)
 	}
 	return items, nil
-}
-
-// explainForeignMCP replaces Kit's advice for a refused MCP entry, because
-// --replace would also take over another tool's hooks. Items blocked by that
-// entry share the advice unless they are foreign themselves. items[0] must be
-// the MCP item.
-func explainForeignMCP(name string, items []agentsetup.Item) {
-	blocked := false
-	advice := agentsetup.Status{
-		// Kit replaces the next step of a foreign item, but keeps this one.
-		State:    agentsetup.StateModified,
-		Reason:   `roborev won't overwrite the existing "roborev" MCP entry`,
-		NextStep: "Copy its custom settings, remove it from your MCP config, then run roborev agent setup --agent " + name + " --mcp, adding your --server option if you use one",
-	}
-	for i := range items {
-		install, check := items[i].Install, items[i].Check
-		items[i].Install = func(ctx context.Context) error {
-			err := install(ctx)
-			if errors.Is(err, agentmcp.ErrForeignServer) {
-				blocked = true
-				return nil
-			}
-			return err
-		}
-		items[i].Check = func(ctx context.Context) (agentsetup.Status, error) {
-			status, err := check(ctx)
-			foreign := err == nil && status.State == agentsetup.StateForeign
-			// The MCP item is checked first, so the others see this.
-			if i == 0 && foreign {
-				blocked = true
-			}
-			if blocked && (i == 0 || !foreign) {
-				return advice, nil
-			}
-			return status, err
-		}
-	}
 }
 
 func readinessSummary(rows []agentsetup.Row) (agentsetup.Row, []string) {

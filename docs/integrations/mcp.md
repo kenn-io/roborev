@@ -61,12 +61,14 @@ them before switching. For other agents, the installer replaces the whole entry.
 
 For Claude Code and Codex, the installer also records the entry's launch
 settings (command, arguments, URL, type, and bearer token variable) in a
-`.<config name>.agentmcp` file beside the config. It won't overwrite an entry
-whose launch settings were changed by hand or by another tool. An entry from an
-earlier roborev release has no record, so it is also refused if its launch
-settings differ from the new ones, for example after the binary moves. To
-recover, copy any custom settings, remove the entry, install again, and add them
-back.
+`.<config name>.agentmcp` file beside the config. It refuses an entry marked as
+managed by another tool or whose launch settings differ from that record. With
+no record, including after an earlier release, the settings must match the new
+installation. To recover, save any custom settings, remove the entry, and run
+the same install command again.
+
+If agent setup refuses a hook, remove the hook it names from the agent's hook
+configuration or its managing tool, then run setup again with the same options.
 
 | Agent | User MCP configuration |
 | --- | --- |
