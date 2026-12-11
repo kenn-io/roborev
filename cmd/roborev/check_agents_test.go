@@ -47,7 +47,7 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// The fake answers no capability probes, so the run must not be in
+			// The fake's --help lists no flags, so the run must not be in
 			// unsafe mode, which probes claude for --dangerously-skip-permissions.
 			// Other tests in this package change the process-wide setting.
 			originalUnsafe := agent.AllowUnsafeAgents()
