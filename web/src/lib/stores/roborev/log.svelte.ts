@@ -47,6 +47,8 @@ const loadSnapshotWithRetry = (
     }),
   );
 
+const LOG_LOAD_FAILED = "Could not load the review log.";
+
 export function createLogStore(opts: LogStoreOptions) {
   let lines = $state.raw<LogLine[]>([]);
   let streaming = $state(false);
@@ -57,6 +59,11 @@ export function createLogStore(opts: LogStoreOptions) {
   const setOwnedLines = (logOwner: string) => (next: LogLine[]) => {
     if (activeLogOwner === logOwner) lines = next;
   };
+
+  const reportOwnedFailure = (logOwner: string) => () =>
+    Effect.sync(() => {
+      if (activeLogOwner === logOwner) opts.onError?.(LOG_LOAD_FAILED);
+    });
 
   const startStreamingEffect = (
     jobId: number,
@@ -140,12 +147,7 @@ export function createLogStore(opts: LogStoreOptions) {
           Effect.andThen(
             loadSnapshotWithRetry(opts.baseUrl, jobId, setOwnedLines(logOwner)),
           ),
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              if (activeLogOwner !== logOwner) return;
-              opts.onError?.(failure.message);
-            }),
-          ),
+          Effect.catch(reportOwnedFailure(logOwner)),
           Effect.ensuring(
             Effect.sync(() => {
               if (activeLogOwner !== logOwner) return;
@@ -219,14 +221,7 @@ export function createLogStore(opts: LogStoreOptions) {
           opts.baseUrl,
           jobId,
           setOwnedLines(logOwner),
-        ).pipe(
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              if (activeLogOwner !== logOwner) return;
-              opts.onError?.(failure.message);
-            }),
-          ),
-        ),
+        ).pipe(Effect.catch(reportOwnedFailure(logOwner))),
       );
     });
 
