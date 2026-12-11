@@ -1019,7 +1019,7 @@ func (m model) tasksWorkflowEnabled() bool {
 }
 
 func (m model) tasksDisabledMessage() string {
-	return "In queue, o: Tasks workflow on"
+	return "Go queue, o: Tasks workflow on"
 }
 
 // shouldShowClassifyJobs returns the cached effective value computed
