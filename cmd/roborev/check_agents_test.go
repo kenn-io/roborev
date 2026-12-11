@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -46,6 +47,12 @@ func TestCheckAgentsRunsStructuredAgentsThroughSchemaMode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// The fake answers no capability probes, so the run must not be in
+			// unsafe mode, which probes claude for --dangerously-skip-permissions.
+			// Other tests in this package change the process-wide setting.
+			originalUnsafe := agent.AllowUnsafeAgents()
+			t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
+			agent.SetAllowUnsafeAgents(false)
 			setupConfigEnv(t, "", "")
 			binDir := t.TempDir()
 			argsFile := filepath.Join(binDir, "args.log")
