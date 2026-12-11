@@ -452,6 +452,17 @@ func fitTitleLeft(app, filters, hideClosed string, width int) string {
 	return xansi.Truncate(app+filters, width, "…")
 }
 
+// rightAlignVersion appends the dimmed client version to left, right-aligned
+// to width, when there is room for it with at least two spaces of separation.
+// Otherwise it returns left unchanged.
+func rightAlignVersion(left string, width int) string {
+	right := statusStyle.Render(version.Version)
+	if gap := width - xansi.StringWidth(left) - xansi.StringWidth(right); gap >= 2 {
+		return left + strings.Repeat(" ", gap) + right
+	}
+	return left
+}
+
 // renderQueueTitle builds line 1 of the queue header. The app name and active
 // filter chips take the prominent left space; the client version is reference
 // info, right-aligned and dimmed, and is the first thing dropped when the line
@@ -498,23 +509,31 @@ func (m model) renderQueueTitle() string {
 
 	// Matching: right-align the dimmed version when there is room for it (with
 	// at least two spaces of separation); otherwise it drops out entirely.
-	if !m.versionMismatch {
-		right := statusStyle.Render(version.Version)
-		full := app + filters + hideClosed
-		if gap := width - xansi.StringWidth(full) - xansi.StringWidth(right); gap >= 2 {
-			return full + strings.Repeat(" ", gap) + right
+	if full := app + filters + hideClosed; !m.versionMismatch {
+		if aligned := rightAlignVersion(full, width); aligned != full {
+			return aligned
 		}
 	}
 	return fitTitleLeft(app, filters, hideClosed, width)
 }
 
 // compactFlashTitle keeps the app name beside a flash when both fit in width,
-// and otherwise gives the whole row to the flash.
+// and otherwise gives the whole row to the flash. A flash wider than the row
+// loses its start, since its recovery hint comes last. The client version
+// stays right-aligned when there is room.
 func compactFlashTitle(flash string, width int) string {
 	if line := titleStyle.Render("roborev") + "  " + flash; xansi.StringWidth(line) <= width {
-		return line
+		flash = line
 	}
-	return flash
+	return rightAlignVersion(clipStart(flash, width), width)
+}
+
+// clipStart drops the start of s, behind an ellipsis, until it fits in width.
+func clipStart(s string, width int) string {
+	if over := xansi.StringWidth(s) - width; over > 0 {
+		return xansi.TruncateLeft(s, over+1, "…")
+	}
+	return s
 }
 
 // firstReviewLines wraps the empty-queue message for a scope that has never

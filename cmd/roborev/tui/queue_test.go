@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/version"
 )
 
 func mouseLeftClick(x, y int) tea.MouseMsg {
@@ -929,6 +930,32 @@ func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
 	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
 	assert.True(strings.HasPrefix(first, "Could not open review for job #12"), "first line: %q", first)
 	assert.True(m.flashOnScreen())
+}
+
+func TestTUIQueueCompactFlashKeepsVersion(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width, m.height = 120, 10
+	m.setFlash("flash text", time.Minute, viewQueue)
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.True(t, strings.HasPrefix(first, "roborev  flash text"), "first line: %q", first)
+	assert.True(t, strings.HasSuffix(strings.TrimRight(first, " "), version.Version), "first line: %q", first)
+}
+
+func TestTUIQueueCompactFlashKeepsRecoveryHintWhenNarrow(t *testing.T) {
+	t.Parallel()
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width, m.height = 40, 40
+	m.distractionFree = true
+
+	m, _ = pressKey(m, 'L')
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.Contains(t, first, "press D to exit", "first line: %q", first)
+	assert.LessOrEqual(t, len([]rune(first)), 40, "first line: %q", first)
 }
 
 func TestTUITogglePauseKeyFlipsBadgeOptimistically(t *testing.T) {
