@@ -613,7 +613,10 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
-		failed, _ := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
+		failed, ok := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
+		if !ok {
+			return
+		}
 		s.mu.Lock()
 		st := cloneSessionState(s.sessions[sessionID])
 		lineageKey := ensureLineageKey(&st, scope)

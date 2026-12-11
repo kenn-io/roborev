@@ -3630,6 +3630,21 @@ func TestStopWaitEndsWhenReviewIsCanceled(t *testing.T) {
 	assert.Equal(t, 3, f.pendingReads(), "the wait ends when the job leaves the queue")
 }
 
+func TestStopWaitEndsWhenFailedLookupErrors(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
+	source := f.store.reviews.(fakeReviewSource)
+	source.list = func(context.Context, string, string) ([]storage.ReviewJob, bool) { return nil, false }
+	f.store.reviews = source
+	synctest.Test(t, func(t *testing.T) {
+		f.store.reviewWaitLimit = ReviewWaitLimit
+		f.store.reviewPollInterval = time.Second
+		resp := f.stop(t, 4)
+		assert.False(t, resp.Triggered)
+		assert.Zero(t, f.pendingReads(), "a failed lookup ends the wait")
+	})
+}
+
 func TestStopDoesNotWaitWhenUserDisabledFailedReviews(t *testing.T) {
 	f := newFirstFailedReviewFixture(t, true)
 	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
