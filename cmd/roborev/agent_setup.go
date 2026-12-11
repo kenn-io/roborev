@@ -189,15 +189,17 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 	return items, nil
 }
 
-// explainForeignMCP replaces Kit's advice for a refused MCP entry, whose
-// suggested command lacks --mcp and --server. items[0] must be the MCP item.
+// explainForeignMCP replaces Kit's advice for a refused MCP entry, because
+// --replace would also take over another tool's hooks. Items blocked by that
+// entry share the advice unless they are foreign themselves. items[0] must be
+// the MCP item.
 func explainForeignMCP(name string, items []agentsetup.Item) {
 	blocked := false
 	advice := agentsetup.Status{
 		// Kit replaces the next step of a foreign item, but keeps this one.
 		State:    agentsetup.StateModified,
 		Reason:   `roborev won't overwrite the existing "roborev" MCP entry`,
-		NextStep: "Copy its custom settings, then run roborev agent setup --agent " + name + " --mcp --replace, adding your --server option if you use one",
+		NextStep: "Copy its custom settings, remove it from your MCP config, then run roborev agent setup --agent " + name + " --mcp, adding your --server option if you use one",
 	}
 	for i := range items {
 		install, check := items[i].Install, items[i].Check
@@ -210,13 +212,13 @@ func explainForeignMCP(name string, items []agentsetup.Item) {
 			return err
 		}
 		items[i].Check = func(ctx context.Context) (agentsetup.Status, error) {
-			if blocked {
-				return advice, nil
-			}
 			status, err := check(ctx)
+			foreign := err == nil && status.State == agentsetup.StateForeign
 			// The MCP item is checked first, so the others see this.
-			if i == 0 && err == nil && status.State == agentsetup.StateForeign {
+			if i == 0 && foreign {
 				blocked = true
+			}
+			if blocked && (i == 0 || !foreign) {
 				return advice, nil
 			}
 			return status, err

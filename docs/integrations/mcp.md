@@ -68,11 +68,6 @@ settings differ from the new ones, for example after the binary moves. To
 recover, copy any custom settings, remove the entry, install again, and add them
 back.
 
-For the default configuration file, you can instead run
-`roborev agent setup --agent <claude|codex> --mcp --replace`, adding your
-`--server` option if you use one. This overwrites the whole entry with a stdio
-entry, so copy custom settings first.
-
 | Agent | User MCP configuration |
 | --- | --- |
 | Claude Code | `~/.claude.json` |
