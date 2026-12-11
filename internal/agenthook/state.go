@@ -619,7 +619,7 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 	defer deadline.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	var baseline map[int64]bool
+	baseline := map[int64]bool{}
 	for {
 		failed, ok := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
 		if !ok {
@@ -643,12 +643,9 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 				current[job.ID] = job.Status
 			}
 		}
-		if baseline == nil {
-			baseline = map[int64]bool{}
-			for id, status := range current {
-				if status == storage.JobStatusQueued || status == storage.JobStatusRunning {
-					baseline[id] = true
-				}
+		for id, status := range current {
+			if status == storage.JobStatusQueued || status == storage.JobStatusRunning {
+				baseline[id] = true
 			}
 		}
 		for id := range baseline {

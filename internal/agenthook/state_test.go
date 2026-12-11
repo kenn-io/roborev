@@ -3618,6 +3618,24 @@ func TestStopWaitsForRunningOwnedReviewThenActs(t *testing.T) {
 	assert.Equal(t, 3, f.pendingReads())
 }
 
+func TestStopWaitsForReviewQueuedDuringWait(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call == 1 {
+			return f.running(f.own)
+		}
+		return []storage.ReviewJob{
+			reviewJob(2, f.own, storage.JobStatusDone),
+			reviewJob(3, f.own, storage.JobStatusRunning),
+		}
+	}
+	f.failedAfter = 3
+	resp := f.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, "failed_reviews", resp.TriggeredBy)
+	assert.Equal(t, 3, f.pendingReads())
+}
+
 func TestStopWaitEndsAtTheLimit(t *testing.T) {
 	f := newFirstFailedReviewFixture(t, true)
 	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
