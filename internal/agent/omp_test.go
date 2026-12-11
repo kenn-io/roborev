@@ -583,7 +583,6 @@ EOF
 				assert.Contains(args, "--no-tools")
 				assert.NotContains(args, "--tools", "only the yield tool")
 				assert.Contains(args, "--no-session")
-				assert.NotContains(args, "--resume")
 			case tt.agentic:
 				assert.Equal("yolo", argAfter(args, "--approval-mode"))
 				assert.NotContains(args, "--no-tools")
@@ -592,6 +591,61 @@ EOF
 				assert.Contains(args, "--no-tools")
 				assert.Equal("always-ask", argAfter(args, "--approval-mode"))
 			}
+		})
+	}
+}
+
+// A schema rebuttal runs read-only in the review's own session, as Review
+// does, and fails instead of starting fresh when that session cannot be
+// resumed. A classification never resumes a session.
+func TestOmpSchemaRunSession(t *testing.T) {
+	tests := []struct {
+		name      string
+		classify  bool
+		sessionID string
+		wantErr   string
+	}{
+		{name: "rebuttal resumes", sessionID: "sess-1"},
+		{name: "rebuttal without its session", sessionID: "missing", wantErr: "omp session cannot be resumed"},
+		{name: "classify ignores the session", classify: true, sessionID: "sess-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withUnsafeAgents(t, true)
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			workDir := t.TempDir()
+			path := writeOmpSession(t, root, "sess-1", workDir)
+			mock := mockAgentCLI(t, MockCLIOpts{
+				CaptureArgs: true, Version: ompSchemaVersionOutput,
+				StdoutLines: []string{ompYieldEvent(`{"data":{"verdict":"pass"},"status":"success"}`, false)},
+			})
+			a := NewOmpAgent(mock.CmdPath).WithAgentic(true).(*OmpAgent).WithSessionID(tt.sessionID).(*OmpAgent)
+			ctx := WithReadOnlyReview(t.Context())
+			var err error
+			if tt.classify {
+				_, err = a.ClassifyWithSchema(ctx, workDir, "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+			} else {
+				_, err = a.ReviewWithSchema(ctx, workDir, "HEAD", "prompt", jsontext.Value(ompTestSchema), nil)
+			}
+			args := readMockArgs(t, mock.ArgsFile)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.NotContains(t, args, "--mode", "omp must not start without its session")
+				return
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.NotEmpty(argAfter(args, "--output-schema"))
+			assert.Contains(args, "--no-tools")
+			assert.NotContains(args, "yolo")
+			if tt.classify {
+				assert.NotContains(args, "--resume")
+				assert.Contains(args, "--no-session")
+				return
+			}
+			assert.Equal(path, argAfter(args, "--resume"))
+			assert.Equal("read,grep,glob", argAfter(args, "--tools"))
 		})
 	}
 }

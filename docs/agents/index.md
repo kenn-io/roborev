@@ -519,9 +519,10 @@ omp -p --mode json --tools read,grep,glob --no-tools --approval-mode always-ask
     as a `read` of an `ssh://` path, because print mode has nobody to answer the
     prompt.
 
-Reviews, rebuttals, and classification need omp 19.5.1 or later, and planning
-needs omp 19.2.0 or later. roborev checks `omp --version` before each run and
-fails it on an older release:
+Reviews, rebuttals, and classification need omp 19.5.1 or later. Planning and
+other read-only runs, such as `roborev run` tasks and `roborev analyze`, need
+omp 19.2.0 or later. roborev checks `omp --version` before each run and fails it
+on an older release:
 
 - 19.2.0 is the first release whose `--no-tools` leaves out MCP, extension, and
     custom tools. Earlier releases accept the flag but still add them.
@@ -553,9 +554,10 @@ matches roborev's schema, so it can run
 `classify_agent`. roborev writes the schema to a file and passes it with
 `--output-schema`:
 
-- Reviews and rebuttals keep the review flags above, so omp still has only
-    `read`, `grep`, and `glob`, plus the `yield` tool that returns the result.
-- Classification adds `--no-tools` without `--tools`, so `yield` is the only
+- Reviews and rebuttals keep the review flags above, plus the `yield` tool that
+    returns the result. A read-only review or a rebuttal still has only `read`,
+    `grep`, and `glob` besides `yield`.
+- Classification runs `--no-tools` without `--tools`, so `yield` is the only
     tool, and `--no-session`, so the turn saves no session.
 
 roborev reads the result from the last successful `yield` call in omp's event
