@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
-
-	"go.kenn.io/roborev/internal/git"
 )
 
 // AgentHookReviewFlow pairs an optional repository review flow with its source
@@ -14,48 +12,39 @@ import (
 type AgentHookReviewFlow struct {
 	Text string
 	Ref  string
+	// ActOnFirstFailedReview is agent_hook.act_on_first_failed_review.
+	ActOnFirstFailedReview bool
 }
 
-// AgentHookSettings holds a repository's agent_hook table with the branch ref
-// it was read from. An empty Ref means the table came from the working tree.
-type AgentHookSettings struct {
-	RepoAgentHookConfig
-	Ref string
-}
-
-// LoadAgentHookSettings loads the agent_hook table from the default branch's
-// .roborev.toml, falling back to the filesystem config when no default branch
-// resolves or it has no .roborev.toml. Errors reading or parsing the default
-// branch config never fall back to disk. A path inside a worktree reads the
-// worktree root's config.
-func LoadAgentHookSettings(ctx context.Context, repoPath string) (AgentHookSettings, error) {
-	if root, err := git.GetRepoRootCtx(ctx, repoPath); err == nil && root != "" {
-		repoPath = root
-	}
+// LoadAgentHookReviewFlow loads agent_hook.review_flow from the default
+// branch's .roborev.toml, falling back to the filesystem config when no
+// default branch resolves or it has no .roborev.toml. Errors reading or
+// parsing the default branch config never fall back to disk.
+func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookReviewFlow, error) {
 	if defaultBranch, err := gitrepo.DefaultBranch(ctx, repoPath); err == nil && defaultBranch != "" {
 		cfg, err := LoadRepoConfigFromRef(repoPath, defaultBranch)
 		if err != nil {
-			return AgentHookSettings{Ref: defaultBranch}, err
+			return AgentHookReviewFlow{Ref: defaultBranch}, err
 		}
 		if cfg != nil {
-			return AgentHookSettings{RepoAgentHookConfig: cfg.AgentHook, Ref: defaultBranch}, nil
+			return AgentHookReviewFlow{
+				Text:                   strings.TrimSpace(cfg.AgentHook.ReviewFlow),
+				Ref:                    defaultBranch,
+				ActOnFirstFailedReview: cfg.AgentHook.ActOnFirstFailedReview,
+			}, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return AgentHookSettings{}, err
+		return AgentHookReviewFlow{}, err
 	}
 	cfg, err := LoadRepoConfig(repoPath)
 	if err != nil || cfg == nil {
-		return AgentHookSettings{}, err
+		return AgentHookReviewFlow{}, err
 	}
-	return AgentHookSettings{RepoAgentHookConfig: cfg.AgentHook}, nil
-}
-
-// LoadAgentHookReviewFlow loads agent_hook.review_flow the way
-// LoadAgentHookSettings loads the table.
-func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookReviewFlow, error) {
-	s, err := LoadAgentHookSettings(ctx, repoPath)
-	return AgentHookReviewFlow{Text: strings.TrimSpace(s.ReviewFlow), Ref: s.Ref}, err
+	return AgentHookReviewFlow{
+		Text:                   strings.TrimSpace(cfg.AgentHook.ReviewFlow),
+		ActOnFirstFailedReview: cfg.AgentHook.ActOnFirstFailedReview,
+	}, nil
 }
 
 // AgentHookActsOnFirstFailedReview reports whether the repository asks the hook
@@ -63,6 +52,6 @@ func LoadAgentHookReviewFlow(ctx context.Context, repoPath string) (AgentHookRev
 // once, so a review is queued for the hook to wait on. A settings load error
 // reports false and leaves the user's batching in place.
 func AgentHookActsOnFirstFailedReview(repoPath string) bool {
-	s, err := LoadAgentHookSettings(context.Background(), repoPath)
-	return err == nil && s.ActOnFirstFailedReview
+	flow, err := LoadAgentHookReviewFlow(context.Background(), repoPath)
+	return err == nil && flow.ActOnFirstFailedReview
 }

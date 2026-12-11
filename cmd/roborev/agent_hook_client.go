@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -166,8 +167,12 @@ func agentHookRequestTimeout(ctx context.Context, req agenthook.Request) time.Du
 		req.FailedReviewThreshold <= 0 {
 		return agentHookDefaultTimeout
 	}
-	settings, err := config.LoadAgentHookSettings(ctx, req.Event.CWD)
-	if err != nil || !settings.ActOnFirstFailedReview {
+	root, err := git.GetRepoRootCtx(ctx, req.Event.CWD)
+	if err != nil {
+		return agentHookDefaultTimeout
+	}
+	flow, err := config.LoadAgentHookReviewFlow(ctx, root)
+	if err != nil || !flow.ActOnFirstFailedReview {
 		return agentHookDefaultTimeout
 	}
 	return agenthook.ReviewWaitLimit + 15*time.Second

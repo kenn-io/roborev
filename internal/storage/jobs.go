@@ -2181,6 +2181,8 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type listJobsOptions struct {
 	gitRef             string
+	gitRefsOrRanges    bool
+	gitRefs            []string
 	search             string
 	branch             string
 	branchEmpty        bool
@@ -2189,7 +2191,6 @@ type listJobsOptions struct {
 	closedJobColumn    bool
 	includeTotals      bool
 	openFailedReviews  bool
-	statuses           []JobStatus
 	jobType            string
 	excludeJobType     string
 	analysisType       string
@@ -2205,7 +2206,6 @@ type listJobsOptions struct {
 	panelRun           uuid.UUID
 	excludePanelRole   string
 	omitPrompt         bool
-	omitAllPrompts     bool
 	includeFindings    bool
 	failedReviewsSince *time.Time
 	failedReviewsAsOf  time.Time
@@ -2218,7 +2218,7 @@ func (o listJobsOptions) selective(statusFilter, repoFilter string) bool {
 	// range in enqueue order, so closed pages need the closed-position index.
 	// Done status does not narrow closed reviews, which belong to done jobs.
 	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.repoPaths) == 1 || len(o.repoIDs) == 1 ||
-		(o.branch != "" && !o.branchEmpty && !o.branchIncludeEmpty) || o.gitRef != "" || o.panelRun != uuid.Nil()
+		(o.branch != "" && !o.branchEmpty && !o.branchIncludeEmpty) || o.gitRef != "" || o.gitRefsOrRanges || o.panelRun != uuid.Nil()
 }
 
 // WithFailedReviewsInWindow selects completed review, range, dirty, or
@@ -2235,6 +2235,20 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
 	return func(o *listJobsOptions) { o.gitRef = ref }
+}
+
+// WithGitRefsOrRanges selects jobs whose git ref is one of refs or a range
+// ref (a..b or a...b), in any status. Empty refs are skipped; with no refs it
+// matches range refs only.
+func WithGitRefsOrRanges(refs ...string) ListJobsOption {
+	return func(o *listJobsOptions) {
+		o.gitRefsOrRanges = true
+		for _, ref := range refs {
+			if ref != "" {
+				o.gitRefs = append(o.gitRefs, ref)
+			}
+		}
+	}
 }
 
 // WithSearch matches jobs whose git ref, or the head of a range ref, starts
@@ -2318,12 +2332,6 @@ func WithOpenFailedReviews() ListJobsOption {
 	return func(o *listJobsOptions) { o.openFailedReviews = true }
 }
 
-// WithStatuses selects jobs in any of the given statuses in one read, so a job
-// that moves between them while the listing runs is not missed.
-func WithStatuses(statuses ...JobStatus) ListJobsOption {
-	return func(o *listJobsOptions) { o.statuses = statuses }
-}
-
 // WithoutPrompt selects an empty string in place of the prompt column for
 // terminal jobs so metadata-only listings never read their stored prompts.
 // Prompts embed full diffs, so on repos with a long review history hydrating
@@ -2332,11 +2340,6 @@ func WithStatuses(statuses ...JobStatus) ListJobsOption {
 // the TUI prompt view renders it straight from list rows.
 func WithoutPrompt() ListJobsOption {
 	return func(o *listJobsOptions) { o.omitPrompt = true }
-}
-
-// WithoutAnyPrompt omits prompts for jobs in every status.
-func WithoutAnyPrompt() ListJobsOption {
-	return func(o *listJobsOptions) { o.omitAllPrompts = true }
 }
 
 // WithJobTotals includes total jobs and distinct repositories in aggregate stats.
@@ -2467,14 +2470,6 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, statusColumn+" = ?")
 		args = append(args, statusFilter)
 	}
-	if len(o.statuses) > 0 {
-		placeholders := make([]string, len(o.statuses))
-		for i, status := range o.statuses {
-			placeholders[i] = "?"
-			args = append(args, string(status))
-		}
-		conditions = append(conditions, "j.status IN ("+strings.Join(placeholders, ",")+")")
-	}
 	if o.failedReviewsSince != nil {
 		// The indexed probe lets SQLite skip non-failing reviews before the full verdict check.
 		conditions = append(conditions,
@@ -2523,6 +2518,18 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
+	}
+	if o.gitRefsOrRanges {
+		clause := "j.git_ref LIKE '%..%'"
+		if len(o.gitRefs) > 0 {
+			placeholders := make([]string, len(o.gitRefs))
+			for i, ref := range o.gitRefs {
+				placeholders[i] = "?"
+				args = append(args, ref)
+			}
+			clause = "j.git_ref IN (" + strings.Join(placeholders, ",") + ") OR " + clause
+		}
+		conditions = append(conditions, "("+clause+")")
 	}
 	if o.search != "" {
 		escaped := escapeLike(o.search)
@@ -2662,9 +2669,7 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// large TEXT payload. Queued/running rows keep their prompt: the active
 	// set is small and the TUI prompt view reads it straight from list rows.
 	promptExpr := jobPromptExpr
-	if options.omitAllPrompts {
-		promptExpr = "''"
-	} else if options.omitPrompt {
+	if options.omitPrompt {
 		promptExpr = "CASE WHEN j.status IN ('queued', 'running') THEN " + jobPromptExpr + " ELSE '' END"
 	}
 	structuredOutputExpr := "''"

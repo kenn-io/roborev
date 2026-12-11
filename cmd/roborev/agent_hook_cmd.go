@@ -173,14 +173,6 @@ func runLocalAgentHook(agent kitagenthook.Agent, opts agenthook.Options, stdin i
 	return json.MarshalWrite(stdout, agenthook.BuildOutputWithFixGuidelines(input, resp, opts.FixGuidelines))
 }
 
-// setStopTimeout gives the Stop hook room for the review wait unless the user
-// set --timeout, which then applies to every hook.
-func setStopTimeout(cmd *cobra.Command, opts *agenthook.InstallOptions) {
-	if !cmd.Flags().Changed("timeout") {
-		opts.StopTimeout = agenthook.StopHookTimeout
-	}
-}
-
 func agentHookInstallCmd() *cobra.Command {
 	hookBinary := ""
 	opts := agenthook.InstallOptions{
@@ -195,7 +187,6 @@ func agentHookInstallCmd() *cobra.Command {
 			if hookBinary != "" && opts.Command != "" {
 				return fmt.Errorf("--binary and --command cannot be used together")
 			}
-			setStopTimeout(cmd, &opts)
 			if opts.Command == "" {
 				resolution, err := githook.ResolveRoborevPath(hookBinary)
 				if err != nil {
@@ -238,7 +229,6 @@ func agentHookDumpCmd() *cobra.Command {
 		Args:                  cobra.NoArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			setStopTimeout(cmd, &opts)
 			if opts.Command == "" {
 				resolution, err := githook.ResolveRoborevPath("")
 				if err != nil {

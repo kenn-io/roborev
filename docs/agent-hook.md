@@ -187,17 +187,20 @@ act_on_first_failed_review = true
 - Set it on the default branch to take effect. It is read like `review_flow`.
 - The failed-review threshold becomes 1 for the repository. A user threshold of
     0 stays disabled.
-- When the agent stops, the hook waits until Roborev finishes reviewing the
-    agent's own commits, up to 3 minutes. A review that fails to run, is
-    canceled, or outlasts the limit ends the wait, and the agent stops as it
-    does without the setting.
-- The repository reviews every commit at once, so it overrides
-    `post_commit_batch_size` and `post_commit_quiet_period`. The setting applies
-    from the next commit: a quiet-period review already waiting when it lands
-    still arrives after the agent stops.
+- When the agent stops, the hook waits, for at most 3 minutes, while reviews of
+    the agent's own commits are queued or running. Single-commit and range
+    reviews both count. A review that covers none of the agent's commits that
+    the checkout still has holds nothing.
+- The first review that fails to run or is canceled ends the wait, as does the
+    limit, and the agent stops as it does without the setting.
+- The repository reviews every commit at once, so the setting overrides
+    `post_commit_batch_size` and `post_commit_quiet_period` for it from its next
+    commit. An excluded branch or a paused repository still gets no review, so
+    nothing is waited on there. A quiet-period review already waiting when the
+    setting lands still arrives after the agent stops.
 - Reinstall hooks (`roborev agent-hook install`) to raise the Stop timeout to
-    210 seconds. A `--timeout` shorter than the wait ends the wait early; on
-    ZCode a hook timeout never drops below 30 seconds.
+    210 seconds. This covers every agent except Grok and ZCode, which keep their
+    Stop timeouts (10 and 30 seconds), so their wait ends at that timeout.
 - Repositories without the setting keep the user's thresholds, batching, and the
     hook's 5-second request.
 

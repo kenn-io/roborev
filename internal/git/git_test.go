@@ -3026,6 +3026,12 @@ func TestIsAncestor(t *testing.T) {
 	})
 }
 
+func TestLineageMatchRefTakesTheRangeEnd(t *testing.T) {
+	assert.Equal(t, "b", lineageMatchRef("a..b"))
+	assert.Equal(t, "b", lineageMatchRef("a...b"))
+	assert.Equal(t, "a", lineageMatchRef(" a "))
+}
+
 func TestRefMatchesBranchLineage(t *testing.T) {
 	t.Run("feature branch excludes trunk refs and includes feature refs", func(t *testing.T) {
 		repo := NewTestRepo(t)

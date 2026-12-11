@@ -302,25 +302,36 @@ func TestMCPHookRejectsUnusableDaemonURL(t *testing.T) {
 	}
 }
 
-func TestKitInstallOptionsGiveStopItsOwnTimeout(t *testing.T) {
-	stopTimeout := func(opts InstallOptions) (stop, tool time.Duration) {
-		kitOpts := kitInstallOptions(kitagenthook.AgentClaude, opts)
-		for _, hook := range kitOpts.Hooks {
-			if hook.Event == kitagenthook.EventStop {
-				stop = hook.Timeout
-			}
-			if hook.Event == kitagenthook.EventPreToolUse {
-				tool = hook.Timeout
-			}
+func TestKitProfilesRegisterStopWithTheReviewWaitTimeout(t *testing.T) {
+	for agent := range profileExecutables {
+		if agent == AgentGrok || agent == AgentZcode {
+			continue
 		}
-		return stop, tool
+		t.Run(string(agent), func(t *testing.T) {
+			for _, timeout := range []time.Duration{17 * time.Second, 5 * time.Second} {
+				planned, err := planNativeHooks(agent, InstallOptions{
+					Executable: "/opt/bin/roborev",
+					ConfigPath: filepath.Join(t.TempDir(), "hooks.json"),
+					Timeout:    timeout,
+				})
+				require.NoError(t, err)
+				unit := int64(time.Second)
+				if agent == kitagenthook.AgentGemini || agent == kitagenthook.AgentQwen {
+					unit = int64(time.Millisecond)
+				}
+				data := string(planned.Data)
+				assert.Contains(t, data, fmt.Sprint(int64(StopHookTimeout)/unit), "Stop gets the review wait timeout")
+				if timeout == 17*time.Second {
+					assert.Contains(t, data, fmt.Sprint(int64(timeout)/unit), "tool hooks keep the requested timeout")
+				}
+				for _, hook := range kitInstallOptions(agent, InstallOptions{Timeout: timeout}).Hooks {
+					want := timeout
+					if hook.Event == kitagenthook.EventStop {
+						want = StopHookTimeout
+					}
+					assert.Equal(t, want, hook.Timeout, hook.Event)
+				}
+			}
+		})
 	}
-
-	stop, tool := stopTimeout(InstallOptions{Timeout: 10 * time.Second, StopTimeout: StopHookTimeout})
-	assert.Equal(t, StopHookTimeout, stop)
-	assert.Equal(t, 10*time.Second, tool)
-
-	stop, tool = stopTimeout(InstallOptions{Timeout: 5 * time.Second})
-	assert.Equal(t, 5*time.Second, stop, "an explicit timeout applies to every hook")
-	assert.Equal(t, 5*time.Second, tool)
 }

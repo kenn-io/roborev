@@ -170,7 +170,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Only serious findings fail | `review_min_severity`, plus severity guidance in each rubric |
 | Passing reviews close themselves | `auto_close_passing_reviews = true` |
 | Reviewers that see the agent session and prompt behind a commit | `[session_context]` with `mode = "on"` in global config (default `off`; repos can only set `off`). Reads `Agent-Session:` commit lines, plus `[agentsview] url` when set. Session prompts go to the reviewer and are kept with the stored review prompt |
-| An agent acts on its first failed review in the same turn | `act_on_first_failed_review = true` under `[agent_hook]` in `.roborev.toml`; reinstall agent hooks to update their timeout |
+| An agent acts on its first failed review in the same turn | `act_on_first_failed_review = true` under `[agent_hook]` in `.roborev.toml`, set on the default branch; each commit is then reviewed at once, overriding `post_commit_batch_size` and `post_commit_quiet_period`; reinstall agent hooks to update their timeout |
 | An agent handling findings through the Agent Hook knows sources and edit boundaries | `review_flow` under `[agent_hook]` in `.roborev.toml`: a bare DOT `graph` or `digraph`. See <https://roborev.io/docs/agent-hook/#repository-review-flow> |
 | Reviewers that see the task a commit is for, from Kata | `[kata_context]` with `mode = "current"`; commits name their issue, such as `Closes: kata#abc4` |
 | Failed reviews and findings filed as Kata issues | A `[[hooks]]` entry with `event = "review.*"` and `type = "kata"`; add `findings = "comments"` (or `"summary"`) with `[integrations.kata] enabled = true` to publish one comment per finding so replies feed into later fixes and reviews |

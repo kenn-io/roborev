@@ -261,7 +261,7 @@ func TestAgentHookOpenFailedReviewBehindPassingHistory(t *testing.T) {
 	assert.Equal(t, int64(1), jobs[0].ID)
 }
 
-func TestAgentHookListPendingReviewJobs(t *testing.T) {
+func TestAgentHookListJobsForCommits(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	_, db, _ := newTestServer(t)
 	repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -271,22 +271,24 @@ func TestAgentHookListPendingReviewJobs(t *testing.T) {
 		require.NoError(t, err)
 		return job
 	}
-	queued := enqueue("aaa", "main")
-	running := enqueue("bbb", "main")
-	done := enqueue("ccc", "main")
-	enqueue("ddd", "other")
+	running := enqueue("aaa", "main")
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, running.ID)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, done.ID)
-	require.NoError(t, err)
+	canceled := enqueue("aaa", "")
+	require.NoError(t, db.CancelJob(canceled.ID))
+	twoDot := enqueue("base..aaa", "main")
+	enqueue("bbb", "main")
+	enqueue("aaa", "other")
+	enqueue("base..aaa", "other")
 
-	jobs, ok := (daemonAgentHookSource{db: db}).ListPendingReviewJobs(t.Context(), repo.RootPath, "main")
+	jobs, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(t.Context(), repo.RootPath, "main", []string{"aaa"})
 	require.True(t, ok)
 	var ids []int64
 	for _, job := range jobs {
 		ids = append(ids, job.ID)
 	}
-	assert.ElementsMatch(t, []int64{queued.ID, running.ID}, ids)
+	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, twoDot.ID}, ids,
+		"the session's commits in any status plus range refs, on its branch or unlabeled")
 }
 
 func TestAgentHookResolveTrackedRepoReadsActiveWorktreeSetting(t *testing.T) {

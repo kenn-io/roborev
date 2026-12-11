@@ -15,8 +15,10 @@ type ReviewSource interface {
 	ListOpenFailedReviewJobs(
 		ctx context.Context, repoRoot, branch string,
 	) ([]storage.ReviewJob, bool)
-	// ListPendingReviewJobs lists queued and running jobs in one read.
-	ListPendingReviewJobs(
-		ctx context.Context, repoRoot, branch string,
+	// ListJobsForCommits lists, in any status and in one read, the jobs that
+	// review one of shas and every range-shaped job of the repository and
+	// branch. Callers narrow the ranges to the commits they care about.
+	ListJobsForCommits(
+		ctx context.Context, repoRoot, branch string, shas []string,
 	) ([]storage.ReviewJob, bool)
 }

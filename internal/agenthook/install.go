@@ -2,7 +2,6 @@ package agenthook
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -42,9 +41,7 @@ type InstallOptions struct {
 	Command           string
 	ConfigPath        string
 	Timeout           time.Duration
-	// StopTimeout is the Stop hook's timeout; zero uses Timeout.
-	StopTimeout time.Duration
-	DryRun      bool
+	DryRun            bool
 	// StopForm registers ZCode's lifecycle-control hook form (Stop,
 	// PreToolUse, PostToolUse) instead of the scheduled-event form. ZCode
 	// does not dispatch those events on the versions tested; the switch
@@ -83,7 +80,7 @@ func RunInstall(opts InstallOptions, stdout io.Writer) error {
 		return err
 	}
 	opts.RoborevServerAddr = address
-	if opts.Timeout < 0 || opts.StopTimeout < 0 {
+	if opts.Timeout < 0 {
 		return fmt.Errorf("timeout must be >= 0")
 	}
 	explicit := strings.TrimSpace(opts.Agent) != "" && !strings.EqualFold(strings.TrimSpace(opts.Agent), "all")
@@ -117,7 +114,7 @@ func RunDump(opts InstallOptions, stdout io.Writer) error {
 	}
 	opts.RoborevServerAddr = address
 
-	if opts.Timeout < 0 || opts.StopTimeout < 0 {
+	if opts.Timeout < 0 {
 		return fmt.Errorf("timeout must be >= 0")
 	}
 	raw := strings.TrimSpace(opts.Agent)
@@ -341,7 +338,7 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 		Hooks: []kitagenthook.Hook{
 			{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
 			{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
-			{Event: kitagenthook.EventStop, Timeout: cmp.Or(opts.StopTimeout, opts.Timeout)},
+			{Event: kitagenthook.EventStop, Timeout: max(opts.Timeout, StopHookTimeout)},
 		},
 	}
 	if profile, ok := kitagenthook.LookupProfile(agent); ok && slices.Contains(profile.SupportedEvents, kitagenthook.EventPostToolUseFailure) {

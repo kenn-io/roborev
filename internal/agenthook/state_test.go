@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -28,18 +29,18 @@ import (
 )
 
 type fakeReviewSource struct {
-	resolve func(context.Context, string, string) (TrackedRepoResolution, bool)
-	list    func(context.Context, string, string) ([]storage.ReviewJob, bool)
-	pending func(context.Context, string, string) ([]storage.ReviewJob, bool)
+	resolve    func(context.Context, string, string) (TrackedRepoResolution, bool)
+	list       func(context.Context, string, string) ([]storage.ReviewJob, bool)
+	forCommits func(context.Context, string, string, []string) ([]storage.ReviewJob, bool)
 }
 
-func (f fakeReviewSource) ListPendingReviewJobs(
-	ctx context.Context, repoRoot, branch string,
+func (f fakeReviewSource) ListJobsForCommits(
+	ctx context.Context, repoRoot, branch string, shas []string,
 ) ([]storage.ReviewJob, bool) {
-	if f.pending == nil {
+	if f.forCommits == nil {
 		return nil, true
 	}
-	return f.pending(ctx, repoRoot, branch)
+	return f.forCommits(ctx, repoRoot, branch, shas)
 }
 
 func (f fakeReviewSource) ResolveTrackedRepo(
@@ -3499,15 +3500,20 @@ func TestDeferredRepositoryFlowUsesOriginatingWorktree(t *testing.T) {
 }
 
 // firstFailedReviewFixture drives Stop through a repository that asks to act
-// on its first failed review. Each pending-job read advances the fixture, so
+// on its first failed review. Each commit-job read advances the fixture, so
 // the tests need no real waiting beyond a short poll interval.
 type firstFailedReviewFixture struct {
 	repo  *gittest.Repo
 	store *StateStore
-	own   string
-	mu    sync.Mutex
-	polls int
-	// pendingFor decides each pending-job answer from its call number
+	// first, base, and own are three commits in order; the session owns own.
+	first, base, own string
+	mu               sync.Mutex
+	// failedRef is the ref of the failed review; empty means own.
+	failedRef string
+	// listFails makes the failed-review read report a failure.
+	listFails bool
+	polls     int
+	// pendingFor decides each commit-job answer from its call number
 	// (1-based); the failed review becomes visible once polls reaches
 	// failedAfter.
 	pendingFor  func(call int) []storage.ReviewJob
@@ -3517,8 +3523,10 @@ type firstFailedReviewFixture struct {
 func newFirstFailedReviewFixture(t *testing.T, act bool) *firstFailedReviewFixture {
 	t.Helper()
 	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "-b", "main"}, ConfigureUser: true, ResolvePath: true})
-	repo.CommitFile("main.go", "package main\n", "initial")
-	f := &firstFailedReviewFixture{repo: repo, own: repo.Head(), failedAfter: -1}
+	first := repo.CommitFile("main.go", "package main\n", "initial")
+	base := repo.CommitFile("base.go", "package main\n", "base")
+	own := repo.CommitFile("own.go", "package main\n", "own")
+	f := &firstFailedReviewFixture{repo: repo, first: first, base: base, own: own, failedAfter: -1}
 	f.store = &StateStore{
 		path:               filepath.Join(t.TempDir(), "state.json"),
 		sessions:           map[string]SessionState{"session-1": {OwnedCommits: map[string]bool{f.own: true}}},
@@ -3531,12 +3539,15 @@ func newFirstFailedReviewFixture(t *testing.T, act bool) *firstFailedReviewFixtu
 			list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
 				f.mu.Lock()
 				defer f.mu.Unlock()
+				if f.listFails {
+					return nil, false
+				}
 				if f.failedAfter >= 0 && f.polls >= f.failedAfter {
-					return []storage.ReviewJob{failedReviewJob(1, f.own)}, true
+					return []storage.ReviewJob{failedReviewJob(1, cmp.Or(f.failedRef, f.own))}, true
 				}
 				return nil, true
 			},
-			pending: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
+			forCommits: func(context.Context, string, string, []string) ([]storage.ReviewJob, bool) {
 				f.mu.Lock()
 				defer f.mu.Unlock()
 				f.polls++
@@ -3550,8 +3561,12 @@ func newFirstFailedReviewFixture(t *testing.T, act bool) *firstFailedReviewFixtu
 	return f
 }
 
+func reviewJob(id int64, ref string, status storage.JobStatus) storage.ReviewJob {
+	return storage.ReviewJob{ID: id, GitRef: ref, Status: status, Branch: "main"}
+}
+
 func (f *firstFailedReviewFixture) running(ref string) []storage.ReviewJob {
-	return []storage.ReviewJob{{ID: 2, GitRef: ref, Status: storage.JobStatusRunning, Branch: "main"}}
+	return []storage.ReviewJob{reviewJob(2, ref, storage.JobStatusRunning)}
 }
 
 func (f *firstFailedReviewFixture) stop(t *testing.T, failedThreshold int) Response {
@@ -3617,32 +3632,173 @@ func TestStopWaitEndsAtTheLimit(t *testing.T) {
 	})
 }
 
-func TestStopWaitEndsWhenReviewIsCanceled(t *testing.T) {
+func TestStopWaitEndsWhenAReviewIsCanceledBesideARunningOne(t *testing.T) {
 	f := newFirstFailedReviewFixture(t, true)
 	f.pendingFor = func(call int) []storage.ReviewJob {
-		if call <= 2 {
-			return f.running(f.own)
+		jobs := []storage.ReviewJob{
+			reviewJob(2, f.own, storage.JobStatusRunning),
+			reviewJob(3, f.own, storage.JobStatusRunning),
 		}
-		return nil
+		if call > 2 {
+			jobs[1].Status = storage.JobStatusCanceled
+		}
+		return jobs
 	}
 	resp := f.stop(t, 4)
 	assert.False(t, resp.Triggered)
-	assert.Equal(t, 3, f.pendingReads(), "the wait ends when the job leaves the queue")
+	assert.Equal(t, 3, f.pendingReads(), "the canceled review ends the wait while the other still runs")
 }
 
-func TestStopWaitEndsWhenFailedLookupErrors(t *testing.T) {
+func TestStopWaitEndsWhenAReviewFailsToRun(t *testing.T) {
 	f := newFirstFailedReviewFixture(t, true)
-	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
-	source := f.store.reviews.(fakeReviewSource)
-	source.list = func(context.Context, string, string) ([]storage.ReviewJob, bool) { return nil, false }
-	f.store.reviews = source
-	synctest.Test(t, func(t *testing.T) {
-		f.store.reviewWaitLimit = ReviewWaitLimit
-		f.store.reviewPollInterval = time.Second
-		resp := f.stop(t, 4)
-		assert.False(t, resp.Triggered)
-		assert.Zero(t, f.pendingReads(), "a failed lookup ends the wait")
-	})
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call > 1 {
+			return []storage.ReviewJob{reviewJob(2, f.own, storage.JobStatusFailed)}
+		}
+		return f.running(f.own)
+	}
+	assert.False(t, f.stop(t, 4).Triggered)
+	assert.Equal(t, 2, f.pendingReads())
+}
+
+func TestStopWaitIgnoresReviewsThatEndedBeforeStop(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		jobs := []storage.ReviewJob{
+			reviewJob(1, f.own, storage.JobStatusCanceled),
+			reviewJob(2, f.own, storage.JobStatusRunning),
+		}
+		if call > 2 {
+			jobs[1].Status = storage.JobStatusDone
+		}
+		return jobs
+	}
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered)
+	assert.Equal(t, 3, f.pendingReads(), "an earlier canceled attempt does not end the wait")
+}
+
+func TestStopWaitEndsWhenALookupFails(t *testing.T) {
+	failedRead := newFirstFailedReviewFixture(t, true)
+	failedRead.pendingFor = func(int) []storage.ReviewJob { return failedRead.running(failedRead.own) }
+	failedRead.listFails = true
+	assert.False(t, failedRead.stop(t, 4).Triggered)
+	assert.Zero(t, failedRead.pendingReads(), "a failed review read ends the wait")
+
+	commitRead := newFirstFailedReviewFixture(t, true)
+	source := commitRead.store.reviews.(fakeReviewSource)
+	source.forCommits = func(context.Context, string, string, []string) ([]storage.ReviewJob, bool) {
+		commitRead.mu.Lock()
+		defer commitRead.mu.Unlock()
+		commitRead.polls++
+		return nil, false
+	}
+	commitRead.store.reviews = source
+	assert.False(t, commitRead.stop(t, 4).Triggered)
+	assert.Equal(t, 1, commitRead.pendingReads(), "a failed commit read ends the wait")
+}
+
+func TestStopWaitsOnRangeReviewsOfOwnedCommits(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	twoDot := f.base + ".." + f.own
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call <= 2 {
+			return f.running(twoDot)
+		}
+		return nil
+	}
+	assert.False(t, f.stop(t, 4).Triggered)
+	assert.Equal(t, 3, f.pendingReads())
+
+	failing := newFirstFailedReviewFixture(t, true)
+	failing.pendingFor = func(int) []storage.ReviewJob { return failing.running(failing.base + ".." + failing.own) }
+	failing.failedAfter = 2
+	resp := failing.stop(t, 4)
+	assert.True(t, resp.Triggered, "a range failure is handed back")
+	assert.Equal(t, 2, failing.pendingReads())
+
+	unrelated := newFirstFailedReviewFixture(t, true)
+	unrelated.pendingFor = func(int) []storage.ReviewJob {
+		return unrelated.running(unrelated.first + ".." + unrelated.base)
+	}
+	assert.False(t, unrelated.stop(t, 4).Triggered)
+	assert.Equal(t, 1, unrelated.pendingReads(), "a range with no owned commit holds nothing")
+}
+
+func TestStopWaitSkipsAbandonedOwnedCommits(t *testing.T) {
+	setup := func(t *testing.T, detach bool) (*firstFailedReviewFixture, string) {
+		f := newFirstFailedReviewFixture(t, true)
+		f.repo.Checkout("-b", "side", f.base)
+		gone := f.repo.CommitFile("gone.go", "package main\n", "abandoned")
+		f.repo.Checkout("main")
+		if detach {
+			f.repo.Run("checkout", "--detach", f.own)
+		}
+		f.store.sessions["session-1"] = SessionState{OwnedCommits: map[string]bool{f.own: true, gone: true}}
+		return f, gone
+	}
+	for _, detach := range []bool{false, true} {
+		t.Run(map[bool]string{false: "attached", true: "detached"}[detach], func(t *testing.T) {
+			f, gone := setup(t, detach)
+			f.pendingFor = func(int) []storage.ReviewJob { return f.running(gone) }
+			assert.False(t, f.stop(t, 4).Triggered)
+			assert.Equal(t, 1, f.pendingReads(), "a review of an abandoned commit holds nothing")
+
+			f, gone = setup(t, detach)
+			f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.base + ".." + gone) }
+			assert.False(t, f.stop(t, 4).Triggered)
+			assert.Equal(t, 1, f.pendingReads(), "a two-dot range of abandoned commits holds nothing")
+
+			f, gone = setup(t, detach)
+			f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.first + "..." + gone) }
+			assert.False(t, f.stop(t, 4).Triggered)
+			assert.Equal(t, 1, f.pendingReads(), "a three-dot range of abandoned commits holds nothing")
+
+			f, gone = setup(t, detach)
+			f.pendingFor = func(call int) []storage.ReviewJob {
+				if call <= 2 {
+					return []storage.ReviewJob{
+						reviewJob(2, gone, storage.JobStatusRunning),
+						reviewJob(3, f.own, storage.JobStatusRunning),
+					}
+				}
+				return []storage.ReviewJob{reviewJob(2, gone, storage.JobStatusRunning)}
+			}
+			assert.False(t, f.stop(t, 4).Triggered)
+			assert.Equal(t, 3, f.pendingReads(), "only the live commit's review is waited on")
+		})
+	}
+}
+
+func TestStopWaitCountsThreeDotRangesThroughALiveCommit(t *testing.T) {
+	setup := func(t *testing.T) (*firstFailedReviewFixture, string) {
+		f := newFirstFailedReviewFixture(t, true)
+		f.repo.Checkout("-b", "side", f.base)
+		gone := f.repo.CommitFile("gone.go", "package main\n", "other side")
+		f.repo.Checkout("main")
+		f.repo.Run("checkout", "--detach", f.own)
+		return f, gone
+	}
+
+	// The live owned commit sits on the start side, and the end is not on HEAD.
+	f, gone := setup(t)
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call <= 2 {
+			return f.running(f.own + "..." + gone)
+		}
+		return nil
+	}
+	assert.False(t, f.stop(t, 4).Triggered)
+	assert.Equal(t, 3, f.pendingReads())
+
+	// A failed three-dot review whose end HEAD has is handed back.
+	f, gone = setup(t)
+	f.failedRef = gone + "..." + f.own
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.failedRef) }
+	f.failedAfter = 2
+	resp := f.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, 2, f.pendingReads())
 }
 
 func TestStopDoesNotWaitWhenUserDisabledFailedReviews(t *testing.T) {

@@ -43,11 +43,11 @@ func (s daemonAgentHookSource) ResolveTrackedRepo(
 			strings.TrimSpace(prompt.LoadGuidelines(ctx, resolved.RootPath)) == ""
 		if !resolved.ReviewGuidelinesMissing {
 			// Read from the active worktree, as the review flow is.
-			settings, err := config.LoadAgentHookSettings(ctx, path)
+			flow, err := config.LoadAgentHookReviewFlow(ctx, path)
 			if err != nil {
 				log.Printf("Agent hook settings for %s: %v", path, err)
 			} else {
-				resolved.ActOnFirstFailedReview = settings.ActOnFirstFailedReview
+				resolved.ActOnFirstFailedReview = flow.ActOnFirstFailedReview
 			}
 		}
 	}
@@ -119,12 +119,12 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 	return jobs, true
 }
 
-func (s daemonAgentHookSource) ListPendingReviewJobs(
-	_ context.Context, repoRoot, branch string,
+func (s daemonAgentHookSource) ListJobsForCommits(
+	_ context.Context, repoRoot, branch string, shas []string,
 ) ([]storage.ReviewJob, bool) {
 	opts := []storage.ListJobsOption{
-		storage.WithoutAnyPrompt(),
-		storage.WithStatuses(storage.JobStatusQueued, storage.JobStatusRunning),
+		storage.WithGitRefsOrRanges(shas...),
+		storage.WithoutPrompt(),
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 	}
 	if branch != "" {
@@ -134,7 +134,7 @@ func (s daemonAgentHookSource) ListPendingReviewJobs(
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError("agent-hook", fmt.Sprintf(
-				"list pending review jobs for %q branch %q: %v", repoRoot, branch, err), 0)
+				"list review jobs for commits in %q branch %q: %v", repoRoot, branch, err), 0)
 		}
 		return nil, false
 	}

@@ -88,7 +88,7 @@ func TestAgentHookFlowSaveAndKey(t *testing.T) {
 	assert.Equal(t, "digraph { a -> b }", value)
 }
 
-func TestLoadAgentHookSettings(t *testing.T) {
+func TestLoadAgentHookReviewFlowReadsFirstFailedReviewSetting(t *testing.T) {
 	const on = "[agent_hook]\nact_on_first_failed_review = true\n"
 	for _, tc := range []struct {
 		name, committed, working string
@@ -103,22 +103,13 @@ func TestLoadAgentHookSettings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newAgentHookConfigRepo(t, tc.committed, tc.working)
 
-			settings, err := LoadAgentHookSettings(t.Context(), dir)
+			flow, err := LoadAgentHookReviewFlow(t.Context(), dir)
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, settings.ActOnFirstFailedReview)
-			assert.Equal(t, tc.wantRef, settings.Ref)
+			assert.Equal(t, tc.want, flow.ActOnFirstFailedReview)
+			assert.Equal(t, tc.wantRef, flow.Ref)
+			assert.Equal(t, tc.want, AgentHookActsOnFirstFailedReview(dir))
 		})
 	}
-}
-
-func TestLoadAgentHookSettingsFromSubdirectory(t *testing.T) {
-	dir := newAgentHookConfigRepo(t, "[agent_hook]\nact_on_first_failed_review = true\n", "")
-	sub := filepath.Join(dir, "pkg", "deep")
-	require.NoError(t, os.MkdirAll(sub, 0o755))
-
-	settings, err := LoadAgentHookSettings(t.Context(), sub)
-	require.NoError(t, err)
-	assert.True(t, settings.ActOnFirstFailedReview)
 }
 
 func TestFirstFailedReviewSettingReviewsEveryCommitAtOnce(t *testing.T) {
@@ -131,6 +122,17 @@ func TestFirstFailedReviewSettingReviewsEveryCommitAtOnce(t *testing.T) {
 	quiet, err := ResolvePostCommitQuietPeriod(dir)
 	require.NoError(t, err)
 	assert.Zero(t, quiet)
+
+	quietOnly := newAgentHookConfigRepo(t, "post_commit_quiet_period = \"5m\"\n[agent_hook]\nact_on_first_failed_review = true\n", "")
+	size, err = ResolvePostCommitBatchSizeWithError(quietOnly)
+	require.NoError(t, err)
+	assert.Equal(t, 1, size)
+	quiet, err = ResolvePostCommitQuietPeriod(quietOnly)
+	require.NoError(t, err)
+	assert.Zero(t, quiet)
+
+	broken := newAgentHookConfigRepo(t, "post_commit_batch_size = 4\n[agent_hook\n", "")
+	assert.False(t, AgentHookActsOnFirstFailedReview(broken), "a load error keeps the user's batching")
 
 	plain := newAgentHookConfigRepo(t, batching, "")
 	size, err = ResolvePostCommitBatchSizeWithError(plain)

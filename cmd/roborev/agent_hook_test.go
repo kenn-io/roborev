@@ -863,30 +863,3 @@ func TestAgentHookRequestTimeout(t *testing.T) {
 	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "Stop", 0), "a user threshold of 0 never waits")
 	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "PostToolUse", 4))
 }
-
-func TestAgentHookInstallAndDumpHonorExplicitTimeout(t *testing.T) {
-	dump := func(args ...string) string {
-		cmd := agentHookDumpCmd()
-		var out bytes.Buffer
-		cmd.SetOut(&out)
-		cmd.SetArgs(append([]string{
-			"--agent", "grok", "--command", "/opt/bin/roborev agent-hook run --agent grok",
-			"--config", filepath.Join(t.TempDir(), "hooks.json"),
-		}, args...))
-		require.NoError(t, cmd.Execute())
-		return out.String()
-	}
-	stopSeconds := func(out string) int {
-		var doc struct {
-			Hooks map[string][]struct {
-				Hooks []struct {
-					Timeout int `json:"timeout"`
-				} `json:"hooks"`
-			} `json:"hooks"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out), &doc))
-		return doc.Hooks["Stop"][0].Hooks[0].Timeout
-	}
-	assert.Equal(t, int(agenthook.StopHookTimeout.Seconds()), stopSeconds(dump()))
-	assert.Equal(t, 5, stopSeconds(dump("--timeout", "5s")))
-}

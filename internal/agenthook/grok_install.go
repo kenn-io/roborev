@@ -2,7 +2,6 @@ package agenthook
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -59,7 +58,7 @@ func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err := appendHookEntries(hooks, path, "Grok Build", command, opts.Timeout, []hookSpec{
 		{event: "PreToolUse", matcher: GrokShellMatcher},
 		{event: "PostToolUse", matcher: GrokShellMatcher},
-		{event: "Stop", timeout: cmp.Or(opts.StopTimeout, opts.Timeout)},
+		{event: "Stop"},
 	}); err != nil {
 		return kitagenthook.Result{}, err
 	}
@@ -75,13 +74,11 @@ func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
 type hookSpec struct {
 	event   string
 	matcher string
-	// timeout overrides the call's timeout for this event when set.
-	timeout time.Duration
 }
 
 func appendHookEntries(events map[string]any, path, display, command string, timeout time.Duration, specs []hookSpec) error {
+	seconds := int(timeout / time.Second)
 	for _, spec := range specs {
-		seconds := int(cmp.Or(spec.timeout, timeout) / time.Second)
 		handler := map[string]any{"type": "command", "command": command}
 		if seconds > 0 {
 			handler["timeout"] = seconds

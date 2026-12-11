@@ -1704,14 +1704,6 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 	assert.Equal("running prompt", byID[runningJob.ID].Prompt, "running jobs keep the prompt")
 	assert.Equal("queued prompt", byID[queuedJob.ID].Prompt, "queued jobs keep the prompt")
 	assert.Equal("done-ref", byID[doneJob.ID].GitRef, "other fields still hydrated")
-
-	withoutAnyPrompt, err := db.ListJobs("", repo.RootPath, 0, 0, WithoutAnyPrompt())
-	require.NoError(t, err)
-	require.Len(t, withoutAnyPrompt, 3)
-	for _, job := range withoutAnyPrompt {
-		assert.Empty(job.Prompt, "metadata-only listing omits prompts in every status")
-		assert.NotEmpty(job.GitRef)
-	}
 }
 
 func TestListJobsDoesNotParseMarkdownWhenVerdictBoolNull(t *testing.T) {
@@ -1848,11 +1840,11 @@ func TestListJobsClosedPagePlans(t *testing.T) {
 	}
 }
 
-func TestListJobsWithStatuses(t *testing.T) {
+func TestListJobsWithGitRefsOrRanges(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	defer db.Close()
-	repo := createRepo(t, db, "/tmp/with-statuses-repo")
+	repo := createRepo(t, db, "/tmp/git-refs-or-ranges-repo")
 	enqueue := func(ref string) *ReviewJob {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
 		require.NoError(t, err)
@@ -1868,26 +1860,23 @@ func TestListJobsWithStatuses(t *testing.T) {
 		return out
 	}
 
-	doneJob := enqueue("done-ref")
-	claimJob(t, db, "worker-1")
-	require.NoError(t, completeReviewFixture(db, doneJob.ID, "test", "prompt", "No issues found."))
-	failedJob := enqueue("failed-ref")
-	claimed := claimJob(t, db, "worker-1")
-	require.Equal(t, failedJob.ID, claimed.ID)
-	_, err := db.FailJob(failedJob.ID, "worker-1", "agent error")
-	require.NoError(t, err)
-	canceledJob := enqueue("canceled-ref")
-	require.NoError(t, db.CancelJob(canceledJob.ID))
-	runningJob := enqueue("running-ref")
-	claimJob(t, db, "worker-1")
-	queuedJob := enqueue("queued-ref")
+	owned := enqueue("aaa")
+	enqueue("bbb")
+	twoDot := enqueue("base..aaa")
+	threeDot := enqueue("aaa...other")
+	canceled := enqueue("aaa")
+	require.NoError(t, db.CancelJob(canceled.ID))
 
-	pending := WithStatuses(JobStatusQueued, JobStatusRunning)
-	assert.ElementsMatch(t, []int64{runningJob.ID, queuedJob.ID}, ids(pending))
-
-	// A retry moves a running job back to queued; one read still lists it.
-	retried, err := db.RetryJob(runningJob.ID, "", 3, 0)
-	require.NoError(t, err)
-	require.True(t, retried)
-	assert.ElementsMatch(t, []int64{runningJob.ID, queuedJob.ID}, ids(pending))
+	assert.ElementsMatch(t,
+		[]int64{owned.ID, twoDot.ID, threeDot.ID, canceled.ID},
+		ids(WithGitRefsOrRanges("aaa")),
+		"listed SHAs in any status and every range, and no other single commit")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges()),
+		"no refs matches range refs only")
+	assert.ElementsMatch(t,
+		[]int64{twoDot.ID, threeDot.ID},
+		ids(WithGitRefsOrRanges("")),
+		"an empty ref is skipped")
 }

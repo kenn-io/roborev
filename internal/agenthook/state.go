@@ -597,10 +597,17 @@ func effectiveFailedReviewThreshold(userValue int, scope hookScope) int {
 	return userValue
 }
 
-// waitForOwnedReviews blocks until the session has an unacknowledged failed
-// review or no review of its own commits is queued or running, or until the
-// wait limit, the source failing, or ctx ends.
+// waitForOwnedReviews holds Stop while reviews of the session's own commits,
+// single commits or ranges, are queued or running. It returns on an
+// unacknowledged owned failed review, on the first of those reviews to end
+// without finishing (failed, canceled, or skipped), once none is left, at the
+// wait limit, when a read fails, or when ctx ends.
 func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, owned map[string]bool, sessionID string) {
+	live := liveOwnedCommits(scope.TrackedRepoRoot, scope.Head, owned)
+	if len(live) == 0 || s.reviews == nil || scope.TrackedRepoRoot == "" {
+		return
+	}
+	shas := slices.Sorted(maps.Keys(live))
 	limit, poll := s.reviewWaitLimit, s.reviewPollInterval
 	if limit <= 0 {
 		limit = ReviewWaitLimit
@@ -612,6 +619,7 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 	defer deadline.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
+	var baseline map[int64]bool
 	for {
 		failed, ok := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
 		if !ok {
@@ -622,7 +630,38 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 		lineageKey := ensureLineageKey(&st, scope)
 		actionable := unacknowledgedReviewIDs(st, lineageKey, failed)
 		s.mu.Unlock()
-		if len(actionable) > 0 || !s.ownedReviewComing(ctx, scope, owned) {
+		if len(actionable) > 0 {
+			return
+		}
+		jobs, ok := s.reviews.ListJobsForCommits(ctx, scope.TrackedRepoRoot, scope.Branch, shas)
+		if !ok {
+			return
+		}
+		current := map[int64]storage.JobStatus{}
+		for _, job := range ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live) {
+			if countsAsFailedReview(job) {
+				current[job.ID] = job.Status
+			}
+		}
+		if baseline == nil {
+			baseline = map[int64]bool{}
+			for id, status := range current {
+				if status == storage.JobStatusQueued || status == storage.JobStatusRunning {
+					baseline[id] = true
+				}
+			}
+		}
+		for id := range baseline {
+			// A job the listing no longer returns has no status and leaves.
+			switch current[id] {
+			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+				return
+			case storage.JobStatusQueued, storage.JobStatusRunning:
+				continue
+			}
+			delete(baseline, id)
+		}
+		if len(baseline) == 0 {
 			return
 		}
 		select {
@@ -635,14 +674,38 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 	}
 }
 
-// ownedReviewComing reports whether a review of the session's own commits is
-// queued or running.
-func (s *StateStore) ownedReviewComing(ctx context.Context, scope hookScope, owned map[string]bool) bool {
-	if s.reviews == nil || scope.TrackedRepoRoot == "" {
-		return false
+// liveOwnedCommits keeps the owned commits that head still has.
+func liveOwnedCommits(repoRoot, head string, owned map[string]bool) map[string]bool {
+	live := map[string]bool{}
+	for sha, isOwned := range owned {
+		if isOwned && refReachableFromHead(repoRoot, sha, head) {
+			live[sha] = true
+		}
 	}
-	jobs, ok := s.reviews.ListPendingReviewJobs(ctx, scope.TrackedRepoRoot, scope.Branch)
-	return ok && len(filterFailedReviewJobs(ctx, scope.TrackedRepoRoot, scope.Branch, scope.Head, jobs, owned)) > 0
+	return live
+}
+
+// ownedLiveJobs keeps the jobs that review a commit in live, alone or inside a
+// range. live comes from liveOwnedCommits, so a review of a commit the
+// checkout has dropped holds nothing.
+func ownedLiveJobs(ctx context.Context, repoRoot string, jobs []storage.ReviewJob, live map[string]bool) []storage.ReviewJob {
+	if len(live) == 0 {
+		return nil
+	}
+	var rangeRefs []string
+	for _, job := range jobs {
+		if roborevgit.IsRange(job.GitRef) {
+			rangeRefs = append(rangeRefs, job.GitRef)
+		}
+	}
+	ranges := ownedRanges(ctx, repoRoot, rangeRefs, live)
+	kept := make([]storage.ReviewJob, 0, len(jobs))
+	for _, job := range jobs {
+		if live[job.GitRef] || ranges[job.GitRef] {
+			kept = append(kept, job)
+		}
+	}
+	return kept
 }
 
 func (s *StateStore) recordPreToolUse(ctx context.Context, req Request) (Response, error) {

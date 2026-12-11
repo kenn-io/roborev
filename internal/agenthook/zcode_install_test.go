@@ -232,22 +232,3 @@ func TestRunInstallZcodeScopesPluginDirectoryToConfig(t *testing.T) {
 	assert.Contains(string(secondHooks), "/opt/second/roborev")
 	assert.NotEqual(zcodePluginRoot(first), zcodePluginRoot(second))
 }
-
-func TestZcodeStopHookTimeout(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	plan := func(opts InstallOptions) map[string]float64 {
-		opts.Agent, opts.Executable = "zcode", "/opt/bin/roborev"
-		planned, err := planZcodePlugin(opts, configPath)
-		require.NoError(t, err)
-		return installedTimeouts(t, planned.hooks)
-	}
-
-	timeouts := plan(InstallOptions{Timeout: 10 * time.Second, StopTimeout: StopHookTimeout})
-	assert.InDelta(t, StopHookTimeout.Seconds(), timeouts["Stop"], 0.001)
-	assert.InDelta(t, 30, timeouts["UserPromptSubmit"], 0.001, "other hooks keep the 30 second floor")
-
-	timeouts = plan(InstallOptions{Timeout: 5 * time.Second})
-	for event, seconds := range timeouts {
-		assert.InDelta(t, 30, seconds, 0.001, event)
-	}
-}
