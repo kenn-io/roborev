@@ -20,6 +20,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
 	"github.com/muesli/termenv"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/tui/helplayout"
@@ -777,13 +778,15 @@ func isConnectionError(err error) bool {
 }
 
 // newClipboard returns the appropriate ClipboardWriter for the current environment.
-// When running over SSH (detected via SSH_TTY, SSH_CLIENT, or SSH_CONNECTION env vars),
-// it returns an osc52Clipboard that writes clipboard data through OSC52 terminal escape
-// sequences — this works without X11 forwarding and is supported by all modern terminals.
-// Otherwise, it falls back to realClipboard which uses the local system clipboard tools.
+// Over SSH (SSH_TTY, SSH_CLIENT, or SSH_CONNECTION set), or when no local
+// clipboard tool is installed, it returns an osc52Clipboard that sends the text
+// through the terminal with an OSC52 escape sequence. It writes to stdout, the
+// stream the TUI draws on, so a redirected stderr never receives the text.
+// Otherwise it returns realClipboard, which uses the local clipboard tool.
 func newClipboard() ClipboardWriter {
-	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_CONNECTION") != "" {
-		return &osc52Clipboard{output: os.Stderr}
+	if os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_CONNECTION") != "" ||
+		clipboard.Unsupported {
+		return &osc52Clipboard{output: os.Stdout}
 	}
 	return &realClipboard{}
 }

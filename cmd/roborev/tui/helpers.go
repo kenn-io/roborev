@@ -118,7 +118,7 @@ func (m model) flashOnScreen() bool {
 	case m.currentView == viewReview:
 		return m.currentReview != nil
 	case m.currentView == viewQueue:
-		return !m.queueCompact()
+		return true
 	}
 	return false
 }

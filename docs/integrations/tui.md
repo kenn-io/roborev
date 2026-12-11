@@ -246,8 +246,8 @@ changing the config.
 
 Press `D` in the queue view to toggle distraction-free mode. This hides the
 status line, table header, scroll indicator, and help footer, leaving only the
-title and the job list. Useful for focusing on reviews when screen space is
-limited.
+title and the job list. Status messages, such as "Copied to clipboard", briefly
+replace the title. Useful for focusing on reviews when screen space is limited.
 
 The same compact layout activates automatically when the terminal height is
 below 15 rows.
@@ -415,6 +415,12 @@ A "Copied to clipboard" message confirms the action. The primary use case is
 pasting the review into an AI coding agent session (like Claude Code) to address
 the findings. Other uses include sharing with teammates, pasting into issue
 trackers, or including in PR descriptions.
+
+On Linux without a clipboard tool, and over SSH, `y` sends the review to your
+terminal's clipboard instead, and "Sent to terminal clipboard" confirms it. Some
+terminals, GNU screen, and tmux by default may not pass this request through, so
+paste can keep the old clipboard content. If that happens, install
+`wl-clipboard` on Wayland or `xclip` on X11, then reopen the TUI.
 
 ## Viewing Commit Messages
 

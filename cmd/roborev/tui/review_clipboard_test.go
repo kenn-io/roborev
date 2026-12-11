@@ -2,11 +2,16 @@ package tui
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/atotto/clipboard"
+	osc52 "github.com/aymanbagabas/go-osc52/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -53,6 +58,7 @@ func TestTUIYankCopyFromReviewView(t *testing.T) {
 func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.clipboard = &mockClipboard{}
 	m.currentView = viewReview
 	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
 	m.width = 80
@@ -95,30 +101,80 @@ func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
 	assert.Contains(output, "Copy failed: clipboard not available")
 }
 
-func TestTUIYankCopyShowsFriendlyMessageWhenNoClipboardTool(t *testing.T) {
+func TestTUIYankSendsReviewToTerminalClipboard(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
+	var buf bytes.Buffer
 	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.clipboard = &osc52Clipboard{output: &buf}
+	m.currentView = viewReview
+	m.width = 80
+	m.height = 24
+	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("terminal copy"))
+
+	m, cmd := pressKey(m, 'y')
+	require.NotNil(t, cmd)
+	m, _ = updateModel(t, m, cmd())
+
+	want := osc52.New("Review #1\n\nterminal copy").String()
+	assert.Equal(want, buf.String())
+	assert.Equal("Sent to terminal clipboard", m.flashMessage)
+	assert.Contains(m.renderReviewView(), "Sent to terminal clipboard")
+}
+
+func TestTUIYankFromQueueSendsSelectedReviewToTerminalClipboard(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	responses := []storage.Response{{
+		ID: 1, Responder: "dev", Response: "Looks intended",
+		CreatedAt: time.Date(2025, 3, 10, 9, 0, 0, 0, time.UTC),
+	}}
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		jobID := r.URL.Query().Get("job_id")
+		switch r.URL.Path {
+		case "/api/review":
+			id, _ := strconv.ParseInt(jobID, 10, 64)
+			out := "Review for job " + jobID
+			json.NewEncoder(w).Encode(storage.Review{
+				VerdictBool: testutil.ReviewFixtureVerdict(out), ID: id, JobID: id, Agent: "test", Output: out,
+			})
+		case "/api/comments":
+			var rs []storage.Response
+			if jobID == "2" {
+				rs = responses
+			}
+			json.NewEncoder(w).Encode(map[string]any{"responses": rs})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var buf bytes.Buffer
+	m.clipboard = &osc52Clipboard{output: &buf}
 	m.currentView = viewQueue
 	m.width = 80
 	m.height = 24
 	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRef("abc123"), withAgent("test"), withStatus(storage.JobStatusDone)),
+		makeJob(1, withAgent("test")),
+		makeJob(2, withAgent("test")),
+		makeJob(3, withAgent("test")),
 	}
+	m.selectedIdx, m.selectedJobID = 1, 2
 
-	atottoErr := fmt.Errorf("No clipboard utilities available. Please install xsel, xclip, wl-clipboard or Termux:API add-on for termux-clipboard-get/set.")
-	m, _ = updateModel(t, m, clipboardResultMsg{err: atottoErr, view: viewQueue})
+	m, cmd := pressKey(m, 'y')
+	require.NotNil(t, cmd)
+	m, _ = updateModel(t, m, cmd())
 
-	assert.True(m.flashWarning)
-	assert.Equal("Copy failed: install xclip, wl-clipboard, or xsel", m.flashMessage)
-
-	output := m.renderQueueView()
-	assert.Contains(output, "Copy failed: install xclip, wl-clipboard, or xsel")
+	review := &storage.Review{ID: 2, JobID: 2, Output: "Review for job 2", Job: &m.jobs[1]}
+	want := osc52.New(formatClipboardContent(review, responses)).String()
+	assert.Equal(want, buf.String())
+	assert.Equal("Sent to terminal clipboard", m.flashMessage)
+	assert.Contains(m.renderQueueView(), "Sent to terminal clipboard")
 }
 
 func TestTUIYankFlashViewNotAffectedByViewChange(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.clipboard = &mockClipboard{}
 	m.currentView = viewQueue
 	m.width = 80
 	m.height = 24
@@ -569,11 +625,32 @@ func TestOSC52ClipboardEmptyText(t *testing.T) {
 	assert.Contains(t, buf.String(), "\x1b]52;")
 }
 
-func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest // t.Setenv of SSH_TTY, SSH_CLIENT and SSH_CONNECTION
+// setClipboardUnsupported sets atotto's package-level flag for one test.
+// Callers must not run in parallel.
+func setClipboardUnsupported(t *testing.T, v bool) {
+	t.Helper()
+	old := clipboard.Unsupported
+	clipboard.Unsupported = v
+	t.Cleanup(func() { clipboard.Unsupported = old })
+}
+
+func TestNewClipboardUsesTerminalWithoutClipboardTool(t *testing.T) { //nolint:paralleltest // t.Setenv and clipboard.Unsupported are process-wide
+	for _, key := range []string{"SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"} {
+		t.Setenv(key, "")
+	}
+	setClipboardUnsupported(t, true)
+
+	cb, ok := newClipboard().(*osc52Clipboard)
+	require.True(t, ok, "with no clipboard tool, copy must go through the terminal")
+	assert.Same(t, os.Stdout, cb.output)
+}
+
+func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest // t.Setenv and clipboard.Unsupported are process-wide
 	tests := []struct {
-		name    string
-		envVars map[string]string
-		wantOSC bool
+		name        string
+		envVars     map[string]string
+		unsupported bool
+		wantOSC     bool
 	}{
 		{
 			name:    "SSH_TTY set",
@@ -591,7 +668,13 @@ func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest /
 			wantOSC: true,
 		},
 		{
-			name:    "no SSH env vars",
+			name:        "no clipboard tool",
+			envVars:     map[string]string{},
+			unsupported: true,
+			wantOSC:     true,
+		},
+		{
+			name:    "no SSH env vars, clipboard tool present",
 			envVars: map[string]string{},
 			wantOSC: false,
 		},
@@ -606,6 +689,7 @@ func TestNewClipboardReturnsOSC52OverSSH(t *testing.T) { //nolint:paralleltest /
 			for k, v := range tt.envVars {
 				t.Setenv(k, v)
 			}
+			setClipboardUnsupported(t, tt.unsupported)
 
 			cb := newClipboard()
 			_, isOSC52 := cb.(*osc52Clipboard)

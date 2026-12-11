@@ -199,7 +199,7 @@ func (m model) queueHelpLines() int {
 }
 
 // queueCompact returns true when chrome should be hidden
-// (status line, table header, scroll indicator, flash, help footer).
+// (status line, table header, scroll indicator, help footer).
 // Triggered automatically for short terminals or manually via distraction-free mode.
 func (m model) queueCompact() bool {
 	return m.height < 15 || m.distractionFree
@@ -539,7 +539,12 @@ func (m model) renderQueueView() string {
 	var b strings.Builder
 	compact := m.queueCompact()
 
-	b.WriteString(m.renderQueueTitle())
+	// Compact mode hides the status row, so a flash takes the title row.
+	if flash := m.renderFlash(viewQueue); compact && flash != "" {
+		b.WriteString(flash)
+	} else {
+		b.WriteString(m.renderQueueTitle())
+	}
 	b.WriteString("\x1b[K\n") // Clear to end of line
 
 	if !compact {

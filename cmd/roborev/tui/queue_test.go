@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -881,6 +882,64 @@ func TestTUIQueueCompactShowsPausedBadge(t *testing.T) {
 	out := stripANSI(m.renderQueueView())
 	assert.Contains(t, out, "[PAUSED]",
 		"compact mode hides the status area but must still surface a paused queue")
+}
+
+func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*model)
+	}{
+		{"short terminal", func(m *model) { m.height = 10 }},
+		{"distraction-free", func(m *model) { m.height = 40; m.distractionFree = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.clipboard = &osc52Clipboard{output: &bytes.Buffer{}}
+			m.currentView = viewQueue
+			m.width = 80
+			tc.set(&m)
+			require.True(t, m.queueCompact())
+
+			m, _ = updateModel(t, m, clipboardResultMsg{view: viewQueue})
+
+			first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+			assert.Contains(t, first, "Sent to terminal clipboard")
+			assert.True(t, m.flashOnScreen())
+		})
+	}
+}
+
+func TestTUIQueueCompactShowsFailureOverCrowdedTitle(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	m := newModel(localhostEndpoint, withExternalIODisabled())
+	m.currentView = viewQueue
+	m.width = 40
+	m.height = 10
+	m.status = storage.DaemonStatus{Version: "test", QueuePaused: true, ActiveSnoozes: []storage.AgentHookSnooze{{
+		RepoPath: "/repos/app", WorktreePath: "/worktrees/app", Branch: "feature",
+		SnoozedUntil: time.Now().Add(time.Hour),
+	}}}
+	m.activeRepoFilter = []string{"/repos/app"}
+	m.activeBranchFilter = "feature"
+	m.cwdRepoRoot, m.cwdWorktreePath, m.cwdBranch = "/repos/app", "/worktrees/app", "feature"
+	m.versionMismatch = true
+	m.daemonVersion = "other"
+	m.jobs = []storage.ReviewJob{makeJob(12, withAgent("test"))}
+	m.selectedIdx, m.selectedJobID = 0, 12
+	m.pendingReviewOpenJobID = 12
+	m.pendingReviewOpenOrigin = viewQueue
+	m.pendingReviewOpenSeq = m.reviewFetchSeq
+
+	m, _ = updateModel(t, m, reviewErrMsg{
+		jobID: 12, err: errors.New("boom"), gen: m.detailFollowGen, fetchSeq: m.reviewFetchSeq,
+	})
+
+	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
+	assert.True(strings.HasPrefix(first, "Could not open review for job #12"), "first line: %q", first)
+	assert.True(m.flashOnScreen())
 }
 
 func TestTUITogglePauseKeyFlipsBadgeOptimistically(t *testing.T) {
