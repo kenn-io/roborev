@@ -489,7 +489,7 @@ func TestInitNoDaemon(t *testing.T) {
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Not reviewing yet: the review agent (codex) can't run.",
-				"Once it can, your next commit or push reviews every commit since. Run 'roborev doctor' to see why.",
+				"Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.",
 			},
 			expectNot: []string{"Ready!", "Setup incomplete"},
 		},
@@ -501,7 +501,7 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				`Not reviewing yet: panel team: panel member "security": no agents available`,
-				"Once this is fixed, your next commit or push reviews every commit since. Run 'roborev doctor' to see why.",
+				"Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.",
 			},
 			expectNot: []string{"Ready!", "Setup incomplete"},
 		},

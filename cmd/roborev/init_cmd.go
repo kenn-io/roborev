@@ -139,10 +139,10 @@ func initCmd() *cobra.Command {
 				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
-				fmt.Println("Once it can, your next commit or push reviews every commit since. Run 'roborev doctor' to see why.")
+				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")
 			} else if registered.ReviewAgentProblem != "" {
 				fmt.Printf("Not reviewing yet: %s\n", registered.ReviewAgentProblem)
-				fmt.Println("Once this is fixed, your next commit or push reviews every commit since. Run 'roborev doctor' to see why.")
+				fmt.Println("Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.")
 			} else {
 				fmt.Println("Ready! Every commit will now be automatically reviewed.")
 			}
