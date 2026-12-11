@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -191,12 +190,6 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 	hooks, err := agenthook.KitInstallOptions(agent, opts)
 	if err != nil {
 		return nil, err
-	}
-	if approve && name == "codex" {
-		hooks.WorkspaceDir, err = os.Getwd()
-		if err != nil {
-			return nil, err
-		}
 	}
 	hookItem := agentsetup.Hooks(name, hooks)
 	if approve && name == "codex" {

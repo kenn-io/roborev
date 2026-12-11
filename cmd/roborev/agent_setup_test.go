@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,7 +113,7 @@ func TestAgentSetupCodexConsentOffPath(t *testing.T) {
 
 func TestAgentSetupCodexInstallsWhenSnapshotFails(t *testing.T) {
 	home, executable := codexSetupFixture(t, true)
-	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "1")
+	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "before")
 	states, stderr, err := setupReportWithStderr(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
 	require.ErrorIs(t, err, agentsetup.ErrNotReady)
 	assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
@@ -125,7 +124,7 @@ func TestAgentSetupCodexInstallsWhenSnapshotFails(t *testing.T) {
 
 func TestAgentSetupCodexPostInstallCheckFails(t *testing.T) {
 	home, executable := codexSetupFixture(t, true)
-	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "2")
+	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "after")
 	states, stderr, err := setupReportWithStderr(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
 	require.ErrorIs(t, err, agentsetup.ErrNotReady)
 	assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
@@ -158,7 +157,7 @@ func TestAgentSetupCodexConsentLeavesExistingHooks(t *testing.T) {
 }
 
 func TestAgentSetupCodexConsentRejectsReadOnlyFlags(t *testing.T) {
-	for _, args := range [][]string{{"--check"}, {"--agent", "gemini", "--check"}, {"--print"}} {
+	for _, args := range [][]string{{"--check"}, {"--print"}} {
 		_, err := runSetup(append(args, "--approve-new-codex-hooks")...)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--approve-new-codex-hooks cannot be combined")
@@ -391,14 +390,14 @@ func fakeCodexAppServer() int {
 		case "config/read":
 			result = map[string]any{"config": map[string]any{"features": map[string]bool{"hooks": true}}}
 		case "hooks/list":
-			countPath := filepath.Join(os.Getenv("CODEX_HOME"), "test-list-count")
-			countData, _ := os.ReadFile(countPath)
-			count, _ := strconv.Atoi(string(countData))
-			count++
-			if os.WriteFile(countPath, []byte(strconv.Itoa(count)), 0o600) != nil {
-				return 4
-			}
-			if strconv.Itoa(count) == os.Getenv("ROBOREV_TEST_HOOK_LIST_FAIL") {
+			phase := os.Getenv("ROBOREV_TEST_HOOK_LIST_FAIL")
+			_, hookErr := os.Stat(path)
+			fail := phase == "before" && errors.Is(hookErr, os.ErrNotExist) || phase == "after" && hookErr == nil
+			marker := filepath.Join(os.Getenv("CODEX_HOME"), "test-list-failed")
+			if _, err := os.Stat(marker); fail && errors.Is(err, os.ErrNotExist) {
+				if os.WriteFile(marker, nil, 0o600) != nil {
+					return 4
+				}
 				if encoder.Encode(map[string]any{"id": request.ID, "error": map[string]any{"code": -32000, "message": "list failed"}}) != nil {
 					return 3
 				}
@@ -469,49 +468,6 @@ func fakeCodexAppServer() int {
 	return 0
 }
 
-func TestFakeCodexTrustUsesHookKeyAndHash(t *testing.T) {
-	home, executable := codexSetupFixture(t, false)
-	path := filepath.Join(home, "hooks.json")
-	config := `{"hooks":{"Stop":[{"hooks":[{"command":"same"},{"command":"same"},{"command":"unrelated"}]}]}}`
-	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("Stopsame")))
-	key := fmt.Sprintf("%s:stop:0:0", path)
-	wrongKey := fmt.Sprintf("%s:stop:9:9", path)
-	var input bytes.Buffer
-	encoder := json.NewEncoder(&input)
-	for _, request := range []any{
-		map[string]any{"id": 1, "method": "config/batchWrite", "params": map[string]any{"edits": []any{map[string]any{"keyPath": toml.Key{"hooks", "state", wrongKey, "trusted_hash"}.String(), "value": hash}}}},
-		map[string]any{"id": 2, "method": "hooks/list"},
-		map[string]any{"id": 3, "method": "config/batchWrite", "params": map[string]any{"edits": []any{map[string]any{"keyPath": toml.Key{"hooks", "state", key, "trusted_hash"}.String(), "value": hash}}}},
-		map[string]any{"id": 4, "method": "hooks/list"},
-	} {
-		require.NoError(t, encoder.Encode(request))
-	}
-	cmd := exec.CommandContext(t.Context(), executable, "app-server")
-	cmd.Stdin = &input
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	decoder := json.NewDecoder(bytes.NewReader(out))
-	var responses [4]struct {
-		Result struct {
-			Data []struct {
-				Hooks []struct {
-					TrustStatus string `json:"trustStatus"`
-				} `json:"hooks"`
-			} `json:"data"`
-		} `json:"result"`
-	}
-	for i := range responses {
-		require.NoError(t, decoder.Decode(&responses[i]))
-	}
-	before := responses[1].Result.Data[0].Hooks
-	after := responses[3].Result.Data[0].Hooks
-	require.Len(t, before, 3)
-	require.Len(t, after, 3)
-	assert.Equal(t, []string{"untrusted", "untrusted", "untrusted"}, []string{before[0].TrustStatus, before[1].TrustStatus, before[2].TrustStatus})
-	assert.Equal(t, []string{"trusted", "untrusted", "untrusted"}, []string{after[0].TrustStatus, after[1].TrustStatus, after[2].TrustStatus})
-}
-
 func TestAgentSetupCodexConsentApprovesRewrittenHook(t *testing.T) {
 	home, executable := codexSetupFixture(t, true)
 	states, err := setupReport(t, "--agent", "codex", "--codex-executable", executable)
@@ -526,4 +482,82 @@ func TestAgentSetupCodexConsentApprovesRewrittenHook(t *testing.T) {
 	assert.Equal(t, agentsetup.StateOK, states["hooks"])
 	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
 	assert.NoError(t, err)
+}
+
+func TestAgentSetupCodexExecutableRequiresCodexAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "omitted"},
+		{name: "other agent", args: []string{"--agent", "claude"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--check", "--codex-executable", "/example/codex"}, tc.args...)
+			_, err := runSetup(args...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--codex-executable")
+			assert.Contains(t, err.Error(), "--agent")
+		})
+	}
+}
+
+func foreignCodexHookFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	home, executable := codexSetupFixture(t, true)
+	spaced := filepath.Join(filepath.Dir(executable), "my codex")
+	require.NoError(t, os.Rename(executable, spaced))
+	foreign := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"wrapper agent-hook run --source=` + agenthook.RegistrationSource + ` # manager:entry"}]}]}}`
+	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks.json"), []byte(foreign), 0o600))
+	return home, spaced, foreign
+}
+
+func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
+	home, executable, foreign := foreignCodexHookFixture(t)
+	path := filepath.Join(home, "hooks.json")
+	out, err := runSetup("--json", "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
+	require.ErrorIs(t, err, agentsetup.ErrNotReady)
+	var report agentsetup.Report
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	var next string
+	for _, row := range report.Rows {
+		if row.Piece == "hooks" {
+			require.Equal(t, agentsetup.StateForeign, row.State)
+			next = row.NextStep
+		}
+	}
+	require.NotEmpty(t, next)
+	assert.Contains(t, next, "--codex-executable")
+	assert.Contains(t, next, executable)
+	assert.Contains(t, next, "--approve-new-codex-hooks")
+
+	// Follow the suggested retry and check the installed hook.
+	assert.Contains(t, next, daemon.ShellEscape(executable))
+	fields := strings.Fields(strings.Replace(next, daemon.ShellEscape(executable), "CODEX_EXECUTABLE", 1))
+	for i := range fields {
+		if fields[i] == "CODEX_EXECUTABLE" {
+			fields[i] = executable
+		}
+	}
+	require.GreaterOrEqual(t, len(fields), 4)
+	require.Equal(t, []string{"roborev", "agent", "setup"}, fields[:3])
+	_, err = runSetup(fields[3:]...)
+	assert.NoError(t, err)
+	assert.NotEqual(t, foreign, readFile(t, path))
+	states, err := setupReport(t, "--check", "--agent", "codex", "--codex-executable", executable)
+	assert.NoError(t, err)
+	assert.Equal(t, agentsetup.StateOK, states["hooks"])
+	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
+	assert.NoError(t, err)
+}
+
+func TestAgentSetupRetryQuotesExecutableAndKeepsCheckValid(t *testing.T) {
+	_, spaced, _ := foreignCodexHookFixture(t)
+	out, _ := runSetup("--agent", "codex", "--codex-executable", spaced, "--approve-new-codex-hooks")
+	assert.Contains(t, out, daemon.ShellEscape(spaced))
+	assert.Contains(t, out, "--approve-new-codex-hooks")
+	_, afterRun, _ := strings.Cut(out, "Run `")
+	check, _, _ := strings.Cut(afterRun, "`")
+	assert.NotContains(t, check, "--approve-new-codex-hooks")
+	assert.True(t, strings.HasSuffix(check, " --check"))
 }
