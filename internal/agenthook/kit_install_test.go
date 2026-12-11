@@ -301,3 +301,26 @@ func TestMCPHookRejectsUnusableDaemonURL(t *testing.T) {
 		require.Error(t, RunInstall(opts, &bytes.Buffer{}))
 	}
 }
+
+func TestKitInstallOptionsGiveStopItsOwnTimeout(t *testing.T) {
+	stopTimeout := func(opts InstallOptions) (stop, tool time.Duration) {
+		kitOpts := kitInstallOptions(kitagenthook.AgentClaude, opts)
+		for _, hook := range kitOpts.Hooks {
+			if hook.Event == kitagenthook.EventStop {
+				stop = hook.Timeout
+			}
+			if hook.Event == kitagenthook.EventPreToolUse {
+				tool = hook.Timeout
+			}
+		}
+		return stop, tool
+	}
+
+	stop, tool := stopTimeout(InstallOptions{Timeout: 10 * time.Second, StopTimeout: StopHookTimeout})
+	assert.Equal(t, StopHookTimeout, stop)
+	assert.Equal(t, 10*time.Second, tool)
+
+	stop, tool = stopTimeout(InstallOptions{Timeout: 5 * time.Second})
+	assert.Equal(t, 5*time.Second, stop, "an explicit timeout applies to every hook")
+	assert.Equal(t, 5*time.Second, tool)
+}

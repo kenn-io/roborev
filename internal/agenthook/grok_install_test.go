@@ -80,3 +80,49 @@ func TestRunDumpGrokDoesNotWriteSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, source, unchanged)
 }
+
+// installedTimeouts reads each registered hook's timeout in seconds by event
+// from a planned hook document, for handlers carrying the roborev marker.
+func installedTimeouts(t *testing.T, data []byte) map[string]float64 {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(data, &doc))
+	events, ok := doc["hooks"].(map[string]any)
+	require.True(t, ok)
+	out := map[string]float64{}
+	for event, rawEntries := range events {
+		for _, rawEntry := range rawEntries.([]any) {
+			for _, rawHandler := range rawEntry.(map[string]any)["hooks"].([]any) {
+				handler := rawHandler.(map[string]any)
+				if strings.Contains(handler["command"].(string), agentHookMarker) {
+					out[event], _ = handler["timeout"].(float64)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func TestGrokStopHookTimeout(t *testing.T) {
+	base := InstallOptions{
+		Agent: "grok", Executable: "/opt/bin/roborev",
+		ConfigPath: filepath.Join(t.TempDir(), "hooks.json"),
+	}
+
+	withDefault := base
+	withDefault.Timeout, withDefault.StopTimeout = 10*time.Second, StopHookTimeout
+	planned, err := planGrokInstall(withDefault)
+	require.NoError(t, err)
+	timeouts := installedTimeouts(t, planned.Data)
+	assert.InDelta(t, StopHookTimeout.Seconds(), timeouts["Stop"], 0.001)
+	assert.InDelta(t, 10, timeouts["PreToolUse"], 0.001)
+	assert.InDelta(t, 10, timeouts["PostToolUse"], 0.001)
+
+	explicit := base
+	explicit.Timeout = 5 * time.Second
+	planned, err = planGrokInstall(explicit)
+	require.NoError(t, err)
+	for event, seconds := range installedTimeouts(t, planned.Data) {
+		assert.InDelta(t, 5, seconds, 0.001, event)
+	}
+}

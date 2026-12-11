@@ -211,6 +211,10 @@ type StateStore struct {
 	fixSessions map[string]FixSession
 	reviews     ReviewSource
 	now         func() time.Time
+	// reviewWaitLimit and reviewPollInterval bound the Stop wait; zero uses
+	// ReviewWaitLimit and reviewPollDefault.
+	reviewWaitLimit    time.Duration
+	reviewPollInterval time.Duration
 }
 
 type ResetOptions struct {

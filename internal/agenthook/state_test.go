@@ -11,8 +11,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +30,16 @@ import (
 type fakeReviewSource struct {
 	resolve func(context.Context, string, string) (TrackedRepoResolution, bool)
 	list    func(context.Context, string, string) ([]storage.ReviewJob, bool)
+	pending func(context.Context, string, string) ([]storage.ReviewJob, bool)
+}
+
+func (f fakeReviewSource) ListPendingReviewJobs(
+	ctx context.Context, repoRoot, branch string,
+) ([]storage.ReviewJob, bool) {
+	if f.pending == nil {
+		return nil, true
+	}
+	return f.pending(ctx, repoRoot, branch)
 }
 
 func (f fakeReviewSource) ResolveTrackedRepo(
@@ -3484,4 +3496,215 @@ func TestDeferredRepositoryFlowUsesOriginatingWorktree(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.Triggered)
 	assert.Contains(t, resp.Reason, "~~~dot\ndigraph { from_wt }\n~~~")
+}
+
+// firstFailedReviewFixture drives Stop through a repository that asks to act
+// on its first failed review. Each pending-job read advances the fixture, so
+// the tests need no real waiting beyond a short poll interval.
+type firstFailedReviewFixture struct {
+	repo  *gittest.Repo
+	store *StateStore
+	own   string
+	mu    sync.Mutex
+	polls int
+	// pendingFor decides each pending-job answer from its call number
+	// (1-based); the failed review becomes visible once polls reaches
+	// failedAfter.
+	pendingFor  func(call int) []storage.ReviewJob
+	failedAfter int
+}
+
+func newFirstFailedReviewFixture(t *testing.T, act bool) *firstFailedReviewFixture {
+	t.Helper()
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "-b", "main"}, ConfigureUser: true, ResolvePath: true})
+	repo.CommitFile("main.go", "package main\n", "initial")
+	f := &firstFailedReviewFixture{repo: repo, own: repo.Head(), failedAfter: -1}
+	f.store = &StateStore{
+		path:               filepath.Join(t.TempDir(), "state.json"),
+		sessions:           map[string]SessionState{"session-1": {OwnedCommits: map[string]bool{f.own: true}}},
+		reviewWaitLimit:    10 * time.Second,
+		reviewPollInterval: time.Millisecond,
+		reviews: fakeReviewSource{
+			resolve: func(_ context.Context, root, _ string) (TrackedRepoResolution, bool) {
+				return TrackedRepoResolution{Tracked: true, RootPath: root, ActOnFirstFailedReview: act}, true
+			},
+			list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if f.failedAfter >= 0 && f.polls >= f.failedAfter {
+					return []storage.ReviewJob{failedReviewJob(1, f.own)}, true
+				}
+				return nil, true
+			},
+			pending: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.polls++
+				if f.pendingFor == nil {
+					return nil, true
+				}
+				return f.pendingFor(f.polls), true
+			},
+		},
+	}
+	return f
+}
+
+func (f *firstFailedReviewFixture) running(ref string) []storage.ReviewJob {
+	return []storage.ReviewJob{{ID: 2, GitRef: ref, Status: storage.JobStatusRunning, Branch: "main"}}
+}
+
+func (f *firstFailedReviewFixture) stop(t *testing.T, failedThreshold int) Response {
+	t.Helper()
+	resp, err := f.store.Record(Request{
+		Event:                 Input{SessionID: "session-1", CWD: f.repo.Root, HookEventName: "Stop"},
+		Threshold:             5,
+		FailedReviewThreshold: failedThreshold,
+		Instruction:           "Run roborev fix.",
+	})
+	require.NoError(t, err)
+	return resp
+}
+
+func (f *firstFailedReviewFixture) pendingReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.polls
+}
+
+func TestStopActsOnFirstFailedReviewWhenRepoAsks(t *testing.T) {
+	asks := newFirstFailedReviewFixture(t, true)
+	asks.failedAfter = 0
+	resp := asks.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, "failed_reviews", resp.TriggeredBy)
+	assert.Equal(t, 1, resp.FailedReviewThreshold)
+
+	plain := newFirstFailedReviewFixture(t, false)
+	plain.failedAfter = 0
+	resp = plain.stop(t, 4)
+	assert.False(t, resp.Triggered, "without the setting the user's threshold applies")
+	assert.Equal(t, 4, resp.FailedReviewThreshold)
+}
+
+func TestStopWaitsForRunningOwnedReviewThenActs(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call <= 2 {
+			return f.running(f.own)
+		}
+		return nil
+	}
+	f.failedAfter = 3
+	resp := f.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, "failed_reviews", resp.TriggeredBy)
+	assert.Equal(t, 1, resp.Count, "one Stop is one count however long it waited")
+	assert.Equal(t, 3, f.pendingReads())
+}
+
+func TestStopWaitEndsAtTheLimit(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
+	synctest.Test(t, func(t *testing.T) {
+		f.store.reviewWaitLimit = ReviewWaitLimit
+		f.store.reviewPollInterval = time.Second
+		start := time.Now()
+		resp := f.stop(t, 4)
+		assert.False(t, resp.Triggered)
+		assert.Equal(t, ReviewWaitLimit, time.Since(start))
+		assert.Greater(t, f.pendingReads(), 1)
+	})
+}
+
+func TestStopWaitEndsWhenReviewIsCanceled(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(call int) []storage.ReviewJob {
+		if call <= 2 {
+			return f.running(f.own)
+		}
+		return nil
+	}
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered)
+	assert.Equal(t, 3, f.pendingReads(), "the wait ends when the job leaves the queue")
+}
+
+func TestStopDoesNotWaitWhenUserDisabledFailedReviews(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
+	f.failedAfter = 0
+	resp := f.stop(t, 0)
+	assert.False(t, resp.Triggered)
+	assert.Zero(t, f.pendingReads())
+	assert.Zero(t, resp.FailedReviewThreshold)
+}
+
+func TestStopDoesNotWaitForReviewsOfOtherCommits(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	other := f.repo.CommitFile("other.go", "package main\n", "someone else")
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(other) }
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered)
+	assert.Equal(t, 1, f.pendingReads())
+}
+
+func TestStopDeliversFailureWhileAnotherReviewRuns(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.failedAfter = 1
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
+	resp := f.stop(t, 4)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, 1, f.pendingReads())
+}
+
+func TestStopKeepsWaitingPastAnAcknowledgedFailure(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.failedAfter = 0
+	require.True(t, f.stop(t, 4).Triggered)
+	f.pendingFor = func(int) []storage.ReviewJob { return f.running(f.own) }
+	synctest.Test(t, func(t *testing.T) {
+		f.store.reviewWaitLimit = ReviewWaitLimit
+		f.store.reviewPollInterval = time.Second
+		start := time.Now()
+		resp := f.stop(t, 4)
+		assert.False(t, resp.Triggered, "the delivered failure is not handed back again")
+		assert.Equal(t, ReviewWaitLimit, time.Since(start), "a new owned job still running keeps the wait going")
+	})
+}
+
+func TestStopDoesNotWaitWhenNoReviewIsPending(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	resp := f.stop(t, 4)
+	assert.False(t, resp.Triggered)
+	assert.Equal(t, 1, f.pendingReads())
+}
+
+func TestPromptAndPostToolUseUseRepoFirstFailedReviewThreshold(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.failedAfter = 0
+	commitHookFixture(t, f.store, f.repo, "next.go", "package main\n", "next")
+	f.store.sessions["session-1"] = SessionState{OwnedCommits: map[string]bool{f.own: true, f.repo.Head(): true}}
+	resp, err := f.store.Record(Request{
+		Event: Input{
+			SessionID: "session-1", CWD: f.repo.Root, HookEventName: "PostToolUse", ToolName: "Bash",
+			ToolInput: map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m next"`)},
+		},
+		FailedReviewThreshold: 4,
+		Instruction:           "Run roborev fix.",
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.Triggered)
+	assert.Equal(t, "failed_reviews", resp.TriggeredBy)
+	assert.Equal(t, 1, resp.FailedReviewThreshold)
+
+	prompt := newFirstFailedReviewFixture(t, true)
+	resp, err = prompt.store.Record(Request{
+		Event:                 Input{SessionID: "session-1", CWD: prompt.repo.Root, HookEventName: "UserPromptSubmit"},
+		Threshold:             5,
+		FailedReviewThreshold: 4,
+		Instruction:           "Run roborev fix.",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resp.FailedReviewThreshold)
 }

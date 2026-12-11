@@ -174,6 +174,33 @@ without checking DOT syntax (run `dot -Tnull` locally if Graphviz is installed).
     [repository review guidelines](#review-guidelines-are-required).
     `roborev doctor` notes the loaded flow source in its guidelines check.
 
+### Acting on the first failed review
+
+A repository can ask the hook to hand back its first failed review in the same
+turn. Set `act_on_first_failed_review` under `[agent_hook]` in `.roborev.toml`:
+
+```toml
+[agent_hook]
+act_on_first_failed_review = true
+```
+
+- Set it on the default branch to take effect. It is read like `review_flow`.
+- The failed-review threshold becomes 1 for the repository. A user threshold of
+    0 stays disabled.
+- When the agent stops, the hook waits until Roborev finishes reviewing the
+    agent's own commits, up to 3 minutes. A review that fails to run, is
+    canceled, or outlasts the limit ends the wait, and the agent stops as it
+    does without the setting.
+- The repository reviews every commit at once, so it overrides
+    `post_commit_batch_size` and `post_commit_quiet_period`. The setting applies
+    from the next commit: a quiet-period review already waiting when it lands
+    still arrives after the agent stops.
+- Reinstall hooks (`roborev agent-hook install`) to raise the Stop timeout to
+    210 seconds. A `--timeout` shorter than the wait ends the wait early; on
+    ZCode a hook timeout never drops below 30 seconds.
+- Repositories without the setting keep the user's thresholds, batching, and the
+    hook's 5-second request.
+
 ### Coordinating hook-triggered fixes
 
 Agent Hook allows one active fix session for each physical worktree. The daemon

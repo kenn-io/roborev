@@ -1839,3 +1839,47 @@ func TestListJobsClosedPagePlans(t *testing.T) {
 		})
 	}
 }
+
+func TestListJobsWithStatuses(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	defer db.Close()
+	repo := createRepo(t, db, "/tmp/with-statuses-repo")
+	enqueue := func(ref string) *ReviewJob {
+		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})
+		require.NoError(t, err)
+		return job
+	}
+	ids := func(opts ...ListJobsOption) []int64 {
+		jobs, err := db.ListJobs("", repo.RootPath, 0, 0, opts...)
+		require.NoError(t, err)
+		var out []int64
+		for _, job := range jobs {
+			out = append(out, job.ID)
+		}
+		return out
+	}
+
+	doneJob := enqueue("done-ref")
+	claimJob(t, db, "worker-1")
+	require.NoError(t, completeReviewFixture(db, doneJob.ID, "test", "prompt", "No issues found."))
+	failedJob := enqueue("failed-ref")
+	claimed := claimJob(t, db, "worker-1")
+	require.Equal(t, failedJob.ID, claimed.ID)
+	_, err := db.FailJob(failedJob.ID, "worker-1", "agent error")
+	require.NoError(t, err)
+	canceledJob := enqueue("canceled-ref")
+	require.NoError(t, db.CancelJob(canceledJob.ID))
+	runningJob := enqueue("running-ref")
+	claimJob(t, db, "worker-1")
+	queuedJob := enqueue("queued-ref")
+
+	pending := WithStatuses(JobStatusQueued, JobStatusRunning)
+	assert.ElementsMatch(t, []int64{runningJob.ID, queuedJob.ID}, ids(pending))
+
+	// A retry moves a running job back to queued; one read still lists it.
+	retried, err := db.RetryJob(runningJob.ID, "", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
+	assert.ElementsMatch(t, []int64{runningJob.ID, queuedJob.ID}, ids(pending))
+}

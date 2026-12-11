@@ -839,3 +839,54 @@ func TestAgentHookRunHelpDescribesBuiltinInstruction(t *testing.T) {
 	assert.Contains(t, out.String(), `default "built-in triage flow"`)
 	assert.NotContains(t, out.String(), "digraph roborev_triage")
 }
+
+func TestAgentHookRequestTimeout(t *testing.T) {
+	asking := newTestGitRepo(t)
+	writeRoborevConfig(t, asking, "[agent_hook]\nact_on_first_failed_review = true\n")
+	plain := newTestGitRepo(t)
+	broken := newTestGitRepo(t)
+	writeRoborevConfig(t, broken, "[agent_hook\n")
+	sub := filepath.Join(asking.Dir, "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	request := func(cwd, event string, threshold int) time.Duration {
+		return agentHookRequestTimeout(t.Context(), agenthook.Request{
+			Event:                 agenthook.Input{CWD: cwd, HookEventName: event},
+			FailedReviewThreshold: threshold,
+		})
+	}
+	wait := agenthook.ReviewWaitLimit + 15*time.Second
+	assert.Equal(t, wait, request(asking.Dir, "Stop", 4))
+	assert.Equal(t, wait, request(sub, "Stop", 4), "a subdirectory reads the worktree root's setting")
+	assert.Equal(t, agentHookDefaultTimeout, request(plain.Dir, "Stop", 4))
+	assert.Equal(t, agentHookDefaultTimeout, request(broken.Dir, "Stop", 4), "a settings load error keeps the default")
+	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "Stop", 0), "a user threshold of 0 never waits")
+	assert.Equal(t, agentHookDefaultTimeout, request(asking.Dir, "PostToolUse", 4))
+}
+
+func TestAgentHookInstallAndDumpHonorExplicitTimeout(t *testing.T) {
+	dump := func(args ...string) string {
+		cmd := agentHookDumpCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{
+			"--agent", "grok", "--command", "/opt/bin/roborev agent-hook run --agent grok",
+			"--config", filepath.Join(t.TempDir(), "hooks.json"),
+		}, args...))
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	stopSeconds := func(out string) int {
+		var doc struct {
+			Hooks map[string][]struct {
+				Hooks []struct {
+					Timeout int `json:"timeout"`
+				} `json:"hooks"`
+			} `json:"hooks"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &doc))
+		return doc.Hooks["Stop"][0].Hooks[0].Timeout
+	}
+	assert.Equal(t, int(agenthook.StopHookTimeout.Seconds()), stopSeconds(dump()))
+	assert.Equal(t, 5, stopSeconds(dump("--timeout", "5s")))
+}

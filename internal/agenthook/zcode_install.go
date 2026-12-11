@@ -2,6 +2,7 @@ package agenthook
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -130,7 +131,13 @@ func planZcodePlugin(opts InstallOptions, configPath string) (zcodePlugin, error
 	}
 	timeout := max(opts.Timeout, zcodeMinTimeout)
 	events := map[string]any{}
-	if err := appendHookEntries(events, "", "ZCode", command, timeout, zcodeHookSpecs(opts.StopForm)); err != nil {
+	specs := zcodeHookSpecs(opts.StopForm)
+	for i := range specs {
+		if specs[i].event == "Stop" {
+			specs[i].timeout = max(cmp.Or(opts.StopTimeout, opts.Timeout), zcodeMinTimeout)
+		}
+	}
+	if err := appendHookEntries(events, "", "ZCode", command, timeout, specs); err != nil {
 		return zcodePlugin{}, err
 	}
 	hooks, err := marshalHooksConfig(map[string]any{"hooks": events})

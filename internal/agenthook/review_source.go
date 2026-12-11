@@ -15,4 +15,8 @@ type ReviewSource interface {
 	ListOpenFailedReviewJobs(
 		ctx context.Context, repoRoot, branch string,
 	) ([]storage.ReviewJob, bool)
+	// ListPendingReviewJobs lists queued and running jobs in one read.
+	ListPendingReviewJobs(
+		ctx context.Context, repoRoot, branch string,
+	) ([]storage.ReviewJob, bool)
 }

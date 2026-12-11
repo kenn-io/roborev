@@ -112,7 +112,7 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 	if mcp != nil {
 		selected = *mcp
 	}
-	opts := agenthook.InstallOptions{Agent: name, Executable: binary.Path, MCP: selected, Timeout: 10 * time.Second}
+	opts := agenthook.InstallOptions{Agent: name, Executable: binary.Path, MCP: selected, Timeout: 10 * time.Second, StopTimeout: agenthook.StopHookTimeout}
 	if server != nil {
 		opts.RoborevServerAddr = *server
 	}

@@ -46,7 +46,9 @@ type hookScope struct {
 	// repo-specific review guidance, reviews flag generic concerns, and
 	// having the agent fix all of them tends to overengineer the code.
 	ReviewGuidelinesMissing bool
-	Tracked                 bool
+	// ActOnFirstFailedReview is the repository's agent_hook setting.
+	ActOnFirstFailedReview bool
+	Tracked                bool
 }
 
 // remindersMuted reports whether agent-facing reminders are suppressed for
@@ -64,6 +66,8 @@ type TrackedRepoResolution struct {
 	// ReviewGuidelinesMissing reports that the repo has no review guidance
 	// of its own (review_guidelines in .roborev.toml, or REVIEW.md).
 	ReviewGuidelinesMissing bool
+	// ActOnFirstFailedReview carries agent_hook.act_on_first_failed_review.
+	ActOnFirstFailedReview bool
 }
 
 func (r TrackedRepoResolution) remindersMuted(now time.Time) bool {
@@ -311,6 +315,7 @@ func (s *StateStore) dropCallHeads(session string) error {
 // the threshold again.
 func (s *StateStore) recordUserPrompt(ctx context.Context, req Request) (Response, error) {
 	scope, ok := s.resolveHookScope(ctx, req.Event.CWD)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if ok {
 		s.mu.Lock()
 		fixSession, owned := s.activeOwnerFixSessionLocked(req, scope, s.currentTime())
@@ -440,6 +445,7 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 		}, nil
 	}
 	scope, ok := s.resolveHookScope(ctx, req.Event.CWD)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if ok {
 		s.mu.Lock()
 		fixSession, owned := s.activeOwnerFixSessionLocked(req, scope, s.currentTime())
@@ -484,7 +490,11 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 		}, nil
 	}
 
-	openFailedReviewIDs, haveFailedReviewCount := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, s.ownedCommits(req.Event.SessionID))
+	owned := s.ownedCommits(req.Event.SessionID)
+	if scope.ActOnFirstFailedReview && req.FailedReviewThreshold > 0 && len(owned) > 0 {
+		s.waitForOwnedReviews(ctx, scope, owned, req.Event.SessionID)
+	}
+	openFailedReviewIDs, haveFailedReviewCount := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -576,6 +586,62 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 	return resp, nil
 }
 
+const reviewPollDefault = time.Second
+
+// effectiveFailedReviewThreshold lowers the user's threshold to 1 when the
+// repository asks to act on its first failed review. A user's 0 stays off.
+func effectiveFailedReviewThreshold(userValue int, scope hookScope) int {
+	if scope.ActOnFirstFailedReview && userValue > 0 {
+		return 1
+	}
+	return userValue
+}
+
+// waitForOwnedReviews blocks until the session has an unacknowledged failed
+// review or no review of its own commits is queued or running, or until the
+// wait limit, the source failing, or ctx ends.
+func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, owned map[string]bool, sessionID string) {
+	limit, poll := s.reviewWaitLimit, s.reviewPollInterval
+	if limit <= 0 {
+		limit = ReviewWaitLimit
+	}
+	if poll <= 0 {
+		poll = reviewPollDefault
+	}
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		failed, _ := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
+		s.mu.Lock()
+		st := cloneSessionState(s.sessions[sessionID])
+		lineageKey := ensureLineageKey(&st, scope)
+		actionable := unacknowledgedReviewIDs(st, lineageKey, failed)
+		s.mu.Unlock()
+		if len(actionable) > 0 || !s.ownedReviewComing(ctx, scope, owned) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// ownedReviewComing reports whether a review of the session's own commits is
+// queued or running.
+func (s *StateStore) ownedReviewComing(ctx context.Context, scope hookScope, owned map[string]bool) bool {
+	if s.reviews == nil || scope.TrackedRepoRoot == "" {
+		return false
+	}
+	jobs, ok := s.reviews.ListPendingReviewJobs(ctx, scope.TrackedRepoRoot, scope.Branch)
+	return ok && len(filterFailedReviewJobs(ctx, scope.TrackedRepoRoot, scope.Branch, scope.Head, jobs, owned)) > 0
+}
+
 func (s *StateStore) recordPreToolUse(ctx context.Context, req Request) (Response, error) {
 	if !isShellCommandTool(req.Event.ToolName) {
 		return Response{
@@ -659,6 +725,7 @@ func (s *StateStore) recordPostToolUse(ctx context.Context, req Request) (Respon
 	}
 
 	scope, ok := s.resolveHookScope(ctx, gitDir)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if !ok {
 		return Response{
 			SessionID:             req.Event.SessionID,
@@ -1881,6 +1948,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 	tracked := true
 	var snoozedUntil time.Time
 	guidelinesMissing := false
+	actOnFirst := false
 	if s.reviews != nil {
 		resolved, known := s.reviews.ResolveTrackedRepo(
 			ctx, gitInfo.WorktreeRoot, gitInfo.Branch,
@@ -1894,6 +1962,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 			trackedIdentity = strings.TrimSpace(resolved.Identity)
 			snoozedUntil = resolved.SnoozedUntil
 			guidelinesMissing = resolved.ReviewGuidelinesMissing
+			actOnFirst = resolved.ActOnFirstFailedReview
 		}
 	}
 	return hookScope{
@@ -1908,6 +1977,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 		),
 		SnoozedUntil:            snoozedUntil,
 		ReviewGuidelinesMissing: guidelinesMissing,
+		ActOnFirstFailedReview:  actOnFirst,
 		Tracked:                 tracked,
 	}
 }

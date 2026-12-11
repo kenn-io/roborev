@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,4 +86,77 @@ func TestAgentHookFlowSaveAndKey(t *testing.T) {
 	value, err := GetConfigValue(cfg, "agent_hook.review_flow")
 	require.NoError(t, err)
 	assert.Equal(t, "digraph { a -> b }", value)
+}
+
+func TestLoadAgentHookSettings(t *testing.T) {
+	const on = "[agent_hook]\nact_on_first_failed_review = true\n"
+	for _, tc := range []struct {
+		name, committed, working string
+		want                     bool
+		wantRef                  string
+	}{
+		{name: "default branch setting", committed: on, wantRef: "main", want: true},
+		{name: "default branch wins over working tree", committed: "review_guidelines = 'g'\n", working: on, wantRef: "main"},
+		{name: "working tree when default branch has no config", working: on, want: true},
+		{name: "unset", committed: "review_guidelines = 'g'\n", wantRef: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newAgentHookConfigRepo(t, tc.committed, tc.working)
+
+			settings, err := LoadAgentHookSettings(t.Context(), dir)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, settings.ActOnFirstFailedReview)
+			assert.Equal(t, tc.wantRef, settings.Ref)
+		})
+	}
+}
+
+func TestLoadAgentHookSettingsFromSubdirectory(t *testing.T) {
+	dir := newAgentHookConfigRepo(t, "[agent_hook]\nact_on_first_failed_review = true\n", "")
+	sub := filepath.Join(dir, "pkg", "deep")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	settings, err := LoadAgentHookSettings(t.Context(), sub)
+	require.NoError(t, err)
+	assert.True(t, settings.ActOnFirstFailedReview)
+}
+
+func TestFirstFailedReviewSettingReviewsEveryCommitAtOnce(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	const batching = "post_commit_batch_size = 4\npost_commit_quiet_period = \"5m\"\n"
+	dir := newAgentHookConfigRepo(t, batching+"[agent_hook]\nact_on_first_failed_review = true\n", "")
+	size, err := ResolvePostCommitBatchSizeWithError(dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, size)
+	quiet, err := ResolvePostCommitQuietPeriod(dir)
+	require.NoError(t, err)
+	assert.Zero(t, quiet)
+
+	plain := newAgentHookConfigRepo(t, batching, "")
+	size, err = ResolvePostCommitBatchSizeWithError(plain)
+	require.NoError(t, err)
+	assert.Equal(t, 4, size)
+	quiet, err = ResolvePostCommitQuietPeriod(plain)
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, quiet)
+}
+
+func newAgentHookConfigRepo(t *testing.T, committed, working string) string {
+	t.Helper()
+	dir := t.TempDir()
+	execGit(t, dir, "init", "-b", "main")
+	execGit(t, dir, "config", "user.email", "test@example.invalid")
+	execGit(t, dir, "config", "user.name", "Test")
+	writeTestFile(t, dir, "base.txt", "base")
+	execGit(t, dir, "add", "base.txt")
+	execGit(t, dir, "commit", "-m", "base")
+	if committed != "" {
+		writeTestFile(t, dir, ".roborev.toml", committed)
+		execGit(t, dir, "add", ".roborev.toml")
+		execGit(t, dir, "commit", "-m", "config")
+	}
+	if working != "" {
+		writeTestFile(t, dir, ".roborev.toml", working)
+	}
+	return dir
 }

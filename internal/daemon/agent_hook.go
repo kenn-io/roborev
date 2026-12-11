@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"uuid"
@@ -40,6 +41,15 @@ func (s daemonAgentHookSource) ResolveTrackedRepo(
 		// this repo.
 		resolved.ReviewGuidelinesMissing =
 			strings.TrimSpace(prompt.LoadGuidelines(ctx, resolved.RootPath)) == ""
+		if !resolved.ReviewGuidelinesMissing {
+			// Read from the active worktree, as the review flow is.
+			settings, err := config.LoadAgentHookSettings(ctx, path)
+			if err != nil {
+				log.Printf("Agent hook settings for %s: %v", path, err)
+			} else {
+				resolved.ActOnFirstFailedReview = settings.ActOnFirstFailedReview
+			}
+		}
 	}
 	return resolved, true
 }
@@ -103,6 +113,27 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 		if s.errorLog != nil {
 			s.errorLog.LogError("agent-hook", fmt.Sprintf(
 				"list open review jobs for %q branch %q: %v", repoRoot, branch, err), 0)
+		}
+		return nil, false
+	}
+	return jobs, true
+}
+
+func (s daemonAgentHookSource) ListPendingReviewJobs(
+	_ context.Context, repoRoot, branch string,
+) ([]storage.ReviewJob, bool) {
+	opts := []storage.ListJobsOption{
+		storage.WithStatuses(storage.JobStatusQueued, storage.JobStatusRunning),
+		storage.WithExcludePanelRole(storage.PanelRoleMember),
+	}
+	if branch != "" {
+		opts = append(opts, storage.WithBranchOrEmpty(branch))
+	}
+	jobs, err := s.db.ListJobs("", repoRoot, 0, 0, opts...)
+	if err != nil {
+		if s.errorLog != nil {
+			s.errorLog.LogError("agent-hook", fmt.Sprintf(
+				"list pending review jobs for %q branch %q: %v", repoRoot, branch, err), 0)
 		}
 		return nil, false
 	}

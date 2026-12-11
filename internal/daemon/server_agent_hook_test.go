@@ -260,3 +260,64 @@ func TestAgentHookOpenFailedReviewBehindPassingHistory(t *testing.T) {
 	require.Len(t, jobs, 1)
 	assert.Equal(t, int64(1), jobs[0].ID)
 }
+
+func TestAgentHookListPendingReviewJobs(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	_, db, _ := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	enqueue := func(ref, branch string) *storage.ReviewJob {
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: branch, Agent: "test"})
+		require.NoError(t, err)
+		return job
+	}
+	queued := enqueue("aaa", "main")
+	running := enqueue("bbb", "main")
+	done := enqueue("ccc", "main")
+	enqueue("ddd", "other")
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, running.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, done.ID)
+	require.NoError(t, err)
+
+	jobs, ok := (daemonAgentHookSource{db: db}).ListPendingReviewJobs(t.Context(), repo.RootPath, "main")
+	require.True(t, ok)
+	var ids []int64
+	for _, job := range jobs {
+		ids = append(ids, job.ID)
+	}
+	assert.ElementsMatch(t, []int64{queued.ID, running.ID}, ids)
+}
+
+func TestAgentHookResolveTrackedRepoReadsActiveWorktreeSetting(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	_, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFiles(map[string]string{"main.go": "package main\n"}, "initial")
+	storedRepo, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	source := daemonAgentHookSource{db: db}
+	const setting = "[agent_hook]\nact_on_first_failed_review = true\n"
+	const guidelines = "review_guidelines = \"Check error handling.\"\n"
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "-b", "feature", linked)
+	resolve := func() agenthook.TrackedRepoResolution {
+		got, ok := source.ResolveTrackedRepo(t.Context(), linked, "feature")
+		require.True(t, ok)
+		require.True(t, got.Tracked)
+		assert.Equal(t, storedRepo.RootPath, got.RootPath)
+		return got
+	}
+
+	repo.CommitFiles(map[string]string{".roborev.toml": guidelines + setting}, "enable")
+	assert.True(t, resolve().ActOnFirstFailedReview)
+
+	repo.CommitFiles(map[string]string{".roborev.toml": setting}, "drop guidelines")
+	got := resolve()
+	assert.True(t, got.ReviewGuidelinesMissing)
+	assert.False(t, got.ActOnFirstFailedReview, "a repository without its own guidelines never reads the setting")
+
+	repo.CommitFiles(map[string]string{".roborev.toml": guidelines}, "disable")
+	assert.False(t, resolve().ActOnFirstFailedReview)
+}

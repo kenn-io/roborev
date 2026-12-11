@@ -2189,6 +2189,7 @@ type listJobsOptions struct {
 	closedJobColumn    bool
 	includeTotals      bool
 	openFailedReviews  bool
+	statuses           []JobStatus
 	jobType            string
 	excludeJobType     string
 	analysisType       string
@@ -2314,6 +2315,12 @@ func WithClosed(closed bool) ListJobsOption {
 // WithOpenFailedReviews selects jobs with an open review and a stored failed verdict.
 func WithOpenFailedReviews() ListJobsOption {
 	return func(o *listJobsOptions) { o.openFailedReviews = true }
+}
+
+// WithStatuses selects jobs in any of the given statuses in one read, so a job
+// that moves between them while the listing runs is not missed.
+func WithStatuses(statuses ...JobStatus) ListJobsOption {
+	return func(o *listJobsOptions) { o.statuses = statuses }
 }
 
 // WithoutPrompt selects an empty string in place of the prompt column for
@@ -2453,6 +2460,14 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		}
 		conditions = append(conditions, statusColumn+" = ?")
 		args = append(args, statusFilter)
+	}
+	if len(o.statuses) > 0 {
+		placeholders := make([]string, len(o.statuses))
+		for i, status := range o.statuses {
+			placeholders[i] = "?"
+			args = append(args, string(status))
+		}
+		conditions = append(conditions, "j.status IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if o.failedReviewsSince != nil {
 		// The indexed probe lets SQLite skip non-failing reviews before the full verdict check.
