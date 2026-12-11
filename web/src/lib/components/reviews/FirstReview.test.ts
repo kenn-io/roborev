@@ -968,6 +968,17 @@ describe("first review", () => {
     expect(ids[3]).not.toBe(ids[2]);
   });
 
+  it("names the path once when a review refusal already names it", async () => {
+    const reason =
+      "resolve workflow config: open /project/.roborev.toml: permission denied";
+    state.review.mockReset().mockResolvedValue({ queued: false, reason });
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    expect(await screen.findByText(reason)).toBeVisible();
+  });
+
   it("retries the failed add path and keeps its error after the list includes it", async () => {
     state.automaticAvailable = false;
     state.repos = [];

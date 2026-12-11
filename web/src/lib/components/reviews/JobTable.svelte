@@ -7,6 +7,7 @@
   import { getReviewStores } from "../../stores/context";
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
+  import { withPath } from "../../utils/with-path";
   import JobRow from "./JobRow.svelte";
   import FirstReview from "./FirstReview.svelte";
 
@@ -138,7 +139,7 @@
     {#if !showFirstReview}
       {#each jobsStore?.repositoryReviewFailures ?? [] as [rootPath, failure] (rootPath)}
         <div class="error-bar" role="alert">
-          {rootPath}: {failure.message}
+          {withPath(rootPath, failure.message)}
           <span class="list-actions">
             {#if failure.retry}
               <button type="button" class="list-retry" onclick={failure.retry}>
