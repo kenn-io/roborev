@@ -143,6 +143,11 @@ describe("first review", () => {
       ).getByText("roborev daemon restart"),
     ).toBeTruthy();
     expect(
+      step("Review agent").getByText(
+        "If Check again still shows no agent, restart RoboRev from a terminal where the agent runs:",
+      ),
+    ).toBeTruthy();
+    expect(
       step("Review agent").getByRole("link", { name: /Supported agents/ }),
     ).toBeTruthy();
     expect(step("Repository").getByText("1 added")).toBeTruthy();

@@ -57,10 +57,7 @@ func UserToolDirs(home string, getenv func(string) string) []string {
 }
 
 func windowsToolDirs(home string, getenv func(string) string) []string {
-	var dirs []string
-	if home != "" {
-		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
-	}
+	dirs := []string{filepath.Join(home, ".local", "bin")}
 	if base := getenv("LOCALAPPDATA"); base != "" {
 		dirs = append(dirs, filepath.Join(base, "Programs", "OpenAI", "Codex", "bin"))
 	}
