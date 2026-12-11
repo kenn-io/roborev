@@ -600,8 +600,9 @@ func effectiveFailedReviewThreshold(userValue int, scope hookScope) int {
 // waitForOwnedReviews holds Stop while reviews of the session's own commits,
 // single commits or ranges, are queued or running. It returns on an
 // unacknowledged owned failed review, on the first of those reviews to end
-// without finishing (failed, canceled, or skipped), once none is left, at the
-// wait limit, when a read fails, or when ctx ends.
+// without finishing (failed, canceled, or skipped, including one that ended
+// before Stop), once none is left, at the wait limit, when a read fails, or
+// when ctx ends.
 func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, owned map[string]bool, sessionID string) {
 	live := liveOwnedCommits(scope.TrackedRepoRoot, scope.Head, owned)
 	if len(live) == 0 {
@@ -638,19 +639,18 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 			}
 		}
 		for id, status := range current {
-			if status == storage.JobStatusQueued || status == storage.JobStatusRunning {
+			switch status {
+			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+				return
+			case storage.JobStatusQueued, storage.JobStatusRunning:
 				baseline[id] = true
 			}
 		}
 		for id := range baseline {
 			// A job the listing no longer returns has no status and leaves.
-			switch current[id] {
-			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
-				return
-			case storage.JobStatusQueued, storage.JobStatusRunning:
-				continue
+			if status := current[id]; status != storage.JobStatusQueued && status != storage.JobStatusRunning {
+				delete(baseline, id)
 			}
-			delete(baseline, id)
 		}
 		if len(baseline) == 0 {
 			return

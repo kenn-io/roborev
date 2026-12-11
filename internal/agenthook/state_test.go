@@ -3634,6 +3634,19 @@ func TestStopWaitEndsWhenAReviewEndsWithoutResult(t *testing.T) {
 	}
 }
 
+func TestStopWaitEndsWhenOwnedReviewAlreadyCanceled(t *testing.T) {
+	f := newFirstFailedReviewFixture(t, true)
+	f.store.sessions["session-1"] = SessionState{OwnedCommits: map[string]bool{f.base: true, f.own: true}}
+	f.pendingFor = func(int) []storage.ReviewJob {
+		return []storage.ReviewJob{
+			reviewJob(2, f.base, storage.JobStatusCanceled),
+			reviewJob(3, f.own, storage.JobStatusQueued),
+		}
+	}
+	assert.False(t, f.stop(t, 4).Triggered)
+	assert.Equal(t, 1, f.pendingReads())
+}
+
 func TestStopWaitEndsWhenALookupFails(t *testing.T) {
 	failedRead := newFirstFailedReviewFixture(t, true)
 	failedRead.pendingFor = func(int) []storage.ReviewJob { return failedRead.running(failedRead.own) }

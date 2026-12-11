@@ -2240,7 +2240,10 @@ func WithGitRef(ref string) ListJobsOption {
 	return func(o *listJobsOptions) { o.gitRef = ref }
 }
 
-// WithActiveOrJobIDs selects active jobs and previously observed jobs.
+// WithActiveOrJobIDs selects active jobs, previously observed jobs, and the
+// newest job of each ref given to WithGitRefsOrRanges, so a review canceled or
+// failed before the caller first looked still shows. Range refs match only
+// while active or observed.
 func WithActiveOrJobIDs(ids []int64) ListJobsOption {
 	return func(o *listJobsOptions) {
 		o.activeOrJobIDsSet = true
@@ -2538,6 +2541,17 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 	}
 	if o.activeOrJobIDsSet {
 		clause := "j.status IN ('queued', 'running')"
+		if len(o.gitRefs) > 0 {
+			placeholders := make([]string, len(o.gitRefs))
+			for i, ref := range o.gitRefs {
+				placeholders[i] = "?"
+				args = append(args, ref)
+			}
+			clause += " OR (j.git_ref IN (" + strings.Join(placeholders, ",") + `)
+				AND j.id = (SELECT MAX(l.id) FROM review_jobs l
+					WHERE l.repo_id = j.repo_id AND l.git_ref = j.git_ref
+						AND COALESCE(l.branch, '') = COALESCE(j.branch, '')))`
+		}
 		if len(o.activeOrJobIDs) > 0 {
 			placeholders := make([]string, len(o.activeOrJobIDs))
 			for i, id := range o.activeOrJobIDs {

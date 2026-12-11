@@ -294,6 +294,34 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 		"active jobs and observed terminal jobs, on its branch or unlabeled")
 }
 
+func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	_, db, _ := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	enqueue := func(ref string) *storage.ReviewJob {
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: ref, Branch: "main", Agent: "test", Prompt: "review prompt"})
+		require.NoError(t, err)
+		return job
+	}
+	superseded := enqueue("aaa")
+	require.NoError(t, db.CancelJob(superseded.ID))
+	rerun := enqueue("aaa")
+	canceled := enqueue("bbb")
+	require.NoError(t, db.CancelJob(canceled.ID))
+
+	jobs, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(t.Context(), repo.RootPath, "main", []string{"aaa", "bbb"}, nil)
+	require.True(t, ok)
+	byID := map[int64]storage.JobStatus{}
+	for _, job := range jobs {
+		byID[job.ID] = job.Status
+	}
+	assert.Equal(t, map[int64]storage.JobStatus{
+		rerun.ID:    storage.JobStatusQueued,
+		canceled.ID: storage.JobStatusCanceled,
+	}, byID, "the newest review of each commit shows, so a cancel before the first look ends the wait and an old cancel behind a rerun does not")
+}
+
 func TestAgentHookResolveTrackedRepoReadsActiveWorktreeSetting(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	_, db, _ := newTestServer(t)
