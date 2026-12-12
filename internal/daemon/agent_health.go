@@ -213,12 +213,7 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	loginPath, _ := procutil.AppendPathDirs("", filepath.SplitList(path))
 	merged, _ := procutil.AppendPathDirs(loginPath, previousDirs)
 	if merged != previous {
-		var added []string
-		for _, dir := range filepath.SplitList(path) {
-			if !slices.Contains(previousDirs, dir) && !slices.Contains(added, dir) {
-				added = append(added, dir)
-			}
-		}
+		_, added := procutil.AppendPathDirs(previous, filepath.SplitList(path))
 		if err := os.Setenv("PATH", merged); err == nil {
 			log.Printf("Updated PATH from login shell (new directories: %v)", added)
 		}
