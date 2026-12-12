@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -90,7 +91,7 @@ func agentSetupCmd() *cobra.Command {
 // them from SetupCommand alone, so a retry would otherwise lose both.
 func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentsetup.Options, executable string, approve bool) error {
 	if executable != "" {
-		setup.SetupCommand += " --codex-executable " + setupArg(executable)
+		setup.SetupCommand = withCodexExecutable(setup.SetupCommand, executable)
 	}
 	if approve {
 		setup.SetupCommand += " " + approveFlag
@@ -129,13 +130,23 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 }
 
 // setupArg quotes a path for the retry command. Windows users paste it into
-// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones
-// and expands %VAR% even inside them, so % doubles.
+// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones.
 func setupArg(s string) string {
 	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(s, "%", "%%") + `"`
+		return `"` + s + `"`
 	}
 	return daemon.ShellEscape(s)
+}
+
+// withCodexExecutable adds the executable to the retry command. cmd.exe expands
+// %VAR% even inside double quotes, so a Windows path with % goes through
+// PowerShell as base64, which both shells run unchanged.
+func withCodexExecutable(command, path string) string {
+	if runtime.GOOS != "windows" || !strings.Contains(path, "%") {
+		return command + " --codex-executable " + setupArg(path)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(path))
+	return "powershell -NoProfile -Command " + command + " --codex-executable ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')))"
 }
 
 func useCodexExecutable(cmd *cobra.Command, executable string) error {
