@@ -20,11 +20,16 @@
   let recheckFailed = $state(false);
   // The button holds while a click runs, so a poll that finds an agent can't
   // unmount it mid-click.
-  // The first-review page carries its own Check again, so the header's would
-  // be a second one on screen.
+  // The first-review page carries its own Check again while no automatic
+  // agent can run, so the header's would be a second one on screen. With only
+  // the manual agent missing, that page has no button and the header's stays.
+  const firstReviewHasRecheck = $derived(
+    (stores.roborevJobs?.isFirstReviewEligible() ?? false) &&
+      daemon?.getAutomaticReviewAgentsAvailable() === false,
+  );
   const showRecheck = $derived(
     canRecheck &&
-      !stores.roborevJobs?.isFirstReviewEligible() &&
+      !firstReviewHasRecheck &&
       daemon?.isAvailable() &&
       (!daemon.getReviewAgentsAvailable() || daemon.isRechecking()),
   );

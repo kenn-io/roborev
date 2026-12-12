@@ -131,12 +131,13 @@ describe("DaemonStatus", () => {
   describe("Check again", () => {
     let runtime: ReturnType<typeof makeTestAppRuntime>;
     let agents: boolean;
+    let automaticAgents: boolean | undefined;
     let recheck: ReturnType<typeof vi.fn>;
 
     function status() {
       return {
         review_agents_available: agents,
-        automatic_review_agents_available: agents,
+        automatic_review_agents_available: automaticAgents ?? agents,
         active_workers: 0,
         canceled_jobs: 0,
         completed_jobs: 0,
@@ -165,6 +166,7 @@ describe("DaemonStatus", () => {
     beforeEach(() => {
       runtime = makeTestAppRuntime();
       agents = false;
+      automaticAgents = undefined;
       recheck = vi.fn().mockResolvedValue({});
     });
 
@@ -193,6 +195,14 @@ describe("DaemonStatus", () => {
       state.firstReview = true;
       render(DaemonStatus);
       expect(button()).toBeNull();
+    });
+
+    it("keeps the button when the first-review page has none because only the manual agent is missing", async () => {
+      automaticAgents = true;
+      await realStore();
+      state.firstReview = true;
+      render(DaemonStatus);
+      expect(button()).toBeTruthy();
     });
 
     it("rechecks once, reads Checking..., and turns Connected", async () => {
