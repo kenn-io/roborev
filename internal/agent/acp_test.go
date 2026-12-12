@@ -1257,7 +1257,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			agent.Mode = tc.mode
 			agent.Agentic = tc.agentic
 			agent.Timeout = 10 * time.Second
-			ctx := context.Background()
+			ctx := t.Context()
 			if tc.planning {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
@@ -1306,7 +1306,7 @@ func acpPromptTestServer() {
 		case "session/set_mode":
 			result = map[string]any{}
 		case "session/prompt":
-			if os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), request.Params, 0600) != nil {
+			if os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), request.Params, 0o600) != nil {
 				return
 			}
 			result = map[string]string{"stopReason": "end_turn"}
