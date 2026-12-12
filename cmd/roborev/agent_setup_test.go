@@ -540,9 +540,8 @@ func setupCommandArgs(t *testing.T, command string) []string {
 	return args[2:]
 }
 
-func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
-	home, executable := foreignCodexHookFixture(t)
-	path := filepath.Join(home, "hooks.json")
+func foreignHookRetry(t *testing.T, executable string) string {
+	t.Helper()
 	out, err := runSetup("--json", "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
 	require.ErrorIs(t, err, agentsetup.ErrNotReady)
 	var report agentsetup.Report
@@ -557,6 +556,13 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 	require.NotEmpty(t, next)
 	_, retry, found := strings.Cut(next, ", then run ")
 	require.True(t, found, next)
+	return retry
+}
+
+func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
+	home, executable := foreignCodexHookFixture(t)
+	path := filepath.Join(home, "hooks.json")
+	retry := foreignHookRetry(t, executable)
 
 	// Remove the foreign hook, then follow the suggested retry.
 	require.NoError(t, os.Remove(path))
