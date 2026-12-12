@@ -1232,16 +1232,19 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 	a.AutoApproveMode = "auto-approve"
 	a.ReadOnlyMode = "plan"
 	a.Mode = "plan"
-	check := func(a *ACPAgent, notice bool) {
-		p := a.reviewPrompt("sha", "/repo", "original")
+	check := func(a *ACPAgent, info *acp.Implementation, notice bool) {
+		p := a.reviewPrompt("sha", "/repo", "original", info)
 		assert.Contains(t, p, "sha")
 		assert.Contains(t, p, "/repo")
 		assert.Contains(t, p, "original")
 		assert.Equal(t, notice, strings.Contains(p, readOnlyReviewNotice))
 	}
-	check(a, true)
+	antigravity := &acp.Implementation{Name: "Antigravity ACP Server"}
+	check(a, antigravity, true)
+	check(a, &acp.Implementation{Name: "Other agent"}, false)
+	check(a, nil, false)
 	a.Agentic = true
 	a.Mode = "auto-approve"
-	check(a, false)
-	check(a.withPlanningMode(), true)
+	check(a, antigravity, false)
+	check(a.withPlanningMode(), antigravity, true)
 }

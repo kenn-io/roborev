@@ -190,14 +190,14 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if planningReadOnly(ctx) {
 		a = a.withPlanningMode()
 	}
-	return a.runPrompt(ctx, repoPath, a.reviewPrompt(commitSHA, repoPath, prompt), output)
+	return a.runPrompt(ctx, repoPath, commitSHA, prompt, output)
 }
 
 const readOnlyReviewNotice = "This review is read-only: read files directly. Shell commands such as git and edits may be refused."
 
-func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string) string {
+func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string, info *acp.Implementation) string {
 	notice := ""
-	if !a.mutatingOperationsAllowed() {
+	if info != nil && info.Name == "Antigravity ACP Server" && !a.mutatingOperationsAllowed() {
 		notice = "\n\n" + readOnlyReviewNotice
 	}
 	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
@@ -213,7 +213,7 @@ func (a *ACPAgent) withPlanningMode() *ACPAgent {
 }
 
 func (a *ACPAgent) runPrompt(
-	ctx context.Context, repoPath, prompt string, output io.Writer,
+	ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer,
 ) (_ string, err error) {
 	// Set timeout context
 	var cancel context.CancelFunc
@@ -339,14 +339,15 @@ func (a *ACPAgent) runPrompt(
 	// Create the ACP connection
 	conn := acp.NewClientSideConnection(client, stdinPipe, stdoutPipe)
 
-	if _, err := conn.Initialize(ctx, acp.InitializeRequest{
+	initResp, err := conn.Initialize(ctx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo: &acp.Implementation{
 			Name:    "roborev",
 			Version: version.Version,
 		},
 		ClientCapabilities: clientCapabilities,
-	}); err != nil {
+	})
+	if err != nil {
 		// Check process state to provide better error context
 		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
 			return "", fmt.Errorf("failed to initialize ACP connection (agent exited with code %d): %w",
@@ -398,7 +399,7 @@ func (a *ACPAgent) runPrompt(
 	promptRequest := acp.PromptRequest{
 		SessionId: sessionResp.SessionId,
 		Prompt: []acp.ContentBlock{
-			acp.TextBlock(prompt),
+			acp.TextBlock(a.reviewPrompt(commitSHA, repoPath, prompt, initResp.AgentInfo)),
 		},
 	}
 
