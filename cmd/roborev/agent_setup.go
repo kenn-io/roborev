@@ -140,13 +140,14 @@ func setupArg(s string) string {
 
 // withCodexExecutable adds the executable to the retry command. cmd.exe expands
 // %VAR% even inside double quotes, so a Windows path with % goes through
-// PowerShell as base64, which both shells run unchanged.
+// Windows PowerShell as base64. It passes the decoded, quoted path on as one
+// argument, since it splits an unquoted one at its spaces.
 func withCodexExecutable(command, path string) string {
 	if runtime.GOOS != "windows" || !strings.Contains(path, "%") {
 		return command + " --codex-executable " + setupArg(path)
 	}
 	encoded := base64.StdEncoding.EncodeToString([]byte(path))
-	return "powershell -NoProfile -Command " + command + " --codex-executable ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')))"
+	return "powershell -NoProfile -Command " + command + " --codex-executable ([char]34+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))+[char]34)"
 }
 
 func useCodexExecutable(cmd *cobra.Command, executable string) error {
