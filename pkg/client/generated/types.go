@@ -1000,12 +1000,13 @@ func (d DeleteRepoInputBody) Validate() error {
 }
 
 type Diagnosis struct {
-	Available bool    `json:"available"`
-	Command   *string `json:"command,omitempty"`
-	ErrorData *string `json:"error,omitempty"`
-	Name      string  `json:"name" validate:"required"`
-	Path      *string `json:"path,omitempty"`
-	Unknown   *bool   `json:"unknown,omitempty"`
+	Available    bool    `json:"available"`
+	Command      *string `json:"command,omitempty"`
+	ErrorData    *string `json:"error,omitempty"`
+	Name         string  `json:"name" validate:"required"`
+	Path         *string `json:"path,omitempty"`
+	SignInNeeded *bool   `json:"sign_in_needed,omitempty"`
+	Unknown      *bool   `json:"unknown,omitempty"`
 }
 
 func (d Diagnosis) Validate() error {

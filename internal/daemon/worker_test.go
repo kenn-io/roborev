@@ -3678,6 +3678,28 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 	}
 }
 
+func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "signed-out", testWorkerID, "codex")
+	job.RepoPath = tc.TmpDir
+	stderr := "exit status 1 (parse error: no valid codex --json events parsed from output) stderr: Error: Not logged in"
+
+	tc.Pool.failOrRetryAgentExecutionContext(
+		t.Context(), testWorkerID, job, "codex",
+		agent.MarkUnavailable(errors.New(stderr)),
+	)
+
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Run `codex login`."), updated.Error)
+	assert.Contains(t, updated.Error, "Details: ")
+	assert.Contains(t, updated.Error, "Not logged in")
+	retries, err := tc.DB.GetJobRetryCount(job.ID)
+	require.NoError(t, err)
+	assert.Zero(t, retries)
+	assert.True(t, agent.SignInNeeded("codex"))
+}
+
 func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()

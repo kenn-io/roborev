@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -417,4 +418,23 @@ synthesis_agent = "test"
 			}
 		})
 	}
+}
+
+func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	require.Empty(t, problems)
+
+	agent.MarkSignInNeeded("test")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+	want := "test isn't signed in. Run `test login`. (sign-in needed)"
+	assert.Equal(t, []string{want}, problems)
+	assert.Equal(t, problems, manual)
+	assert.Equal(t, problems, automatic)
+
+	agent.ClearSignInNeeded("test")
+	problems, _, _ = reviewAgentProblems(t.Context(), cfg)
+	assert.Empty(t, problems)
 }

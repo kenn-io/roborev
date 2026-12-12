@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -382,6 +383,9 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	_, err = agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
+	if err == nil && agent.SignInNeeded(resolution.PreferredAgent) {
+		err = errors.New(agent.SignInMessage(resolution.PreferredAgent) + " (sign-in needed)")
+	}
 	return resolution.PreferredAgent, err
 }
 

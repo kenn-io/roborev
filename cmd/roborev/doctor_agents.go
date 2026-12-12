@@ -284,6 +284,13 @@ func checkDoctorReviewAgent(env *doctorEnv, subject string) (doctorCheck, map[st
 		return c, reported
 	}
 	primary := env.viewAgent(res.PreferredAgent)
+	if primary.diag.Available && primary.diag.SignInNeeded {
+		c.Status = doctorWarn
+		c.Summary = fmt.Sprintf("%s use %s, which needs sign-in", subject, primary.diag.Name)
+		c.Details = []string{agent.SignInMessage(primary.diag.Name) + " (sign-in needed)"}
+		c.Fix = fmt.Sprintf("sign in to %s; the warning clears after its next successful review", primary.diag.Name)
+		return c, reported
+	}
 	if primary.diag.Available {
 		c.Status = doctorOK
 		c.Summary = fmt.Sprintf("%s use %s (%s)", subject, primary.diag.Name, primary.diag.Path)

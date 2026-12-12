@@ -2108,6 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
@@ -2405,6 +2406,14 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
+	}
+	if classification.Kind == agent.LimitKindNone && agent.IsSignInError(errorMsg) {
+		// Retrying cannot help until the person signs in.
+		agent.MarkSignInNeeded(agentName)
+		wp.failoverOrFailNonRetryableAgentContext(
+			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, errorMsg),
+		)
+		return
 	}
 	if classification.Kind == agent.LimitKindNone && agent.IsUnavailable(executionErr) {
 		wp.failoverOrFailNonRetryableAgentContext(
