@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -322,6 +323,66 @@ func TestAgentHealthCache(t *testing.T) {
 		assert.True(t, pending.Healthy, "a result that finished after stop is discarded")
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
+	})
+}
+
+type pausedHealthContext struct {
+	context.Context //nolint:containedctx // test wrapper pauses the cache's context check
+	entered         chan struct{}
+	release         chan struct{}
+	once            atomic.Bool
+}
+
+func (c *pausedHealthContext) Err() error {
+	err := c.Context.Err()
+	if c.once.CompareAndSwap(false, true) {
+		close(c.entered)
+		<-c.release
+	}
+	return err
+}
+
+func TestAgentHealthStopWaitsForStartingRecheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		gate := &pausedHealthContext{Context: c.ctx, entered: make(chan struct{}), release: make(chan struct{})}
+		c.ctx = gate
+		cancelled := c.ctx.Done()
+		probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
+		c.probePATH = func(ctx context.Context) (string, error) {
+			close(probeStarted)
+			<-releaseProbe
+			return "", ctx.Err()
+		}
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			return storage.ComponentHealth{}, agentAvailability{}
+		}
+		started := make(chan bool, 1)
+		go func() { _, ok := c.startRecheck(config.DefaultConfig); started <- ok }()
+		<-gate.entered
+		stopped := make(chan struct{})
+		go func() { c.stop(); close(stopped) }()
+		<-cancelled
+		// If registration does not hold the mutex, let stop finish before the
+		// paused context check resumes. This forces the old shutdown race.
+		if c.mu.TryLock() {
+			c.mu.Unlock()
+			<-stopped
+		}
+		close(gate.release)
+		require.True(t, <-started)
+		<-probeStarted
+		synctest.Wait()
+		returnedEarly := false
+		select {
+		case <-stopped:
+			returnedEarly = true
+		default:
+		}
+		close(releaseProbe)
+		<-stopped
+		c.wg.Wait()
+		require.False(t, returnedEarly, "stop returned before the accepted recheck finished")
 	})
 }
 

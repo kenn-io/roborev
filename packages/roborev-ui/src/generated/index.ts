@@ -194,6 +194,7 @@ export * from "./postgresLegacyReview";
 export * from "./queuePauseOutputBody";
 export * from "./rebuttalCoverage";
 export * from "./rebuttalRequest";
+export * from "./recheckAgentsOutputBody";
 export * from "./refuteReasonCounts";
 export * from "./registerRepoRequest";
 export * from "./registerRepoResponse";

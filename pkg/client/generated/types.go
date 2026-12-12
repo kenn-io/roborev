@@ -4065,6 +4065,13 @@ func (r RebuttalRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type RecheckAgentsOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                         *string `json:"$schema,omitempty"`
+	AutomaticReviewAgentsAvailable bool    `json:"automatic_review_agents_available"`
+	ReviewAgentsAvailable          bool    `json:"review_agents_available"`
+}
+
 type RefuteReasonCounts struct {
 	Absent        int64 `json:"absent"`
 	Conflicting   int64 `json:"conflicting"`

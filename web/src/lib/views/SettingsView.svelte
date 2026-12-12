@@ -27,6 +27,7 @@
     putWebSettings,
   } from "../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../runtime/context";
+  import { getReviewStores } from "../stores/context";
   import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
@@ -63,6 +64,7 @@
   const maxTimeoutMinutes = 153722867;
 
   const runtime = getAppRuntime();
+  const stores = getReviewStores();
   const categories: SettingsCategory[] = [
     { id: "agents", label: "Agents" },
     { id: "reviews", label: "Reviews" },
@@ -112,6 +114,13 @@
   let saved = $state(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   let request: ReturnType<typeof runtime.runCommand> | undefined;
+  // Covers the recheck and the settings re-read after it, which the daemon
+  // store's own flag ends before.
+  let checking = $state(false);
+  let recheckFailed = $state(false);
+  // Bumped whenever `settings` is replaced or about to be, so a re-read that
+  // started earlier is dropped instead of overwriting newer settings.
+  let settingsGeneration = 0;
 
   const locked = $derived(!editable || saving);
   const dirty = $derived(
@@ -119,6 +128,13 @@
       draft !== null &&
       JSON.stringify(toUpdate(draft, settings)) !==
         JSON.stringify(toUpdate(toDraft(settings), settings)),
+  );
+  // Check again stays mounted while a click runs, so a save that reports every
+  // agent available can't unmount the disabled button.
+  const showRecheck = $derived(
+    editable &&
+      (checking ||
+        (settings?.agents.some((agent) => !agent.available) ?? false)),
   );
   const agentOptions = $derived.by(() =>
     settings === null ? [] : agentChoices(settings, "Default"),
@@ -243,6 +259,7 @@
 
   function load(): void {
     request?.interrupt();
+    settingsGeneration++;
     loadError = false;
     request = runtime.runCommand(
       executeRoborevRequest("load Roborev settings", (signal) =>
@@ -271,6 +288,7 @@
   function save(): void {
     if (draft === null || settings === null || !dirty || locked) return;
     const body = toUpdate(draft, settings);
+    settingsGeneration++;
     saving = true;
     saveError = null;
     saved = false;
@@ -305,6 +323,43 @@
         },
       },
     );
+  }
+
+  // Looks for agents again, then refreshes only the agent list, leaving the
+  // draft and any unsaved edits as they are.
+  async function recheckAgents(): Promise<void> {
+    checking = true;
+    recheckFailed = false;
+    const generation = settingsGeneration;
+    try {
+      const ok = (await stores.roborevDaemon?.recheckAgents()) ?? true;
+      if (!ok) {
+        recheckFailed = true;
+        return;
+      }
+      const reload = runtime.runCommand(
+        executeRoborevRequest("reload Roborev agents", (signal) =>
+          getWebSettings({ signal }),
+        ),
+        {
+          operation: "reload Roborev agents",
+          safeContext: {},
+          onFailure: () => {
+            recheckFailed = true;
+          },
+        },
+      );
+      const exit = await reload.exit;
+      if (
+        exit._tag === "Success" &&
+        settings !== null &&
+        generation === settingsGeneration
+      ) {
+        settings.agents = exit.value.agents;
+      }
+    } finally {
+      checking = false;
+    }
   }
 
   function discard(): void {
@@ -395,6 +450,26 @@
           title="Agents"
           description="Repository settings can override these defaults."
         >
+          {#if showRecheck}
+            <div class="agent-refresh">
+              <span class="hint">After installing, click Check again.</span>
+              <Button
+                size="sm"
+                tone="neutral"
+                surface="outline"
+                label={checking ? "Checking..." : "Check again"}
+                disabled={checking}
+                onclick={recheckAgents}
+              />
+            </div>
+            {#if recheckFailed}
+              <Notice
+                tone="error"
+                variant="inline"
+                message="Couldn't check for agents. Try again."
+              />
+            {/if}
+          {/if}
           <div class="agent-grid">
             <div class="agent-grid__head" aria-hidden="true">
               <span></span>
@@ -806,6 +881,20 @@
     justify-content: center;
     padding: var(--space-8) var(--space-6);
     color: var(--text-muted);
+    font-size: var(--font-size-sm);
+  }
+
+  /* The hint stays on one line beside the button while there's room; on a
+     narrow panel the button drops under it instead of squeezing the hint. */
+  .agent-refresh {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-5);
+  }
+
+  .agent-refresh .hint {
     font-size: var(--font-size-sm);
   }
 

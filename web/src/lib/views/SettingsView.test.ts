@@ -22,9 +22,13 @@ const api = vi.hoisted(() => ({
 }));
 const state = vi.hoisted(() => ({
   runtime: null as OwnedAppRuntime | null,
+  recheck: vi.fn(),
 }));
 
 vi.mock("../api/generated/web-ui/web-ui", () => api);
+vi.mock("../stores/context", () => ({
+  getReviewStores: () => ({ roborevDaemon: { recheckAgents: state.recheck } }),
+}));
 vi.mock("../runtime/context", () => ({
   getAppRuntime: () => state.runtime,
 }));
@@ -70,6 +74,7 @@ describe("SettingsView", () => {
     state.runtime = makeAppRuntime();
     api.getWebSettings.mockResolvedValue(makeSettings());
     api.putWebSettings.mockReset();
+    state.recheck.mockReset().mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -747,5 +752,166 @@ describe("SettingsView repositories", () => {
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     ).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove app" })).toBeDisabled();
+  });
+});
+
+describe("SettingsView Check again", () => {
+  beforeEach(() => {
+    state.runtime = makeAppRuntime();
+    api.getWebSettings.mockReset().mockResolvedValue(makeSettings());
+    api.putWebSettings.mockReset();
+    state.recheck.mockReset().mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  const checkButton = () => screen.queryByRole("button", { name: /^Check/ });
+  const busy = () => checkButton()?.hasAttribute("disabled") ?? false;
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  async function agentLabels(): Promise<string[]> {
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Fixes default agent: Default" }),
+    );
+    const labels = (await screen.findAllByRole("option")).map(
+      (option) => option.textContent?.trim() ?? "",
+    );
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    return labels;
+  }
+
+  it("shows only while an agent is not installed and the page is editable", async () => {
+    await renderLoaded();
+    expect(checkButton()).toBeTruthy();
+    cleanup();
+
+    const allAvailable = makeSettings();
+    for (const agent of allAvailable.agents) agent.available = true;
+    api.getWebSettings.mockResolvedValue(allAvailable);
+    await renderLoaded();
+    expect(checkButton()).toBeNull();
+    cleanup();
+
+    api.getWebSettings.mockResolvedValue(makeSettings());
+    await renderLoaded(false);
+    expect(checkButton()).toBeNull();
+  });
+
+  it("updates the agent labels and keeps unsaved edits", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    expect(save).toBeEnabled();
+    expect(await agentLabels()).toContain("gemini (not installed)");
+
+    const fresh = makeSettings();
+    fresh.agents[2]!.available = true;
+    api.getWebSettings.mockResolvedValue(fresh);
+    api.getWebSettings.mockClear();
+    await fireEvent.click(checkButton()!);
+
+    await waitFor(() => expect(checkButton()).toBeNull());
+    expect(state.recheck).toHaveBeenCalledTimes(1);
+    expect(api.getWebSettings).toHaveBeenCalledTimes(1);
+    expect(await agentLabels()).toContain("gemini");
+    expect(
+      screen.getByRole("combobox", {
+        name: "Reviews default agent: claude-code",
+      }),
+    ).toBeTruthy();
+    expect(save).toBeEnabled();
+  });
+
+  it("stays busy until the settings re-read settles", async () => {
+    await renderLoaded();
+    const reload = deferred<WebSettings>();
+    api.getWebSettings.mockReturnValueOnce(reload.promise);
+    await fireEvent.click(checkButton()!);
+
+    await waitFor(() => expect(api.getWebSettings).toHaveBeenCalledTimes(2));
+    expect(checkButton()).toHaveTextContent("Checking...");
+    expect(busy()).toBe(true);
+
+    reload.resolve(makeSettings());
+    await waitFor(() => expect(busy()).toBe(false));
+    expect(checkButton()).toHaveTextContent("Check again");
+  });
+
+  it("shows an error on a failed recheck without re-reading settings", async () => {
+    await renderLoaded();
+    state.recheck.mockResolvedValue(false);
+    await fireEvent.click(checkButton()!);
+
+    expect(
+      await screen.findByText("Couldn't check for agents. Try again."),
+    ).toBeInTheDocument();
+    expect(api.getWebSettings).toHaveBeenCalledTimes(1);
+    expect(await agentLabels()).toContain("gemini (not installed)");
+  });
+
+  it("drops a re-read that a save has replaced", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    const reload = deferred<WebSettings>();
+    api.getWebSettings.mockReturnValueOnce(reload.promise);
+    await fireEvent.click(checkButton()!);
+    await waitFor(() => expect(api.getWebSettings).toHaveBeenCalledTimes(2));
+
+    const saved = makeSettings();
+    saved.review.agent = "claude-code";
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+    await screen.findByText("Saved");
+
+    const stale = makeSettings();
+    stale.agents[2]!.available = true;
+    reload.resolve(stale);
+    await waitFor(() => expect(busy()).toBe(false));
+    expect(await agentLabels()).toContain("gemini (not installed)");
+  });
+
+  it("keeps the disabled button when a save reports every agent available mid-click", async () => {
+    const save = await renderLoaded();
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    const recheck = deferred<boolean>();
+    state.recheck.mockReturnValue(recheck.promise);
+    await fireEvent.click(checkButton()!);
+
+    const saved = makeSettings();
+    saved.review.agent = "claude-code";
+    for (const agent of saved.agents) agent.available = true;
+    api.putWebSettings.mockResolvedValue(saved);
+    await fireEvent.click(save);
+    await screen.findByText("Saved");
+
+    expect(checkButton()).toHaveTextContent("Checking...");
+    expect(busy()).toBe(true);
+    recheck.resolve(true);
+    await waitFor(() => expect(checkButton()).toBeNull());
   });
 });

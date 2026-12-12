@@ -42,6 +42,7 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 	{http.MethodGet, "/api/ui/review-projection"}:    authenticatedRoute,
 	{http.MethodGet, "/api/ui/analytics"}:            authenticatedRoute,
 	{http.MethodGet, "/api/ui/repositories"}:         authenticatedRoute,
+	{http.MethodPost, "/api/ui/agents/recheck"}:      mutationRoute,
 	{http.MethodPost, "/api/ui/repositories"}:        mutationRoute,
 	{http.MethodPost, "/api/ui/repositories/paused"}: mutationRoute,
 	{http.MethodPost, "/api/ui/repositories/remove"}: mutationRoute,

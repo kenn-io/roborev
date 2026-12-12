@@ -16,6 +16,35 @@
     return filteredCounts ? (filtered ?? "--") : daemonTotal;
   }
 
+  const canRecheck = $derived(stores.getCapabilities().editSettings);
+  let recheckFailed = $state(false);
+  // The button holds while a click runs, so a poll that finds an agent can't
+  // unmount it mid-click.
+  // The first-review page carries its own Check again while no automatic
+  // agent can run, so the header's would be a second one on screen. With only
+  // the manual agent missing, that page has no button and the header's stays.
+  const firstReviewHasRecheck = $derived(
+    (stores.roborevJobs?.isFirstReviewEligible() ?? false) &&
+      daemon?.getAutomaticReviewAgentsAvailable() === false,
+  );
+  // Either review mode lacking an agent calls for a recheck.
+  const needsAgent = $derived(
+    daemon?.getReviewAgentsAvailable() === false ||
+      daemon?.getAutomaticReviewAgentsAvailable() === false,
+  );
+  const showRecheck = $derived(
+    canRecheck &&
+      !firstReviewHasRecheck &&
+      daemon?.isAvailable() &&
+      (needsAgent || daemon.isRechecking()),
+  );
+  const showRecheckError = $derived(recheckFailed && showRecheck && needsAgent);
+
+  async function recheck(): Promise<void> {
+    recheckFailed = false;
+    recheckFailed = !(await daemon?.recheckAgents());
+  }
+
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
@@ -32,15 +61,27 @@
 
 {#if daemon}
   <div class="daemon-status">
-    <span
-      class="conn-indicator"
-      class:connected={connection === "Connected"}
-      class:no-agent={connection === "No review agent"}
-      title={connection}
-    >
-      <span class="conn-dot"></span>
-      {connection}
-    </span>
+    <div class="conn-group">
+      <span
+        class="conn-indicator"
+        class:connected={connection === "Connected"}
+        class:no-agent={connection === "No review agent"}
+        title={connection}
+      >
+        <span class="conn-dot"></span>
+        {connection}
+      </span>
+
+      {#if showRecheck}
+        <button
+          class="retry-btn"
+          disabled={daemon.isRechecking()}
+          onclick={recheck}
+        >
+          {daemon.isRechecking() ? "Checking..." : "Check again"}
+        </button>
+      {/if}
+    </div>
 
     {#if daemon.isAvailable()}
       <span class="separator"></span>
@@ -76,6 +117,12 @@
         Retry
       </button>
     {/if}
+
+    {#if showRecheckError}
+      <span class="recheck-error" role="alert"
+        >Couldn't check for agents. Try again.</span
+      >
+    {/if}
   </div>
 {/if}
 
@@ -89,6 +136,15 @@
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
     flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .conn-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    min-width: 0;
   }
 
   .conn-indicator {
@@ -166,7 +222,24 @@
     cursor: pointer;
   }
 
-  .retry-btn:hover {
+  .retry-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  /* Takes its own row under the whole strip, so the label, button, and stats
+     stay on one line. */
+  .recheck-error {
+    /* Zero width with a full-width minimum: it fills the strip's row without
+       widening the strip, so the right-aligned status doesn't shift left. */
+    flex-basis: 100%;
+    width: 0;
+    min-width: 100%;
+    overflow-wrap: anywhere;
+    color: var(--review-failed);
+  }
+
+  .retry-btn:hover:not(:disabled) {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
