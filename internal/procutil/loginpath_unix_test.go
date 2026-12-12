@@ -36,9 +36,13 @@ func TestLoginShellAccountAndFallback(t *testing.T) {
 
 func TestLoginShellTimeoutAndFish(t *testing.T) {
 	dir := t.TempDir()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is unavailable")
+	}
 	sleeper := filepath.Join(dir, "sleeper")
-	require.NoError(t, os.WriteFile(sleeper, []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0o755))
-	_, err := loginShellPATH(t.Context(), sleeper, time.Second)
+	require.NoError(t, os.WriteFile(sleeper, []byte(fmt.Sprintf("#!%s\nIFS= read -r -t 2 < /dev/zero\nprintf '__ROBOREV_PATH_BEGIN__/bin__ROBOREV_PATH_END__'\n", bash)), 0o755))
+	_, err = loginShellPATH(t.Context(), sleeper, 100*time.Millisecond)
 	require.Error(t, err)
 	fish := filepath.Join(dir, "fish")
 	require.NoError(t, os.WriteFile(fish, []byte("#!/bin/sh\ncase \"$4\" in *'string join : -- $PATH'*) printf '__ROBOREV_PATH_BEGIN__/fish/bin__ROBOREV_PATH_END__';; *) exit 1;; esac\n"), 0o755))
