@@ -23,13 +23,6 @@ func TestLoginShellPATH(t *testing.T) {
 	require.Equal(t, "/example/bin", path)
 }
 
-func TestLoginShellFingerprint(t *testing.T) {
-	home := t.TempDir()
-	before := LoginFilesFingerprint(home)
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=/example:$PATH\n"), 0o600))
-	require.NotEqual(t, before, LoginFilesFingerprint(home))
-}
-
 func TestLoginShellAccountAndFallback(t *testing.T) {
 	t.Setenv("SHELL", "")
 	passwd := filepath.Join(t.TempDir(), "passwd")

@@ -3610,8 +3610,8 @@ func (s *Server) resolveSingleAgent(
 			)
 			return resolvedSingleAgent{}, out
 		}
-		if s.agentHealth != nil {
-			s.agentHealth.adoptLoginPATH(s.agentHealth.ctx, time.Second, time.Now())
+		if s.agentHealth != nil && s.agentHealth.adoptPATH != nil {
+			s.agentHealth.adoptPATH(s.agentHealth.ctx, time.Second)
 			resolved, err = agent.GetPreferredOrBackupWithConfigFromConfig(in.repoCfg, agentName, in.cfg, resolution.BackupAgent)
 		}
 	}

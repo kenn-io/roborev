@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -67,13 +68,11 @@ type agentHealthCache struct {
 	// global agent can run.
 	repos func(ctx context.Context) []watchedRepo
 
-	probeMu          sync.Mutex
-	probe, nextProbe *pathProbe
-	probePATH        func(context.Context) (string, error)
-	now              func() time.Time
-	fingerprint      string
-	retryAfter       time.Time
-	adoptPATH        func(context.Context, time.Duration, time.Time) bool
+	probeMu             sync.Mutex
+	probe               *pathProbe
+	probePATH           func(context.Context) (string, error)
+	adoptPATH           func(context.Context, time.Duration) bool
+	nextBackgroundProbe time.Time
 
 	mu           sync.Mutex
 	latest       storage.ComponentHealth
@@ -87,8 +86,10 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH, now: time.Now, fingerprint: procutil.LoginFilesFingerprint(os.Getenv("HOME"))}
-	c.adoptPATH = c.adoptLoginPATH
+	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH}
+	if runtime.GOOS != "windows" {
+		c.adoptPATH = c.adoptLoginPATH
+	}
 	return c
 }
 
@@ -100,22 +101,21 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	}
 	c.refreshing = true
 	c.wg.Go(func() {
-		if c.adoptPATH != nil {
-			fingerprint := procutil.LoginFilesFingerprint(os.Getenv("HOME"))
-			now := c.now()
-			if fingerprint != c.fingerprint && !now.Before(c.retryAfter) {
-				if c.adoptPATH(c.ctx, 6*time.Second, now) {
-					c.fingerprint = fingerprint
-					c.retryAfter = time.Time{}
-				} else {
-					c.retryAfter = c.now().Add(30 * time.Second)
+		check := func() (storage.ComponentHealth, agentAvailability) {
+			health, availability := c.run(c.ctx, cfg)
+			if c.repos != nil {
+				if repos := c.repos(c.ctx); len(repos) > 0 {
+					availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
 				}
 			}
+			return health, availability
 		}
-		health, availability := c.run(c.ctx, cfg)
-		if c.repos != nil {
-			if repos := c.repos(c.ctx); len(repos) > 0 {
-				availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
+		health, availability := check()
+		// Status is polled repeatedly; bound shells while an agent remains missing.
+		if c.adoptPATH != nil && (!availability.manual || !availability.automatic) && !time.Now().Before(c.nextBackgroundProbe) {
+			c.nextBackgroundProbe = time.Now().Add(10 * time.Second)
+			if c.adoptPATH(c.ctx, 6*time.Second) {
+				health, availability = check()
 			}
 		}
 		c.mu.Lock()

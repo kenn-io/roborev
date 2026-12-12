@@ -66,16 +66,3 @@ func loginShellPATH(ctx context.Context, shell string, timeout time.Duration) (s
 	}
 	return path, nil
 }
-
-// LoginFilesFingerprint identifies changes to common shell startup files.
-func LoginFilesFingerprint(home string) string {
-	var b strings.Builder
-	for _, name := range []string{".profile", ".bash_profile", ".bash_login", ".bashrc", ".zprofile", ".zshenv", ".zshrc", ".config/fish/config.fish"} {
-		fmt.Fprintf(&b, "%s:", name)
-		if st, err := os.Stat(filepath.Join(home, name)); err == nil {
-			fmt.Fprintf(&b, "%d:%d", st.Size(), st.ModTime().UnixNano())
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
