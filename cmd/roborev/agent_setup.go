@@ -74,10 +74,11 @@ func agentSetupCmd() *cobra.Command {
 		if approveCodexHooks && (check || printOnly) {
 			return errors.New("--approve-new-codex-hooks cannot be combined with --check or --print")
 		}
-		if err := useCodexExecutable(cmd, codexExecutable); err != nil {
+		executable, err := useCodexExecutable(cmd, codexExecutable)
+		if err != nil {
 			return err
 		}
-		err := runSetupKeepingCodexFlags(cmd, args, setup, codexExecutable, approveCodexHooks)
+		err = runSetupKeepingCodexFlags(cmd, args, setup, executable, approveCodexHooks)
 		if errors.Is(err, agentsetup.ErrNotReady) {
 			return &exitError{code: 1, cause: err, silent: true}
 		}
@@ -139,27 +140,34 @@ func setupArg(s string) string {
 }
 
 // withCodexExecutable adds the executable to the retry command. cmd.exe expands
-// %VAR% even inside double quotes, so a Windows path with % goes through
-// Windows PowerShell as base64. It passes the decoded, quoted path on as one
-// argument, since it splits an unquoted one at its spaces.
+// %VAR% even inside double quotes, and PowerShell re-parses quoted text, so a
+// Windows path with % travels as base64 that neither shell touches.
 func withCodexExecutable(command, path string) string {
 	if runtime.GOOS != "windows" || !strings.Contains(path, "%") {
 		return command + " --codex-executable " + setupArg(path)
 	}
-	encoded := base64.StdEncoding.EncodeToString([]byte(path))
-	return "powershell -NoProfile -Command " + command + " --codex-executable ([char]34+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'))+[char]34)"
+	return command + " --codex-executable " + executableBase64Prefix + base64.StdEncoding.EncodeToString([]byte(path))
 }
 
-func useCodexExecutable(cmd *cobra.Command, executable string) error {
+const executableBase64Prefix = "base64:"
+
+func useCodexExecutable(cmd *cobra.Command, executable string) (string, error) {
 	if executable == "" {
-		return nil
+		return "", nil
 	}
 	agents, _ := cmd.Flags().GetStringSlice("agent")
 	if !slices.ContainsFunc(agents, func(a string) bool { return strings.EqualFold(strings.TrimSpace(a), "codex") }) {
-		return errors.New("--codex-executable requires --agent codex")
+		return "", errors.New("--codex-executable requires --agent codex")
+	}
+	if encoded, ok := strings.CutPrefix(executable, executableBase64Prefix); ok {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", fmt.Errorf("--codex-executable: %w", err)
+		}
+		executable = string(decoded)
 	}
 	cmd.SetContext(agentsetup.WithCodexExecutable(cmd.Context(), executable))
-	return nil
+	return executable, nil
 }
 
 func unknownAgentItems() []agentsetup.Item {

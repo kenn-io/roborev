@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -58,7 +59,7 @@ func TestAgentSetupWindowsRetryPreservesExecutablePath(t *testing.T) {
 				self, err := os.ReadFile(os.Args[0])
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(bin, "roborev.exe"), self, 0o700))
-				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(shells["powershell"]), os.Getenv("PATH")}, string(os.PathListSeparator)))
 				t.Setenv("ROBOREV_TEST_ECHO_ARGS", "1")
 				cmd := exec.CommandContext(t.Context(), shells[shell])
 				line := ` /d /c ` + retry
@@ -77,7 +78,15 @@ func TestAgentSetupWindowsRetryPreservesExecutablePath(t *testing.T) {
 				args := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n")), "\n")
 				require.Equal(t, []string{"agent", "setup"}, args[:2], retry)
 				args = args[2:]
-				assert.Contains(t, args, path, retry)
+				i := slices.Index(args, "--codex-executable")
+				require.GreaterOrEqual(t, i, 0, retry)
+				got := args[i+1]
+				if encoded, ok := strings.CutPrefix(got, executableBase64Prefix); ok {
+					decoded, err := base64.StdEncoding.DecodeString(encoded)
+					require.NoError(t, err)
+					got = string(decoded)
+				}
+				assert.Equal(t, path, got, retry)
 
 				t.Setenv("ROBOREV_TEST_ECHO_ARGS", "")
 				require.NoError(t, os.Remove(filepath.Join(home, "hooks.json")))

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,6 +100,16 @@ func TestAgentSetupCodexWithoutConsent(t *testing.T) {
 	assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
 	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestAgentSetupCodexExecutableBase64(t *testing.T) {
+	_, executable := codexSetupFixture(t, true)
+	encoded := executableBase64Prefix + base64.StdEncoding.EncodeToString([]byte(executable))
+	states, err := setupReport(t, "--agent", "codex", "--codex-executable", encoded, "--approve-new-codex-hooks")
+	require.NoError(t, err)
+	assert.Equal(t, agentsetup.StateOK, states["hooks"])
+	_, err = runSetup("--agent", "codex", "--codex-executable", executableBase64Prefix+"!")
+	require.ErrorContains(t, err, "--codex-executable")
 }
 
 func TestAgentSetupCodexConsentOffPath(t *testing.T) {
