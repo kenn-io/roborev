@@ -438,6 +438,7 @@ describe("Roborev request cancellation", () => {
     const getReviewProjection = vi
       .fn()
       .mockResolvedValueOnce({ responses: [] })
+      .mockResolvedValueOnce({ responses: [] })
       .mockImplementation(abortingRequest());
     const store = reviewStore({
       getReview,
@@ -457,7 +458,7 @@ describe("Roborev request cancellation", () => {
       });
     });
     await vi.waitFor(() =>
-      expect(getReviewProjection).toHaveBeenCalledTimes(2),
+      expect(getReviewProjection).toHaveBeenCalledTimes(3),
     );
     await Effect.runPromise(runtime!.disposeEffect);
     runtime = undefined;
@@ -481,6 +482,7 @@ describe("Roborev request cancellation", () => {
     };
     const getReviewProjection = vi
       .fn()
+      .mockResolvedValueOnce({ responses: [] })
       .mockResolvedValueOnce({ responses: [] })
       .mockImplementationOnce(() => firstRefresh.promise)
       .mockResolvedValue({ responses: [comment] });
@@ -508,7 +510,7 @@ describe("Roborev request cancellation", () => {
     await vi.waitFor(() => expect(store.getReview()?.job_id).toBe(42));
     store.addComment(42, "same text", { onSuccess: firstSuccess });
     await vi.waitFor(() =>
-      expect(getReviewProjection).toHaveBeenCalledTimes(2),
+      expect(getReviewProjection).toHaveBeenCalledTimes(3),
     );
     expect(firstSuccess).toHaveBeenCalledTimes(1);
     store.addComment(42, "same text", {
