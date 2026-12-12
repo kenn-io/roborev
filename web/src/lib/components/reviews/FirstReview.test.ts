@@ -16,6 +16,7 @@ import {
   type Mock,
 } from "vitest";
 import { Effect } from "effect";
+import { tick } from "svelte";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore } from "../../stores/roborev/daemon.svelte";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
@@ -223,69 +224,59 @@ describe("first review", () => {
       state.automaticAvailable = false;
     });
 
-    it("posts the recheck and stays busy until it and the list load settle", async () => {
-      const recheck = deferred<boolean>();
-      state.recheck.mockReturnValue(recheck.promise);
-      render(FirstReview);
-      await screen.findByText("Set up automatic reviews");
-      const list = deferred<{ repositories: typeof state.repos }>();
-      state.load.mockReturnValueOnce(list.promise);
-      await fireEvent.click(checkButton());
+    it.each([
+      "the recheck settles first",
+      "the list load settles first",
+      "a background load interrupts the click's list load",
+    ] as const)(
+      "posts the recheck and stays busy until it and the list load settle when %s",
+      async (ordering) => {
+        const recheck = deferred<boolean>();
+        state.recheck.mockReturnValue(recheck.promise);
+        render(FirstReview);
+        await screen.findByText("Set up automatic reviews");
+        const list = deferred<{ repositories: typeof state.repos }>();
+        const grown = {
+          repositories: [
+            ...state.repos,
+            { ...state.repos[0], root_path: "/second" },
+          ],
+        };
+        if (ordering === "the list load settles first") {
+          state.load.mockResolvedValueOnce(grown);
+        } else if (ordering === "the recheck settles first") {
+          state.load.mockReturnValueOnce(list.promise);
+        } else {
+          state.load
+            .mockReturnValueOnce(list.promise)
+            .mockResolvedValueOnce(grown);
+        }
+        await fireEvent.click(checkButton());
 
-      expect(state.recheck).toHaveBeenCalledTimes(1);
-      expect(state.loadStatus).not.toHaveBeenCalled();
-      expect(checkButton()).toHaveTextContent("Checking...");
-      expect(checkButton()).toBeDisabled();
+        expect(state.recheck).toHaveBeenCalledTimes(1);
+        expect(state.loadStatus).not.toHaveBeenCalled();
+        expect(checkButton()).toHaveTextContent("Checking...");
+        expect(checkButton()).toBeDisabled();
 
-      recheck.resolve(true);
-      await Promise.resolve();
-      expect(checkButton()).toBeDisabled();
-      list.resolve({ repositories: state.repos });
-      await waitFor(() => expect(checkButton()).not.toBeDisabled());
-      expect(checkButton()).toHaveTextContent("Check again");
-    });
-
-    it("stays busy until the recheck settles when the list load finishes first", async () => {
-      const recheck = deferred<boolean>();
-      state.recheck.mockReturnValue(recheck.promise);
-      render(FirstReview);
-      await screen.findByText("Set up automatic reviews");
-      state.load.mockResolvedValueOnce({
-        repositories: [
-          ...state.repos,
-          { ...state.repos[0], root_path: "/second" },
-        ],
-      });
-      await fireEvent.click(checkButton());
-      await waitFor(() =>
-        expect(step("Repository").getByText("2 added")).toBeTruthy(),
-      );
-      expect(checkButton()).toBeDisabled();
-      recheck.resolve(true);
-      await waitFor(() => expect(checkButton()).not.toBeDisabled());
-    });
-
-    it("stays busy when a background load interrupts the click's list load", async () => {
-      const recheck = deferred<boolean>();
-      state.recheck.mockReturnValue(recheck.promise);
-      render(FirstReview);
-      await screen.findByText("Set up automatic reviews");
-      const list = deferred<{ repositories: typeof state.repos }>();
-      state.load.mockReturnValueOnce(list.promise).mockResolvedValueOnce({
-        repositories: [
-          ...state.repos,
-          { ...state.repos[0], root_path: "/second" },
-        ],
-      });
-      await fireEvent.click(checkButton());
-      window.dispatchEvent(new Event("focus"));
-      await waitFor(() =>
-        expect(step("Repository").getByText("2 added")).toBeTruthy(),
-      );
-      expect(checkButton()).toBeDisabled();
-      recheck.resolve(true);
-      await waitFor(() => expect(checkButton()).not.toBeDisabled());
-    });
+        if (ordering === "the recheck settles first") {
+          recheck.resolve(true);
+          await tick();
+          expect(checkButton()).toBeDisabled();
+          list.resolve({ repositories: state.repos });
+        } else {
+          if (ordering !== "the list load settles first") {
+            window.dispatchEvent(new Event("focus"));
+          }
+          await waitFor(() =>
+            expect(step("Repository").getByText("2 added")).toBeTruthy(),
+          );
+          expect(checkButton()).toBeDisabled();
+          recheck.resolve(true);
+        }
+        await waitFor(() => expect(checkButton()).not.toBeDisabled());
+        expect(checkButton()).toHaveTextContent("Check again");
+      },
+    );
 
     it("shows the error after a failed recheck, clears it on the next click, and never claims an outcome", async () => {
       state.recheck.mockResolvedValueOnce(false);

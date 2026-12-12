@@ -172,7 +172,7 @@ describe("native daemon store", () => {
       version: "v",
     });
 
-    it("posts once, reads status after it, and returns true on success", async () => {
+    it("posts once, reads and applies status after it, and returns true on success", async () => {
       runtime = makeTestAppRuntime();
       const order: string[] = [];
       const post = vi.fn(async () => {
@@ -202,6 +202,7 @@ describe("native daemon store", () => {
       expect(order).toEqual(["post", "get"]);
       expect(store.isRechecking()).toBe(false);
       expect(store.getReviewAgentsAvailable()).toBe(true);
+      expect(store.getVersion()).toBe("v");
     });
 
     it.each([
@@ -236,27 +237,6 @@ describe("native daemon store", () => {
   });
 
   describe("readStatus", () => {
-    it("settles when the status is applied", async () => {
-      runtime = makeTestAppRuntime();
-      const get = vi.fn().mockResolvedValue({
-        review_agents_available: true,
-        automatic_review_agents_available: true,
-        active_workers: 0,
-        canceled_jobs: 0,
-        completed_jobs: 0,
-        failed_jobs: 0,
-        max_workers: 1,
-        queued_jobs: 0,
-        running_jobs: 0,
-        version: "applied",
-      });
-      const store = createDaemonStore({ getStatus: get, runtime });
-
-      await store.readStatus();
-
-      expect(store.getVersion()).toBe("applied");
-    });
-
     it("settles when a newer read supersedes it", async () => {
       runtime = makeTestAppRuntime();
       let resolveOld: ((value: unknown) => void) | undefined;
