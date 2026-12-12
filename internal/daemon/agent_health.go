@@ -173,6 +173,9 @@ func (c *agentHealthCache) wait() { c.wg.Wait() }
 // waits for it. A probe in progress ends at its own deadline.
 func (c *agentHealthCache) stop() {
 	c.cancel()
+	// Wait for a start that already passed its context check to register its work.
+	c.mu.Lock()
+	c.mu.Unlock()
 	c.wg.Wait()
 }
 
@@ -231,6 +234,8 @@ func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan
 	if !c.clickBusy.CompareAndSwap(false, true) {
 		return nil, false
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.ctx.Err() != nil {
 		c.clickBusy.Store(false)
 		return nil, false

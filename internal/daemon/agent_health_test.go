@@ -325,6 +325,62 @@ func TestAgentHealthCache(t *testing.T) {
 	})
 }
 
+type pausedHealthContext struct {
+	context.Context
+	entered chan struct{}
+	release chan struct{}
+	once    atomic.Bool
+}
+
+func (c *pausedHealthContext) Err() error {
+	err := c.Context.Err()
+	if c.once.CompareAndSwap(false, true) {
+		close(c.entered)
+		<-c.release
+	}
+	return err
+}
+
+func TestAgentHealthStopWaitsForStartingRecheck(t *testing.T) {
+	c := newAgentHealthCache()
+	gate := &pausedHealthContext{Context: c.ctx, entered: make(chan struct{}), release: make(chan struct{})}
+	c.ctx = gate
+	cancelled := make(chan struct{})
+	cancel := c.cancel
+	c.cancel = func() { cancel(); close(cancelled) }
+	probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
+	c.probePATH = func(ctx context.Context) (string, error) {
+		close(probeStarted)
+		<-releaseProbe
+		return "", ctx.Err()
+	}
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
+	started := make(chan bool, 1)
+	go func() { _, ok := c.startRecheck(config.DefaultConfig); started <- ok }()
+	<-gate.entered
+	stopped := make(chan struct{})
+	go func() { c.stop(); close(stopped) }()
+	<-cancelled
+	for range 100 {
+		runtime.Gosched()
+	}
+	close(gate.release)
+	require.True(t, <-started)
+	<-probeStarted
+	returnedEarly := false
+	select {
+	case <-stopped:
+		returnedEarly = true
+	default:
+	}
+	close(releaseProbe)
+	<-stopped
+	c.wg.Wait()
+	require.False(t, returnedEarly, "stop returned before the accepted recheck finished")
+}
+
 func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()

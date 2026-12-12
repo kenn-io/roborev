@@ -250,9 +250,16 @@ describe("first review", () => {
       state.recheck.mockReturnValue(recheck.promise);
       render(FirstReview);
       await screen.findByText("Set up automatic reviews");
+      state.load.mockResolvedValueOnce({
+        repositories: [
+          ...state.repos,
+          { ...state.repos[0], root_path: "/second" },
+        ],
+      });
       await fireEvent.click(checkButton());
-      await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitFor(() =>
+        expect(step("Repository").getByText("2 added")).toBeTruthy(),
+      );
       expect(checkButton()).toBeDisabled();
       recheck.resolve(true);
       await waitFor(() => expect(checkButton()).not.toBeDisabled());
@@ -263,10 +270,18 @@ describe("first review", () => {
       state.recheck.mockReturnValue(recheck.promise);
       render(FirstReview);
       await screen.findByText("Set up automatic reviews");
+      const list = deferred<{ repositories: typeof state.repos }>();
+      state.load.mockReturnValueOnce(list.promise).mockResolvedValueOnce({
+        repositories: [
+          ...state.repos,
+          { ...state.repos[0], root_path: "/second" },
+        ],
+      });
       await fireEvent.click(checkButton());
       window.dispatchEvent(new Event("focus"));
-      await waitFor(() => expect(state.load).toHaveBeenCalledTimes(3));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitFor(() =>
+        expect(step("Repository").getByText("2 added")).toBeTruthy(),
+      );
       expect(checkButton()).toBeDisabled();
       recheck.resolve(true);
       await waitFor(() => expect(checkButton()).not.toBeDisabled());

@@ -204,36 +204,35 @@ describe("native daemon store", () => {
       expect(store.getReviewAgentsAvailable()).toBe(true);
     });
 
-    it("returns false on a 504 and still reads status", async () => {
-      runtime = makeTestAppRuntime();
-      const post = vi
-        .fn()
-        .mockRejectedValue(new Response(null, { status: 504 }));
-      const get = vi.fn(async () => status(false));
-      const store = createDaemonStore({
-        getStatus: get as never,
-        recheckAgents: post as never,
-        runtime,
-      });
+    it.each([
+      {
+        name: "a 504",
+        error: new Response(null, { status: 504 }),
+        available: false,
+      },
+      {
+        name: "a transport failure",
+        error: new TypeError("offline"),
+        available: true,
+      },
+    ])(
+      "returns false on $name and still reads status",
+      async ({ error, available }) => {
+        runtime = makeTestAppRuntime();
+        const post = vi.fn().mockRejectedValue(error);
+        const get = vi.fn(async () => status(available));
+        const store = createDaemonStore({
+          getStatus: get as never,
+          recheckAgents: post as never,
+          runtime,
+        });
 
-      expect(await store.recheckAgents()).toBe(false);
-      expect(get).toHaveBeenCalledTimes(1);
-      expect(store.isRechecking()).toBe(false);
-      expect(store.getReviewAgentsAvailable()).toBe(false);
-    });
-
-    it("returns false on a transport failure and still reads status", async () => {
-      runtime = makeTestAppRuntime();
-      const get = vi.fn(async () => status(true));
-      const store = createDaemonStore({
-        getStatus: get as never,
-        recheckAgents: vi.fn().mockRejectedValue(new TypeError("offline")),
-        runtime,
-      });
-
-      expect(await store.recheckAgents()).toBe(false);
-      expect(get).toHaveBeenCalledTimes(1);
-    });
+        expect(await store.recheckAgents()).toBe(false);
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(store.isRechecking()).toBe(false);
+        expect(store.getReviewAgentsAvailable()).toBe(available);
+      },
+    );
   });
 
   describe("readStatus", () => {
