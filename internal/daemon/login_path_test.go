@@ -107,18 +107,25 @@ func TestRecheckAgentsOrdersResults(t *testing.T) {
 func TestRecheckAgentsProbeError(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	before := os.Getenv("PATH")
-	for _, available := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unavailable", true: "available"}[available], func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		manual, automatic bool
+	}{
+		{"unavailable", false, false},
+		{"available", true, true},
+		{"automatic unavailable", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			c := newAgentHealthCache()
 			t.Cleanup(c.stop)
 			c.probePATH = func(context.Context) (string, error) { return "/ignored", errors.New("failed") }
 			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-				return storage.ComponentHealth{Name: "actual", Healthy: available}, agentAvailability{manual: available}
+				return storage.ComponentHealth{Name: "actual", Healthy: tc.manual && tc.automatic}, agentAvailability{manual: tc.manual, automatic: tc.automatic}
 			}
 			server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
 			ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
 			out, err := server.humaRecheckAgents(ctx, &struct{}{})
-			if available {
+			if tc.manual && tc.automatic {
 				require.NoError(t, err)
 				require.True(t, out.Body.ReviewAgentsAvailable)
 			} else {
@@ -127,10 +134,10 @@ func TestRecheckAgentsProbeError(t *testing.T) {
 				require.Equal(t, 502, status.GetStatus())
 			}
 			c.mu.Lock()
-			name, manual := c.latest.Name, c.availability.manual
+			name, availability := c.latest.Name, c.availability
 			c.mu.Unlock()
 			require.Equal(t, "actual", name)
-			require.Equal(t, available, manual)
+			require.Equal(t, agentAvailability{manual: tc.manual, automatic: tc.automatic}, availability)
 			require.Equal(t, before, os.Getenv("PATH"))
 		})
 	}
