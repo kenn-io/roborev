@@ -39,7 +39,11 @@ it("restores the draft after session recovery interrupts posting", async () => {
   const runtime = makeTestAppRuntime();
   const addComment = vi.fn(() => new Promise<never>(() => {}));
   const review = createReviewStore({
-    api: { addComment } as never,
+    api: {
+      addComment,
+      getReview: vi.fn(() => Promise.resolve({ job_id: 42, closed: false })),
+      getReviewProjection: vi.fn(() => Promise.resolve({ responses: [] })),
+    } as never,
     runtime,
     owner: "comment-test",
   });

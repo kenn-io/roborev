@@ -322,10 +322,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     setBaseline: (ids: ReadonlySet<number>) => void,
   ) =>
     Effect.gen(function* () {
-      const existing =
-        selectedJobId === jobId
-          ? responses
-          : (yield* reconcileReview(jobId)).responses;
+      const existing = (yield* reconcileReview(jobId)).responses;
       setBaseline(new Set(existing.map((r) => r.id)));
       return yield* executeRoborevRequest("add Roborev comment", (signal) =>
         api.addComment(
