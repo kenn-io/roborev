@@ -21,6 +21,14 @@
     selectedJob?.error?.trim() ||
       "The review agent failed before producing output.",
   );
+  const detailsMarker = "\n\nDetails: ";
+  const detailsAt = $derived(failureReason.indexOf(detailsMarker));
+  const failureSummary = $derived(
+    detailsAt < 0 ? failureReason : failureReason.slice(0, detailsAt),
+  );
+  const failureDetails = $derived(
+    detailsAt < 0 ? "" : failureReason.slice(detailsAt + detailsMarker.length),
+  );
   const pending = $derived.by(() => {
     if (!stores.roborevReview?.isReviewNotFound()) return false;
     const status = selectedJob?.status;
@@ -100,7 +108,13 @@
 {:else if failed}
   <div class="review-state review-failure" role="alert">
     <strong>Review failed</strong>
-    <p>{failureReason}</p>
+    <p>{failureSummary}</p>
+    {#if failureDetails}
+      <details>
+        <summary>Details</summary>
+        <pre>{failureDetails}</pre>
+      </details>
+    {/if}
   </div>
 {:else if RichReviewContent}
   <RichReviewContent
@@ -152,6 +166,24 @@
     margin: var(--space-2) 0 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .review-failure details {
+    display: inline-block;
+    max-width: 100%;
+    margin-top: var(--space-2);
+    text-align: left;
+  }
+
+  .review-failure summary {
+    cursor: pointer;
+  }
+
+  .review-failure pre {
+    margin: var(--space-2) 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-sm);
   }
 
   .review-state button {

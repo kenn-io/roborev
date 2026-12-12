@@ -96,4 +96,25 @@ describe("ReviewContent", () => {
       "The review agent failed before producing output.",
     );
   });
+
+  it("shows the sign-in instruction and keeps stderr under a collapsed Details", () => {
+    state.output = "";
+    state.notFound = true;
+    state.status = "failed";
+    state.error =
+      "codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
+
+    render(ReviewContent);
+
+    const alert = screen.getByRole("alert");
+    const details = alert.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+    expect(details).toHaveTextContent("Not logged in");
+    expect(details?.querySelector("summary")).toHaveTextContent("Details");
+    expect(
+      screen.getByText("codex isn't signed in. Run `codex login`."),
+    ).toBeVisible();
+    expect(alert.querySelector("p")).not.toHaveTextContent("Not logged in");
+  });
 });
