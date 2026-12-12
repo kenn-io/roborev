@@ -61,3 +61,13 @@ func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
 	assert.True(t, got.SignIn)
 	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
 }
+
+func TestJobErrorTextDropsOnlyTheSignInPrefix(t *testing.T) {
+	signIn := SignInErrorText("codex", "codex", "stderr: Not logged in")
+	assert.Equal(t,
+		"codex isn't signed in. Run `codex login`.\n\nDetails: stderr: Not logged in",
+		JobErrorText(signIn),
+	)
+	other := "agent: build failed\n\nDetails: exit status 2"
+	assert.Equal(t, other, JobErrorText(other))
+}

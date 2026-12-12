@@ -8,6 +8,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -276,7 +277,7 @@ func (m model) renderDetailPane(innerW, innerH int) []string {
 		// sanitizeForDisplay convention for multi-line untrusted content,
 		// so it can't inject terminal escapes (cursor moves, OSC clipboard
 		// writes, \r/\b overwrites) while this direct render is showing.
-		for _, l := range wrapText("Job failed:\n\n"+sanitizeForDisplay(job.Error), max(innerW-2, 20)) {
+		for _, l := range wrapText("Job failed:\n\n"+sanitizeForDisplay(agent.JobErrorText(job.Error)), max(innerW-2, 20)) {
 			card = append(card, xansi.Truncate(l, innerW, ""))
 		}
 		return pad(card)

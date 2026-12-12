@@ -76,6 +76,13 @@ func SignInErrorText(name, command, details string) string {
 	return SignInErrorPrefix + signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
 }
 
+// JobErrorText returns a stored job error as a person should read it: a
+// sign-in error loses its SignInErrorPrefix tag, and any other error stays
+// whole.
+func JobErrorText(msg string) string {
+	return strings.TrimPrefix(msg, SignInErrorPrefix)
+}
+
 // MarkSignInNeeded records that name failed with a sign-in error from the
 // executable command. It stays recorded until a run by that agent succeeds.
 func MarkSignInNeeded(name, command string) {

@@ -8191,3 +8191,14 @@ func TestFixPanelPaneLinesShowsPlanFirstStateAndToggleHint(t *testing.T) {
 	assert.Contains(lines[0], "Plan first: on")
 	assert.NotContains(lines[4], "ctrl+p: plan")
 }
+
+func TestSynthesizedFailedReviewDropsSignInPrefix(t *testing.T) {
+	t.Parallel()
+	job := &storage.ReviewJob{
+		ID: 1, Agent: "codex", Status: storage.JobStatusFailed,
+		Error: agent.SignInErrorText("codex", "codex", "Not logged in"),
+	}
+	out := synthesizeFailedReview(job, nil).Output
+	assert.Contains(t, out, "codex isn't signed in. Run `codex login`.")
+	assert.NotContains(t, out, agent.SignInErrorPrefix)
+}

@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/kit/tui/splitlayout"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 )
@@ -445,7 +446,7 @@ func synthesizeFailedReview(job *storage.ReviewJob, prev *storage.Review) *stora
 		JobID:  job.ID,
 		Agent:  job.Agent,
 		Prompt: job.Prompt,
-		Output: "Job failed:\n\n" + job.Error,
+		Output: "Job failed:\n\n" + agent.JobErrorText(job.Error),
 		Job:    &jobCopy,
 	}
 	if fresh.Prompt == "" && prev != nil && prev.Prompt != "" &&

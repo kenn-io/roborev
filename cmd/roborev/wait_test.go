@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -381,6 +382,22 @@ func TestWaitMultipleGenericErrors(t *testing.T) {
 			},
 			args:    []string{"--job", "10", "20"},
 			wantMsg: "Job 20: review failed: agent crashed",
+		},
+		{
+			name: "sign-in failure shows the instruction without its tag",
+			jobs: map[int64]mockJobResult{
+				10: {
+					job: storage.ReviewJob{ID: 10, Agent: "test", Status: "done"},
+					review: &storage.Review{
+						VerdictBool: testutil.ReviewFixtureVerdict("No issues found."), ID: 1, JobID: 10, Agent: "test", Output: "No issues found.",
+					},
+				},
+				20: {
+					job: storage.ReviewJob{ID: 20, Agent: "test", Status: "failed", Error: agent.SignInErrorText("codex", "codex", "Not logged in")},
+				},
+			},
+			args:    []string{"--job", "10", "20"},
+			wantMsg: "Job 20: review failed: codex isn't signed in. Run `codex login`.",
 		},
 		{
 			name: "canceled job reports canceled",

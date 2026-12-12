@@ -8,6 +8,7 @@ import (
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -226,7 +227,7 @@ func classifyReasoningLines(job *storage.ReviewJob, width int) []string {
 		lines = append(lines, render("Reason: "+job.SkipReason))
 	}
 	if job.Error != "" {
-		lines = append(lines, render("Detail: "+job.Error))
+		lines = append(lines, render("Detail: "+agent.JobErrorText(job.Error)))
 	}
 	return lines
 }
