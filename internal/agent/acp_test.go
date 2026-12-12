@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1238,13 +1237,15 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name, server, mode        string
 		agentic, planning, notice bool
+		longPrompt                bool
 	}{
-		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true},
-		{"other agent", "Other agent", "", false, false, false},
-		{"missing agent info", "", "", false, false, false},
-		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false},
-		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true},
-		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false},
+		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true, false},
+		{"other agent", "Other agent", "", false, false, false, false},
+		{"missing agent info", "", "", false, false, false, false},
+		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false, false},
+		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true, false},
+		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false, false},
+		{"long prompt", "Other agent", "", false, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			promptFile := filepath.Join(t.TempDir(), "prompt.json")
@@ -1262,7 +1263,11 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
 			repo := t.TempDir()
-			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			instructions := "sample instructions"
+			if tc.longPrompt {
+				instructions = strings.Repeat(instructions, 5000)
+			}
+			_, err = agent.Review(ctx, repo, "sample-sha", instructions, io.Discard)
 			require.NoError(t, err)
 			data, err := os.ReadFile(promptFile)
 			require.NoError(t, err)
@@ -1273,48 +1278,41 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			text := request.Prompt[0].Text.Text
 			assert.Contains(t, text, "sample-sha")
 			assert.Contains(t, text, repo)
-			assert.Contains(t, text, "sample instructions")
+			assert.Contains(t, text, instructions)
 			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
 		})
 	}
 }
 
 func acpPromptTestServer() {
-	scanner := bufio.NewScanner(os.Stdin)
-	encoder := json.NewEncoder(os.Stdout)
-	for scanner.Scan() {
-		var request struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &request) != nil {
-			return
-		}
-		var result any
-		switch request.Method {
-		case "initialize":
-			info := map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
-			if name := os.Getenv("ROBOREV_TEST_ACP_NAME"); name != "" {
-				info["agentInfo"] = map[string]string{"name": name, "version": "1"}
-			}
-			result = info
-		case "session/new":
-			result = map[string]any{"sessionId": "test-session", "modes": map[string]any{
-				"currentModeId": "read-only", "availableModes": []map[string]string{{"id": "auto-approve", "name": "Auto approve"}},
-			}}
-		case "session/set_mode":
-			result = map[string]any{}
-		case "session/prompt":
-			if os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), request.Params, 0o600) != nil {
-				return
-			}
-			result = map[string]string{"stopReason": "end_turn"}
-		default:
-			return
-		}
-		if encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result}) != nil {
-			return
-		}
+	conn := acp.NewAgentSideConnection(promptTestAgent{}, os.Stdout, os.Stdin)
+	<-conn.Done()
+}
+
+type promptTestAgent struct{ acp.Agent }
+
+func (promptTestAgent) Initialize(_ context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
+	response := acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}
+	if name := os.Getenv("ROBOREV_TEST_ACP_NAME"); name != "" {
+		response.AgentInfo = &acp.Implementation{Name: name, Version: "1"}
 	}
+	return response, nil
+}
+
+func (promptTestAgent) NewSession(_ context.Context, _ acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	return acp.NewSessionResponse{SessionId: "test-session", Modes: &acp.SessionModeState{
+		CurrentModeId: "read-only", AvailableModes: []acp.SessionMode{{Id: "auto-approve", Name: "Auto approve"}},
+	}}, nil
+}
+
+func (promptTestAgent) SetSessionMode(_ context.Context, _ acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
+	return acp.SetSessionModeResponse{}, nil
+}
+
+func (promptTestAgent) Prompt(_ context.Context, request acp.PromptRequest) (acp.PromptResponse, error) {
+	data, err := json.Marshal(request)
+	if err == nil {
+		err = os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), data, 0o600)
+	}
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, err
 }
