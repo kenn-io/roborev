@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { expect, test } from "@playwright/test";
 
 import {
@@ -537,8 +539,9 @@ test.describe.serial("native review workspace", () => {
   test("posts a comment through the daemon mutation contract", async ({
     page,
   }) => {
-    await openReview(page, 52);
-    const comment = "Browser parity comment";
+    // Leave the seeded comments on job 52 intact when the group is replayed.
+    await openReview(page, 51);
+    const comment = `Browser parity comment ${randomUUID()}`;
 
     await page.locator(".comment-textarea").fill(comment);
     await page.locator(".submit-btn").click();
@@ -548,13 +551,16 @@ test.describe.serial("native review workspace", () => {
     ).toHaveCount(1);
     const response = await page.evaluate(async () => {
       const session = sessionStorage.getItem("roborev.web.session");
-      const result = await fetch("/api/comments?job_id=52", {
+      const result = await fetch("/api/comments?job_id=51", {
         headers: { "X-Roborev-Web-Session": session ?? "" },
       });
       return { status: result.status, body: await result.text() };
     });
     expect(response.status).toBe(200);
     expect(response.body).toContain(comment);
+
+    await openReview(page, 52);
+    await expect(page.locator(".response-item")).toHaveCount(2);
   });
 
   test("closes a review and reflects the authoritative result", async ({
