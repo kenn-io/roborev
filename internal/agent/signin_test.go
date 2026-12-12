@@ -42,3 +42,14 @@ func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 		assert.Equal(t, tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
 	}
 }
+
+func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
+	before := SignInEpoch()
+	ClearSignInNeeded("codex")
+	assert.Equal(t, before, SignInEpoch())
+
+	MarkSignInNeeded("codex", "codex")
+	assert.NotEqual(t, before, SignInEpoch())
+	ClearSignInNeeded("codex")
+	assert.False(t, SignInNeeded("codex"))
+}

@@ -21,7 +21,8 @@ type Diagnosis struct {
 	// it tries any backup agent.
 	Unknown bool `json:"unknown,omitempty"`
 	// SignInNeeded is set when the agent's last review failed because its
-	// CLI is not signed in. It clears when a review by that agent succeeds.
+	// CLI is not signed in, with the instruction in Error. It clears when a
+	// review by that agent succeeds.
 	SignInNeeded bool `json:"sign_in_needed,omitempty"`
 }
 
@@ -51,7 +52,9 @@ func Diagnose(repoCfg *config.RepoConfig, name string, cfg *config.Config) Diagn
 		return d
 	}
 	d.Available = true
-	d.SignInNeeded = SignInNeeded(d.Name)
+	if d.SignInNeeded = SignInNeeded(d.Name); d.SignInNeeded {
+		d.Error = SignInMessage(d.Name)
+	}
 	if ca, ok := a.(CommandAgent); ok {
 		d.Command = ca.CommandName()
 		d.Path, _ = resolveExecutable(d.Command)
