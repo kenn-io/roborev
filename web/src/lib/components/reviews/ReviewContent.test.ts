@@ -102,7 +102,7 @@ describe("ReviewContent", () => {
     state.notFound = true;
     state.status = "failed";
     state.error =
-      "codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
+      "sign-in v1: codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
 
     render(ReviewContent);
 
@@ -116,5 +116,20 @@ describe("ReviewContent", () => {
       screen.getByText("codex isn't signed in. Run `codex login`."),
     ).toBeVisible();
     expect(alert.querySelector("p")).not.toHaveTextContent("Not logged in");
+  });
+
+  it("keeps an unrelated error that contains the Details delimiter whole", () => {
+    state.output = "";
+    state.notFound = true;
+    state.status = "failed";
+    state.error = "agent: build failed\n\nDetails: exit status 2";
+
+    render(ReviewContent);
+
+    const alert = screen.getByRole("alert");
+    expect(alert.querySelector("details")).toBeNull();
+    expect(alert.querySelector("p")).toHaveTextContent(
+      "agent: build failed Details: exit status 2",
+    );
   });
 });

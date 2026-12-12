@@ -25,6 +25,7 @@ type LimitClassification struct {
 	ResetAt     time.Time     // zero if not parseable from the message
 	CooldownFor time.Duration // zero if not parseable; caller applies its own fallback
 	Message     string        // raw error text (for logs / user display)
+	SignIn      bool          // the failure is a missing login
 }
 
 // LimitClassifier is the function shape used by callers that want to inject
@@ -65,6 +66,7 @@ type limitRule struct {
 	Agents    []string // canonical agent names; "*" = any
 	Substring string   // case-insensitive substring match on the error message
 	Kind      LimitKind
+	SignIn    bool // the matched failure is a missing login
 }
 
 // defaultLimitRules is the production rule table. The nine quota
@@ -107,7 +109,7 @@ var defaultLimitRules = []limitRule{
 	{Agents: []string{"droid"}, Substring: "allowance for this period is used up", Kind: LimitKindQuota},
 	{Agents: []string{"codex"}, Substring: "stream disconnected before completion: access denied", Kind: LimitKindPermanent},
 	// Codex sent no credentials (401). Retrying cannot fix a missing login.
-	{Agents: []string{"codex"}, Substring: "missing bearer or basic authentication", Kind: LimitKindPermanent},
+	{Agents: []string{"codex"}, Substring: codexMissingAuthMarker, Kind: LimitKindPermanent, SignIn: true},
 	// Amazon Bedrock rejects image input for text-only models (400
 	// ValidationException). The same review reads the same image again.
 	{Agents: []string{"*"}, Substring: "model doesn't support the image field", Kind: LimitKindPermanent},
@@ -160,6 +162,7 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 			ResetAt:     ParseResetTime(errMsg),
 			CooldownFor: ParseResetDuration(errMsg),
 			Message:     errMsg,
+			SignIn:      r.SignIn,
 		}
 	}
 	return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}

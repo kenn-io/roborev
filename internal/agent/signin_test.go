@@ -10,7 +10,7 @@ func TestIsSignInError(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"stderr: Error: Not logged in":                                              true,
 		"Not logged in · Please run /login":                                         true,
-		"401 Unauthorized: Missing bearer or basic authentication":                  true,
+		"401 Unauthorized: Missing bearer or basic authentication":                  false,
 		"Please set an Auth method in your settings.json or specify GEMINI_API_KEY": true,
 		"mcp proxy returned HTTP 401 unauthorized for tool":                         false,
 		"exit status 41":                                    false,
@@ -39,7 +39,7 @@ func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 		{"codex", "", "codex isn't signed in. Sign in to its CLI."},
 	} {
 		assert.Equal(t, tc.want, signInMessage(tc.name, tc.command), tc.name+" "+tc.command)
-		assert.Equal(t, tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
+		assert.Equal(t, SignInErrorPrefix+tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
 	}
 }
 
@@ -52,4 +52,12 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	assert.NotEqual(t, before, SignInEpoch())
 	ClearSignInNeeded("codex")
 	assert.False(t, SignInNeeded("codex"))
+}
+
+// The Codex missing-credentials phrase is classified once, by the limit rules.
+func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
+	got := ClassifyLimit("codex", "401 Unauthorized: Missing bearer or basic authentication")
+	assert.Equal(t, LimitKindPermanent, got.Kind)
+	assert.True(t, got.SignIn)
+	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
 }
