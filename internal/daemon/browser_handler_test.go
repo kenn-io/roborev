@@ -1320,3 +1320,30 @@ func TestBrowserHandlerRecheckAgents(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.EqualValues(t, 1, probes.Load())
 }
+
+func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.agentHealth.wait()
+	server.agentHealth.repos = nil
+	server.agentHealth.probePATH = func(context.Context) (string, error) { return "", fmt.Errorf("shell failed") }
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
+	local, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	r := browserRequest(t.Context(), http.MethodPost, "/api/ui/agents/recheck", nil)
+	r.AddCookie(sessions.Cookie(credentials.Ambient))
+	r.Header.Set(WebSessionHeader, credentials.Tab)
+	r.Header.Set(WebCSRFHeader, credentials.CSRF)
+	w := httptest.NewRecorder()
+	local.ServeHTTP(w, r)
+	require.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+	spec, err := OpenAPISpec()
+	require.NoError(t, err)
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(spec, &document))
+	paths := document["paths"].(map[string]any)
+	post := paths["/api/ui/agents/recheck"].(map[string]any)["post"].(map[string]any)
+	require.Contains(t, post["responses"].(map[string]any), fmt.Sprint(w.Code))
+}

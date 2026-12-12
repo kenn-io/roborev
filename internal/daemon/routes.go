@@ -173,7 +173,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 		o.OperationID = "recheck-web-agents"
 		o.Summary = "Recheck local review agent availability"
 		o.Tags = []string{"web-ui"}
-		o.Errors = []int{http.StatusForbidden, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
+		o.Errors = []int{http.StatusForbidden, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
 	})
 
 	huma.Get(api, "/api/ui/repositories", s.humaGetWebRepositories,

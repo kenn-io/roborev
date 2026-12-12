@@ -70,7 +70,6 @@ type agentHealthCache struct {
 	repos func(ctx context.Context) []watchedRepo
 
 	probePATH func(context.Context) (string, error)
-	pathMu    sync.Mutex
 	clickBusy atomic.Bool
 
 	mu           sync.Mutex
@@ -209,15 +208,18 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	c.pathMu.Lock()
-	defer c.pathMu.Unlock()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	merged, added := procutil.AppendPathDirs(os.Getenv("PATH"), filepath.SplitList(path))
-	if len(added) != 0 {
+	previous := os.Getenv("PATH")
+	previousDirs := filepath.SplitList(previous)
+	merged, _ := procutil.AppendPathDirs(path, previousDirs)
+	if merged != previous {
+		var added []string
+		for _, dir := range filepath.SplitList(path) {
+			if !slices.Contains(previousDirs, dir) && !slices.Contains(added, dir) {
+				added = append(added, dir)
+			}
+		}
 		if err := os.Setenv("PATH", merged); err == nil {
-			log.Printf("Added login PATH directories: %v", added)
+			log.Printf("Updated PATH from login shell (new directories: %v)", added)
 		}
 	}
 	return nil
