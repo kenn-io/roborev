@@ -457,3 +457,30 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 	assert.False(t, health.Healthy)
 	assert.Contains(t, health.Message, "daemon PATH=/daemon/only/bin", "a missing agent depends on PATH")
 }
+
+// A review that fails for lack of sign-in marks its agent signed out. The next
+// health request must report it, rather than the result cached before the
+// failure.
+func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
+	cfg := config.DefaultConfig()
+	const name = "signout-health-agent"
+	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	c := newAgentHealthCache()
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		if agent.SignInNeeded(name) {
+			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{}
+		}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+	}
+	t.Cleanup(c.stop)
+
+	c.start(cfg)
+	c.wait()
+	require.True(t, c.observe(cfg).Healthy)
+
+	agent.MarkSignInNeeded(name)
+	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
+
+	agent.ClearSignInNeeded(name)
+	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
+}

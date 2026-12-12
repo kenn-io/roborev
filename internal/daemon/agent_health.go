@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -84,6 +85,7 @@ type agentHealthCache struct {
 	latest       storage.ComponentHealth
 	availability agentAvailability
 	checked      bool
+	epoch        uint64 // sign-in epoch the latest result was computed under
 	refreshing   bool
 	dirty        bool
 	dirtyCfg     *config.Config
@@ -103,6 +105,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	}
 	c.refreshing = true
 	c.wg.Go(func() {
+		epoch := agent.SignInEpoch()
 		health, availability := c.run(c.ctx, cfg)
 		if c.repos != nil {
 			if repos := c.repos(c.ctx); len(repos) > 0 {
@@ -118,7 +121,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			return
 		}
 		first := !c.checked
-		c.latest, c.availability, c.checked = health, availability, true
+		c.latest, c.availability, c.checked, c.epoch = health, availability, true, epoch
 		if first && c.onFirst != nil {
 			c.onFirst(health)
 		}
@@ -158,6 +161,7 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 // finishes it reports that the check is still running, as healthy, so that
 // no request waits for an executable probe.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
+	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
@@ -165,6 +169,30 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
 	}
 	return c.latest
+}
+
+// signInSettleTimeout bounds how long a request waits for a check that a
+// sign-in change made stale; roborev status stops waiting for health after
+// two seconds.
+const signInSettleTimeout = time.Second
+
+// settleSignIn runs a fresh check and waits for it, up to signInSettleTimeout,
+// when an agent signed out or in after the last result, so a request made
+// right after a sign-in failure reports it.
+func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
+	c.mu.Lock()
+	stale := c.checked && c.epoch != agent.SignInEpoch()
+	c.mu.Unlock()
+	if !stale {
+		return
+	}
+	c.refresh(cfg)
+	done := make(chan struct{})
+	go func() { c.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(signInSettleTimeout):
+	}
 }
 
 // observeAvailability reports whether manual and automatic reviews can run and

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // signInErrorPattern matches the output that supported agent CLIs print when
@@ -16,7 +17,14 @@ var signInErrorPattern = regexp.MustCompile(
 		`missing bearer or basic authentication`,
 )
 
-var signedOut sync.Map // canonical agent name -> struct{}
+var (
+	signedOut   sync.Map // canonical agent name -> struct{}
+	signInEpoch atomic.Uint64
+)
+
+// SignInEpoch counts changes to which agents are signed out, so a cached
+// health result can tell that it predates one.
+func SignInEpoch() uint64 { return signInEpoch.Load() }
 
 // IsSignInError reports whether an agent failure message says the agent CLI
 // is not signed in.
@@ -52,10 +60,16 @@ func SignInErrorText(name, details string) string {
 
 // MarkSignInNeeded records that name failed with a sign-in error. It stays
 // recorded until a review by that agent succeeds.
-func MarkSignInNeeded(name string) { signedOut.Store(CanonicalName(name), struct{}{}) }
+func MarkSignInNeeded(name string) {
+	signedOut.Store(CanonicalName(name), struct{}{})
+	signInEpoch.Add(1)
+}
 
 // ClearSignInNeeded forgets a sign-in failure after a successful review.
-func ClearSignInNeeded(name string) { signedOut.Delete(CanonicalName(name)) }
+func ClearSignInNeeded(name string) {
+	signedOut.Delete(CanonicalName(name))
+	signInEpoch.Add(1)
+}
 
 // SignInNeeded reports whether name's last review failed for lack of sign-in.
 func SignInNeeded(name string) bool {
