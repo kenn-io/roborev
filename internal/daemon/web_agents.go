@@ -22,7 +22,7 @@ func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*RecheckAg
 	defer timer.Stop()
 	select {
 	case checked := <-result:
-		if checked.probeErr != nil && !checked.availability.manual {
+		if checked.probeErr != nil && (!checked.availability.manual || !checked.availability.automatic) {
 			return nil, huma.Error502BadGateway("could not check login shell PATH", checked.probeErr)
 		}
 		out := &RecheckAgentsOutput{}
