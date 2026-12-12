@@ -212,18 +212,6 @@
     background: var(--review-failed);
   }
 
-  /* A wrapped row would leave separators at its ends, so a narrow strip
-     spaces its items by gap alone. */
-  @media (max-width: 640px) {
-    .separator {
-      display: none;
-    }
-
-    .status-counts {
-      flex-wrap: wrap;
-    }
-  }
-
   .retry-btn {
     padding: 2px 8px;
     border: 1px solid var(--border-default);

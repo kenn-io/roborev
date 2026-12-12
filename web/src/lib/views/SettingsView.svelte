@@ -118,7 +118,6 @@
   // store's own flag ends before.
   let checking = $state(false);
   let recheckFailed = $state(false);
-  let recheckRequest: ReturnType<typeof runtime.runCommand> | undefined;
   // Bumped whenever `settings` is replaced or about to be, so a re-read that
   // started earlier is dropped instead of overwriting newer settings.
   let settingsGeneration = 0;
@@ -167,7 +166,6 @@
   onDestroy(() => {
     globalThis.removeEventListener("hashchange", syncHash);
     request?.interrupt();
-    recheckRequest?.interrupt();
     clearTimeout(savedTimer);
   });
 
@@ -269,7 +267,6 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            settingsGeneration++;
             settings = result;
             draft = toDraft(result);
             newAgent = "";
@@ -302,7 +299,6 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            settingsGeneration++;
             settings = result;
             draft = toDraft(result);
             saved = true;
@@ -353,7 +349,6 @@
           },
         },
       );
-      recheckRequest = reload;
       const exit = await reload.exit;
       if (
         exit._tag === "Success" &&
