@@ -6,15 +6,19 @@ import {
   waitFor,
 } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
+import { Effect } from "effect";
+import { createReviewStore } from "../../stores/roborev/review.svelte";
+import { makeTestAppRuntime } from "../../testing/runtime";
 import ResponseList from "./ResponseList.svelte";
 
 const state = vi.hoisted(() => ({
   jobId: 42,
   addComment: vi.fn(),
+  review: undefined as ReturnType<typeof createReviewStore> | undefined,
 }));
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
-    roborevReview: {
+    roborevReview: state.review ?? {
       getSelectedJobId: () => state.jobId,
       getResponses: () => [],
       isClosed: () => false,
@@ -28,6 +32,34 @@ afterEach(() => {
   localStorage.clear();
   state.jobId = 42;
   state.addComment.mockReset();
+  state.review = undefined;
+});
+
+it("restores the draft after session recovery interrupts posting", async () => {
+  const runtime = makeTestAppRuntime();
+  const addComment = vi.fn(() => new Promise<never>(() => {}));
+  const review = createReviewStore({
+    api: { addComment } as never,
+    runtime,
+    owner: "comment-test",
+  });
+  review.setSelectedJobId(42);
+  state.review = review;
+  const view = render(ResponseList);
+  const input = screen.getByPlaceholderText("Add a comment...");
+  await fireEvent.input(input, { target: { value: "Interrupted draft" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  await waitFor(() => expect(addComment).toHaveBeenCalledOnce());
+  expect(input).toBeDisabled();
+  view.unmount();
+  await Effect.runPromise(runtime.disposeEffect);
+  render(ResponseList);
+  await waitFor(() =>
+    expect(screen.getByPlaceholderText("Add a comment...")).toBeEnabled(),
+  );
+  expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue(
+    "Interrupted draft",
+  );
 });
 
 it("keeps each review's draft when reopening and switching jobs", async () => {

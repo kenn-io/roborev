@@ -389,6 +389,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     opts.runtime.runCommand(
       addCommentEffect(jobId, text, baselineResponseIDs).pipe(
         Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
+        Effect.onInterrupt(() => Effect.sync(() => callbacks?.onFailure?.())),
       ),
       {
         operation: "add Roborev comment",
