@@ -1,4 +1,5 @@
 import { Effect, Option } from "effect";
+import { Setting, type SettingCodec } from "@kenn-io/kit-ui";
 import { SvelteSet } from "svelte/reactivity";
 import type { AppRuntime } from "../../runtime/runtime";
 import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
@@ -90,22 +91,11 @@ const booleanFilterPreferences = $state<Record<BooleanFilterKey, boolean>>({
   showAutoDesign: false,
 });
 const booleanFilterSubscribers = new Map<symbol, () => void>();
-
-function readBooleanPreference(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeBooleanPreference(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, value ? "1" : "0");
-  } catch {
-    // Storage is best-effort; reactive state still owns this store instance.
-  }
-}
+const booleanCodec: SettingCodec<boolean> = {
+  parse: (text) => (text === "1" ? true : text === "0" ? false : undefined),
+  format: (value) => (value ? "1" : "0"),
+};
+const savedFilters: Partial<Record<BooleanFilterKey, Setting<boolean>>> = {};
 
 function notifyBooleanFilterSubscribers(origin?: symbol): void {
   for (const [owner, refresh] of booleanFilterSubscribers) {
@@ -114,8 +104,18 @@ function notifyBooleanFilterSubscribers(origin?: symbol): void {
 }
 
 function hydrateBooleanFilterPreferences(): void {
-  const hideClosed = readBooleanPreference(HIDE_CLOSED_STORAGE_KEY);
-  const showAutoDesign = readBooleanPreference(SHOW_AUTO_DESIGN_STORAGE_KEY);
+  savedFilters.hideClosed = new Setting(
+    HIDE_CLOSED_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
+  savedFilters.showAutoDesign = new Setting(
+    SHOW_AUTO_DESIGN_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
+  const hideClosed = savedFilters.hideClosed!.value;
+  const showAutoDesign = savedFilters.showAutoDesign!.value;
   if (
     hideClosed === booleanFilterPreferences.hideClosed &&
     showAutoDesign === booleanFilterPreferences.showAutoDesign
@@ -134,12 +134,7 @@ function setBooleanFilterPreference(
 ): void {
   if (booleanFilterPreferences[key] === value) return;
   booleanFilterPreferences[key] = value;
-  writeBooleanPreference(
-    key === "hideClosed"
-      ? HIDE_CLOSED_STORAGE_KEY
-      : SHOW_AUTO_DESIGN_STORAGE_KEY,
-    value,
-  );
+  savedFilters[key]!.set(value);
   notifyBooleanFilterSubscribers(origin);
 }
 
