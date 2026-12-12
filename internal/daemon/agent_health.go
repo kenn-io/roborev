@@ -2,17 +2,22 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
+
+// signInNeededMarker ends every health problem caused by a signed-out agent.
+const signInNeededMarker = " (sign-in needed)"
 
 type agentAvailability struct {
 	manual    bool
@@ -39,11 +44,22 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 	return storage.ComponentHealth{
 		Name:    "agents",
 		Healthy: false,
-		Message: fmt.Sprintf("%s (daemon PATH=%s)", strings.Join(problems, "; "), os.Getenv("PATH")),
+		Message: agentHealthMessage(problems),
 	}, agentAvailability{
 		manual:    len(manual) == 0,
 		automatic: len(automatic) == 0,
 	}
+}
+
+// agentHealthMessage joins the problems and appends the daemon's PATH when a
+// problem could stem from it. A signed-out agent is found on PATH, so its
+// message stays short; the long PATH would only bury the sign-in instruction.
+func agentHealthMessage(problems []string) string {
+	message := strings.Join(problems, "; ")
+	if slices.ContainsFunc(problems, func(p string) bool { return !strings.HasSuffix(p, signInNeededMarker) }) {
+		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
+	}
+	return message
 }
 
 // agentHealthCache serves the agents health component without running the
@@ -69,10 +85,16 @@ type agentHealthCache struct {
 	latest       storage.ComponentHealth
 	availability agentAvailability
 	checked      bool
+	epoch        uint64 // sign-in epoch the latest result was computed under
 	refreshing   bool
 	dirty        bool
 	dirtyCfg     *config.Config
-	wg           sync.WaitGroup
+	// running closes when the running check finishes; next closes when the
+	// follow-up check queued behind it finishes.
+	running  chan struct{}
+	next     chan struct{}
+	runEpoch uint64 // sign-in epoch when the running check started
+	wg       sync.WaitGroup
 }
 
 func newAgentHealthCache() *agentHealthCache {
@@ -87,7 +109,16 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		return
 	}
 	c.refreshing = true
+	done := c.next
+	if done == nil {
+		done = make(chan struct{})
+	}
+	c.next = nil
+	c.running = done
+	epoch := agent.SignInEpoch()
+	c.runEpoch = epoch
 	c.wg.Go(func() {
+		defer close(done)
 		health, availability := c.run(c.ctx, cfg)
 		if c.repos != nil {
 			if repos := c.repos(c.ctx); len(repos) > 0 {
@@ -100,10 +131,14 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		if c.ctx.Err() != nil {
 			c.dirty = false
 			c.dirtyCfg = nil
+			if c.next != nil {
+				close(c.next)
+				c.next = nil
+			}
 			return
 		}
 		first := !c.checked
-		c.latest, c.availability, c.checked = health, availability, true
+		c.latest, c.availability, c.checked, c.epoch = health, availability, true, epoch
 		if first && c.onFirst != nil {
 			c.onFirst(health)
 		}
@@ -143,6 +178,7 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 // finishes it reports that the check is still running, as healthy, so that
 // no request waits for an executable probe.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
+	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
@@ -150,6 +186,45 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
 	}
 	return c.latest
+}
+
+// signInSettleTimeout bounds how long a request waits for a check that a
+// sign-in change made stale; roborev status stops waiting for health after
+// two seconds.
+const signInSettleTimeout = time.Second
+
+// settleSignIn waits, up to signInSettleTimeout, for a check that starts after
+// an agent signed out or in since the last result, so a request made right
+// after a sign-in failure reports it. A check already running may have read
+// the old state, so it waits for the follow-up behind it.
+func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
+	c.mu.Lock()
+	if !c.checked || c.epoch == agent.SignInEpoch() || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	var wait chan struct{}
+	if c.refreshing && c.runEpoch == agent.SignInEpoch() {
+		wait = c.running
+	} else if c.refreshing {
+		if c.next == nil {
+			c.next = make(chan struct{})
+		}
+		c.dirty = true
+		c.dirtyCfg = cfg
+		wait = c.next
+	} else {
+		c.refreshLocked(cfg)
+		wait = c.running
+	}
+	c.mu.Unlock()
+	timer := time.NewTimer(signInSettleTimeout)
+	defer timer.Stop()
+	select {
+	case <-wait:
+	case <-timer.C:
+	case <-c.ctx.Done():
+	}
 }
 
 // observeAvailability reports whether manual and automatic reviews can run and
@@ -379,9 +454,12 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	if err != nil {
 		return "", err
 	}
-	_, err = agent.GetPreferredOrBackupWithConfigFromConfig(
+	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
+	if err == nil && agent.SignInNeeded(a.Name()) {
+		err = errors.New(agent.SignInMessage(a.Name()) + signInNeededMarker)
+	}
 	return resolution.PreferredAgent, err
 }
 

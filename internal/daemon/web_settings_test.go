@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -123,6 +125,37 @@ func TestWebSettingsSaveAndReload(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "future_option = 'kept'")
+}
+
+func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell-script stub for the agent CLI")
+	}
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755))
+	t.Setenv("PATH", bin)
+	server, _ := settingsTestServer(t)
+	signedIn := func() bool {
+		response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var settings WebSettings
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+		for _, a := range settings.Agents {
+			if a.Name == "codex" {
+				return !a.SignInNeeded
+			}
+		}
+		require.Fail(t, "codex agent missing from settings")
+		return false
+	}
+	require.True(t, signedIn())
+
+	agent.MarkSignInNeeded("codex", "codex")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	assert.False(t, signedIn())
+
+	agent.ClearSignInNeeded("codex")
+	assert.True(t, signedIn())
 }
 
 func TestWebSettingsExposeAndClearOverrides(t *testing.T) {

@@ -204,6 +204,30 @@ synthesis_agent = "test"
 		"queueing selects every member's agent, so allow_failure does not help")
 }
 
+func TestResolveDoctorPanelsReportsSignedOutMember(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`
+[review]
+hook_review_panel = "solo"
+
+[review.subagents.only]
+agent = "test"
+
+[review.panels.solo]
+members = ["only"]
+synthesis_agent = "test"
+`), 0o600))
+	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
+	require.NoError(t, err)
+	agent.MarkSignInNeeded("test", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+
+	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
+	require.NoError(t, err)
+	require.Len(t, panels, 1)
+	assert.Contains(t, panels[0].Error, "sign-in needed")
+}
+
 func TestDoctorAgentsUsageProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

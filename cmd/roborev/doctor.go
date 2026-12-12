@@ -340,6 +340,8 @@ func diagnosisFromAPI(d generated.Diagnosis) agent.Diagnosis {
 		Path:      deref(d.Path),
 		Error:     deref(d.ErrorData),
 		Unknown:   d.Unknown != nil && *d.Unknown,
+
+		SignInNeeded: d.SignInNeeded != nil && *d.SignInNeeded,
 	}
 }
 

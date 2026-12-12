@@ -62,8 +62,9 @@ type WebSettingsOverride struct {
 }
 
 type WebSettingsAgent struct {
-	Name      string `json:"name"`
-	Available bool   `json:"available"`
+	Name         string `json:"name"`
+	Available    bool   `json:"available"`
+	SignInNeeded bool   `json:"sign_in_needed,omitempty"`
 }
 
 type WebSettings struct {
@@ -113,7 +114,7 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 		Agents:            []WebSettingsAgent{},
 	}
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
-		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available})
+		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded})
 	}
 	return settings
 }

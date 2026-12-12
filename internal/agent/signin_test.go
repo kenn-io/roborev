@@ -1,0 +1,63 @@
+package agent
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestIsSignInError(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"stderr: Error: Not logged in":                                              true,
+		"Not logged in · Please run /login":                                         true,
+		"401 Unauthorized: Missing bearer or basic authentication":                  false,
+		"Please set an Auth method in your settings.json or specify GEMINI_API_KEY": true,
+		"mcp proxy returned HTTP 401 unauthorized for tool":                         false,
+		"exit status 41":                                    false,
+		"You've hit your weekly limit":                      false,
+		"Access denied: web search is not authorized here.": false,
+	} {
+		assert.Equal(t, want, IsSignInError(msg), msg)
+	}
+}
+
+func TestSignInNeededClearsAfterSuccess(t *testing.T) {
+	MarkSignInNeeded("claude", "claude")
+	t.Cleanup(func() { ClearSignInNeeded("claude-code") })
+	assert.True(t, SignInNeeded("claude-code"))
+	assert.Equal(t, "claude-code isn't signed in. Run `claude auth login`.", SignInMessage("claude"))
+	ClearSignInNeeded("claude-code")
+	assert.False(t, SignInNeeded("claude"))
+}
+
+func TestSignInMessageFollowsTheExecutable(t *testing.T) {
+	for _, tc := range []struct{ name, command, want string }{
+		{"codex", "codex", "codex isn't signed in. Run `codex login`."},
+		{"gemini", "agy", "gemini isn't signed in. Run `agy login`."},
+		{"codex", "codex-nightly", "codex isn't signed in. Sign in to its CLI."},
+		{"gemini", "gemini", "gemini isn't signed in. Sign in to its CLI."},
+		{"codex", "", "codex isn't signed in. Sign in to its CLI."},
+	} {
+		assert.Equal(t, tc.want, signInMessage(tc.name, tc.command), tc.name+" "+tc.command)
+		assert.Equal(t, tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
+	}
+}
+
+func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
+	before := SignInEpoch()
+	ClearSignInNeeded("codex")
+	assert.Equal(t, before, SignInEpoch())
+
+	MarkSignInNeeded("codex", "codex")
+	assert.NotEqual(t, before, SignInEpoch())
+	ClearSignInNeeded("codex")
+	assert.False(t, SignInNeeded("codex"))
+}
+
+// The Codex missing-credentials phrase is classified once, by the limit rules.
+func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
+	got := ClassifyLimit("codex", "401 Unauthorized: Missing bearer or basic authentication")
+	assert.Equal(t, LimitKindPermanent, got.Kind)
+	assert.True(t, got.SignIn)
+	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
+}

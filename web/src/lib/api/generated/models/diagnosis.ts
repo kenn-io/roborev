@@ -8,5 +8,6 @@ export interface Diagnosis {
   error?: string;
   name: string;
   path?: string;
+  sign_in_needed?: boolean;
   unknown?: boolean;
 }

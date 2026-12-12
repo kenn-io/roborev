@@ -1989,7 +1989,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -2108,6 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
@@ -2385,6 +2386,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	workerID string,
 	job *storage.ReviewJob,
 	agentName string,
+	executable string,
 	executionErr error,
 ) {
 	if ctx.Err() == context.DeadlineExceeded {
@@ -2405,6 +2407,15 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
+	}
+	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
+		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+		// Retrying cannot help until the person signs in.
+		agent.MarkSignInNeeded(agentName, executable)
+		wp.failoverOrFailNonRetryableAgentContext(
+			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
+		)
+		return
 	}
 	if classification.Kind == agent.LimitKindNone && agent.IsUnavailable(executionErr) {
 		wp.failoverOrFailNonRetryableAgentContext(
