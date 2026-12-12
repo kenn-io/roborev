@@ -528,7 +528,6 @@
     tone="neutral"
     surface="outline"
     label={agentBusy ? "Checking..." : "Check again"}
-    busy={agentBusy}
     disabled={agentBusy}
     onclick={checkAgain}
   />

@@ -334,15 +334,13 @@ describe("first review", () => {
       expect(state.recheck).toHaveBeenCalledTimes(1);
       expect(state.loadStatus).not.toHaveBeenCalled();
       expect(checkButton()).toHaveTextContent("Checking...");
-      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      expect(checkButton()).toBeDisabled();
 
       recheck.resolve(true);
       await Promise.resolve();
-      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      expect(checkButton()).toBeDisabled();
       list.resolve({ repositories: state.repos });
-      await waitFor(() =>
-        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
-      );
+      await waitFor(() => expect(checkButton()).not.toBeDisabled());
       expect(checkButton()).toHaveTextContent("Check again");
     });
 
@@ -354,11 +352,9 @@ describe("first review", () => {
       await fireEvent.click(checkButton());
       await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      expect(checkButton()).toBeDisabled();
       recheck.resolve(true);
-      await waitFor(() =>
-        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
-      );
+      await waitFor(() => expect(checkButton()).not.toBeDisabled());
     });
 
     it("stays busy when a background load interrupts the click's list load", async () => {
@@ -370,11 +366,9 @@ describe("first review", () => {
       window.dispatchEvent(new Event("focus"));
       await waitFor(() => expect(state.load).toHaveBeenCalledTimes(3));
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      expect(checkButton()).toBeDisabled();
       recheck.resolve(true);
-      await waitFor(() =>
-        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
-      );
+      await waitFor(() => expect(checkButton()).not.toBeDisabled());
     });
 
     it("shows the error after a failed recheck, clears it on the next click, and never claims an outcome", async () => {
@@ -428,7 +422,7 @@ describe("first review", () => {
       store.checkHealth();
       await waitFor(() => expect(store.getReviewAgentsAvailable()).toBe(true));
       expect(screen.queryByText("No reviews yet")).toBeNull();
-      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      expect(checkButton()).toBeDisabled();
 
       recheck.resolve({});
       await screen.findByText("No reviews yet");

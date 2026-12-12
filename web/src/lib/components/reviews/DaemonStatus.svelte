@@ -22,8 +22,11 @@
   let recheckFailed = $state(false);
   // The button holds while a click runs, so a poll that finds an agent can't
   // unmount it mid-click.
+  // The first-review page carries its own Check again, so the header's would
+  // be a second one on screen.
   const showRecheck = $derived(
     canRecheck &&
+      !stores.roborevJobs?.isFirstReviewEligible() &&
       daemon?.isAvailable() &&
       (!daemon.getReviewAgentsAvailable() || daemon.isRechecking()),
   );
@@ -222,6 +225,7 @@
   }
 
   .recheck-error {
+    flex-basis: 100%;
     color: var(--review-failed);
   }
 
