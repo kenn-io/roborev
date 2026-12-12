@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -342,43 +343,47 @@ func (c *pausedHealthContext) Err() error {
 }
 
 func TestAgentHealthStopWaitsForStartingRecheck(t *testing.T) {
-	c := newAgentHealthCache()
-	gate := &pausedHealthContext{Context: c.ctx, entered: make(chan struct{}), release: make(chan struct{})}
-	c.ctx = gate
-	cancelled := make(chan struct{})
-	cancel := c.cancel
-	c.cancel = func() { cancel(); close(cancelled) }
-	probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
-	c.probePATH = func(ctx context.Context) (string, error) {
-		close(probeStarted)
-		<-releaseProbe
-		return "", ctx.Err()
-	}
-	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-		return storage.ComponentHealth{}, agentAvailability{}
-	}
-	started := make(chan bool, 1)
-	go func() { _, ok := c.startRecheck(config.DefaultConfig); started <- ok }()
-	<-gate.entered
-	stopped := make(chan struct{})
-	go func() { c.stop(); close(stopped) }()
-	<-cancelled
-	for range 100 {
-		runtime.Gosched()
-	}
-	close(gate.release)
-	require.True(t, <-started)
-	<-probeStarted
-	returnedEarly := false
-	select {
-	case <-stopped:
-		returnedEarly = true
-	default:
-	}
-	close(releaseProbe)
-	<-stopped
-	c.wg.Wait()
-	require.False(t, returnedEarly, "stop returned before the accepted recheck finished")
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		gate := &pausedHealthContext{Context: c.ctx, entered: make(chan struct{}), release: make(chan struct{})}
+		c.ctx = gate
+		cancelled := c.ctx.Done()
+		probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
+		c.probePATH = func(ctx context.Context) (string, error) {
+			close(probeStarted)
+			<-releaseProbe
+			return "", ctx.Err()
+		}
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			return storage.ComponentHealth{}, agentAvailability{}
+		}
+		started := make(chan bool, 1)
+		go func() { _, ok := c.startRecheck(config.DefaultConfig); started <- ok }()
+		<-gate.entered
+		stopped := make(chan struct{})
+		go func() { c.stop(); close(stopped) }()
+		<-cancelled
+		// If registration does not hold the mutex, let stop finish before the
+		// paused context check resumes. This forces the old shutdown race.
+		if c.mu.TryLock() {
+			c.mu.Unlock()
+			<-stopped
+		}
+		close(gate.release)
+		require.True(t, <-started)
+		<-probeStarted
+		synctest.Wait()
+		returnedEarly := false
+		select {
+		case <-stopped:
+			returnedEarly = true
+		default:
+		}
+		close(releaseProbe)
+		<-stopped
+		c.wg.Wait()
+		require.False(t, returnedEarly, "stop returned before the accepted recheck finished")
+	})
 }
 
 func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {

@@ -205,22 +205,11 @@ describe("native daemon store", () => {
       expect(store.getVersion()).toBe("v");
     });
 
-    it.each([
-      {
-        name: "a 504",
-        error: new Response(null, { status: 504 }),
-        available: false,
-      },
-      {
-        name: "a transport failure",
-        error: new TypeError("offline"),
-        available: true,
-      },
-    ])(
-      "returns false on $name and still reads status",
-      async ({ error, available }) => {
+    it.each([false, true])(
+      "returns false on failure and applies availability %s from status",
+      async (available) => {
         runtime = makeTestAppRuntime();
-        const post = vi.fn().mockRejectedValue(error);
+        const post = vi.fn().mockRejectedValue(new TypeError("offline"));
         const get = vi.fn(async () => status(available));
         const store = createDaemonStore({
           getStatus: get as never,

@@ -20,7 +20,6 @@ import { tick } from "svelte";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore } from "../../stores/roborev/daemon.svelte";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
-import { RoborevHTTPError } from "../../api/client";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
@@ -297,13 +296,7 @@ describe("first review", () => {
 
     it("shows no error and moves on when a 504 is followed by healthy status", async () => {
       const store = realDaemon(
-        vi.fn().mockRejectedValue(
-          RoborevHTTPError.make({
-            operation: "recheck",
-            status: 504,
-            cause: new Error("timeout"),
-          }),
-        ),
+        vi.fn().mockRejectedValue(new Response(null, { status: 504 })),
       );
       store.checkHealth();
       await waitFor(() => expect(store.getWasEverAvailable()).toBe(true));

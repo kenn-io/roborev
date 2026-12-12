@@ -8,7 +8,6 @@ import {
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RoborevHTTPError } from "../../api/client";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore as createRealDaemonStore } from "../../stores/roborev/daemon.svelte";
 import DaemonStatus from "./DaemonStatus.svelte";
@@ -210,13 +209,7 @@ describe("DaemonStatus", () => {
     it("offers a recheck after earlier reviews when only the automatic agent is missing", async () => {
       agents = true;
       automaticAgents = false;
-      recheck.mockRejectedValueOnce(
-        RoborevHTTPError.make({
-          operation: "recheck",
-          status: 504,
-          cause: new Error("timeout"),
-        }),
-      );
+      recheck.mockRejectedValueOnce(new Response(null, { status: 504 }));
       await realStore();
       render(DaemonStatus);
       expect(screen.getByTitle("Connected")).toBeTruthy();
@@ -270,13 +263,7 @@ describe("DaemonStatus", () => {
     });
 
     it("shows an error on failure, clears it on the next click, and drops it once healthy", async () => {
-      recheck.mockRejectedValueOnce(
-        RoborevHTTPError.make({
-          operation: "recheck",
-          status: 504,
-          cause: new Error("timeout"),
-        }),
-      );
+      recheck.mockRejectedValueOnce(new Response(null, { status: 504 }));
       await realStore();
       render(DaemonStatus);
       await fireEvent.click(button()!);
@@ -299,13 +286,7 @@ describe("DaemonStatus", () => {
     });
 
     it("shows no error when a 504 is followed by a healthy status", async () => {
-      recheck.mockRejectedValueOnce(
-        RoborevHTTPError.make({
-          operation: "recheck",
-          status: 504,
-          cause: new Error("timeout"),
-        }),
-      );
+      recheck.mockRejectedValueOnce(new Response(null, { status: 504 }));
       await realStore();
       render(DaemonStatus);
       agents = true;
