@@ -79,9 +79,10 @@ it("keeps drafts separate for daemons on the same origin", async () => {
 });
 
 it("clears a posted comment and restores it when posting fails", async () => {
-  state.addComment.mockImplementationOnce((_id, _text, callbacks) =>
-    callbacks.onFailure(),
-  );
+  let fail: () => void = () => {};
+  state.addComment.mockImplementationOnce((_id, _text, callbacks) => {
+    fail = callbacks.onFailure;
+  });
   state.addComment.mockImplementationOnce((_id, _text, callbacks) =>
     callbacks.onSuccess(),
   );
@@ -89,7 +90,14 @@ it("clears a posted comment and restores it when posting fails", async () => {
   const input = screen.getByPlaceholderText("Add a comment...");
   await fireEvent.input(input, { target: { value: "A draft" } });
   await fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  const sending = screen.getByRole("button", { name: "Sending..." });
+  expect(input).toBeDisabled();
+  expect(sending).toBeDisabled();
+  sending.click();
+  expect(state.addComment).toHaveBeenCalledTimes(1);
+  fail();
   await waitFor(() => expect(input).toHaveValue("A draft"));
+  expect(input).toBeEnabled();
   await fireEvent.click(screen.getByRole("button", { name: "Comment" }));
   await waitFor(() => expect(input).toHaveValue(""));
   expect(state.addComment).toHaveBeenCalledWith(
