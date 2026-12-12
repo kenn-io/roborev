@@ -26,8 +26,8 @@ func TestRecheckAgentsRepeatedLoginProfile(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("PATH", "/usr/bin:/bin")
 	bin := filepath.Join(home, "bin")
-	require.NoError(t, os.Mkdir(bin, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=\"$HOME/bin:$PATH\"\n"), 0600))
+	require.NoError(t, os.Mkdir(bin, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=\"$HOME/bin:$PATH\"\n"), 0o600))
 	c := newAgentHealthCache()
 	t.Cleanup(c.stop)
 	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
@@ -52,10 +52,10 @@ func TestRecheckAgentsUsesLoginRuntimeForReview(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
 	t.Setenv("PATH", oldBin)
-	require.NoError(t, os.WriteFile(filepath.Join(oldBin, "node"), []byte("#!/bin/sh\necho old-node >&2\nexit 1\n"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "codex"), []byte("#!/bin/sh\nexec node \"$@\"\n"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(oldBin, "node"), []byte("#!/bin/sh\necho old-node >&2\nexit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "codex"), []byte("#!/bin/sh\nexec node \"$@\"\n"), 0o755))
 	newNode := "#!/bin/sh\ncase \" $* \" in *' --help '*) echo --sandbox ;; *) echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"new-node\"}}' ;; esac\n"
-	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "node"), []byte(newNode), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "node"), []byte(newNode), 0o755))
 	c := newAgentHealthCache()
 	t.Cleanup(c.stop)
 	c.probePATH = func(context.Context) (string, error) { return loginBin, nil }
