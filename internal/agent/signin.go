@@ -12,6 +12,7 @@ import (
 // produce, so a stray 401 in echoed tool output doesn't match.
 var signInErrorPattern = regexp.MustCompile(
 	`(?i)not logged in|not signed in|please (?:run /login|log ?in|sign ?in)|` +
+		`please set an auth method|` +
 		`missing bearer or basic authentication`,
 )
 
@@ -37,7 +38,7 @@ func SignInMessage(name string) string {
 	switch command {
 	case "claude":
 		return fmt.Sprintf("%s isn't signed in. Run `claude auth login`.", name)
-	case "codex", "gemini", "agy":
+	case "codex", "agy":
 		return fmt.Sprintf("%s isn't signed in. Run `%s login`.", name, command)
 	}
 	return fmt.Sprintf("%s isn't signed in. Sign in to its CLI.", name)
