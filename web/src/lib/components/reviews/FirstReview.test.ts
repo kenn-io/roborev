@@ -17,7 +17,9 @@ import {
 } from "vitest";
 import { Effect } from "effect";
 import { makeTestAppRuntime } from "../../testing/runtime";
+import { createDaemonStore } from "../../stores/roborev/daemon.svelte";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
+import { RoborevHTTPError } from "../../api/client";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
@@ -25,6 +27,9 @@ const state = vi.hoisted(() => ({
   automaticAvailable: true,
   statusKnown: true,
   local: true,
+  editSettings: false,
+  daemon: null as unknown,
+  recheck: vi.fn(),
   repos: [] as {
     name: string;
     root_path: string;
@@ -41,12 +46,16 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
-    getCapabilities: () => ({ rerunJob: state.local }),
-    roborevDaemon: {
+    getCapabilities: () => ({
+      rerunJob: state.local,
+      editSettings: state.editSettings,
+    }),
+    roborevDaemon: state.daemon ?? {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
+      recheckAgents: state.recheck,
     },
     roborevJobs: jobs,
   }),
@@ -105,6 +114,9 @@ beforeEach(() => {
   state.automaticAvailable = true;
   state.statusKnown = true;
   state.local = true;
+  state.editSettings = false;
+  state.daemon = null;
+  state.recheck.mockReset().mockResolvedValue(true);
   state.repos = defaultRepos();
   state.load
     .mockReset()
@@ -167,6 +179,178 @@ describe("first review", () => {
     );
     expect(state.loadStatus).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
+  });
+
+  describe("Check again on a local browser", () => {
+    let agents: boolean;
+
+    function realDaemon(recheck: (...args: never[]) => Promise<unknown>) {
+      const store = createDaemonStore({
+        getStatus: vi.fn(async () => ({
+          review_agents_available: agents,
+          automatic_review_agents_available: agents,
+          active_workers: 0,
+          canceled_jobs: 0,
+          completed_jobs: 0,
+          failed_jobs: 0,
+          max_workers: 1,
+          queued_jobs: 0,
+          running_jobs: 0,
+          version: "v1",
+        })) as never,
+        recheckAgents: recheck as never,
+        runtime,
+      });
+      state.daemon = store;
+      return store;
+    }
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    }
+
+    const checkButton = () =>
+      step("Review agent").getByRole("button", { name: /Check|Checking/ });
+
+    beforeEach(() => {
+      agents = false;
+      state.editSettings = true;
+      state.manualAvailable = false;
+      state.automaticAvailable = false;
+    });
+
+    it("posts the recheck and stays busy until it and the list load settle", async () => {
+      const recheck = deferred<boolean>();
+      state.recheck.mockReturnValue(recheck.promise);
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      const list = deferred<{ repositories: typeof state.repos }>();
+      state.load.mockReturnValueOnce(list.promise);
+      await fireEvent.click(checkButton());
+
+      expect(state.recheck).toHaveBeenCalledTimes(1);
+      expect(state.loadStatus).not.toHaveBeenCalled();
+      expect(checkButton()).toHaveTextContent("Checking...");
+      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+
+      recheck.resolve(true);
+      await Promise.resolve();
+      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      list.resolve({ repositories: state.repos });
+      await waitFor(() =>
+        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
+      );
+      expect(checkButton()).toHaveTextContent("Check again");
+    });
+
+    it("stays busy until the recheck settles when the list load finishes first", async () => {
+      const recheck = deferred<boolean>();
+      state.recheck.mockReturnValue(recheck.promise);
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      await fireEvent.click(checkButton());
+      await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      recheck.resolve(true);
+      await waitFor(() =>
+        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
+      );
+    });
+
+    it("stays busy when a background load interrupts the click's list load", async () => {
+      const recheck = deferred<boolean>();
+      state.recheck.mockReturnValue(recheck.promise);
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      await fireEvent.click(checkButton());
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(state.load).toHaveBeenCalledTimes(3));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+      recheck.resolve(true);
+      await waitFor(() =>
+        expect(checkButton()).not.toHaveAttribute("aria-disabled", "true"),
+      );
+    });
+
+    it("shows the error after a failed recheck, clears it on the next click, and never claims an outcome", async () => {
+      state.recheck.mockResolvedValueOnce(false);
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      await fireEvent.click(checkButton());
+      await screen.findByText("Couldn't check for agents. Try again.");
+
+      const recheck = deferred<boolean>();
+      state.recheck.mockReturnValueOnce(recheck.promise);
+      await fireEvent.click(checkButton());
+      expect(
+        screen.queryByText("Couldn't check for agents. Try again."),
+      ).toBeNull();
+      recheck.resolve(false);
+      await screen.findByText("Couldn't check for agents. Try again.");
+    });
+
+    it("shows no error and moves on when a 504 is followed by healthy status", async () => {
+      const store = realDaemon(
+        vi.fn().mockRejectedValue(
+          RoborevHTTPError.make({
+            operation: "recheck",
+            status: 504,
+            cause: new Error("timeout"),
+          }),
+        ),
+      );
+      store.checkHealth();
+      await waitFor(() => expect(store.getWasEverAvailable()).toBe(true));
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      agents = true;
+      await fireEvent.click(checkButton());
+      await screen.findByText("No reviews yet");
+      expect(
+        screen.queryByText("Couldn't check for agents. Try again."),
+      ).toBeNull();
+    });
+
+    it("keeps the disabled button when a poll finds an agent mid-click", async () => {
+      const recheck = deferred<unknown>();
+      const store = realDaemon(() => recheck.promise);
+      store.checkHealth();
+      await waitFor(() => expect(store.getWasEverAvailable()).toBe(true));
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      await fireEvent.click(checkButton());
+      agents = true;
+      store.checkHealth();
+      await waitFor(() => expect(store.getReviewAgentsAvailable()).toBe(true));
+      expect(screen.queryByText("No reviews yet")).toBeNull();
+      expect(checkButton()).toHaveAttribute("aria-disabled", "true");
+
+      recheck.resolve({});
+      await screen.findByText("No reviews yet");
+    });
+
+    it("does not post on polling or focus refresh", async () => {
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(state.loadStatus).toHaveBeenCalled());
+      expect(state.recheck).not.toHaveBeenCalled();
+    });
+
+    it("keeps today's status-only click without edit rights", async () => {
+      state.editSettings = false;
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      await fireEvent.click(checkButton());
+      expect(state.recheck).not.toHaveBeenCalled();
+      expect(state.loadStatus).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("asks for an agent and a repository on a fresh install", async () => {

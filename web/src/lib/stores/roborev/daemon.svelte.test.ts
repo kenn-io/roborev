@@ -157,4 +157,177 @@ describe("native daemon store", () => {
       yield* testRuntime.disposeEffect;
     }),
   );
+
+  describe("recheckAgents", () => {
+    const status = (agents: boolean) => ({
+      review_agents_available: agents,
+      automatic_review_agents_available: agents,
+      active_workers: 0,
+      canceled_jobs: 0,
+      completed_jobs: 0,
+      failed_jobs: 0,
+      max_workers: 1,
+      queued_jobs: 0,
+      running_jobs: 0,
+      version: "v",
+    });
+
+    it("posts once, reads status after it, and returns true on success", async () => {
+      runtime = makeTestAppRuntime();
+      const order: string[] = [];
+      const post = vi.fn(async () => {
+        order.push("post");
+        return {
+          review_agents_available: true,
+          automatic_review_agents_available: true,
+        };
+      });
+      const get = vi.fn(async () => {
+        order.push("get");
+        return status(true);
+      });
+      const store = createDaemonStore({
+        getStatus: get as never,
+        recheckAgents: post as never,
+        runtime,
+      });
+
+      const first = store.recheckAgents();
+      const second = store.recheckAgents();
+      expect(store.isRechecking()).toBe(true);
+      expect(await first).toBe(true);
+      await second;
+
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(["post", "get"]);
+      expect(store.isRechecking()).toBe(false);
+      expect(store.getReviewAgentsAvailable()).toBe(true);
+    });
+
+    it("returns false on a 504 and still reads status", async () => {
+      runtime = makeTestAppRuntime();
+      const post = vi
+        .fn()
+        .mockRejectedValue(new Response(null, { status: 504 }));
+      const get = vi.fn(async () => status(false));
+      const store = createDaemonStore({
+        getStatus: get as never,
+        recheckAgents: post as never,
+        runtime,
+      });
+
+      expect(await store.recheckAgents()).toBe(false);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(store.isRechecking()).toBe(false);
+      expect(store.getReviewAgentsAvailable()).toBe(false);
+    });
+
+    it("returns false on a transport failure and still reads status", async () => {
+      runtime = makeTestAppRuntime();
+      const get = vi.fn(async () => status(true));
+      const store = createDaemonStore({
+        getStatus: get as never,
+        recheckAgents: vi.fn().mockRejectedValue(new TypeError("offline")),
+        runtime,
+      });
+
+      expect(await store.recheckAgents()).toBe(false);
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("readStatus", () => {
+    it("settles when the status is applied", async () => {
+      runtime = makeTestAppRuntime();
+      const get = vi.fn().mockResolvedValue({
+        review_agents_available: true,
+        automatic_review_agents_available: true,
+        active_workers: 0,
+        canceled_jobs: 0,
+        completed_jobs: 0,
+        failed_jobs: 0,
+        max_workers: 1,
+        queued_jobs: 0,
+        running_jobs: 0,
+        version: "applied",
+      });
+      const store = createDaemonStore({ getStatus: get, runtime });
+
+      await store.readStatus();
+
+      expect(store.getVersion()).toBe("applied");
+    });
+
+    it("settles when a newer read supersedes it", async () => {
+      runtime = makeTestAppRuntime();
+      let resolveOld: ((value: unknown) => void) | undefined;
+      const fresh = {
+        review_agents_available: true,
+        automatic_review_agents_available: true,
+        active_workers: 0,
+        canceled_jobs: 0,
+        completed_jobs: 0,
+        failed_jobs: 0,
+        max_workers: 1,
+        queued_jobs: 0,
+        running_jobs: 0,
+        version: "new",
+      };
+      const get = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveOld = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(fresh);
+      const store = createDaemonStore({ getStatus: get, runtime });
+
+      const old = store.readStatus();
+      store.loadStatus();
+      await vi.waitFor(() => expect(store.getVersion()).toBe("new"));
+      resolveOld?.({ ...fresh, version: "old" });
+      await old;
+
+      expect(store.getVersion()).toBe("new");
+    });
+
+    it("settles when the status request fails", async () => {
+      runtime = makeTestAppRuntime();
+      const store = createDaemonStore({
+        getStatus: vi.fn().mockRejectedValue(new TypeError("offline")),
+        runtime,
+        initiallyAvailable: true,
+      });
+
+      await store.readStatus();
+
+      expect(store.isAvailable()).toBe(false);
+    });
+
+    it("settles at the five second timeout", async () => {
+      vi.useFakeTimers();
+      try {
+        runtime = makeTestAppRuntime();
+        const store = createDaemonStore({
+          getStatus: vi.fn(() => new Promise(() => {})) as never,
+          runtime,
+          initiallyAvailable: true,
+        });
+        let settled = false;
+        void store.readStatus().then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(2);
+        expect(settled).toBe(true);
+        expect(store.isAvailable()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

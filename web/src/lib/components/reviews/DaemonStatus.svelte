@@ -16,6 +16,24 @@
     return filteredCounts ? (filtered ?? "--") : daemonTotal;
   }
 
+  const canRecheck = $derived(stores.getCapabilities().editSettings);
+  let recheckFailed = $state(false);
+  // The button holds while a click runs, so a poll that finds an agent can't
+  // unmount it mid-click.
+  const showRecheck = $derived(
+    canRecheck &&
+      daemon?.isAvailable() &&
+      (!daemon.getReviewAgentsAvailable() || daemon.isRechecking()),
+  );
+  const showRecheckError = $derived(
+    recheckFailed && daemon?.getReviewAgentsAvailable() === false,
+  );
+
+  async function recheck(): Promise<void> {
+    recheckFailed = false;
+    recheckFailed = !(await daemon?.recheckAgents());
+  }
+
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
@@ -41,6 +59,21 @@
       <span class="conn-dot"></span>
       {connection}
     </span>
+
+    {#if showRecheck}
+      <button
+        class="retry-btn"
+        disabled={daemon.isRechecking()}
+        onclick={recheck}
+      >
+        {daemon.isRechecking() ? "Checking..." : "Check again"}
+      </button>
+      {#if showRecheckError}
+        <span class="recheck-error" role="alert"
+          >Couldn't check for agents. Try again.</span
+        >
+      {/if}
+    {/if}
 
     {#if daemon.isAvailable()}
       <span class="separator"></span>
@@ -166,7 +199,16 @@
     cursor: pointer;
   }
 
-  .retry-btn:hover {
+  .retry-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .recheck-error {
+    color: var(--review-failed);
+  }
+
+  .retry-btn:hover:not(:disabled) {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }

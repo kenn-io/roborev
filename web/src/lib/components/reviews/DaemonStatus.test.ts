@@ -1,6 +1,16 @@
-import { cleanup, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/svelte";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RoborevHTTPError } from "../../api/client";
+import { makeTestAppRuntime } from "../../testing/runtime";
+import { createDaemonStore as createRealDaemonStore } from "../../stores/roborev/daemon.svelte";
 import DaemonStatus from "./DaemonStatus.svelte";
 
 type DaemonStoreStub = {
@@ -14,6 +24,8 @@ type DaemonStoreStub = {
   getCompletedJobs: () => number;
   getFailedJobs: () => number;
   checkHealth: () => Promise<void>;
+  isRechecking: () => boolean;
+  recheckAgents: () => Promise<boolean>;
 };
 
 const state = {
@@ -22,10 +34,12 @@ const state = {
     | { queued: number; running: number; done: number; failed: number }
     | undefined,
   filteredScope: false,
+  editSettings: true,
 };
 
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
+    getCapabilities: () => ({ editSettings: state.editSettings }),
     roborevDaemon: state.daemon,
     roborevJobs: {
       getFilteredStatusCounts: () => state.filteredCounts,
@@ -46,6 +60,8 @@ function createDaemonStore(version: string): DaemonStoreStub {
     getCompletedJobs: () => 5,
     getFailedJobs: () => 0,
     checkHealth: vi.fn(async () => undefined),
+    isRechecking: () => false,
+    recheckAgents: vi.fn(async () => true),
   };
 }
 
@@ -59,6 +75,7 @@ describe("DaemonStatus", () => {
     state.daemon = null;
     state.filteredCounts = undefined;
     state.filteredScope = false;
+    state.editSettings = true;
   });
 
   it("shows when no review agent is available", () => {
@@ -106,5 +123,156 @@ describe("DaemonStatus", () => {
     render(DaemonStatus);
 
     expect(screen.getByTitle("Failed").textContent?.trim()).toBe("-- failed");
+  });
+
+  describe("Check again", () => {
+    let runtime: ReturnType<typeof makeTestAppRuntime>;
+    let agents: boolean;
+    let recheck: ReturnType<typeof vi.fn>;
+
+    function status() {
+      return {
+        review_agents_available: agents,
+        automatic_review_agents_available: agents,
+        active_workers: 0,
+        canceled_jobs: 0,
+        completed_jobs: 0,
+        failed_jobs: 0,
+        max_workers: 4,
+        queued_jobs: 0,
+        running_jobs: 0,
+        version: "v1",
+      };
+    }
+
+    async function realStore() {
+      const store = createRealDaemonStore({
+        getStatus: vi.fn(async () => status()) as never,
+        recheckAgents: recheck as never,
+        runtime,
+      });
+      state.daemon = store as never;
+      store.checkHealth();
+      await waitFor(() => expect(store.isAvailable()).toBe(true));
+      return store;
+    }
+
+    const button = () => screen.queryByRole("button", { name: /Check/ });
+
+    beforeEach(() => {
+      runtime = makeTestAppRuntime();
+      agents = false;
+      recheck = vi.fn().mockResolvedValue({});
+    });
+
+    afterEach(async () => {
+      await Effect.runPromise(runtime.disposeEffect);
+    });
+
+    it("shows the button only without an agent for a local browser", async () => {
+      await realStore();
+      render(DaemonStatus);
+      expect(button()).toBeTruthy();
+      cleanup();
+      state.editSettings = false;
+      render(DaemonStatus);
+      expect(button()).toBeNull();
+      cleanup();
+      state.editSettings = true;
+      agents = true;
+      await realStore();
+      render(DaemonStatus);
+      expect(button()).toBeNull();
+    });
+
+    it("rechecks once, reads Checking..., and turns Connected", async () => {
+      let release: (() => void) | undefined;
+      recheck.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({});
+          }),
+      );
+      await realStore();
+      render(DaemonStatus);
+      await fireEvent.click(button()!);
+      await fireEvent.click(button()!);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(button()).toHaveTextContent("Checking...");
+      expect(button()).toBeDisabled();
+
+      agents = true;
+      release?.();
+      await waitFor(() => expect(button()).toBeNull());
+      expect(screen.getByTitle("Connected")).toBeTruthy();
+    });
+
+    it("keeps the disabled button when a poll finds an agent mid-click", async () => {
+      let release: (() => void) | undefined;
+      recheck.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({});
+          }),
+      );
+      const store = await realStore();
+      render(DaemonStatus);
+      await fireEvent.click(button()!);
+      agents = true;
+      store.checkHealth();
+      await waitFor(() => expect(screen.getByTitle("Connected")).toBeTruthy());
+      expect(button()).toHaveTextContent("Checking...");
+      expect(button()).toBeDisabled();
+
+      release?.();
+      await waitFor(() => expect(button()).toBeNull());
+    });
+
+    it("shows an error on failure, clears it on the next click, and drops it once healthy", async () => {
+      recheck.mockRejectedValueOnce(
+        RoborevHTTPError.make({
+          operation: "recheck",
+          status: 504,
+          cause: new Error("timeout"),
+        }),
+      );
+      await realStore();
+      render(DaemonStatus);
+      await fireEvent.click(button()!);
+      await screen.findByText("Couldn't check for agents. Try again.");
+      expect(button()).toHaveTextContent("Check again");
+
+      let release: (() => void) | undefined;
+      recheck.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({});
+          }),
+      );
+      await fireEvent.click(button()!);
+      expect(
+        screen.queryByText("Couldn't check for agents. Try again."),
+      ).toBeNull();
+      release?.();
+      await waitFor(() => expect(button()).toHaveTextContent("Check again"));
+    });
+
+    it("shows no error when a 504 is followed by a healthy status", async () => {
+      recheck.mockRejectedValueOnce(
+        RoborevHTTPError.make({
+          operation: "recheck",
+          status: 504,
+          cause: new Error("timeout"),
+        }),
+      );
+      await realStore();
+      render(DaemonStatus);
+      agents = true;
+      await fireEvent.click(button()!);
+      await waitFor(() => expect(button()).toBeNull());
+      expect(
+        screen.queryByText("Couldn't check for agents. Try again."),
+      ).toBeNull();
+    });
   });
 });
