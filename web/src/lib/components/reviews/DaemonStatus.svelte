@@ -27,17 +27,18 @@
     (stores.roborevJobs?.isFirstReviewEligible() ?? false) &&
       daemon?.getAutomaticReviewAgentsAvailable() === false,
   );
+  // Either review mode lacking an agent calls for a recheck.
+  const needsAgent = $derived(
+    daemon?.getReviewAgentsAvailable() === false ||
+      daemon?.getAutomaticReviewAgentsAvailable() === false,
+  );
   const showRecheck = $derived(
     canRecheck &&
       !firstReviewHasRecheck &&
       daemon?.isAvailable() &&
-      (!daemon.getReviewAgentsAvailable() || daemon.isRechecking()),
+      (needsAgent || daemon.isRechecking()),
   );
-  const showRecheckError = $derived(
-    recheckFailed &&
-      showRecheck &&
-      daemon?.getReviewAgentsAvailable() === false,
-  );
+  const showRecheckError = $derived(recheckFailed && showRecheck && needsAgent);
 
   async function recheck(): Promise<void> {
     recheckFailed = false;
