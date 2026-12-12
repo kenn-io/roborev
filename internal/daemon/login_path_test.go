@@ -15,9 +15,34 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
+
+func TestRecheckAgentsUsesLoginRuntimeForReview(t *testing.T) {
+	oldBin, loginBin, home := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("PATH", oldBin)
+	require.NoError(t, os.WriteFile(filepath.Join(oldBin, "node"), []byte("#!/bin/sh\necho old-node >&2\nexit 1\n"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "codex"), []byte("#!/bin/sh\nexec node \"$@\"\n"), 0755))
+	newNode := "#!/bin/sh\ncase \" $* \" in *' --help '*) echo --sandbox ;; *) echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"new-node\"}}' ;; esac\n"
+	require.NoError(t, os.WriteFile(filepath.Join(loginBin, "node"), []byte(newNode), 0755))
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	c.probePATH = func(context.Context) (string, error) { return loginBin, nil }
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{manual: true}
+	}
+	result, started := c.startRecheck(config.DefaultConfig)
+	require.True(t, started)
+	require.True(t, (<-result).availability.manual)
+	output, err := agent.NewCodexAgent("codex").Review(t.Context(), t.TempDir(), "HEAD", "review", nil)
+	require.NoError(t, err)
+	require.Equal(t, "new-node", output)
+	require.Contains(t, filepath.SplitList(os.Getenv("PATH")), oldBin)
+}
 
 func TestRecheckAgentsOrdersResults(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())

@@ -4908,6 +4908,22 @@ func (c *Client) RecheckWebAgentsWithResponse(ctx context.Context, reqEditors ..
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
+	case 502:
+		out.ApplicationProblemPlusJSON502 = new(RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.ApplicationProblemPlusJSON502); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	case 503:
 		out.ApplicationProblemPlusJSON503 = new(RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503)
 		bodyBytes := resp.Content

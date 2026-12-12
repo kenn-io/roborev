@@ -438,6 +438,8 @@ type RecheckWebAgentsErrorResponse = ErrorModel
 
 type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON = ErrorModel
 
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502 = ErrorModel
+
 type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503 = ErrorModel
 
 type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504 = ErrorModel
@@ -1111,6 +1113,7 @@ type RecheckWebAgentsResp struct {
 	JSON200                       *RecheckWebAgentsResponse
 	ApplicationProblemPlusJSON403 *RecheckWebAgentsErrorResponse
 	ApplicationProblemPlusJSON500 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON502 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON502
 	ApplicationProblemPlusJSON503 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503
 	ApplicationProblemPlusJSON504 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504
 }
