@@ -31,7 +31,9 @@
       (!daemon.getReviewAgentsAvailable() || daemon.isRechecking()),
   );
   const showRecheckError = $derived(
-    recheckFailed && daemon?.getReviewAgentsAvailable() === false,
+    recheckFailed &&
+      showRecheck &&
+      daemon?.getReviewAgentsAvailable() === false,
   );
 
   async function recheck(): Promise<void> {
@@ -81,11 +83,6 @@
         >
           {daemon.isRechecking() ? "Checking..." : "Check again"}
         </button>
-        {#if showRecheckError}
-          <span class="recheck-error" role="alert"
-            >Couldn't check for agents. Try again.</span
-          >
-        {/if}
       {/if}
     </div>
 
@@ -122,6 +119,12 @@
       <button class="retry-btn" onclick={() => daemon.checkHealth()}>
         Retry
       </button>
+    {/if}
+
+    {#if showRecheckError}
+      <span class="recheck-error" role="alert"
+        >Couldn't check for agents. Try again.</span
+      >
     {/if}
   </div>
 {/if}
@@ -246,7 +249,8 @@
     opacity: 0.6;
   }
 
-  /* Drops under the label and button rather than widening the status strip. */
+  /* Takes its own row under the whole strip, so the label, button, and stats
+     stay on one line. */
   .recheck-error {
     flex-basis: 100%;
     color: var(--review-failed);
