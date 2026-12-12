@@ -37,6 +37,15 @@ func managedNoRuntime(t *testing.T, label string) (starts *int, units *[]string)
 	return starts, units
 }
 
+// countDiscoveryPolls counts runtime discovery calls, which awaitManagedDaemon
+// repeats while it waits.
+func countDiscoveryPolls(t *testing.T) *int {
+	t.Helper()
+	polls := new(int)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { *polls++; return nil, os.ErrNotExist }
+	return polls
+}
+
 func TestManagedDaemonFromConfig(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	t.Setenv("ROBOREV_NO_AUTOSTART", "")
@@ -73,9 +82,9 @@ func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
 func TestEnsureDaemonForHookManagedDoesNotWait(t *testing.T) {
 	starts, units := managedNoRuntime(t, "co.example.roborev")
 	managedDaemonWait = 5 * time.Second // the hook path must not use it
-	start := time.Now()
+	polls := countDiscoveryPolls(t)
 	require.ErrorIs(t, ensureDaemonForHook(), errManagedDaemonDown)
-	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, 2, *polls, "discovery plus one check; waiting would poll again")
 	assert.Zero(t, *starts)
 	assert.Empty(t, *units, "a commit hook must not run the service manager")
 }
@@ -85,10 +94,10 @@ func TestPostCommitManagedDaemonDownWarnsAndSucceeds(t *testing.T) {
 	managedDaemonWait = 5 * time.Second
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
-	start := time.Now()
+	polls := countDiscoveryPolls(t)
 	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
 	require.NoError(t, err, "post-commit must exit 0 so the commit is unaffected")
-	assert.Less(t, time.Since(start), 4*time.Second)
+	assert.LessOrEqual(t, *polls, 2, "post-commit waited for the managed daemon")
 	assert.Contains(t, stderr, "commit not queued for review")
 	assert.Contains(t, stderr, "managed externally")
 	assert.Zero(t, *starts)
