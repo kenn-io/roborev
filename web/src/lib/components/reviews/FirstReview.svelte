@@ -115,6 +115,16 @@
   let addError = $state<RepositoryReviewFailure | null>(null);
   let addErrorPath = "";
   let checkingAgent = $state(false);
+  // A Check again click on a local browser runs until the recheck and the list
+  // load both settle. Background loads clear `checkingAgent`, so this flag,
+  // not that one, keeps the button busy.
+  let clicking = $state(false);
+  let recheckFailed = $state(false);
+  type View = {
+    branch: "ready" | "paused" | "setup";
+    agent: "ok" | "manual" | "automatic";
+  };
+  let frozenView = $state<View | null>(null);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
   const rowRequests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
@@ -209,6 +219,16 @@
       ? { ...addError, message: withPath(addErrorPath, addError.message) }
       : null,
   );
+  const liveView = $derived<View>({
+    branch: ready ? "ready" : allPaused ? "paused" : "setup",
+    agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
+  });
+  // The click's own view holds while it runs, so a poll that flips the agent
+  // flags can't unmount the disabled button.
+  const shown = $derived(
+    clicking && frozenView !== null ? frozenView : liveView,
+  );
+  const agentBusy = $derived(clicking || checkingAgent);
   // Each repository's own failure, kept in the jobs store because this view
   // unmounts once a queued review fills the list.
   const reviewErrors = stores.roborevJobs.repositoryReviewFailures;
@@ -273,10 +293,10 @@
     }
   }
 
-  function load(opts: { silent?: boolean } = {}): void {
+  function load(opts: { silent?: boolean } = {}) {
     if (!opts.silent) loadError = false;
     request?.interrupt();
-    request = runtime.runCommand(
+    const started = runtime.runCommand(
       executeRoborevRequest("load repositories", (signal) =>
         getWebRepositories({ signal }),
       ).pipe(
@@ -303,6 +323,8 @@
         },
       },
     );
+    request = started;
+    return started;
   }
 
   function refreshExternalState(): void {
@@ -319,9 +341,24 @@
   }
 
   function checkAgain(): void {
-    checkingAgent = true;
-    stores.roborevDaemon?.loadStatus();
-    load({ silent: repositories !== null });
+    const daemon = stores.roborevDaemon;
+    if (!stores.getCapabilities().editSettings) {
+      checkingAgent = true;
+      daemon?.loadStatus();
+      load({ silent: repositories !== null });
+      return;
+    }
+    if (clicking) return;
+    frozenView = liveView;
+    clicking = true;
+    recheckFailed = false;
+    const recheck = daemon?.recheckAgents() ?? Promise.resolve(true);
+    const list = load({ silent: repositories !== null }).exit;
+    void Promise.allSettled([recheck, list]).then(([result]) => {
+      recheckFailed = result.status === "fulfilled" ? !result.value : true;
+      clicking = false;
+      frozenView = null;
+    });
   }
 
   function add(value = path.trim()): void {
@@ -490,9 +527,9 @@
     size="sm"
     tone="neutral"
     surface="outline"
-    label={checkingAgent ? "Checking..." : "Check again"}
-    busy={checkingAgent}
-    disabled={checkingAgent}
+    label={agentBusy ? "Checking..." : "Check again"}
+    busy={agentBusy}
+    disabled={agentBusy}
     onclick={checkAgain}
   />
 {/snippet}
@@ -539,6 +576,16 @@
   {/each}
 {/snippet}
 
+{#snippet checkError()}
+  {#if recheckFailed}
+    <Notice
+      tone="error"
+      variant="inline"
+      message="Couldn't check for agents. Try again."
+    />
+  {/if}
+{/snippet}
+
 <div class="first-review">
   <!-- A failed review start keeps its error and Retry whichever state the
        page moves to, until Retry clears it. -->
@@ -558,7 +605,7 @@
     />
   {:else if repositories === null || !statusKnown}
     <div class="loading" role="status">Loading...</div>
-  {:else if ready}
+  {:else if shown.branch === "ready"}
     {@render strandedAdd()}
     <h2>No reviews yet</h2>
     <p class="description">
@@ -663,7 +710,7 @@
         rel="noopener">Quick start <span aria-hidden="true">↗</span></a
       >
     </nav>
-  {:else if allPaused}
+  {:else if shown.branch === "paused"}
     {@render strandedAdd()}
     <h2>Reviews paused</h2>
     <p class="description">
@@ -718,8 +765,11 @@
     </p>
     <ol class="steps">
       <li class="step" aria-label="Review agent">
-        <span class="marker" class:done={!automaticNoAgent} aria-hidden="true"
-          >{#if automaticNoAgent}1{:else}<CheckIcon
+        <span
+          class="marker"
+          class:done={shown.agent === "ok"}
+          aria-hidden="true"
+          >{#if shown.agent !== "ok"}1{:else}<CheckIcon
               size={14}
               aria-hidden="true"
             />{/if}</span
@@ -730,17 +780,17 @@
               <span class="step-title">Review agent</span>
               {#if agentName}<code class="agent-name">{agentName}</code>{/if}
             </span>
-            {#if automaticNoAgent}
+            {#if shown.agent !== "ok"}
               <span class="state warning"
                 >{signIn
                   ? "Sign-in needed"
-                  : manualNoAgent
+                  : shown.agent === "manual"
                     ? "No review agent"
                     : "Unavailable"}</span
               >
             {/if}
           </div>
-          {#if automaticNoAgent}
+          {#if shown.agent !== "ok"}
             {#if signIn}
               <p class="hint"><CodeText text={signIn} /></p>
               <p class="subhint">
@@ -748,7 +798,8 @@
                 review clears on the agent's next successful run.
               </p>
               {@render settingsAndCheckAgain()}
-            {:else if manualNoAgent}
+              {@render checkError()}
+            {:else if shown.agent === "manual"}
               <p class="hint">
                 Install one, then sign in to it once in a terminal.
               </p>
@@ -779,16 +830,18 @@
                 <div class="command-row">
                   {@render checkAgainButton()}
                 </div>
+                {@render checkError()}
               </div>
             {:else}
               <p class="hint">
                 Automatic reviews can't run with the current agent settings.
               </p>
               {@render settingsAndCheckAgain()}
+              {@render checkError()}
             {/if}
             <details>
               <summary>Still not working?</summary>
-              {#if manualNoAgent && !signIn}
+              {#if shown.agent === "manual" && !signIn}
                 <p>
                   If Check again still shows no agent, restart RoboRev from a
                   terminal where the agent runs:
