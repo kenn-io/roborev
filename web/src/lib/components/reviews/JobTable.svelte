@@ -59,22 +59,7 @@
   // offers the first one. Once shown, keep it mounted across background job
   // reloads so a stream reconnect does not wipe a typed repository path.
   const eligibleForFirstReview = $derived(
-    jobsStore !== undefined &&
-      jobsStore.hasLoadedJobs() &&
-      jobsStore.getError() === null &&
-      jobsStore.getJobs().length === 0 &&
-      !jobsStore.getFilterRepo() &&
-      !jobsStore.getFilterBranch() &&
-      !jobsStore.getFilterStatus() &&
-      !jobsStore.getFilterSearch() &&
-      !jobsStore.getFilterJobType() &&
-      !(
-        jobsStore.getFilterHideClosed() &&
-        jobsStore.getStats().closed +
-          jobsStore.getStats().failed +
-          jobsStore.getStats().canceled >
-          0
-      ),
+    jobsStore?.isFirstReviewEligible() ?? false,
   );
   let wasShowingFirstReview = false;
   const showFirstReview = $derived.by(() => {

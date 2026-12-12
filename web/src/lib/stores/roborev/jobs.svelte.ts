@@ -1153,6 +1153,25 @@ export function createJobsStore(opts: JobsStoreOptions) {
   function hasLoadedJobs(): boolean {
     return publishedJobsAuthority !== undefined;
   }
+  // A scope with no reviews at all, which the first-review page replaces the
+  // list for. A list emptied by a chosen filter, or by hiding closed reviews
+  // that exist, keeps the filter message instead.
+  function isFirstReviewEligible(): boolean {
+    return (
+      hasLoadedJobs() &&
+      getError() === null &&
+      jobs.length === 0 &&
+      !getFilterRepo() &&
+      !getFilterBranch() &&
+      !getFilterStatus() &&
+      !getFilterSearch() &&
+      !getFilterJobType() &&
+      !(
+        getFilterHideClosed() &&
+        stats.closed + stats.failed + stats.canceled > 0
+      )
+    );
+  }
   function getHasMore(): boolean {
     return hasMore;
   }
@@ -1238,6 +1257,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     getVisibleJobs,
     isLoading,
     hasLoadedJobs,
+    isFirstReviewEligible,
     getHasMore,
     getStats,
     getFilteredStatusCounts,

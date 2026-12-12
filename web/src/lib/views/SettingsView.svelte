@@ -464,7 +464,6 @@
                 tone="neutral"
                 surface="outline"
                 label={checking ? "Checking..." : "Check again"}
-                busy={checking}
                 disabled={checking}
                 onclick={recheckAgents}
               />

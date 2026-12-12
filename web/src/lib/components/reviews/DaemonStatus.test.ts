@@ -35,6 +35,7 @@ const state = {
     | undefined,
   filteredScope: false,
   editSettings: true,
+  firstReview: false,
 };
 
 vi.mock("../../stores/context", () => ({
@@ -44,6 +45,7 @@ vi.mock("../../stores/context", () => ({
     roborevJobs: {
       getFilteredStatusCounts: () => state.filteredCounts,
       usesFilteredStatusCounts: () => state.filteredScope,
+      isFirstReviewEligible: () => state.firstReview,
     },
   }),
 }));
@@ -76,6 +78,7 @@ describe("DaemonStatus", () => {
     state.filteredCounts = undefined;
     state.filteredScope = false;
     state.editSettings = true;
+    state.firstReview = false;
   });
 
   it("shows when no review agent is available", () => {
@@ -181,6 +184,13 @@ describe("DaemonStatus", () => {
       state.editSettings = true;
       agents = true;
       await realStore();
+      render(DaemonStatus);
+      expect(button()).toBeNull();
+    });
+
+    it("leaves the button to the first-review page while it shows", async () => {
+      await realStore();
+      state.firstReview = true;
       render(DaemonStatus);
       expect(button()).toBeNull();
     });

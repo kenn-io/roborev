@@ -768,7 +768,7 @@ describe("SettingsView Check again", () => {
   });
 
   const checkButton = () => screen.queryByRole("button", { name: /^Check/ });
-  const busy = () => checkButton()?.getAttribute("aria-disabled") === "true";
+  const busy = () => checkButton()?.hasAttribute("disabled") ?? false;
 
   function deferred<T>() {
     let resolve!: (value: T) => void;
