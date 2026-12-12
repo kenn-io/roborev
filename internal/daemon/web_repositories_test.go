@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
@@ -688,7 +690,7 @@ func reviewWebRepository(ctx context.Context, server *Server, path string) (*Web
 }
 
 func TestWebRepositoryReview(t *testing.T) {
-	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout"} {
+	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
@@ -725,8 +727,19 @@ func TestWebRepositoryReview(t *testing.T) {
 			if outcome == "missing nested checkout" {
 				require.NoError(t, os.Rename(filepath.Join(path, ".git"), filepath.Join(t.TempDir(), "child-git")))
 			}
+			if outcome == "storage failure" {
+				_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_review BEFORE INSERT ON review_jobs BEGIN SELECT RAISE(FAIL, 'database is locked'); END`)
+				require.NoError(t, err)
+			}
 			out, err := reviewWebRepository(ctx, server, path)
 			switch outcome {
+			case "storage failure":
+				assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
+				require.ErrorContains(t, err, "database is locked")
+			case "enqueue error":
+				// The page offers Retry, which works once the agent is installed.
+				assert.Equal(t, http.StatusServiceUnavailable, errorStatus(err))
+				require.ErrorContains(t, err, "no review agent available")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
 			case "queued":
@@ -748,6 +761,133 @@ func TestWebRepositoryReview(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reviewWebRepositoryRequest(ctx context.Context, server *Server, path string, id uuid.UUID) (*WebReviewOutput, error) {
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath, input.Body.RequestID = path, &id
+	return server.humaReviewWebRepository(ctx, input)
+}
+
+func countJobs(t *testing.T, server *Server) int {
+	t.Helper()
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	return len(jobs)
+}
+
+// A browser that loses the response retries with the same request ID.
+func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
+	for name, config := range map[string]string{
+		"single": "",
+		"panel":  "[review]\ndefault_panel = \"guard\"\n[review.subagents.ok]\nagent = \"test\"\n[review.panels.guard]\nmembers = [\"ok\"]\nsynthesis_agent = \"test\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, ctx := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			if config != "" {
+				repo.WriteFile(".roborev.toml", config)
+			}
+			repo.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			id := uuid.New()
+			out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+			require.NoError(t, err)
+			require.True(t, out.Body.Queued, out.Body.Reason)
+			queued := countJobs(t, server)
+			if config != "" {
+				require.Greater(t, queued, 1, "panel jobs")
+			}
+			out, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+			require.NoError(t, err)
+			assert.True(out.Body.Queued)
+			assert.Equal(queued, countJobs(t, server), "retry")
+		})
+	}
+}
+
+func TestWebRepositoryReviewRejectsInvalidRetry(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	other := testutil.NewGitRepo(t)
+	other.CommitFile("b.txt", "b", "change")
+	_, err = server.db.GetOrCreateRepo(other.Path())
+	require.NoError(t, err)
+	id := uuid.New()
+	out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+	require.NoError(t, err)
+	require.True(t, out.Body.Queued, out.Body.Reason)
+	queued := countJobs(t, server)
+	_, err = reviewWebRepositoryRequest(ctx, server, other.Path(), id)
+	assert.Equal(t, http.StatusConflict, errorStatus(err))
+	_, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), uuid.Nil())
+	assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+	assert.Equal(t, queued, countJobs(t, server), "refused requests")
+}
+
+// Two overlapping requests that share an ID queue one review between them.
+func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	paths := []string{repo.Path(), repo.Path()}
+	var arrived sync.WaitGroup
+	arrived.Add(len(paths))
+	server.testBeforeWebReviewEnqueue = func() {
+		arrived.Done()
+		arrived.Wait()
+	}
+	id := uuid.New()
+	errs := make(chan error, len(paths))
+	for _, path := range paths {
+		go func() {
+			_, err := reviewWebRepositoryRequest(ctx, server, path, id)
+			errs <- err
+		}()
+	}
+	statuses := []int{}
+	for range paths {
+		err := testutil.ReceiveWithTimeout(t, errs, workerStartTimeout)
+		statuses = append(statuses, errorStatus(err))
+	}
+	assert.Equal(t, []int{0, 0}, statuses)
+	assert.Equal(t, 1, countJobs(t, server))
+}
+
+// A hooks folder roborev can't write reports a daemon-side failure, so the
+// page offers Retry once the user fixes the folder.
+func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce Unix directory permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	hooks := filepath.Join(repo.Path(), ".git", "hooks")
+	require.NoError(t, os.Chmod(hooks, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
+	_, err := addWebRepository(ctx, server, repo.Path())
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	require.ErrorContains(t, err, "Fix the problem")
+	require.ErrorContains(t, err, "press Add repository again")
+
+	input := &WebRepositoryAddInput{}
+	input.Body.Path = repo.Path()
+	input.Body.ExactRoot = true
+	_, err = server.humaAddWebRepository(ctx, input)
+	server.agentHealth.wait()
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	assert.ErrorContains(t, err, "press Install hook again")
 }
 
 func TestWebRepositoriesPostCommitHook(t *testing.T) {

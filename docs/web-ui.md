@@ -74,6 +74,16 @@ can resume one directly. Once both steps are done, local users can select
 **Review latest commit** beside each watched repository when a manual review
 agent is available.
 
+When adding a repository, installing a hook, resuming a repository, or starting
+a review fails, the error stays beside it. Errors that can clear on their own,
+such as a daemon error, an expired session, a timeout, or a dropped connection,
+offer **Retry**, as does a hook that needs repair once you fix it. Other errors
+stay until you change what they name. If the connection drops before the daemon
+answers **Review latest commit**, the page says it could not confirm the review
+started, and **Retry** does not queue the same review twice. A review error
+stays above the queue after the first review fills it, with **Retry** where it
+can help and **Dismiss** to clear it.
+
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, status filter, search box, and closed-review
 toggle to narrow the list. Hiding closed reviews also hides failed and canceled

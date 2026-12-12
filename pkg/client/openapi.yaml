@@ -6590,6 +6590,10 @@ components:
           format: uri
           readOnly: true
           type: string
+        request_id:
+          description: Send the same ID again to retry without queuing the review twice
+          format: uuid
+          type: string
         root_path:
           type: string
       required:

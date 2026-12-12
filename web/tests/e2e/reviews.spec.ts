@@ -683,6 +683,8 @@ test.describe.serial("native review workspace", () => {
     expect(releaseRequests).toBe(2);
     await page.keyboard.press("Escape");
 
+    // Closing the dialog returns focus to its button; move it off so Enter opens the job.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/reviews/${id}$`));
     await page.keyboard.press("Escape");

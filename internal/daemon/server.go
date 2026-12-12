@@ -55,6 +55,8 @@ type Server struct {
 	settingsMu                sync.Mutex
 	testBeforePostCommitCheck func()
 	testBeforeWebRepoStateSet func()
+	// testBeforeWebReviewEnqueue runs after a review request's receipt check.
+	testBeforeWebReviewEnqueue func()
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
@@ -3681,6 +3683,7 @@ func (s *Server) enqueueSingleAgent(
 	o.Provider = in.descriptor.requestedProvider
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
+	o.Receipt = in.req.Receipt
 	if in.req.ReviewSettings != nil {
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.

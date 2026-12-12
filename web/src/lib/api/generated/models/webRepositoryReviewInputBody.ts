@@ -5,5 +5,7 @@
 export interface WebRepositoryReviewInputBody {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Send the same ID again to retry without queuing the review twice */
+  request_id?: string;
   root_path: string;
 }

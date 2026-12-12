@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import App from "./App.svelte";
+import { sessionLostEvent } from "./lib/api/session";
 import * as reviewModule from "./lib/stores/roborev/review.svelte";
 
 const appOpened = vi.hoisted(() => ({
@@ -697,6 +699,105 @@ describe("App", () => {
     expect(reads).toBe(readsBeforeBurst + 2);
   });
 
+  test("keeps the application mounted while a lost session is renewed", async () => {
+    let bootstraps = 0;
+    let statusCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.origin,
+      );
+      if (url.pathname === "/api/ui/session/bootstrap") {
+        bootstraps += 1;
+        return response(200, credentials);
+      }
+      if (url.pathname === "/api/status") {
+        statusCalls += 1;
+        return statusCalls === 1 ? response(401) : response(200, status);
+      }
+      return applicationResponse(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(App);
+
+    await vi.waitFor(() => expect(bootstraps).toBe(2));
+    expect(
+      await screen.findByRole("region", { name: "Review jobs" }),
+    ).toBeInTheDocument();
+    expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+  });
+
+  test("keeps a lost review's Retry and request ID through a failed session renewal", async () => {
+    let bootstraps = 0;
+    const reviewIDs: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const request =
+        input instanceof Request
+          ? input
+          : new Request(new URL(input, location.origin));
+      const url = new URL(request.url);
+      if (url.pathname === "/api/ui/session/bootstrap") {
+        bootstraps += 1;
+        return bootstraps === 2
+          ? response(500, { detail: "daemon restarting" })
+          : response(200, credentials);
+      }
+      if (url.pathname === "/api/status") {
+        return response(200, {
+          ...status,
+          review_agents_available: true,
+          automatic_review_agents_available: true,
+        });
+      }
+      if (url.pathname === "/api/ui/repositories") {
+        return response(200, {
+          repositories: [
+            {
+              name: "project",
+              root_path: "/project",
+              paused: false,
+              post_commit_hook: true,
+              head_sha: "abc123456789",
+              head_subject: "latest change",
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/api/ui/repositories/review") {
+        reviewIDs.push((await request.json()).request_id);
+        if (reviewIDs.length === 1) throw new TypeError("Failed to fetch");
+        return response(200, { queued: true, reason: "" });
+      }
+      return applicationResponse(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(App);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    expect(
+      await screen.findByText(
+        "/project: Could not confirm the review started.",
+      ),
+    ).toBeInTheDocument();
+
+    sessionStorage.clear();
+    globalThis.dispatchEvent(new Event(sessionLostEvent));
+    expect(
+      await screen.findByRole("heading", { name: "Roborev is unavailable" }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(
+      screen.getByText("/project: Could not confirm the review started."),
+    ).toBeVisible();
+    await fireEvent.click(retry);
+    await vi.waitFor(() => expect(reviewIDs).toHaveLength(2));
+    expect(reviewIDs[1]).toBe(reviewIDs[0]);
+  });
+
   test("returns to session bootstrap when the current session is rejected", async () => {
     let statusCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -722,6 +823,9 @@ describe("App", () => {
       await screen.findByRole("heading", { name: "Connect to Roborev" }),
     ).toBeInTheDocument();
     expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+    expect(
+      screen.queryByRole("region", { name: "Review jobs" }),
+    ).not.toBeInTheDocument();
     await fireEvent.input(screen.getByLabelText("Daemon token"), {
       target: { value: "replacement-token" },
     });
@@ -729,9 +833,78 @@ describe("App", () => {
     expect(
       await screen.findByRole("region", { name: "Review jobs" }),
     ).toBeInTheDocument();
-    expect(appOpened.reportScreenViewed.mock.calls).toEqual([
-      ["reviews"],
-      ["reviews"],
-    ]);
+    expect(appOpened.reportScreenViewed.mock.calls).toEqual([["reviews"]]);
+  });
+
+  async function showErrorBehindReviews(path: string): Promise<string[]> {
+    let bootstraps = 0;
+    const actions: string[] = [];
+    history.replaceState(null, "", path);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input,
+          location.origin,
+        );
+        if (url.pathname === "/api/ui/session/bootstrap") {
+          bootstraps += 1;
+          return bootstraps === 1
+            ? response(200, credentials)
+            : response(500, { detail: "daemon restarting" });
+        }
+        if (url.pathname === "/api/jobs") {
+          return response(200, {
+            jobs: [job],
+            has_more: false,
+            stats: { queued: 1, done: 0, closed: 0, open: 1 },
+          });
+        }
+        if (url.pathname === "/api/ui/review-projection") {
+          return response(200, { responses: [] });
+        }
+        if (
+          url.pathname === "/api/job/cancel" ||
+          url.pathname === "/api/job/rerun" ||
+          url.pathname === "/api/review/close"
+        ) {
+          actions.push(url.pathname);
+          return response(200, {});
+        }
+        return applicationResponse(input);
+      }),
+    );
+    render(App);
+    await screen.findByRole("button", { name: /17.*abc123/i });
+    return actions;
+  }
+
+  test("ignores review shortcuts behind the error screen", async () => {
+    const actions = await showErrorBehindReviews("/reviews/17");
+    globalThis.dispatchEvent(new Event(sessionLostEvent));
+    await screen.findByRole("heading", { name: "Roborev is unavailable" });
+
+    for (const key of ["x", "r", "a"]) {
+      await fireEvent.keyDown(document.body, { key });
+    }
+    await tick();
+    expect(actions).toEqual([]);
+  });
+
+  test("lets Enter reach a focused review list button with a job highlighted", async () => {
+    await showErrorBehindReviews("/reviews");
+    await fireEvent.keyDown(document.body, { key: "j" });
+    const button = within(screen.getAllByRole("columnheader")[0]).getByRole(
+      "button",
+    );
+
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    expect(location.pathname).toBe("/reviews");
   });
 });

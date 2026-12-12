@@ -70,6 +70,7 @@ describe("createLogStore", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (runtime !== undefined) await Effect.runPromise(runtime.disposeEffect);
     runtime = undefined;
@@ -203,6 +204,87 @@ describe("createLogStore", () => {
     expect(store.getLines().map((line) => line.text)).toEqual([
       "reconnected output",
     ]);
+  });
+
+  it("reconnects a live output stream after the session expires and renews", async () => {
+    vi.useFakeTimers();
+    const snapshot = () =>
+      new Response(
+        JSON.stringify({
+          lines: [{ ts: "t1", text: "after login", line_type: "text" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        ndjsonResponse([
+          { type: "line", ts: "t1", text: "after login", line_type: "text" },
+        ]),
+      )
+      .mockResolvedValueOnce(snapshot());
+    const store = createLogStore({ baseUrl: "http://roborev.test" });
+
+    store.startStreaming(80);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
+  });
+
+  it("reports a completed job snapshot that keeps failing", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 500 }));
+    if (runtime === undefined)
+      throw new Error("test runtime was not initialized");
+    const onError = vi.fn();
+    const store = createRuntimeLogStore({
+      baseUrl: "http://roborev.test",
+      runtime,
+      onError,
+    });
+
+    store.loadSnapshot(82);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "Could not load the review log.",
+    );
+  });
+
+  it("loads a completed job snapshot after a long sign-in", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [{ ts: "t1", text: "after login", line_type: "text" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const onError = vi.fn();
+    const store = createRuntimeLogStore({
+      baseUrl: "http://roborev.test",
+      runtime: runtime!,
+      onError,
+    });
+
+    store.loadSnapshot(84);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(onError).not.toHaveBeenCalled();
+    expect(store.getLines().map((line) => line.text)).toEqual(["after login"]);
   });
 
   it("keeps existing output and reconnects when an attempt is requeued", async () => {

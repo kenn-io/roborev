@@ -5833,12 +5833,29 @@ func (w WebRepositoryRemoveInputBody) Validate() error {
 
 type WebRepositoryReviewInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema   *string `json:"$schema,omitempty"`
-	RootPath string  `json:"root_path" validate:"required"`
+	Schema *string `json:"$schema,omitempty"`
+
+	// RequestID Send the same ID again to retry without queuing the review twice
+	RequestID *uuid.UUID `json:"request_id,omitempty"`
+	RootPath  string     `json:"root_path" validate:"required"`
 }
 
 func (w WebRepositoryReviewInputBody) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(w))
+	var errors runtime.ValidationErrors
+	if w.RequestID != nil {
+		if v, ok := any(w.RequestID).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("RequestID", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(w.RootPath, "required"); err != nil {
+		errors = errors.Append("RootPath", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type WebReviewOutputBody struct {

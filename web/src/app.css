@@ -276,6 +276,10 @@ main > .card {
   margin: auto;
 }
 
+.shell-slot:not([hidden]) {
+  display: contents;
+}
+
 main.application {
   display: flex;
   flex-direction: row;

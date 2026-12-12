@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { AppRuntime } from "../../runtime/runtime";
 import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
 import { retryIdempotentRead } from "../../api/retry-policy";
@@ -143,6 +143,14 @@ function setBooleanFilterPreference(
   notifyBooleanFilterSubscribers(origin);
 }
 
+/** A failed setup action, with Retry when another try can work. */
+export type RepositoryReviewFailure = {
+  message: string;
+  retry?: () => void;
+  /** The unanswered review request that Retry resends. */
+  requestID?: string;
+};
+
 export function createJobsStore(opts: JobsStoreOptions) {
   const api = opts.api ?? {
     cancelJob: cancelJobRequest,
@@ -187,6 +195,11 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let highlightedJobId = $state<number | undefined>(undefined);
   let rerunningJobIds = $state<Set<number>>(new Set());
   const pendingRepositoryReviews = new SvelteSet<string>();
+  // Kept here so a failure outlives the setup page that started the review.
+  const repositoryReviewFailures = new SvelteMap<
+    string,
+    RepositoryReviewFailure
+  >();
   let loadedLimit = DEFAULT_PAGE_LIMIT;
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
@@ -1269,7 +1282,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     getPanelMembers,
     getPanelMemberError,
     isLoadingMembers,
-    reportError: (message: string) => opts.onError?.(message),
+    repositoryReviewFailures,
     isRepositoryReviewPending: (rootPath: string) =>
       pendingRepositoryReviews.has(rootPath),
     beginRepositoryReview: (rootPath: string) => {

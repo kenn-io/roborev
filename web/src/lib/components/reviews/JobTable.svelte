@@ -7,6 +7,7 @@
   import { getReviewStores } from "../../stores/context";
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
+  import { withPath } from "../../utils/with-path";
   import JobRow from "./JobRow.svelte";
   import FirstReview from "./FirstReview.svelte";
 
@@ -136,6 +137,26 @@
     })}
   >
     {#if !showFirstReview}
+      {#each jobsStore?.repositoryReviewFailures ?? [] as [rootPath, failure] (rootPath)}
+        <div class="error-bar" role="alert">
+          {withPath(rootPath, failure.message)}
+          <span class="list-actions">
+            {#if failure.retry}
+              <button type="button" class="list-retry" onclick={failure.retry}>
+                Retry
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="list-retry"
+              onclick={() =>
+                jobsStore?.repositoryReviewFailures.delete(rootPath)}
+            >
+              Dismiss
+            </button>
+          </span>
+        </div>
+      {/each}
       <table
         class="job-table"
         class:sorting={jobsStore?.isSortPending()}
@@ -399,6 +420,10 @@
     position: sticky;
     left: 0;
     height: 1px;
+  }
+
+  .list-actions {
+    white-space: nowrap;
   }
 
   .members-retry,

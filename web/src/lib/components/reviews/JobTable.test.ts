@@ -30,10 +30,11 @@ vi.mock("../../stores/context", () => ({
 
 vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 const loadRepositories = vi.hoisted(() => vi.fn());
+const reviewRepository = vi.hoisted(() => vi.fn());
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
   addWebRepository: vi.fn(),
   getWebRepositories: loadRepositories,
-  reviewWebRepository: vi.fn(),
+  reviewWebRepository: reviewRepository,
   setWebRepositoryPaused: vi.fn(),
 }));
 // jsdom has no layout, so this observer models the table's scroll area: the
@@ -542,6 +543,107 @@ describe("JobTable infinite scroll", () => {
       sort: "id",
       direction: "asc",
     });
+  });
+});
+
+describe("JobTable failed first reviews", () => {
+  const repo = (name: string) => ({
+    name,
+    root_path: `/${name}`,
+    paused: false,
+    post_commit_hook: true,
+    head_sha: "abc123456789",
+    head_subject: "latest change",
+  });
+  const failure = (status: number, detail: string) =>
+    new Response(JSON.stringify({ detail }), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  let jobs: ReviewJob[];
+
+  beforeEach(() => {
+    localStorage.clear();
+    jobs = [];
+    loadRepositories.mockReset().mockResolvedValue({
+      repositories: ["project", "other", "third"].map(repo),
+    });
+    reviewRepository.mockReset();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    runtime = makeTestAppRuntime();
+    mountTable(async () => ({
+      jobs,
+      has_more: false,
+      next_cursor: null,
+      stats: { done: jobs.length, closed: 0, open: jobs.length },
+    }));
+  });
+
+  afterEach(async () => {
+    cleanup();
+    context.jobs?.dispose();
+    context.jobs = undefined;
+    observers.clear();
+    vi.unstubAllGlobals();
+    await Effect.runPromise(runtime.disposeEffect);
+  });
+
+  // Holds the queued review until every button is pressed, since the list
+  // replaces the setup page once it has a job.
+  async function reviewAll(): Promise<void> {
+    const queued = Promise.withResolvers<void>();
+    const respond = reviewRepository.getMockImplementation();
+    reviewRepository.mockImplementation(async (body) => {
+      if (body.root_path === "/project") await queued.promise;
+      return respond?.(body);
+    });
+    const buttons = await screen.findAllByRole("button", {
+      name: "Review latest commit",
+    });
+    for (const button of buttons) await fireEvent.click(button);
+    await vi.waitFor(() => expect(reviewRepository).toHaveBeenCalledTimes(3));
+    queued.resolve();
+  }
+
+  function failureRow(text: string): ReturnType<typeof within> {
+    return within(
+      screen
+        .getAllByRole("alert")
+        .find((row) => row.textContent?.includes(text)) as HTMLElement,
+    );
+  }
+
+  it("keeps a failed review retryable after another one fills the list", async () => {
+    reviewRepository.mockImplementation(async ({ root_path }) => {
+      if (root_path === "/other") throw failure(500, "database is locked");
+      if (root_path === "/third")
+        throw failure(400, "No review agent is available.");
+      jobs = [makeJob(1)];
+      return { queued: true, reason: "" };
+    });
+    await reviewAll();
+    await vi.waitFor(() => expect(renderedRows()).toBe(1));
+    expect(screen.queryByText("No reviews yet")).toBeNull();
+    const retryable = failureRow("/other: database is locked");
+    const refused = failureRow("/third: No review agent is available.");
+    expect(refused.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    await fireEvent.click(refused.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByText(/\/other: database is locked/)).toBeTruthy();
+
+    const first = reviewRepository.mock.calls.find(
+      ([body]) => body.root_path === "/other",
+    )?.[0];
+    reviewRepository.mockClear();
+    reviewRepository.mockResolvedValue({ queued: true, reason: "" });
+    await fireEvent.click(retryable.getByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(reviewRepository).toHaveBeenCalledTimes(1));
+    expect(reviewRepository.mock.calls[0]?.[0]).toEqual(first);
+    await vi.waitFor(() =>
+      expect(screen.queryByText(/\/other: database is locked/)).toBeNull(),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

@@ -624,7 +624,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return rawJSONOutput(panelPlanErrorStatus(err), ErrorResponse{Error: err.Error()})
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
 	if in.req.HoldSynthesis {
@@ -668,12 +668,17 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 
 	var memberJobs []*storage.ReviewJob
 	var synthJob *storage.ReviewJob
-	var duplicate bool
-	if in.req.Source == storage.JobSourcePostCommit {
+	var duplicate, replayed bool
+	switch {
+	case in.req.Source == storage.JobSourcePostCommit:
 		memberJobs, synthJob, duplicate, err = s.db.EnqueuePostCommitPanelRun(
 			ctx, memberOpts, synthOpts,
 		)
-	} else {
+	case in.req.Receipt != nil:
+		memberJobs, synthJob, replayed, err = s.db.EnqueuePanelRunRequest(
+			ctx, memberOpts, synthOpts, *in.req.Receipt,
+		)
+	default:
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
@@ -682,6 +687,13 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()
+	}
+	// The request already queued this panel, whose after-queue work ran then.
+	if replayed {
+		return rawJSONOutput(http.StatusOK, PanelEnqueueResponse{
+			ReviewJob:    synthJob,
+			PanelRunUUID: *synthJob.PanelRunUUID,
+		})
 	}
 
 	synthJob.RepoPath = in.repo.RootPath
@@ -764,6 +776,31 @@ func panelMemberOpts(
 	return out, nil
 }
 
+// panelAgentUnavailable marks a member's agent-selection failure as one a
+// retry can fix once the agent is installed. An unknown agent name stays a
+// configuration error.
+func panelAgentUnavailable(err error) error {
+	if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
+		return err
+	}
+	return agentUnavailableError{err}
+}
+
+// agentUnavailableError matches errNoCIAgent while keeping the agent's own
+// message, which already says no agent is available.
+type agentUnavailableError struct{ error }
+
+func (e agentUnavailableError) Unwrap() []error { return []error{e.error, errNoCIAgent} }
+
+// panelPlanErrorStatus answers 503 when a panel can't start only because a
+// member's agent is unavailable, and 400 for any other planning error.
+func panelPlanErrorStatus(err error) int {
+	if errors.Is(err, errNoCIAgent) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
+}
+
 func resolvePanelMemberExecution(
 	m config.ResolvedMember, descriptor targetDescriptor, repoCfg *config.RepoConfig, cfg *config.Config,
 ) (string, string, string, string, error) {
@@ -793,7 +830,7 @@ func resolvePanelMemberExecution(
 		}
 	}
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", panelAgentUnavailable(err)
 	}
 	if err := agent.ValidateStructuredReviewSelection(m.ReviewType, selected); err != nil {
 		return "", "", "", "", err

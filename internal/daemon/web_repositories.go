@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -51,7 +54,8 @@ type WebRepositoryPausedInput struct {
 
 type WebRepositoryReviewInput struct {
 	Body struct {
-		RootPath string `json:"root_path"`
+		RootPath  string     `json:"root_path"`
+		RequestID *uuid.UUID `json:"request_id,omitempty" doc:"Send the same ID again to retry without queuing the review twice"`
 	}
 }
 
@@ -164,18 +168,24 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot); err != nil {
+	button := "Add repository"
+	if input.Body.ExactRoot {
+		button = "Install hook"
+	}
+	if err := s.installWebRepositoryHooks(ctx, checkoutRoot, mainRoot, button); err != nil {
 		return nil, err
 	}
 	if _, err := s.registerRepoPath(ctx, mainRoot); err != nil {
-		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press Add repository again to finish setup.", err))
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("Git hooks are installed, but registration failed: %v. Press %s again to finish setup.", err, button))
 	}
 	s.agentHealth.refresh(s.configWatcher.Config())
 	return s.webRepositories(ctx)
 }
 
-func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot string) error {
-	action, retry := "add this checkout", "press Add repository again"
+// installWebRepositoryHooks installs the hooks; button names the control the
+// user presses again after a repair.
+func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, mainRoot, button string) error {
+	action, retry := "add this checkout", fmt.Sprintf("press %s again", button)
 	checkoutHooks, err := gitcmd.New().Output(ctx, checkoutRoot, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
@@ -265,6 +275,22 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
+	var receipt *storage.PanelEnqueueRequest
+	if id := input.Body.RequestID; id != nil {
+		if *id == uuid.Nil() {
+			return nil, huma.Error400BadRequest("request_id must be a nonzero UUID")
+		}
+		receipt = &storage.PanelEnqueueRequest{
+			ID:   *id,
+			Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("web-review\x00"+input.Body.RootPath))),
+		}
+		if out, err := s.webReviewReceipt(ctx, *receipt); out != nil || err != nil {
+			return out, err
+		}
+		if s.testBeforeWebReviewEnqueue != nil {
+			s.testBeforeWebReviewEnqueue()
+		}
+	}
 	repo, err := s.db.GetRepoByPath(input.Body.RootPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, huma.Error404NotFound("repository not found")
@@ -284,7 +310,7 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	if !isCheckoutRoot(ctx, repo.RootPath) {
 		return nil, huma.Error404NotFound("checkout not found")
 	}
-	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD"}})
+	result, err := s.humaEnqueue(ctx, &EnqueueInput{Body: EnqueueRequest{RepoPath: repo.RootPath, GitRef: "HEAD", Receipt: receipt}})
 	if err != nil {
 		return nil, err
 	}
@@ -293,10 +319,38 @@ func (s *Server) humaReviewWebRepository(ctx context.Context, input *WebReposito
 	case EnqueueSkippedResponse:
 		out.Body.Reason = body.Reason
 	case ErrorResponse:
+		if result.Status >= http.StatusInternalServerError {
+			// An overlapping request with the same ID fails to save its
+			// receipt, so it reports the other request's outcome.
+			if receipt != nil {
+				if out, err := s.webReviewReceipt(ctx, *receipt); out != nil || err != nil {
+					return out, err
+				}
+			}
+			// A failure on the daemon's side, such as a missing agent, can clear.
+			return nil, huma.NewError(result.Status, body.Error)
+		}
 		out.Body.Reason = body.Error
 	default:
 		out.Body.Queued = true
 	}
+	return out, nil
+}
+
+// webReviewReceipt reports a request ID that already queued its review, and
+// returns nil for one that hasn't.
+func (s *Server) webReviewReceipt(ctx context.Context, receipt storage.PanelEnqueueRequest) (*WebReviewOutput, error) {
+	_, found, err := s.db.GetPanelEnqueueRequest(ctx, receipt)
+	switch {
+	case errors.Is(err, storage.ErrPanelRequestConflict):
+		return nil, huma.Error409Conflict("request_id was already used for another repository")
+	case err != nil:
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("find review request: %v", err))
+	case !found:
+		return nil, nil
+	}
+	out := &WebReviewOutput{}
+	out.Body.Queued = true
 	return out, nil
 }
 
