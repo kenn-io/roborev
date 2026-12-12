@@ -102,7 +102,7 @@ describe("ReviewContent", () => {
     state.notFound = true;
     state.status = "failed";
     state.error =
-      "sign-in v1: codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
+      "codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
 
     render(ReviewContent);
 

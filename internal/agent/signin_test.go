@@ -39,7 +39,7 @@ func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 		{"codex", "", "codex isn't signed in. Sign in to its CLI."},
 	} {
 		assert.Equal(t, tc.want, signInMessage(tc.name, tc.command), tc.name+" "+tc.command)
-		assert.Equal(t, SignInErrorPrefix+tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
+		assert.Equal(t, tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
 	}
 }
 
@@ -60,14 +60,4 @@ func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
 	assert.Equal(t, LimitKindPermanent, got.Kind)
 	assert.True(t, got.SignIn)
 	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
-}
-
-func TestJobErrorTextDropsOnlyTheSignInPrefix(t *testing.T) {
-	signIn := SignInErrorText("codex", "codex", "stderr: Not logged in")
-	assert.Equal(t,
-		"codex isn't signed in. Run `codex login`.\n\nDetails: stderr: Not logged in",
-		JobErrorText(signIn),
-	)
-	other := "agent: build failed\n\nDetails: exit status 2"
-	assert.Equal(t, other, JobErrorText(other))
 }

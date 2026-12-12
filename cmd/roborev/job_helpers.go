@@ -9,7 +9,6 @@ import (
 	"io"
 	"time"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -104,7 +103,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			return review, nil
 
 		case storage.JobStatusFailed:
-			return nil, fmt.Errorf("job failed: %s", agent.JobErrorText(job.Error))
+			return nil, fmt.Errorf("job failed: %s", job.Error)
 
 		case storage.JobStatusCanceled:
 			return nil, fmt.Errorf("job was canceled")

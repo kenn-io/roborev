@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/pathresolve"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -62,7 +61,7 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 			if !quiet {
 				cmd.Printf(" failed!\n")
 			}
-			return fmt.Errorf("review failed: %s", agent.JobErrorText(job.Error))
+			return fmt.Errorf("review failed: %s", job.Error)
 
 		case storage.JobStatusCanceled:
 			if !quiet {

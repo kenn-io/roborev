@@ -3691,7 +3691,7 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	assert.True(t, strings.HasPrefix(updated.Error, agent.SignInErrorPrefix+"codex isn't signed in. Run `codex login`."), updated.Error)
+	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Run `codex login`."), updated.Error)
 	assert.Contains(t, updated.Error, "Details: ")
 	assert.Contains(t, updated.Error, "Not logged in")
 	retries, err := tc.DB.GetJobRetryCount(job.ID)
@@ -3712,7 +3712,7 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	assert.True(t, strings.HasPrefix(updated.Error, agent.SignInErrorPrefix+"codex isn't signed in. Sign in to its CLI."), updated.Error)
+	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Sign in to its CLI."), updated.Error)
 	assert.True(t, agent.SignInNeeded("codex"))
 }
 

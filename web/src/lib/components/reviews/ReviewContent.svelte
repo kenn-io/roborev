@@ -21,21 +21,13 @@
     selectedJob?.error?.trim() ||
       "The review agent failed before producing output.",
   );
-  // The daemon tags a sign-in error with this prefix and a version, then
-  // writes the instruction and the agent's output after a Details delimiter.
-  const signInPrefix = "sign-in v1: ";
-  const detailsMarker = "\n\nDetails: ";
-  const signIn = $derived(failureReason.startsWith(signInPrefix));
-  const failureBody = $derived(
-    signIn ? failureReason.slice(signInPrefix.length) : failureReason,
+  // A sign-in error is the daemon's "<agent> isn't signed in. ..." instruction,
+  // then the agent's own output after a Details delimiter.
+  const signInFailure = $derived(
+    /^([^\n]* isn't signed in\.[^\n]*)\n\nDetails: ([\s\S]+)$/.exec(failureReason),
   );
-  const detailsAt = $derived(signIn ? failureBody.indexOf(detailsMarker) : -1);
-  const failureSummary = $derived(
-    detailsAt < 0 ? failureBody : failureBody.slice(0, detailsAt),
-  );
-  const failureDetails = $derived(
-    detailsAt < 0 ? "" : failureBody.slice(detailsAt + detailsMarker.length),
-  );
+  const failureSummary = $derived(signInFailure?.[1] ?? failureReason);
+  const failureDetails = $derived(signInFailure?.[2] ?? "");
   const pending = $derived.by(() => {
     if (!stores.roborevReview?.isReviewNotFound()) return false;
     const status = selectedJob?.status;

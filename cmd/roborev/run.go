@@ -16,7 +16,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -342,7 +341,7 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 			if !quiet {
 				cmd.Printf(" failed!\n")
 			}
-			return fmt.Errorf("prompt failed: %s", agent.JobErrorText(job.Error))
+			return fmt.Errorf("prompt failed: %s", job.Error)
 
 		case storage.JobStatusCanceled:
 			if !quiet {

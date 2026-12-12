@@ -16,11 +16,6 @@ var signInErrorPattern = regexp.MustCompile(
 		`please set an auth method`,
 )
 
-// SignInErrorPrefix tags a stored job error written by SignInErrorText. Only
-// an error that starts with it carries a Details section, so other errors
-// that contain the same words stay whole. The number is the format version.
-const SignInErrorPrefix = "sign-in v1: "
-
 // signedOut maps a canonical agent name to the executable that reported the
 // failure, which is "" when it is unknown.
 var (
@@ -70,17 +65,10 @@ func SignInMessage(name string) string {
 }
 
 // SignInErrorText returns the stored job error for a signed-out agent whose
-// failed run used command: SignInErrorPrefix, the sign-in instruction, then the agent's own
+// failed run used command: the sign-in instruction, then the agent's own
 // output under Details.
 func SignInErrorText(name, command, details string) string {
-	return SignInErrorPrefix + signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
-}
-
-// JobErrorText returns a stored job error as a person should read it: a
-// sign-in error loses its SignInErrorPrefix tag, and any other error stays
-// whole.
-func JobErrorText(msg string) string {
-	return strings.TrimPrefix(msg, SignInErrorPrefix)
+	return signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
 }
 
 // MarkSignInNeeded records that name failed with a sign-in error from the

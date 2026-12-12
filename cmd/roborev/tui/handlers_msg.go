@@ -13,7 +13,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/kit/tui/splitlayout"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
@@ -1481,7 +1480,7 @@ func (m model) handleLogOutputMsg(
 				job.Error != "" {
 				flash = fmt.Sprintf(
 					"Job #%d failed: %s",
-					m.logJobID, agent.JobErrorText(job.Error),
+					m.logJobID, job.Error,
 				)
 			}
 			m.setFlash(flash, 5*time.Second, m.logFromView)

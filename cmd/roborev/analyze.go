@@ -728,7 +728,7 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		case storage.JobStatusDone:
 			return api.getReview(ctx, jobID, "review")
 		case storage.JobStatusFailed:
-			return nil, fmt.Errorf("job failed: %s", agent.JobErrorText(job.Error))
+			return nil, fmt.Errorf("job failed: %s", job.Error)
 		case storage.JobStatusCanceled:
 			return nil, fmt.Errorf("job was canceled")
 		}
