@@ -236,7 +236,12 @@
   /* Takes its own row under the whole strip, so the label, button, and stats
      stay on one line. */
   .recheck-error {
+    /* Zero width with a full-width minimum: it fills the strip's row without
+       widening the strip, so the right-aligned status doesn't shift left. */
     flex-basis: 100%;
+    width: 0;
+    min-width: 100%;
+    overflow-wrap: anywhere;
     color: var(--review-failed);
   }
 
