@@ -13,10 +13,7 @@ func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*RecheckAg
 	}
 	result, started := s.agentHealth.startRecheck(s.configWatcher.Config)
 	if !started {
-		if s.agentHealth.ctx.Err() != nil {
-			return nil, huma.Error503ServiceUnavailable("daemon is shutting down")
-		}
-		return nil, huma.Error504GatewayTimeout("an agent check is already running")
+		return nil, huma.Error503ServiceUnavailable("daemon is shutting down")
 	}
 	timer := time.NewTimer(s.recheckBudget)
 	defer timer.Stop()

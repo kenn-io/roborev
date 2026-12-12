@@ -34,6 +34,18 @@ func TestLoginShellAccountAndFallback(t *testing.T) {
 	}
 }
 
+func TestLoginShellDarwinAccountService(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin account service")
+	}
+	t.Setenv("SHELL", "")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	service := filepath.Join(dir, "dscl")
+	require.NoError(t, os.WriteFile(service, []byte("#!/bin/sh\nprintf 'UserShell: /bin/bash\\n'\n"), 0o755))
+	require.Equal(t, "/bin/bash", loginShellFrom(filepath.Join(dir, "missing-passwd")))
+}
+
 func TestLoginShellTimeoutAndFish(t *testing.T) {
 	dir := t.TempDir()
 	bash, err := exec.LookPath("bash")
