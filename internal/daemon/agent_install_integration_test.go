@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,4 +78,83 @@ func TestAgentInstalledAfterStartupAcceptsNextCommit(t *testing.T) {
 	var job storage.ReviewJob
 	testutil.DecodeJSON(t, queued, &job)
 	assert.Equal(t, "codex", job.Agent)
+}
+
+func TestAgentInLoginPATH(t *testing.T) {
+	for _, scenario := range []string{"global", "repository", "conditional"} {
+		t.Run(scenario, func(t *testing.T) {
+			git, err := exec.LookPath("git")
+			require.NoError(t, err)
+			tools, home := t.TempDir(), t.TempDir()
+			require.NoError(t, os.Symlink(git, filepath.Join(tools, "git")))
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("PATH", tools)
+			profile := filepath.Join(home, ".profile")
+			if scenario == "conditional" {
+				require.NoError(t, os.WriteFile(profile, []byte("[ -d \"$HOME/tools/bin\" ] && export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
+			}
+			db, repoDir := testutil.OpenTestDBWithDir(t)
+			testutil.InitTestGitRepo(t, repoDir)
+			repo, err := db.GetOrCreateRepo(repoDir)
+			require.NoError(t, err)
+			cfg := config.DefaultConfig()
+			cfg.DefaultAgent = "codex"
+			if scenario == "repository" {
+				cfg.DefaultAgent = "claude-code"
+				require.NoError(t, os.WriteFile(filepath.Join(tools, "claude"), []byte("#!/bin/sh\necho 'claude 1.0'\n"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte("agent = \"codex\"\n"), 0o600))
+			}
+			server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+			t.Cleanup(func() { _ = server.Close() })
+			if scenario == "repository" {
+				otherDir := t.TempDir()
+				testutil.InitTestGitRepo(t, otherDir)
+				other, err := db.GetOrCreateRepo(otherDir)
+				require.NoError(t, err)
+				server.agentHealth.repos = func(context.Context) []watchedRepo { return []watchedRepo{{Repo: *repo}, {Repo: *other}} }
+			}
+			available := func() bool {
+				t.Helper()
+				var status storage.DaemonStatus
+				for range 2 {
+					w := httptest.NewRecorder()
+					server.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+					require.Equal(t, http.StatusOK, w.Code)
+					testutil.DecodeJSON(t, w, &status)
+					server.agentHealth.wait()
+				}
+				return status.ReviewAgentsAvailable
+			}
+			enqueue := func() *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD"}))
+				return w
+			}
+			if scenario == "repository" {
+				require.True(t, available())
+			} else {
+				require.False(t, available())
+			}
+			refused := enqueue()
+			require.Equal(t, http.StatusServiceUnavailable, refused.Code, refused.Body.String())
+			bin := filepath.Join(home, "tools", "bin")
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0o755))
+			if scenario != "conditional" {
+				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
+				require.True(t, available())
+				got, err := exec.LookPath("codex")
+				require.NoError(t, err)
+				require.Equal(t, filepath.Join(bin, "codex"), got)
+			} else {
+				require.False(t, available())
+			}
+			queued := enqueue()
+			require.Equal(t, http.StatusCreated, queued.Code, queued.Body.String())
+			var job storage.ReviewJob
+			testutil.DecodeJSON(t, queued, &job)
+			assert.Equal(t, "codex", job.Agent)
+		})
+	}
 }

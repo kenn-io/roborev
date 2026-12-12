@@ -3610,6 +3610,12 @@ func (s *Server) resolveSingleAgent(
 			)
 			return resolvedSingleAgent{}, out
 		}
+		if s.agentHealth != nil {
+			s.agentHealth.adoptLoginPATH(s.agentHealth.ctx, time.Second, time.Now())
+			resolved, err = agent.GetPreferredOrBackupWithConfigFromConfig(in.repoCfg, agentName, in.cfg, resolution.BackupAgent)
+		}
+	}
+	if err != nil {
 		out, _ := rawJSONOutput(
 			http.StatusServiceUnavailable,
 			ErrorResponse{Error: fmt.Sprintf("no review agent available: %v", err)},

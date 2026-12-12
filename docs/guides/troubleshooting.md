@@ -32,8 +32,10 @@ On Windows:
 
 An agent installed elsewhere can still be missing. `roborev daemon status` then
 shows the `agents` health component as unhealthy, and doctor lists the agent
-under `agents.daemon_path`. Run `roborev daemon restart` from a shell where the
-agent works, or set the agent's `*_cmd` config key to an absolute path.
+under `agents.daemon_path`. On macOS and Linux, add the directory to your login
+profile and click Check again. The daemon reads your login shell from `SHELL`,
+or from your account when `SHELL` is unset or unusable. If the agent still cannot be found,
+run `roborev daemon restart` from a shell where it works, or set the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.

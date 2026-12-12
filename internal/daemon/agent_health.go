@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -65,6 +67,14 @@ type agentHealthCache struct {
 	// global agent can run.
 	repos func(ctx context.Context) []watchedRepo
 
+	probeMu          sync.Mutex
+	probe, nextProbe *pathProbe
+	probePATH        func(context.Context) (string, error)
+	now              func() time.Time
+	fingerprint      string
+	retryAfter       time.Time
+	adoptPATH        func(context.Context, time.Duration, time.Time) bool
+
 	mu           sync.Mutex
 	latest       storage.ComponentHealth
 	availability agentAvailability
@@ -77,7 +87,9 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth}
+	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH, now: time.Now, fingerprint: procutil.LoginFilesFingerprint(os.Getenv("HOME"))}
+	c.adoptPATH = c.adoptLoginPATH
+	return c
 }
 
 // refreshLocked starts a background check unless one is running or the cache is
@@ -88,6 +100,18 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	}
 	c.refreshing = true
 	c.wg.Go(func() {
+		if c.adoptPATH != nil {
+			fingerprint := procutil.LoginFilesFingerprint(os.Getenv("HOME"))
+			now := c.now()
+			if fingerprint != c.fingerprint && !now.Before(c.retryAfter) {
+				if c.adoptPATH(c.ctx, 6*time.Second, now) {
+					c.fingerprint = fingerprint
+					c.retryAfter = time.Time{}
+				} else {
+					c.retryAfter = c.now().Add(30 * time.Second)
+				}
+			}
+		}
 		health, availability := c.run(c.ctx, cfg)
 		if c.repos != nil {
 			if repos := c.repos(c.ctx); len(repos) > 0 {
@@ -170,7 +194,11 @@ func (c *agentHealthCache) wait() { c.wg.Wait() }
 // stop cancels the context, which ends the running check between routes, and
 // waits for it. A probe in progress ends at its own deadline.
 func (c *agentHealthCache) stop() {
+	c.mu.Lock()
+	c.probeMu.Lock()
 	c.cancel()
+	c.probeMu.Unlock()
+	c.mu.Unlock()
 	c.wg.Wait()
 }
 
