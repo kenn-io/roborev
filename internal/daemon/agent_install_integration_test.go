@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,13 +144,20 @@ func TestAgentInLoginPATH(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho 'codex 1.0'\n"), 0o755))
 			if scenario != "conditional" {
 				require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/tools/bin:$PATH\"\n"), 0o600))
-				require.True(t, available())
+			}
+			if scenario != "repository" {
+				if scenario == "conditional" {
+					// Status polls and the login-shell subprocess run asynchronously.
+					require.Eventually(t, available, 20*time.Second, 250*time.Millisecond)
+				} else {
+					server.agentHealth.nextBackgroundProbe = time.Time{}
+					require.True(t, available())
+				}
 				got, err := exec.LookPath("codex")
 				require.NoError(t, err)
 				require.Equal(t, filepath.Join(bin, "codex"), got)
-			} else {
-				require.False(t, available())
 			}
+
 			queued := enqueue()
 			require.Equal(t, http.StatusCreated, queued.Code, queued.Body.String())
 			var job storage.ReviewJob

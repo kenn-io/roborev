@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -126,13 +127,11 @@ type agentHealthCache struct {
 	// global agent can run.
 	repos func(ctx context.Context) ([]watchedRepo, error)
 
-	probeMu          sync.Mutex
-	probe, nextProbe *pathProbe
-	probePATH        func(context.Context) (string, error)
-	now              func() time.Time
-	fingerprint      string
-	retryAfter       time.Time
-	adoptPATH        func(context.Context, time.Duration, time.Time) bool
+	probeMu             sync.Mutex
+	probe               *pathProbe
+	probePATH           func(context.Context) (string, error)
+	adoptPATH           func(context.Context, time.Duration) bool
+	nextBackgroundProbe time.Time
 
 	mu            sync.Mutex
 	latest        storage.ComponentHealth
@@ -154,8 +153,10 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH, now: time.Now, fingerprint: procutil.LoginFilesFingerprint(os.Getenv("HOME"))}
-	c.adoptPATH = c.adoptLoginPATH
+	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH}
+	if runtime.GOOS != "windows" {
+		c.adoptPATH = c.adoptLoginPATH
+	}
 	return c
 }
 
@@ -176,41 +177,39 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.runEpoch = epoch
 	c.wg.Go(func() {
 		defer close(done)
-		if c.adoptPATH != nil {
-			fingerprint := procutil.LoginFilesFingerprint(os.Getenv("HOME"))
-			now := c.now()
-			if fingerprint != c.fingerprint && !now.Before(c.retryAfter) {
-				if c.adoptPATH(c.ctx, 6*time.Second, now) {
-					c.fingerprint = fingerprint
-					c.retryAfter = time.Time{}
-				} else {
-					c.retryAfter = c.now().Add(30 * time.Second)
+		check := func() (storage.ComponentHealth, agentAvailability, error) {
+			ctx := withCodexProbe(c.ctx)
+			health, availability := c.run(ctx, cfg)
+			var repoErr error
+			if c.repos != nil {
+				var repos []watchedRepo
+				repos, repoErr = c.repos(ctx)
+				if repoErr == nil && len(repos) > 0 {
+					problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
+						return strings.Contains(p, signInNeededMarker)
+					})
+					availability = repoReviewAvailability(ctx, cfg, repos, availability)
+					for _, problem := range availability.problems {
+						if !slices.Contains(problems, problem) {
+							problems = append(problems, problem)
+						}
+					}
+					for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
+						if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
+							problems = append(problems, signInNeededMarker+instruction)
+						}
+					}
+					health.Healthy = len(problems) == 0
+					health.Message = agentHealthMessage(problems)
 				}
 			}
+			return health, availability, repoErr
 		}
-		ctx := withCodexProbe(c.ctx)
-		health, availability := c.run(ctx, cfg)
-		var repoErr error
-		if c.repos != nil {
-			var repos []watchedRepo
-			repos, repoErr = c.repos(c.ctx)
-			if repoErr == nil && len(repos) > 0 {
-				problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
-					return strings.Contains(p, signInNeededMarker)
-				})
-				availability = repoReviewAvailability(ctx, cfg, repos, availability)
-				for _, problem := range availability.problems {
-					if !slices.Contains(problems, problem) {
-						problems = append(problems, problem)
-					}
-				}
-				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
-					if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
-						problems = append(problems, signInNeededMarker+instruction)
-					}
-				}
-				health.Healthy = len(problems) == 0
-				health.Message = agentHealthMessage(problems)
+		health, availability, repoErr := check()
+		if c.adoptPATH != nil && (!availability.manual || !availability.automatic) && !time.Now().Before(c.nextBackgroundProbe) {
+			c.nextBackgroundProbe = time.Now().Add(10 * time.Second)
+			if c.adoptPATH(c.ctx, 6*time.Second) {
+				health, availability, repoErr = check()
 			}
 		}
 		c.mu.Lock()
