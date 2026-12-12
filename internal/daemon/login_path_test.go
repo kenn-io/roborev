@@ -329,6 +329,7 @@ func TestRecheckAgentsConcurrentClick(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, (<-second).availability.manual)
 	c.wait()
+	require.EqualValues(t, 2, calls.Load())
 	count := 0
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		if entry == dir {

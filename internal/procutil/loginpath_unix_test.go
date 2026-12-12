@@ -22,6 +22,11 @@ func TestLoginShellPATH(t *testing.T) {
 	path, err := LoginShellPATH(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "/example/bin", path)
+	fish := filepath.Join(dir, "fish")
+	require.NoError(t, os.WriteFile(fish, []byte("#!/bin/sh\ncase \"$4\" in *'string join : -- $PATH'*) printf '__ROBOREV_PATH_BEGIN__/fish/bin__ROBOREV_PATH_END__';; *) exit 1;; esac\n"), 0o755))
+	path, err = loginShellPATH(t.Context(), fish, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "/fish/bin", path)
 }
 
 func TestLoginShellAccountAndFallback(t *testing.T) {
@@ -46,7 +51,7 @@ func TestLoginShellDarwinAccountService(t *testing.T) {
 	require.Equal(t, "/bin/bash", loginShellFrom(filepath.Join(dir, "missing-passwd")))
 }
 
-func TestLoginShellTimeoutAndFish(t *testing.T) {
+func TestLoginShellTimeout(t *testing.T) {
 	dir := t.TempDir()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -56,11 +61,6 @@ func TestLoginShellTimeoutAndFish(t *testing.T) {
 	require.NoError(t, os.WriteFile(sleeper, []byte(fmt.Sprintf("#!%s\nIFS= read -r -t 2 < /dev/zero\nprintf '__ROBOREV_PATH_BEGIN__/bin__ROBOREV_PATH_END__'\n", bash)), 0o755))
 	_, err = loginShellPATH(t.Context(), sleeper, 100*time.Millisecond) //nolint:kennlint // deadlinetest: an external shell must be stopped by its real deadline
 	require.Error(t, err)
-	fish := filepath.Join(dir, "fish")
-	require.NoError(t, os.WriteFile(fish, []byte("#!/bin/sh\ncase \"$4\" in *'string join : -- $PATH'*) printf '__ROBOREV_PATH_BEGIN__/fish/bin__ROBOREV_PATH_END__';; *) exit 1;; esac\n"), 0o755))
-	path, err := loginShellPATH(t.Context(), fish, time.Second)
-	require.NoError(t, err)
-	require.Equal(t, "/fish/bin", path)
 }
 
 func TestLoginShellBashProfile(t *testing.T) {
