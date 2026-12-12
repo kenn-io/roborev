@@ -352,15 +352,18 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 	}
 }
 
-func (c *agentHealthCache) discoverPATH(ctx context.Context) {
+func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	path, err := c.probePATH(ctx)
-	if err != nil || ctx.Err() != nil {
-		return
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	c.pathMu.Lock()
 	defer c.pathMu.Unlock()
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
 	merged, added := procutil.AppendPathDirs(os.Getenv("PATH"), filepath.SplitList(path))
 	if len(added) != 0 {
@@ -368,10 +371,16 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) {
 			log.Printf("Added login PATH directories: %v", added)
 		}
 	}
+	return nil
+}
+
+type agentRecheckResult struct {
+	availability agentAvailability
+	probeErr     error
 }
 
 // startRecheck runs a click's own check. It remains active after its caller times out.
-func (c *agentHealthCache) startRecheck(cfg *config.Config) (<-chan agentAvailability, bool) {
+func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan agentRecheckResult, bool) {
 	if !c.clickBusy.CompareAndSwap(false, true) {
 		return nil, false
 	}
@@ -381,10 +390,10 @@ func (c *agentHealthCache) startRecheck(cfg *config.Config) (<-chan agentAvailab
 		c.clickBusy.Store(false)
 		return nil, false
 	}
-	result := make(chan agentAvailability, 1)
+	result := make(chan agentRecheckResult, 1)
 	c.wg.Go(func() {
 		defer c.clickBusy.Store(false)
-		c.discoverPATH(c.ctx)
+		probeErr := c.discoverPATH(c.ctx)
 		c.mu.Lock()
 		if c.ctx.Err() != nil {
 			c.mu.Unlock()
@@ -393,6 +402,7 @@ func (c *agentHealthCache) startRecheck(cfg *config.Config) (<-chan agentAvailab
 		c.started++
 		seq := c.started
 		epoch := agent.SignInEpoch()
+		cfg := getConfig()
 		c.mu.Unlock()
 		health, availability, repoErr := c.check(c.ctx, cfg)
 		c.mu.Lock()
@@ -402,7 +412,7 @@ func (c *agentHealthCache) startRecheck(cfg *config.Config) (<-chan agentAvailab
 		}
 		c.storeLocked(seq, cfg, epoch, health, availability, repoErr)
 		c.mu.Unlock()
-		result <- availability
+		result <- agentRecheckResult{availability: availability, probeErr: probeErr}
 	})
 	c.mu.Unlock()
 	return result, true
