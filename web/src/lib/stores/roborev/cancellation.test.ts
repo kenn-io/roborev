@@ -428,6 +428,42 @@ describe("Roborev request cancellation", () => {
     expect(store.getResponses()).toEqual([]);
   });
 
+  it("keeps an accepted comment cleared when the refresh is interrupted", async () => {
+    const getReview = vi.fn().mockResolvedValue({
+      id: 42,
+      job_id: 42,
+      output: "review",
+      closed: false,
+    });
+    const getReviewProjection = vi
+      .fn()
+      .mockResolvedValueOnce({ responses: [] })
+      .mockImplementation(abortingRequest());
+    const store = reviewStore({
+      getReview,
+      getReviewProjection,
+      listJobs: vi.fn().mockResolvedValue({ jobs: [] }),
+      addComment: vi
+        .fn()
+        .mockResolvedValue({ id: 9, response: "already posted" }),
+    } as never);
+    store.setSelectedJobId(42);
+    store.loadReview(42);
+    await vi.waitFor(() => expect(store.getReview()?.job_id).toBe(42));
+    const result = new Promise<string>((resolve, reject) => {
+      store.addComment(42, "already posted", {
+        onSuccess: () => resolve("cleared"),
+        onFailure: () => reject(new Error("restore draft")),
+      });
+    });
+    await vi.waitFor(() =>
+      expect(getReviewProjection).toHaveBeenCalledTimes(2),
+    );
+    await Effect.runPromise(runtime!.disposeEffect);
+    runtime = undefined;
+    await expect(result).resolves.toBe("cleared");
+  });
+
   it("reconciles a lost comment response without replaying the comment", async () => {
     let commentCommitted = false;
     const acceptedComment = {

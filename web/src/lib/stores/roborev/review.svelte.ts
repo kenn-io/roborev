@@ -318,6 +318,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     jobId: number,
     text: string,
     baselineResponseIDs: ReadonlySet<number>,
+    callbacks?: { readonly onSuccess?: () => void },
   ) =>
     Effect.gen(function* () {
       const workflow = yield* RoborevWorkflow;
@@ -334,6 +335,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
             { signal },
           ),
         ).pipe(
+          Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
           Effect.catchTag("RoborevHTTPError", (cause) =>
             Effect.fail(
               RoborevMutationError.make({
@@ -352,6 +354,8 @@ export function createReviewStore(opts: ReviewStoreOptions) {
                   candidate.responder === "web" &&
                   candidate.response === text,
               );
+              if (accepted !== undefined && Option.isNone(acknowledged))
+                callbacks?.onSuccess?.();
               return accepted === undefined
                 ? Option.none<ReviewResponse>()
                 : Option.some(Option.getOrElse(acknowledged, () => accepted));
@@ -387,8 +391,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
       responses.map((response) => response.id),
     );
     opts.runtime.runCommand(
-      addCommentEffect(jobId, text, baselineResponseIDs).pipe(
-        Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
+      addCommentEffect(jobId, text, baselineResponseIDs, callbacks).pipe(
         Effect.onInterrupt(() => Effect.sync(() => callbacks?.onFailure?.())),
       ),
       {
