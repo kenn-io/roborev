@@ -247,6 +247,10 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	}
 	for _, o := range plan.memberOpts {
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
+		if agent.SignInNeeded(o.Agent) {
+			p.Error = fmt.Sprintf("panel member %q: %s (sign-in needed)", o.PanelMemberName, agent.SignInMessage(o.Agent))
+			return p
+		}
 	}
 	voting := 0
 	for _, o := range plan.memberOpts {
@@ -264,25 +268,30 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	job := &storage.ReviewJob{RepoPath: repo, Agent: plan.synthOpts.Agent, BackupAgent: plan.synthOpts.BackupAgent}
-	p.Synthesis = agent.Diagnosis{Name: plan.synthOpts.Agent}
+	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.BackupAgent, cfg)
+	return p
+}
+
+// doctorSynthesis resolves the synthesis agent the way the worker does.
+func doctorSynthesis(ctx context.Context, repo, name, backup string, cfg *config.Config) agent.Diagnosis {
+	d := agent.Diagnosis{Name: name}
 	var synthRepoCfg *config.RepoConfig
 	if strings.TrimSpace(repo) != "" {
 		synthRepoCfg, _, _ = config.LoadRepoConfigWithRawCtx(ctx, repo)
 	}
-	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, job.Agent, cfg, job.BackupAgent); err != nil {
-		p.Synthesis.Error = err.Error()
+	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, name, cfg, backup); err != nil {
+		d.Error = err.Error()
 	} else {
-		p.Synthesis.Available = true
+		d.Available = true
 		if agent.SignInNeeded(a.Name()) {
-			p.Synthesis.Available = false
-			p.Synthesis.Error = agent.SignInMessage(a.Name()) + " (sign-in needed)"
+			d.Available = false
+			d.Error = agent.SignInMessage(a.Name()) + " (sign-in needed)"
 		}
 		if ca, ok := a.(agent.CommandAgent); ok {
-			p.Synthesis.Command = ca.CommandName()
+			d.Command = ca.CommandName()
 		}
 	}
-	return p
+	return d
 }
 
 // mergeDoctorPanel adds p for the given kind of review, merging it into an
