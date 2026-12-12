@@ -40,9 +40,9 @@ func TestRecheckAgentsOrdersResults(t *testing.T) {
 	cfg := config.DefaultConfig()
 	c.start(cfg)
 	<-firstStarted
-	result, ok := c.startRecheck(cfg)
+	result, ok := c.startRecheck(func() *config.Config { return cfg })
 	require.True(t, ok)
-	require.True(t, (<-result).manual)
+	require.True(t, (<-result).availability.manual)
 	require.Contains(t, filepath.SplitList(<-seen), dir)
 	close(firstRelease)
 	c.wait()
@@ -55,16 +55,72 @@ func TestRecheckAgentsOrdersResults(t *testing.T) {
 func TestRecheckAgentsProbeError(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	before := os.Getenv("PATH")
+	for _, available := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unavailable", true: "available"}[available], func(t *testing.T) {
+			c := newAgentHealthCache()
+			t.Cleanup(c.stop)
+			c.probePATH = func(context.Context) (string, error) { return "/ignored", errors.New("failed") }
+			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+				return storage.ComponentHealth{Name: "actual", Healthy: available}, agentAvailability{manual: available}
+			}
+			server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil)}
+			ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+			out, err := server.humaRecheckAgents(ctx, &struct{}{})
+			if available {
+				require.NoError(t, err)
+				require.True(t, out.Body.ReviewAgentsAvailable)
+			} else {
+				var status huma.StatusError
+				require.ErrorAs(t, err, &status)
+				require.Equal(t, 502, status.GetStatus())
+			}
+			c.mu.Lock()
+			name, manual := c.latest.Name, c.availability.manual
+			c.mu.Unlock()
+			require.Equal(t, "actual", name)
+			require.Equal(t, available, manual)
+			require.Equal(t, before, os.Getenv("PATH"))
+		})
+	}
+}
+
+func TestRecheckAgentsUsesConfigAfterProbe(t *testing.T) {
 	c := newAgentHealthCache()
 	t.Cleanup(c.stop)
-	c.probePATH = func(context.Context) (string, error) { return "/ignored", errors.New("failed") }
-	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-		return storage.ComponentHealth{}, agentAvailability{manual: true}
+	probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
+	c.probePATH = func(context.Context) (string, error) {
+		close(probeStarted)
+		<-releaseProbe
+		return "", nil
 	}
-	result, ok := c.startRecheck(config.DefaultConfig())
+	oldCfg, newCfg := config.DefaultConfig(), config.DefaultConfig()
+	oldCfg.DefaultAgent, newCfg.DefaultAgent = "old", "new"
+	var current atomic.Pointer[config.Config]
+	current.Store(oldCfg)
+	refreshed := make(chan struct{})
+	c.run = func(_ context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+		if cfg == newCfg {
+			select {
+			case <-refreshed:
+			default:
+				close(refreshed)
+			}
+		}
+		return storage.ComponentHealth{Name: cfg.DefaultAgent}, agentAvailability{manual: cfg == newCfg}
+	}
+	result, ok := c.startRecheck(current.Load)
 	require.True(t, ok)
-	require.True(t, (<-result).manual)
-	require.Equal(t, before, os.Getenv("PATH"))
+	<-probeStarted
+	current.Store(newCfg)
+	c.refresh(newCfg)
+	<-refreshed
+	close(releaseProbe)
+	require.True(t, (<-result).availability.manual)
+	c.wait()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Equal(t, "new", c.latest.Name)
+	require.True(t, c.availability.manual)
 }
 
 func TestRecheckAgentsTimeoutAndLateResult(t *testing.T) {
@@ -106,11 +162,11 @@ func TestRecheckAgentsStopCancelsProbe(t *testing.T) {
 	c := newAgentHealthCache()
 	started := make(chan struct{})
 	c.probePATH = func(ctx context.Context) (string, error) { close(started); <-ctx.Done(); return "", ctx.Err() }
-	_, ok := c.startRecheck(config.DefaultConfig())
+	_, ok := c.startRecheck(config.DefaultConfig)
 	require.True(t, ok)
 	<-started
 	c.stop()
-	_, ok = c.startRecheck(config.DefaultConfig())
+	_, ok = c.startRecheck(config.DefaultConfig)
 	require.False(t, ok)
 }
 
@@ -132,17 +188,17 @@ func TestRecheckAgentsConcurrentClick(t *testing.T) {
 		return storage.ComponentHealth{}, agentAvailability{manual: true}
 	}
 	cfg := config.DefaultConfig()
-	first, ok := c.startRecheck(cfg)
+	first, ok := c.startRecheck(func() *config.Config { return cfg })
 	require.True(t, ok)
 	<-started
-	_, ok = c.startRecheck(cfg)
+	_, ok = c.startRecheck(func() *config.Config { return cfg })
 	require.False(t, ok)
 	close(release)
-	require.True(t, (<-first).manual)
+	require.True(t, (<-first).availability.manual)
 	c.wait()
-	second, ok := c.startRecheck(cfg)
+	second, ok := c.startRecheck(func() *config.Config { return cfg })
 	require.True(t, ok)
-	require.True(t, (<-second).manual)
+	require.True(t, (<-second).availability.manual)
 	c.wait()
 	count := 0
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
@@ -162,7 +218,7 @@ func TestRecheckAgentsStopCancelsCheck(t *testing.T) {
 		<-ctx.Done()
 		return storage.ComponentHealth{}, agentAvailability{}
 	}
-	_, ok := c.startRecheck(config.DefaultConfig())
+	_, ok := c.startRecheck(config.DefaultConfig)
 	require.True(t, ok)
 	<-started
 	c.stop()
