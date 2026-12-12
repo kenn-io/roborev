@@ -1,7 +1,6 @@
 package procutil
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +41,7 @@ func TestUserRegistryPATH(t *testing.T) {
 
 func TestLoginShellPATHKeepsInheritedFirst(t *testing.T) {
 	t.Setenv("PATH", `C:\inherited-first`)
-	path, err := LoginShellPATH(context.Background())
+	path, err := LoginShellPATH(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, `C:\inherited-first`, filepath.SplitList(path)[0])
 }
