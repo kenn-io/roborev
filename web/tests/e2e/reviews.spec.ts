@@ -11,6 +11,24 @@ import {
 } from "./support";
 
 test.describe.serial("native review workspace", () => {
+  test("keeps a review comment through navigation and reload", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const comment = page.getByPlaceholder("Add a comment...");
+    await comment.fill("A review draft");
+    for (const tab of ["Log", "Prompt"]) {
+      await page.getByRole("button", { name: tab, exact: true }).click();
+      await page.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(comment).toHaveValue("A review draft");
+    }
+    await page.getByRole("button", { name: "Close review details" }).click();
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
+    await page.reload();
+    await expect(comment).toHaveValue("A review draft");
+  });
+
   test("renders application navigation as compact product chrome", async ({
     page,
   }) => {
