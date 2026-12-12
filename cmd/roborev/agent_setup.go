@@ -1,26 +1,37 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	kitagenthook "go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentsetup"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/mcpconfig"
 	"go.kenn.io/roborev/internal/skills"
 )
 
+const approveFlag = "--approve-new-codex-hooks"
+
 func agentSetupCmd() *cobra.Command {
 	var cmd *cobra.Command
 	var mcp bool
+	var codexExecutable string
+	var approveCodexHooks bool
 	setup := agentsetup.Options{SetupCommand: "roborev agent setup", Items: func(name string) ([]agentsetup.Item, error) {
 		if name != "claude" && name != "codex" {
 			return unknownAgentItems(), nil
@@ -49,21 +60,114 @@ func agentSetupCmd() *cobra.Command {
 		if cmd.Flags().Changed("server") && !check {
 			server = &serverAddr
 		}
-		return agentSetupItems(name, selected, server, false)
+		return agentSetupItems(name, selected, server, false, approveCodexHooks, cmd.ErrOrStderr())
 	}}
 	cmd = agentsetup.NewCommand(setup)
 	cmd.Long = "Install hooks and skills for Claude Code and Codex. Use --mcp to register the server and MCP skills."
 	cmd.Example = "  roborev agent setup --check"
 	cmd.Flags().BoolVar(&mcp, "mcp", false, "register MCP and use MCP skills")
-	run := cmd.RunE
+	cmd.Flags().StringVar(&codexExecutable, "codex-executable", "", "Codex executable for setup and checks")
+	cmd.Flags().BoolVar(&approveCodexHooks, "approve-new-codex-hooks", false, "approve newly installed Codex hooks after obtaining consent")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		err := run(cmd, args)
+		check, _ := cmd.Flags().GetBool("check")
+		printOnly, _ := cmd.Flags().GetBool("print")
+		if approveCodexHooks && (check || printOnly) {
+			return errors.New("--approve-new-codex-hooks cannot be combined with --check or --print")
+		}
+		executable, err := useCodexExecutable(cmd, codexExecutable)
+		if err != nil {
+			return err
+		}
+		err = runSetupKeepingCodexFlags(cmd, args, setup, executable, approveCodexHooks)
 		if errors.Is(err, agentsetup.ErrNotReady) {
 			return &exitError{code: 1, cause: err, silent: true}
 		}
 		return err
 	}
 	return cmd
+}
+
+// runSetupKeepingCodexFlags runs Kit's setup command rebuilt so the commands it
+// suggests repeat --codex-executable and --approve-new-codex-hooks. Kit builds
+// them from SetupCommand alone, so a retry would otherwise lose both.
+func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentsetup.Options, executable string, approve bool) error {
+	if executable != "" {
+		setup.SetupCommand = withCodexExecutable(setup.SetupCommand, executable)
+	}
+	if approve {
+		setup.SetupCommand += " " + approveFlag
+	}
+	inner := agentsetup.NewCommand(setup)
+	cmd.Flags().Visit(func(flag *pflag.Flag) {
+		if inner.Flags().Lookup(flag.Name) == nil {
+			return
+		}
+		if slice, ok := flag.Value.(pflag.SliceValue); ok {
+			for _, value := range slice.GetSlice() {
+				_ = inner.Flags().Set(flag.Name, value)
+			}
+			return
+		}
+		_ = inner.Flags().Set(flag.Name, flag.Value.String())
+	})
+	var out bytes.Buffer
+	inner.SetContext(cmd.Context())
+	inner.SetIn(cmd.InOrStdin())
+	inner.SetOut(&out)
+	inner.SetErr(cmd.ErrOrStderr())
+	err := inner.RunE(inner, args)
+	text := out.String()
+	// --check rejects the approval flag, so drop it from the check hint.
+	if i := strings.LastIndex(text, "Run `"); approve && i >= 0 {
+		if j := strings.LastIndex(text[i:], " "+approveFlag); j >= 0 {
+			j += i
+			text = text[:j] + text[j+len(" "+approveFlag):]
+		}
+	}
+	if _, writeErr := io.WriteString(cmd.OutOrStdout(), text); writeErr != nil {
+		return writeErr
+	}
+	return err
+}
+
+// setupArg quotes a path for the retry command. Windows users paste it into
+// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones.
+func setupArg(s string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + s + `"`
+	}
+	return daemon.ShellEscape(s)
+}
+
+// withCodexExecutable adds the executable to the retry command. cmd.exe expands
+// %VAR% even inside double quotes, and PowerShell re-parses quoted text, so a
+// Windows path with % travels as base64 that neither shell touches.
+func withCodexExecutable(command, path string) string {
+	if runtime.GOOS != "windows" || !strings.Contains(path, "%") {
+		return command + " --codex-executable " + setupArg(path)
+	}
+	return command + " --codex-executable " + executableBase64Prefix + base64.StdEncoding.EncodeToString([]byte(path))
+}
+
+const executableBase64Prefix = "base64:"
+
+func useCodexExecutable(cmd *cobra.Command, executable string) (string, error) {
+	if executable == "" {
+		return "", nil
+	}
+	agents, _ := cmd.Flags().GetStringSlice("agent")
+	if !slices.ContainsFunc(agents, func(a string) bool { return strings.EqualFold(strings.TrimSpace(a), "codex") }) {
+		return "", errors.New("--codex-executable requires --agent codex")
+	}
+	if encoded, ok := strings.CutPrefix(executable, executableBase64Prefix); ok {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", fmt.Errorf("--codex-executable: %w", err)
+		}
+		executable = string(decoded)
+	}
+	cmd.SetContext(agentsetup.WithCodexExecutable(cmd.Context(), executable))
+	return executable, nil
 }
 
 func unknownAgentItems() []agentsetup.Item {
@@ -81,7 +185,7 @@ func agentReadiness(ctx context.Context, name string, hooksOnly bool) (agentsetu
 		return row, []string{"setup: unknown: Setup checks cover Claude Code and Codex"}
 	}
 	report, _ := agentsetup.Run(ctx, agentsetup.Options{Agents: []string{name}, CheckOnly: true, SetupCommand: "roborev agent setup", Items: func(name string) ([]agentsetup.Item, error) {
-		return agentSetupItems(name, nil, nil, hooksOnly)
+		return agentSetupItems(name, nil, nil, hooksOnly, false, io.Discard)
 	}})
 	return readinessSummary(report.Rows)
 }
@@ -99,7 +203,7 @@ func readinessSeverity(state agentsetup.State) int {
 	}
 }
 
-func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]agentsetup.Item, error) {
+func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve bool, errOut io.Writer) ([]agentsetup.Item, error) {
 	agent := kitagenthook.Agent(name)
 	binary, err := githook.ResolveRoborevPath("")
 	if err != nil {
@@ -121,6 +225,32 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly bool) ([]
 		return nil, err
 	}
 	hookItem := agentsetup.Hooks(name, hooks)
+	if approve && name == "codex" {
+		install := hookItem.Install
+		hookItem.Install = func(ctx context.Context) error {
+			ran := false
+			var installErr error
+			status, err := agentsetup.ApproveNewCodexHooks(ctx, hooks.WorkspaceDir, func(ctx context.Context) error {
+				ran = true
+				installErr = install(ctx)
+				return installErr
+			}, hookItem.Check)
+			if installErr != nil {
+				return installErr
+			}
+			if !ran {
+				if installErr := install(ctx); installErr != nil {
+					return installErr
+				}
+			}
+			if err != nil {
+				_, _ = fmt.Fprintf(errOut, "Could not approve Codex hooks: %v\n", err)
+			} else if status.State != agentsetup.StateOK {
+				_, _ = fmt.Fprintf(errOut, "Could not approve Codex hooks: %s\n", status.Reason)
+			}
+			return nil
+		}
+	}
 	if mcp == nil && hooksOnly {
 		checkHook := hookItem.Check
 		hookItem.Check = func(ctx context.Context) (agentsetup.Status, error) {
