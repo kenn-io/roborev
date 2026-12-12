@@ -61,7 +61,6 @@ var (
 	cleanupZombieDaemons        = daemon.CleanupZombieDaemons
 	isPIDAliveForUpdate         = isPIDAliveForUpdateDefault
 	startDaemonForEnsure        = startDaemon
-	managedDaemonWait           = 10 * time.Second
 	startDaemonDetached         = startDetachedDaemon
 	stopDaemonForUpdate         = stopDaemon
 	startUpdatedDaemon          = func(binDir string) error {
@@ -489,6 +488,13 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 	return startDaemonForEnsure()
 }
 
+// managedDaemonWait bounds how long a CLI call waits for a service-managed
+// daemon. Measured: a launchd job's daemon (fresh data dir, Apple silicon
+// Mac) answered 1.2s after launch. 10s leaves room for a slower start while
+// capping how long a call can sit out a launchd ThrottleInterval (default
+// 10s, often set higher), during which the job cannot start.
+var managedDaemonWait = 10 * time.Second
+
 var errManagedDaemonDown = errors.New("daemon is managed externally (daemon_managed or ROBOREV_NO_AUTOSTART) and is not running")
 
 // managedDaemon reports whether a service manager owns the daemon, and the
@@ -510,6 +516,7 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
 		unit = fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
 	}
+	// ensureDaemon callers pass no context yet; the wait is bounded here.
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	if unit != "" && wait > 0 {

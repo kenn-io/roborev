@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -73,8 +74,10 @@ func TestEnsureDaemonManagedStartsServiceInsteadOfDetachedDaemon(t *testing.T) {
 
 func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
 	starts, units := managedNoRuntime(t, "co.example.roborev")
-	err := ensureDaemon()
-	require.ErrorIs(t, err, errManagedDaemonDown)
+	managedDaemonWait = 10 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		require.ErrorIs(t, ensureDaemon(), errManagedDaemonDown)
+	})
 	assert.Zero(t, *starts)
 	assert.Len(t, *units, 1)
 }
@@ -132,7 +135,7 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	lifecycleOut = &bytes.Buffer{}
 	oldList, oldDiscover, oldWait := listAllRuntimes, getAnyRunningDaemon, managedDaemonWait
 	t.Cleanup(func() { listAllRuntimes, getAnyRunningDaemon, managedDaemonWait = oldList, oldDiscover, oldWait })
-	managedDaemonWait = 200 * time.Millisecond
+	managedDaemonWait = 10 * time.Second
 
 	// A stale detached daemon from before the switch to a service manager.
 	stray := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
@@ -155,8 +158,9 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	ensures := 0
 	startDaemonForEnsure = func() error { ensures++; return nil }
 
-	err := recoverDaemon(stray, os.ErrDeadlineExceeded, false)
-	require.ErrorIs(t, err, errManagedDaemonDown)
+	synctest.Test(t, func(t *testing.T) {
+		require.ErrorIs(t, recoverDaemon(stray, os.ErrDeadlineExceeded, false), errManagedDaemonDown)
+	})
 	assert.Equal(t, []int{1234}, drained, "the unowned daemon is still stopped")
 	assert.Zero(t, ensures, "no detached replacement in managed mode")
 }
