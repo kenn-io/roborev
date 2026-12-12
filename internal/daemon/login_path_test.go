@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRecheckAgentsRepeatedLoginProfile(t *testing.T) {
@@ -181,6 +182,31 @@ func TestRecheckAgentsUsesConfigAfterProbe(t *testing.T) {
 	defer c.mu.Unlock()
 	require.Equal(t, "new", c.latest.Name)
 	require.True(t, c.availability.manual)
+}
+
+func TestRecheckAgentsWaitsForSlowSuccessfulProbeAndHealth(t *testing.T) {
+	db := testutil.OpenTestDB(t)
+	configured := newServerWithLogs(db, config.DefaultConfig(), "", newTestErrorLog(), newTestActivityLog())
+	budget := configured.recheckBudget
+	require.NoError(t, configured.Close())
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		defer c.stop()
+		c.probePATH = func(context.Context) (string, error) {
+			time.Sleep(6 * time.Second) // Account lookup and login shell.
+			return "", nil
+		}
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			time.Sleep(4 * time.Second) // Busy repository health check.
+			return storage.ComponentHealth{Healthy: true}, agentAvailability{manual: true, automatic: true}
+		}
+		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: budget}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		out, err := server.humaRecheckAgents(ctx, &struct{}{})
+		require.NoError(t, err)
+		require.True(t, out.Body.ReviewAgentsAvailable)
+		require.True(t, out.Body.AutomaticReviewAgentsAvailable)
+	})
 }
 
 func TestRecheckAgentsTimeoutAndLateResult(t *testing.T) {
