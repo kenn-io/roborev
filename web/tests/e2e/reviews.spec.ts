@@ -17,6 +17,11 @@ test.describe.serial("native review workspace", () => {
     await openReview(page, 51);
     const comment = page.getByPlaceholder("Add a comment...");
     await comment.fill("A review draft");
+    await jobRow(page, 52).click();
+    await expect(comment).toHaveValue("");
+    await comment.fill("Another review draft");
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
     for (const tab of ["Log", "Prompt"]) {
       await page.getByRole("button", { name: tab, exact: true }).click();
       await page.getByRole("button", { name: "Review", exact: true }).click();
