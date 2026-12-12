@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1228,6 +1231,10 @@ func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
 }
 
 func TestACPAgentReviewPrompt(t *testing.T) {
+	if os.Getenv("ROBOREV_TEST_ACP_PROMPT") != "" {
+		acpPromptTestServer()
+		return
+	}
 	a := NewACPAgent("test")
 	a.AutoApproveMode = "auto-approve"
 	a.ReadOnlyMode = "plan"
@@ -1247,4 +1254,82 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 	a.Mode = "auto-approve"
 	check(a, antigravity, false)
 	check(a.withPlanningMode(), antigravity, true)
+
+	for _, tc := range []struct {
+		name, server              string
+		agentic, planning, notice bool
+	}{
+		{"read-only Antigravity", "Antigravity ACP Server", false, false, true},
+		{"other agent", "Other agent", false, false, false},
+		{"missing agent info", "", false, false, false},
+		{"agentic Antigravity", "Antigravity ACP Server", true, false, false},
+		{"planning Antigravity", "Antigravity ACP Server", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			promptFile := filepath.Join(t.TempDir(), "prompt.json")
+			t.Setenv("ROBOREV_TEST_ACP_PROMPT", promptFile)
+			t.Setenv("ROBOREV_TEST_ACP_NAME", tc.server)
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			agent := NewACPAgent(exe)
+			agent.Args = []string{"-test.run=^TestACPAgentReviewPrompt$"}
+			agent.Mode = ""
+			agent.Agentic = tc.agentic
+			agent.Timeout = 10 * time.Second
+			ctx := context.Background()
+			if tc.planning {
+				ctx = context.WithValue(ctx, planningContextKey{}, true)
+			}
+			repo := t.TempDir()
+			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			require.NoError(t, err)
+			data, err := os.ReadFile(promptFile)
+			require.NoError(t, err)
+			var request acp.PromptRequest
+			require.NoError(t, json.Unmarshal(data, &request))
+			require.Len(t, request.Prompt, 1)
+			require.NotNil(t, request.Prompt[0].Text)
+			text := request.Prompt[0].Text.Text
+			assert.Contains(t, text, "sample-sha")
+			assert.Contains(t, text, repo)
+			assert.Contains(t, text, "sample instructions")
+			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
+		})
+	}
+}
+
+func acpPromptTestServer() {
+	scanner := bufio.NewScanner(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	for scanner.Scan() {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+			return
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			info := map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+			if name := os.Getenv("ROBOREV_TEST_ACP_NAME"); name != "" {
+				info["agentInfo"] = map[string]string{"name": name, "version": "1"}
+			}
+			result = info
+		case "session/new":
+			result = map[string]string{"sessionId": "test-session"}
+		case "session/prompt":
+			if os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), request.Params, 0600) != nil {
+				return
+			}
+			result = map[string]string{"stopReason": "end_turn"}
+		default:
+			return
+		}
+		if encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result}) != nil {
+			return
+		}
+	}
 }
