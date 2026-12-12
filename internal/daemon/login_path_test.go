@@ -88,7 +88,7 @@ func TestRecheckAgentsProbeError(t *testing.T) {
 			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 				return storage.ComponentHealth{Name: "actual", Healthy: available}, agentAvailability{manual: available}
 			}
-			server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil)}
+			server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
 			ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
 			out, err := server.humaRecheckAgents(ctx, &struct{}{})
 			if available {
