@@ -1202,6 +1202,8 @@ components:
           type: string
         path:
           type: string
+        sign_in_needed:
+          type: boolean
         unknown:
           type: boolean
       required:
@@ -6782,6 +6784,8 @@ components:
           type: boolean
         name:
           type: string
+        sign_in_needed:
+          type: boolean
       required:
         - name
         - available

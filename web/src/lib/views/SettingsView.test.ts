@@ -76,6 +76,30 @@ describe("SettingsView", () => {
     cleanup();
   });
 
+  it("marks a signed-out agent in the default agent list", async () => {
+    const settings = makeSettings();
+    settings.agents[1] = {
+      name: "claude-code",
+      available: true,
+      sign_in_needed: true,
+    };
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    expect(
+      await screen.findByRole("option", {
+        name: "claude-code (sign-in needed)",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "codex" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "gemini (not installed)" }),
+    ).toBeInTheDocument();
+  });
+
   it("saves a changed agent and skip pattern after an edit", async () => {
     const save = await renderLoaded();
     expect(save).toBeDisabled();

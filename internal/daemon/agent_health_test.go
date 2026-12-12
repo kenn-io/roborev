@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -416,5 +418,110 @@ synthesis_agent = "test"
 				<-done
 			}
 		})
+	}
+}
+
+func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	require.Empty(t, problems)
+
+	agent.MarkSignInNeeded("test", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+	want := "test isn't signed in. Sign in to its CLI. (sign-in needed)"
+	assert.Equal(t, []string{want}, problems)
+	assert.Equal(t, problems, manual)
+	assert.Equal(t, problems, automatic)
+
+	agent.ClearSignInNeeded("test")
+	problems, _, _ = reviewAgentProblems(t.Context(), cfg)
+	assert.Empty(t, problems)
+}
+
+func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	t.Setenv("PATH", "/daemon/only/bin")
+
+	agent.MarkSignInNeeded("test", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	health, _ := reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "sign-in needed")
+	assert.NotContains(t, health.Message, "/daemon/only/bin", "sign-in problems don't depend on PATH")
+	agent.ClearSignInNeeded("test")
+
+	cfg.DefaultAgent = "codex"
+	health, _ = reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "daemon PATH=/daemon/only/bin", "a missing agent depends on PATH")
+}
+
+// A review that fails for lack of sign-in marks its agent signed out. The next
+// health request must report it, rather than the result cached before the
+// failure.
+func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
+	cfg := config.DefaultConfig()
+	const name = "signout-health-agent"
+	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	c := newAgentHealthCache()
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		if agent.SignInNeeded(name) {
+			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{}
+		}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+	}
+	t.Cleanup(c.stop)
+
+	c.start(cfg)
+	c.wait()
+	require.True(t, c.observe(cfg).Healthy)
+
+	agent.MarkSignInNeeded(name, "")
+	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
+
+	agent.ClearSignInNeeded(name)
+	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
+}
+
+// A sign-in change that lands while a check is running may have been missed by
+// that check, so the request waits for the follow-up check. Overlapping
+// requests must not panic or hang.
+func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
+	cfg := config.DefaultConfig()
+	const name = "signout-overlap-agent"
+	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	c := newAgentHealthCache()
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var runs atomic.Int32
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		out := storage.ComponentHealth{Name: "agents", Healthy: !agent.SignInNeeded(name)}
+		if runs.Add(1) == 2 {
+			started <- struct{}{}
+			<-release // the check that began before the sign-out
+		}
+		return out, agentAvailability{}
+	}
+	t.Cleanup(c.stop)
+	c.start(cfg)
+	c.wait()
+	require.True(t, c.observe(cfg).Healthy)
+
+	c.refresh(cfg) // run 2 reads the signed-in state, then blocks
+	<-started
+	agent.MarkSignInNeeded(name, "")
+	var wg sync.WaitGroup
+	results := make(chan bool, 4)
+	for range 4 {
+		wg.Go(func() { results <- c.observe(cfg).Healthy })
+	}
+	close(release)
+	wg.Wait()
+	close(results)
+	for healthy := range results {
+		assert.False(t, healthy)
 	}
 }

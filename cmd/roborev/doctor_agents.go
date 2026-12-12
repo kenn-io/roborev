@@ -284,6 +284,13 @@ func checkDoctorReviewAgent(env *doctorEnv, subject string) (doctorCheck, map[st
 		return c, reported
 	}
 	primary := env.viewAgent(res.PreferredAgent)
+	if primary.diag.Available && primary.diag.SignInNeeded {
+		c.Status = doctorWarn
+		c.Summary = fmt.Sprintf("%s use %s, which needs sign-in", subject, primary.diag.Name)
+		c.Details = []string{doctorSignInDetail(primary.diag)}
+		c.Fix = fmt.Sprintf("sign in to %s; the warning clears after its next successful review", primary.diag.Name)
+		return c, reported
+	}
 	if primary.diag.Available {
 		c.Status = doctorOK
 		c.Summary = fmt.Sprintf("%s use %s (%s)", subject, primary.diag.Name, primary.diag.Path)
@@ -310,6 +317,10 @@ func checkDoctorReviewAgent(env *doctorEnv, subject string) (doctorCheck, map[st
 			c.Summary = fmt.Sprintf("%s fall back to backup agent %s because %s is unavailable", subject, res.BackupAgent, res.PreferredAgent)
 			c.Details = details
 			c.Fix = doctorAgentFix(env, res.PreferredAgent)
+			if backup.diag.SignInNeeded {
+				c.Details = append(c.Details, doctorSignInDetail(backup.diag))
+				c.Fix += fmt.Sprintf("; sign in to %s, which the worker falls back to", backup.diag.Name)
+			}
 			return c, reported
 		}
 		reported[doctorAgentKey(res.BackupAgent)] = true
@@ -320,6 +331,16 @@ func checkDoctorReviewAgent(env *doctorEnv, subject string) (doctorCheck, map[st
 	c.Details = details
 	c.Fix = doctorAgentFix(env, res.PreferredAgent)
 	return c, reported
+}
+
+// doctorSignInDetail uses the instruction the daemon reported for a
+// signed-out agent, since only the daemon knows which executable failed.
+func doctorSignInDetail(d agent.Diagnosis) string {
+	msg := d.Error
+	if msg == "" {
+		msg = agent.SignInMessage(d.Name)
+	}
+	return msg + " (sign-in needed)"
 }
 
 func doctorAgentFix(env *doctorEnv, name string) string {

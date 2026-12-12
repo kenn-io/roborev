@@ -638,6 +638,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 
 	var invocation *storage.ReviewInvocation
 	var invocationErr error
+	agentInvoked := false
 	doc, rawOutput, err := reviewpkg.RunSynthesisAgent(ctx, a, reviews, prompt, job.MinSeverity, agentOutput, reviewpkg.SynthesisHooks{
 		ConfigRepoPath:   resolveEffectiveRepoPath(workerID, job),
 		GlobalConfig:     cfg,
@@ -663,6 +664,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 				invocation = &record
 			}
 			wp.markAgentInvoked(workerID, job, a)
+			agentInvoked = true
 			return nil
 		},
 		// Synthesis follows the same isolation policy as its member reviews.
@@ -761,11 +763,14 @@ func (wp *WorkerPool) runSynthesisAgent(
 			)
 			return reviewpkg.SynthesisDocument{}, agentName, collected, err
 		}
-		wp.failOrRetryAgentContext(ctx, workerID, job, agentName, fmt.Sprintf("agent: %v", err))
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return reviewpkg.SynthesisDocument{}, agentName, collected, err
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
 		return reviewpkg.SynthesisDocument{}, agentName, sessionTokenUsage{}, errSynthesisCanceled
+	}
+	if agentInvoked {
+		agent.ClearSignInNeeded(agentName)
 	}
 	return doc, agentName, collected, nil
 }

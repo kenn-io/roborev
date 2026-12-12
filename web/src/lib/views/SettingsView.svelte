@@ -225,7 +225,11 @@
     for (const agent of value.agents) {
       options.push({
         value: agent.name,
-        label: agent.available ? agent.name : `${agent.name} (not installed)`,
+        label: !agent.available
+          ? `${agent.name} (not installed)`
+          : agent.sign_in_needed
+            ? `${agent.name} (sign-in needed)`
+            : agent.name,
       });
     }
     return options;

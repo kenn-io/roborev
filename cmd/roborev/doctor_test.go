@@ -834,3 +834,19 @@ func TestDoctorGuidelinesNotesAgentHookReviewFlow(t *testing.T) {
 	assert.Equal(t, doctorOK, got.Status)
 	assert.Contains(t, got.Details, "Agent Hook review flow loaded from main")
 }
+
+func TestDoctorSignedOutBackupWarns(t *testing.T) {
+	env := &doctorEnv{
+		ctx:    t.Context(),
+		global: &config.Config{DefaultAgent: "claude-code", ReviewBackupAgent: "codex"},
+		ping:   &daemon.PingInfo{OK: true},
+		daemonAgents: &doctorDaemonAgents{Requested: []agent.Diagnosis{
+			{Name: "claude-code", Error: `agent "claude-code" unavailable`},
+			{Name: "codex", Available: true, SignInNeeded: true, Error: "codex isn't signed in. Run `codex login`."},
+		}},
+	}
+	review, _ := checkDoctorReviewAgent(env, "reviews")
+	assert.Equal(t, doctorWarn, review.Status)
+	assert.Contains(t, review.Details, "codex isn't signed in. Run `codex login`. (sign-in needed)")
+	assert.Contains(t, review.Fix, "sign in to codex")
+}

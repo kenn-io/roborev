@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1903,4 +1904,45 @@ func TestRequiredMemberFailuresMatchesCICommitStatus(t *testing.T) {
 	failed, skipped := requiredMemberFailures(results)
 	assert.Equal(2, failed)
 	assert.Equal(3, skipped)
+}
+
+func TestSynthesisSignInFailureMarksAgentAndSuccessClearsIt(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	const synthAgent = "synth-signed-out"
+	t.Cleanup(func() { agent.ClearSignInNeeded(synthAgent) })
+	signedIn := false
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: synthAgent,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			if !signedIn {
+				return "", errors.New("stderr: Error: Not logged in")
+			}
+			return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+		},
+	})
+	_, _, synth := enqueuePanelRun(t, tc, "signed-out-panel", []memberSpec{{name: "m0", agent: "test"}})
+	sha := testutil.GetHeadSHA(t, tc.TmpDir)
+	_, err := tc.DB.ExecContext(t.Context(),
+		`UPDATE review_jobs SET status='running', worker_id=?, agent=?, backup_agent='', source='', git_ref=? WHERE id=?`,
+		testWorkerID, synthAgent, sha, synth.ID)
+	require.NoError(t, err)
+	job, err := tc.DB.GetJobByID(synth.ID)
+	require.NoError(t, err)
+
+	_, _, _, runErr := tc.Pool.runSynthesisAgent(t.Context(), testWorkerID, job, nil, "prompt")
+	require.Error(t, runErr)
+	assert.True(t, agent.SignInNeeded(synthAgent))
+	failed, err := tc.DB.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusFailed, failed.Status)
+	assert.Contains(t, failed.Error, "isn't signed in")
+
+	signedIn = true
+	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status='running', worker_id=?, error='' WHERE id=?`, testWorkerID, synth.ID)
+	require.NoError(t, err)
+	job, err = tc.DB.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	_, _, _, runErr = tc.Pool.runSynthesisAgent(t.Context(), testWorkerID, job, nil, "prompt")
+	require.NoError(t, runErr)
+	assert.False(t, agent.SignInNeeded(synthAgent))
 }
