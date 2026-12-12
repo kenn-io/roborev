@@ -438,3 +438,22 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	problems, _, _ = reviewAgentProblems(t.Context(), cfg)
 	assert.Empty(t, problems)
 }
+
+func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	t.Setenv("PATH", "/daemon/only/bin")
+
+	agent.MarkSignInNeeded("test")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	health, _ := reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "sign-in needed")
+	assert.NotContains(t, health.Message, "/daemon/only/bin", "sign-in problems don't depend on PATH")
+	agent.ClearSignInNeeded("test")
+
+	cfg.DefaultAgent = "codex"
+	health, _ = reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "daemon PATH=/daemon/only/bin", "a missing agent depends on PATH")
+}

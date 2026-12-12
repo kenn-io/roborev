@@ -15,6 +15,9 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+// signInNeededMarker ends every health problem caused by a signed-out agent.
+const signInNeededMarker = " (sign-in needed)"
+
 type agentAvailability struct {
 	manual    bool
 	automatic bool
@@ -40,11 +43,22 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 	return storage.ComponentHealth{
 		Name:    "agents",
 		Healthy: false,
-		Message: fmt.Sprintf("%s (daemon PATH=%s)", strings.Join(problems, "; "), os.Getenv("PATH")),
+		Message: agentHealthMessage(problems),
 	}, agentAvailability{
 		manual:    len(manual) == 0,
 		automatic: len(automatic) == 0,
 	}
+}
+
+// agentHealthMessage joins the problems and appends the daemon's PATH when a
+// problem could stem from it. A signed-out agent is found on PATH, so its
+// message stays short; the long PATH would only bury the sign-in instruction.
+func agentHealthMessage(problems []string) string {
+	message := strings.Join(problems, "; ")
+	if slices.ContainsFunc(problems, func(p string) bool { return !strings.HasSuffix(p, signInNeededMarker) }) {
+		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
+	}
+	return message
 }
 
 // agentHealthCache serves the agents health component without running the
@@ -384,7 +398,7 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
 	if err == nil && agent.SignInNeeded(a.Name()) {
-		err = errors.New(agent.SignInMessage(a.Name()) + " (sign-in needed)")
+		err = errors.New(agent.SignInMessage(a.Name()) + signInNeededMarker)
 	}
 	return resolution.PreferredAgent, err
 }
