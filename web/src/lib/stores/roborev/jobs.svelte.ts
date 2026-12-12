@@ -96,7 +96,6 @@ const booleanCodec: SettingCodec<boolean> = {
   format: (value) => (value ? "1" : "0"),
 };
 const savedFilters: Partial<Record<BooleanFilterKey, Setting<boolean>>> = {};
-const unsavedFilters = new Set<BooleanFilterKey>();
 
 function notifyBooleanFilterSubscribers(origin?: symbol): void {
   for (const [owner, refresh] of booleanFilterSubscribers) {
@@ -105,18 +104,16 @@ function notifyBooleanFilterSubscribers(origin?: symbol): void {
 }
 
 function hydrateBooleanFilterPreferences(): void {
-  if (!unsavedFilters.has("hideClosed"))
-    savedFilters.hideClosed = new Setting(
-      HIDE_CLOSED_STORAGE_KEY,
-      false,
-      booleanCodec,
-    );
-  if (!unsavedFilters.has("showAutoDesign"))
-    savedFilters.showAutoDesign = new Setting(
-      SHOW_AUTO_DESIGN_STORAGE_KEY,
-      false,
-      booleanCodec,
-    );
+  savedFilters.hideClosed = new Setting(
+    HIDE_CLOSED_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
+  savedFilters.showAutoDesign = new Setting(
+    SHOW_AUTO_DESIGN_STORAGE_KEY,
+    false,
+    booleanCodec,
+  );
   const hideClosed = savedFilters.hideClosed!.value;
   const showAutoDesign = savedFilters.showAutoDesign!.value;
   if (
@@ -137,8 +134,7 @@ function setBooleanFilterPreference(
 ): void {
   if (booleanFilterPreferences[key] === value) return;
   booleanFilterPreferences[key] = value;
-  if (savedFilters[key]!.set(value)) unsavedFilters.delete(key);
-  else unsavedFilters.add(key);
+  savedFilters[key]!.set(value);
   notifyBooleanFilterSubscribers(origin);
 }
 

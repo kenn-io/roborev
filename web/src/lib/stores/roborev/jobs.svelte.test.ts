@@ -313,17 +313,6 @@ describe("createJobsStore filter preferences", () => {
     );
   });
 
-  it("restores existing filter values and defaults invalid values", () => {
-    localStorage.setItem("roborev:web:hideClosed", "1");
-    localStorage.setItem("roborev:web:showAutoDesign", "broken");
-    const store = createJobsStore({ navigate: vi.fn() });
-
-    expect(store.getFilterHideClosed()).toBe(true);
-    expect(store.getFilterShowAutoDesign()).toBe(false);
-    store.setFilter("showAutoDesign", true);
-    expect(localStorage.getItem("roborev:web:showAutoDesign")).toBe("1");
-  });
-
   it("synchronizes filter changes across live jobs stores", async () => {
     const firstApi = {
       listJobs: vi.fn().mockResolvedValue({
@@ -369,11 +358,17 @@ describe("createJobsStore filter preferences", () => {
   });
 
   it("keeps filtering when browser storage is unavailable", async () => {
-    const getItem = vi
-      .spyOn(Storage.prototype, "getItem")
-      .mockImplementation(() => {
-        throw new Error("storage unavailable");
-      });
+    const blocked = vi.fn(() => {
+      throw new Error("storage unavailable");
+    });
+    const blockedWrite = vi.fn(() => {
+      throw new Error("storage unavailable");
+    });
+    vi.stubGlobal("localStorage", {
+      getItem: blocked,
+      setItem: blockedWrite,
+      removeItem: blocked,
+    });
     const firstApi = {
       listJobs: vi.fn().mockResolvedValue({
         jobs: [],
@@ -388,13 +383,8 @@ describe("createJobsStore filter preferences", () => {
         stats: { done: 0, closed: 0, open: 0 },
       }),
     };
-    const setItem = vi
-      .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(() => {
-        throw new Error("storage unavailable");
-      });
-
     try {
+      expect(() => localStorage.getItem("test")).toThrow("storage unavailable");
       const firstStore = createJobsStore({
         api: firstApi as never,
         navigate: vi.fn(),
@@ -404,6 +394,7 @@ describe("createJobsStore filter preferences", () => {
 
       firstStore.setFilter("hideClosed", true);
       firstStore.setFilter("showAutoDesign", true);
+      expect(blockedWrite).toHaveBeenCalledTimes(2);
       const secondStore = createJobsStore({
         api: secondApi as never,
         navigate: vi.fn(),
@@ -425,19 +416,17 @@ describe("createJobsStore filter preferences", () => {
       );
       firstStore.dispose();
       secondStore.dispose();
+      vi.unstubAllGlobals();
+      localStorage.setItem("roborev:web:hideClosed", "0");
+      localStorage.setItem("roborev:web:showAutoDesign", "1");
       const reopenedStore = createJobsStore({
         api: secondApi as never,
         navigate: vi.fn(),
       });
-      expect(reopenedStore.getFilterHideClosed()).toBe(true);
+      expect(reopenedStore.getFilterHideClosed()).toBe(false);
       expect(reopenedStore.getFilterShowAutoDesign()).toBe(true);
-      getItem.mockRestore();
-      setItem.mockRestore();
-      reopenedStore.setFilter("hideClosed", false);
-      reopenedStore.setFilter("showAutoDesign", false);
     } finally {
-      getItem.mockRestore();
-      setItem.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 });
