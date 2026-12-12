@@ -3046,9 +3046,10 @@ to a design-review job or marks it skipped accordingly.
 
 Currently `claude-code` (via `--json-schema`), `grok` (via headless
 `--json-schema` with fail-closed tool denial and validated `structuredOutput`
-only), and `pi` (via the configured JSON schema extension) implement the
-structured-output capability. Other agents are rejected at config-resolve time
-with a list of valid choices.
+only), `pi` (via the configured JSON schema extension), and `omp` (via
+`--output-schema` with no tools apart from `yield`, omp 19.5.1 or later)
+implement the structured-output capability. Other agents are rejected at
+config-resolve time with a list of valid choices.
 
 These keys live at the top level of the config file (not inside
 `[auto_design_review]`), since they describe the classifier agent the same way
