@@ -1236,14 +1236,15 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 		return
 	}
 	for _, tc := range []struct {
-		name, server              string
+		name, server, mode        string
 		agentic, planning, notice bool
 	}{
-		{"read-only Antigravity", "Antigravity ACP Server", false, false, true},
-		{"other agent", "Other agent", false, false, false},
-		{"missing agent info", "", false, false, false},
-		{"agentic Antigravity", "Antigravity ACP Server", true, false, false},
-		{"planning Antigravity", "Antigravity ACP Server", true, true, true},
+		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true},
+		{"other agent", "Other agent", "", false, false, false},
+		{"missing agent info", "", "", false, false, false},
+		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false},
+		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true},
+		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			promptFile := filepath.Join(t.TempDir(), "prompt.json")
@@ -1253,7 +1254,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			require.NoError(t, err)
 			agent := NewACPAgent(exe)
 			agent.Args = []string{"-test.run=^TestACPAgentReviewPrompt$"}
-			agent.Mode = ""
+			agent.Mode = tc.mode
 			agent.Agentic = tc.agentic
 			agent.Timeout = 10 * time.Second
 			ctx := context.Background()
@@ -1299,7 +1300,11 @@ func acpPromptTestServer() {
 			}
 			result = info
 		case "session/new":
-			result = map[string]string{"sessionId": "test-session"}
+			result = map[string]any{"sessionId": "test-session", "modes": map[string]any{
+				"currentModeId": "read-only", "availableModes": []map[string]string{{"id": "auto-approve", "name": "Auto approve"}},
+			}}
+		case "session/set_mode":
+			result = map[string]any{}
 		case "session/prompt":
 			if os.WriteFile(os.Getenv("ROBOREV_TEST_ACP_PROMPT"), request.Params, 0600) != nil {
 				return
