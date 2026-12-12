@@ -129,10 +129,11 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 }
 
 // setupArg quotes a path for the retry command. Windows users paste it into
-// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones.
+// cmd.exe or PowerShell, and both read double quotes; cmd.exe ignores single ones
+// and expands %VAR% even inside them, so % doubles.
 func setupArg(s string) string {
 	if runtime.GOOS == "windows" {
-		return `"` + s + `"`
+		return `"` + strings.ReplaceAll(s, "%", "%%") + `"`
 	}
 	return daemon.ShellEscape(s)
 }
