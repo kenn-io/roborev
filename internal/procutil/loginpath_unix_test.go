@@ -5,6 +5,7 @@ package procutil
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -44,4 +45,20 @@ func TestLoginShellTimeoutAndFish(t *testing.T) {
 	path, err := loginShellPATH(t.Context(), fish, time.Second)
 	require.NoError(t, err)
 	require.Equal(t, "/fish/bin", path)
+}
+
+func TestLoginShellBashProfile(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	profile := filepath.Join(home, ".bash_profile")
+	require.NoError(t, os.WriteFile(profile, []byte("export PATH=\"$HOME/bash-bin:$PATH\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=\"$HOME/profile-bin:$PATH\"\n"), 0o600))
+	path, err := loginShellPATH(t.Context(), bash, 5*time.Second)
+	require.NoError(t, err)
+	require.Contains(t, filepath.SplitList(path), filepath.Join(home, "bash-bin"))
+	require.NotContains(t, filepath.SplitList(path), filepath.Join(home, "profile-bin"))
 }

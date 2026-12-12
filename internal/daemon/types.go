@@ -598,6 +598,13 @@ type GetStatusOutput struct {
 	Body storage.DaemonStatus
 }
 
+type RecheckAgentsOutput struct {
+	Body struct {
+		ReviewAgentsAvailable          bool `json:"review_agents_available"`
+		AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	}
+}
+
 // -- POST /api/update/{prepare,renew,release} --
 
 type UpdateDrainRequestBody struct {

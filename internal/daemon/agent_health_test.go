@@ -245,7 +245,6 @@ func TestAgentHealthCache(t *testing.T) {
 	newCache := func(t *testing.T, run func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability)) *agentHealthCache {
 		c := newAgentHealthCache()
 		c.run = run
-		c.adoptPATH = nil
 		t.Cleanup(c.stop)
 		return c
 	}
@@ -376,7 +375,6 @@ esac
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
 			t.Setenv("PATH", dir)
 			c := newAgentHealthCache()
-			c.adoptPATH = nil
 			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 				return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
 			}

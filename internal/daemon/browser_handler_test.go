@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1269,4 +1270,53 @@ func TestProjectBrowserReviewJobReadable(t *testing.T) {
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(body, &fields))
 	assert.Equal(t, true, fields["readable"])
+}
+
+func TestBrowserHandlerRecheckAgents(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.agentHealth.repos = nil
+	var probes atomic.Int32
+	server.agentHealth.probePATH = func(context.Context) (string, error) { probes.Add(1); return "", nil }
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
+	}
+	local, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := func(method, path string) *http.Request {
+		r := browserRequest(t.Context(), method, path, nil)
+		r.AddCookie(sessions.Cookie(credentials.Ambient))
+		r.Header.Set(WebSessionHeader, credentials.Tab)
+		r.Header.Set(WebCSRFHeader, credentials.CSRF)
+		return r
+	}
+	for _, path := range []string{"/api/status?recheck=1", "/api/ui/settings?recheck=1"} {
+		w := httptest.NewRecorder()
+		local.ServeHTTP(w, request(http.MethodGet, path))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	server.agentHealth.wait()
+	require.Zero(t, probes.Load())
+	for _, which := range []string{"origin", "csrf"} {
+		r := request(http.MethodPost, "/api/ui/agents/recheck")
+		if which == "origin" {
+			r.Header.Set("Origin", "http://wrong.example")
+		} else {
+			r.Header.Del(WebCSRFHeader)
+		}
+		w := httptest.NewRecorder()
+		local.ServeHTTP(w, r)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Zero(t, probes.Load())
+	}
+	remote, remoteSessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
+	r := authenticatedBrowserMutationRequest(t, remoteSessions, "/api/ui/agents/recheck", nil)
+	w := httptest.NewRecorder()
+	remote.ServeHTTP(w, r)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Zero(t, probes.Load())
+	w = httptest.NewRecorder()
+	local.ServeHTTP(w, request(http.MethodPost, "/api/ui/agents/recheck"))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.EqualValues(t, 1, probes.Load())
 }

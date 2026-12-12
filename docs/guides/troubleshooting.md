@@ -32,10 +32,15 @@ On Windows:
 
 An agent installed elsewhere can still be missing. `roborev daemon status` then
 shows the `agents` health component as unhealthy, and doctor lists the agent
-under `agents.daemon_path`. On macOS and Linux, add the directory to your login
-profile and click Check again. The daemon reads your login shell from `SHELL`,
-or from your account when `SHELL` is unset or unusable. If the agent still cannot be found,
-run `roborev daemon restart` from a shell where it works, or set the agent's `*_cmd` config key to an absolute path.
+under `agents.daemon_path`. On macOS and Linux, add the directory to the file
+where your shell sets `PATH`, then click Check again on the first-run page. For
+zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
+`~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
+`~/.config/fish/config.fish`. The daemon runs your interactive login shell
+(`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
+unusable. To remove directories or change their order, or when using only the
+CLI, run `roborev daemon restart` from a shell where the agent works. You can
+also set the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.

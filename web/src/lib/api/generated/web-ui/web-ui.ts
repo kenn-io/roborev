@@ -5,6 +5,7 @@ import type {
   AnalyticsSnapshot,
   GetReviewProjectionParams,
   GetWebAnalyticsParams,
+  RecheckAgentsOutputBody,
   ReviewProjection,
   WebRepositories,
   WebRepositoryAddInputBody,
@@ -45,6 +46,22 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
         : T[P];
     }
   : DistributeReadOnlyOverUnions<T>;
+
+export const getRecheckWebAgentsUrl = () => {
+  return `/api/ui/agents/recheck`;
+};
+
+/**
+ * @summary Recheck local review agent availability
+ */
+export const recheckWebAgents = async (
+  options?: RequestInit,
+): Promise<RecheckAgentsOutputBody> => {
+  return roborevFetch<RecheckAgentsOutputBody>(getRecheckWebAgentsUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
 
 export const getGetWebAnalyticsUrl = (params?: GetWebAnalyticsParams) => {
   const normalizedParams = new URLSearchParams();

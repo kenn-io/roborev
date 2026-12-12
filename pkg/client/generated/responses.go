@@ -432,6 +432,16 @@ type BackfillTokensErrorResponse = ErrorResponse
 
 type BackfillTokensErrorResponseJSON = ErrorResponse
 
+type RecheckWebAgentsResponse = RecheckAgentsOutputBody
+
+type RecheckWebAgentsErrorResponse = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503 = ErrorModel
+
+type RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504 = ErrorModel
+
 type GetWebAnalyticsResponse = AnalyticsSnapshot
 
 type GetWebAnalyticsErrorResponse = ErrorModel
@@ -1092,6 +1102,17 @@ type BackfillTokensResp struct {
 	JSON200      *BackfillTokensResponse
 	JSON400      *BackfillTokensErrorResponse
 	JSON500      *BackfillTokensErrorResponseJSON
+}
+
+type RecheckWebAgentsResp struct {
+	HTTPResponse                  *http.Response
+	Body                          []byte
+	StatusCode                    int
+	JSON200                       *RecheckWebAgentsResponse
+	ApplicationProblemPlusJSON403 *RecheckWebAgentsErrorResponse
+	ApplicationProblemPlusJSON500 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON
+	ApplicationProblemPlusJSON503 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON503
+	ApplicationProblemPlusJSON504 *RecheckWebAgentsErrorResponseApplicationProblemPlusJSON504
 }
 
 type GetWebAnalyticsResp struct {
@@ -2255,6 +2276,18 @@ func (c *RawClient) BackfillTokensRaw(ctx context.Context, options *BackfillToke
 		Method:      "POST",
 		Options:     options,
 		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) RecheckWebAgentsRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/agents/recheck",
+		Method:     "POST",
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

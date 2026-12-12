@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -11,100 +12,161 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestLoginPathSharedProbe(t *testing.T) {
+func TestRecheckAgentsOrdersResults(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
-	synctest.Test(t, func(t *testing.T) {
-		c := newAgentHealthCache()
-		t.Cleanup(c.stop)
-		started, release := make(chan struct{}), make(chan struct{})
-		var calls atomic.Int32
-		c.probePATH = func(ctx context.Context) (string, error) {
-			calls.Add(1)
-			close(started)
-			select {
-			case <-release:
-				return dir, nil
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		result := make(chan bool, 2)
-		go func() { result <- c.adoptLoginPATH(c.ctx, time.Second) }()
-		<-started
-		go func() { result <- c.adoptLoginPATH(c.ctx, time.Second) }()
-		synctest.Wait()
-		close(release)
-		require.True(t, <-result)
-		require.True(t, <-result)
-		require.EqualValues(t, 1, calls.Load())
-		require.Contains(t, filepath.SplitList(os.Getenv("PATH")), dir)
-	})
-}
-
-func TestLoginPathTimeoutAndStop(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	dir := t.TempDir()
-	synctest.Test(t, func(t *testing.T) {
-		c := newAgentHealthCache()
-		started, release := make(chan struct{}), make(chan struct{})
-		c.probePATH = func(ctx context.Context) (string, error) {
-			close(started)
-			select {
-			case <-release:
-				return dir, nil
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		require.False(t, c.adoptLoginPATH(c.ctx, time.Millisecond))
-		<-started
-		close(release)
-		c.wait()
-		require.Contains(t, filepath.SplitList(os.Getenv("PATH")), dir)
-		c.stop()
-		c = newAgentHealthCache()
-		started = make(chan struct{})
-		c.probePATH = func(ctx context.Context) (string, error) { close(started); <-ctx.Done(); return "", ctx.Err() }
-		require.False(t, c.adoptLoginPATH(c.ctx, time.Millisecond))
-		<-started
-		c.stop()
-	})
-}
-
-func TestLoginPathBackgroundInterval(t *testing.T) {
-	home, tools := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", tools)
-	shell := filepath.Join(home, "shell")
-	count := filepath.Join(home, "calls")
-	require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\necho x >> \"$HOME/calls\"\nprintf '__ROBOREV_PATH_BEGIN__%s__ROBOREV_PATH_END__' \"$PATH\"\n"), 0o755))
-	t.Setenv("SHELL", shell)
 	c := newAgentHealthCache()
 	t.Cleanup(c.stop)
+	firstStarted, firstRelease := make(chan struct{}), make(chan struct{})
+	seen := make(chan string, 1)
+	var calls atomic.Int32
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		if calls.Add(1) == 1 {
+			close(firstStarted)
+			<-firstRelease
+			return storage.ComponentHealth{Name: "old"}, agentAvailability{}
+		}
+		seen <- os.Getenv("PATH")
+		return storage.ComponentHealth{Name: "new", Healthy: true}, agentAvailability{manual: true, automatic: true}
+	}
+	c.probePATH = func(context.Context) (string, error) { return dir, nil }
 	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "test"
-	check := func() { c.refresh(cfg); c.wait() }
-	check()
-	_, err := os.Stat(count)
-	require.True(t, os.IsNotExist(err))
-	cfg.DefaultAgent = "codex"
-	check()
-	data, err := os.ReadFile(count)
-	require.NoError(t, err)
-	require.Equal(t, "x\n", string(data))
-	check()
-	data, err = os.ReadFile(count)
-	require.NoError(t, err)
-	require.Equal(t, "x\n", string(data))
-	c.nextBackgroundProbe = time.Time{}
-	check()
-	data, err = os.ReadFile(count)
-	require.NoError(t, err)
-	require.Equal(t, "x\nx\n", string(data))
+	c.start(cfg)
+	<-firstStarted
+	result, ok := c.startRecheck(cfg)
+	require.True(t, ok)
+	require.True(t, (<-result).manual)
+	require.Contains(t, filepath.SplitList(<-seen), dir)
+	close(firstRelease)
+	c.wait()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Equal(t, "new", c.latest.Name)
+	require.True(t, c.availability.manual)
+}
+
+func TestRecheckAgentsProbeError(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	before := os.Getenv("PATH")
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	c.probePATH = func(context.Context) (string, error) { return "/ignored", errors.New("failed") }
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{manual: true}
+	}
+	result, ok := c.startRecheck(config.DefaultConfig())
+	require.True(t, ok)
+	require.True(t, (<-result).manual)
+	require.Equal(t, before, os.Getenv("PATH"))
+}
+
+func TestRecheckAgentsTimeoutAndLateResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		defer c.stop()
+		started, release := make(chan struct{}), make(chan struct{})
+		var probes atomic.Int32
+		c.probePATH = func(context.Context) (string, error) { probes.Add(1); return "", nil }
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			close(started)
+			<-release
+			return storage.ComponentHealth{Name: "late"}, agentAvailability{manual: true, automatic: true}
+		}
+		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: time.Second}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		_, err := server.humaRecheckAgents(ctx, &struct{}{})
+		var status huma.StatusError
+		require.ErrorAs(t, err, &status)
+		require.Equal(t, 504, status.GetStatus())
+		<-started
+		_, err = server.humaRecheckAgents(ctx, &struct{}{})
+		require.ErrorAs(t, err, &status)
+		require.Equal(t, 504, status.GetStatus())
+		require.EqualValues(t, 1, probes.Load())
+		c.mu.Lock()
+		require.False(t, c.checked)
+		c.mu.Unlock()
+		close(release)
+		c.wait()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		require.Equal(t, "late", c.latest.Name)
+		require.True(t, c.availability.manual)
+	})
+}
+
+func TestRecheckAgentsStopCancelsProbe(t *testing.T) {
+	c := newAgentHealthCache()
+	started := make(chan struct{})
+	c.probePATH = func(ctx context.Context) (string, error) { close(started); <-ctx.Done(); return "", ctx.Err() }
+	_, ok := c.startRecheck(config.DefaultConfig())
+	require.True(t, ok)
+	<-started
+	c.stop()
+	_, ok = c.startRecheck(config.DefaultConfig())
+	require.False(t, ok)
+}
+
+func TestRecheckAgentsConcurrentClick(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	c.probePATH = func(context.Context) (string, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return dir, nil
+	}
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{manual: true}
+	}
+	cfg := config.DefaultConfig()
+	first, ok := c.startRecheck(cfg)
+	require.True(t, ok)
+	<-started
+	_, ok = c.startRecheck(cfg)
+	require.False(t, ok)
+	close(release)
+	require.True(t, (<-first).manual)
+	c.wait()
+	second, ok := c.startRecheck(cfg)
+	require.True(t, ok)
+	require.True(t, (<-second).manual)
+	c.wait()
+	count := 0
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		if entry == dir {
+			count++
+		}
+	}
+	require.Equal(t, 1, count)
+}
+
+func TestRecheckAgentsStopCancelsCheck(t *testing.T) {
+	c := newAgentHealthCache()
+	started := make(chan struct{})
+	c.probePATH = func(context.Context) (string, error) { return "", nil }
+	c.run = func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+		close(started)
+		<-ctx.Done()
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
+	_, ok := c.startRecheck(config.DefaultConfig())
+	require.True(t, ok)
+	<-started
+	c.stop()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.False(t, c.checked)
 }

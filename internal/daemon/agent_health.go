@@ -3,12 +3,13 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
-	"runtime"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -68,13 +69,13 @@ type agentHealthCache struct {
 	// global agent can run.
 	repos func(ctx context.Context) []watchedRepo
 
-	probeMu             sync.Mutex
-	probe               *pathProbe
-	probePATH           func(context.Context) (string, error)
-	adoptPATH           func(context.Context, time.Duration) bool
-	nextBackgroundProbe time.Time
+	probePATH func(context.Context) (string, error)
+	pathMu    sync.Mutex
+	clickBusy atomic.Bool
 
 	mu           sync.Mutex
+	started      uint64
+	stored       uint64
 	latest       storage.ComponentHealth
 	availability agentAvailability
 	checked      bool
@@ -86,11 +87,7 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH}
-	if runtime.GOOS != "windows" {
-		c.adoptPATH = c.adoptLoginPATH
-	}
-	return c
+	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH}
 }
 
 // refreshLocked starts a background check unless one is running or the cache is
@@ -100,24 +97,10 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		return
 	}
 	c.refreshing = true
+	c.started++
+	seq := c.started
 	c.wg.Go(func() {
-		check := func() (storage.ComponentHealth, agentAvailability) {
-			health, availability := c.run(c.ctx, cfg)
-			if c.repos != nil {
-				if repos := c.repos(c.ctx); len(repos) > 0 {
-					availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
-				}
-			}
-			return health, availability
-		}
-		health, availability := check()
-		// Status is polled repeatedly; bound shells while an agent remains missing.
-		if c.adoptPATH != nil && (!availability.manual || !availability.automatic) && !time.Now().Before(c.nextBackgroundProbe) {
-			c.nextBackgroundProbe = time.Now().Add(10 * time.Second)
-			if c.adoptPATH(c.ctx, 6*time.Second) {
-				health, availability = check()
-			}
-		}
+		health, availability := c.check(c.ctx, cfg)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -126,11 +109,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			c.dirtyCfg = nil
 			return
 		}
-		first := !c.checked
-		c.latest, c.availability, c.checked = health, availability, true
-		if first && c.onFirst != nil {
-			c.onFirst(health)
-		}
+		c.storeLocked(seq, health, availability)
 		if c.dirty {
 			nextCfg := c.dirtyCfg
 			c.dirty = false
@@ -191,15 +170,90 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 // wait blocks until a running background check finishes.
 func (c *agentHealthCache) wait() { c.wg.Wait() }
 
-// stop cancels the context, which ends the running check between routes, and
-// waits for it. A probe in progress ends at its own deadline.
+// stop cancels checks and waits for them before the daemon exits.
 func (c *agentHealthCache) stop() {
 	c.mu.Lock()
-	c.probeMu.Lock()
 	c.cancel()
-	c.probeMu.Unlock()
 	c.mu.Unlock()
 	c.wg.Wait()
+}
+
+// check runs the global and repository availability checks.
+func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+	health, availability := c.run(ctx, cfg)
+	if c.repos != nil {
+		if repos := c.repos(ctx); len(repos) > 0 {
+			availability = repoReviewAvailability(ctx, cfg, repos, availability.automatic)
+		}
+	}
+	return health, availability
+}
+
+// storeLocked keeps the result of the most recently started check.
+func (c *agentHealthCache) storeLocked(seq uint64, health storage.ComponentHealth, availability agentAvailability) {
+	if seq <= c.stored {
+		return
+	}
+	first := !c.checked
+	c.latest, c.availability, c.checked, c.stored = health, availability, true, seq
+	if first && c.onFirst != nil {
+		c.onFirst(health)
+	}
+}
+
+func (c *agentHealthCache) discoverPATH(ctx context.Context) {
+	path, err := c.probePATH(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	c.pathMu.Lock()
+	defer c.pathMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	merged, added := procutil.AppendPathDirs(os.Getenv("PATH"), filepath.SplitList(path))
+	if len(added) != 0 {
+		if err := os.Setenv("PATH", merged); err == nil {
+			log.Printf("Added login PATH directories: %v", added)
+		}
+	}
+}
+
+// startRecheck runs a click's own check. It remains active after its caller times out.
+func (c *agentHealthCache) startRecheck(cfg *config.Config) (<-chan agentAvailability, bool) {
+	if !c.clickBusy.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		c.clickBusy.Store(false)
+		return nil, false
+	}
+	result := make(chan agentAvailability, 1)
+	c.wg.Go(func() {
+		defer c.clickBusy.Store(false)
+		c.discoverPATH(c.ctx)
+		c.mu.Lock()
+		if c.ctx.Err() != nil {
+			c.mu.Unlock()
+			return
+		}
+		c.started++
+		seq := c.started
+		c.mu.Unlock()
+		health, availability := c.check(c.ctx, cfg)
+		c.mu.Lock()
+		if c.ctx.Err() != nil {
+			c.mu.Unlock()
+			return
+		}
+		c.storeLocked(seq, health, availability)
+		c.mu.Unlock()
+		result <- availability
+	})
+	c.mu.Unlock()
+	return result, true
 }
 
 // repoReviewAvailability reports whether manual and automatic reviews can run
