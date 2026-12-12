@@ -125,7 +125,6 @@ func runSetupKeepingCodexFlags(cmd *cobra.Command, args []string, setup agentset
 	if _, writeErr := io.WriteString(cmd.OutOrStdout(), text); writeErr != nil {
 		return writeErr
 	}
-	cmd.SilenceUsage, cmd.SilenceErrors = inner.SilenceUsage, inner.SilenceErrors
 	return err
 }
 
