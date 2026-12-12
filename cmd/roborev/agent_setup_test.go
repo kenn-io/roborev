@@ -325,7 +325,8 @@ func TestAgentSetupKeepsForeignHook(t *testing.T) {
 			found = true
 			assert.Equal(t, agentsetup.StateForeign, row.State)
 			assert.Contains(t, row.Reason, "manager")
-			assert.Contains(t, row.NextStep, "then run roborev agent setup --agent claude")
+			assert.Contains(t, row.NextStep, hooksPath)
+			assert.NotContains(t, row.NextStep, "--replace")
 		}
 	}
 	assert.True(t, found, "hooks row missing")
@@ -506,14 +507,14 @@ func TestAgentSetupCodexExecutableRequiresCodexAgent(t *testing.T) {
 	}
 }
 
-func foreignCodexHookFixture(t *testing.T) (string, string, string) {
+func foreignCodexHookFixture(t *testing.T) (string, string) {
 	t.Helper()
 	home, executable := codexSetupFixture(t, true)
 	spaced := filepath.Join(filepath.Dir(executable), "my codex"+filepath.Ext(executable))
 	require.NoError(t, os.Rename(executable, spaced))
 	foreign := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"wrapper agent-hook run --source=` + agenthook.RegistrationSource + ` # manager:entry"}]}]}}`
 	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks.json"), []byte(foreign), 0o600))
-	return home, spaced, foreign
+	return home, spaced
 }
 
 func setupCommandArgs(t *testing.T, command string) []string {
@@ -540,7 +541,7 @@ func setupCommandArgs(t *testing.T, command string) []string {
 }
 
 func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
-	home, executable, _ := foreignCodexHookFixture(t)
+	home, executable := foreignCodexHookFixture(t)
 	path := filepath.Join(home, "hooks.json")
 	out, err := runSetup("--json", "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
 	require.ErrorIs(t, err, agentsetup.ErrNotReady)
@@ -574,7 +575,7 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 func TestAgentSetupCheckHintPreservesExecutableContainingConsentFlag(t *testing.T) {
 	for _, approve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("consent=%t", approve), func(t *testing.T) {
-			_, executable, _ := foreignCodexHookFixture(t)
+			_, executable := foreignCodexHookFixture(t)
 			path := filepath.Join(filepath.Dir(executable), "codex --approve-new-codex-hooks"+filepath.Ext(executable))
 			require.NoError(t, os.Rename(executable, path))
 			args := []string{"--agent", "codex", "--codex-executable", path}
